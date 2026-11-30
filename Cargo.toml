@@ -162,6 +162,7 @@ dev = [
   "render_dev_tools",
   "file_watcher",
   "inspector",
+  "bevy_editor",
 ]
 
 # COLLECTION: Features used to build audio Bevy apps.

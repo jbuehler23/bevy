@@ -30,7 +30,6 @@ fn main() {
                 ..default()
             }),
             FrameTimeDiagnosticsPlugin::default(),
-            EditorPlugin,
         ))
         .register_inspector_panel(
             "example.spin",

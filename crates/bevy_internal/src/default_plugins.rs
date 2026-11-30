@@ -99,6 +99,8 @@ plugin_group! {
         bevy_inspector::presentation:::InspectorPresentationPlugin,
         #[cfg(feature = "inspector")]
         bevy_inspector::overlay:::InspectorOverlayPlugin,
+        #[cfg(feature = "bevy_editor")]
+        bevy_editor:::EditorPlugin,
         #[plugin_group]
         #[cfg(feature = "bevy_ui_widgets")]
         bevy_ui_widgets:::UiWidgetsPlugins,

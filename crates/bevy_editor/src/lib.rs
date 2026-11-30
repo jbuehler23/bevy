@@ -72,6 +72,7 @@ use bevy_ui_widgets::DragOverlayRoot;
 /// menus: File with Quit, and Debug with the inspector's play, pause and step actions and the Edit
 /// and Preview modes. The presentation renders with `bevy_feathers`, so the app also needs
 /// `FeathersPlugins`, which the inspector overlay in `DefaultPlugins` adds.
+#[derive(Default)]
 pub struct EditorPlugin;
 
 impl EditorPlugin {
