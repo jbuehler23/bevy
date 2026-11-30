@@ -9,6 +9,7 @@ use alloc::string::String;
 
 use bevy_ecs::{
     change_detection::DetectChangesMut,
+    entity::Entity,
     system::{In, ResMut},
 };
 use bevy_editor_actions::{
@@ -104,19 +105,21 @@ impl EditorAction for SetInspectorMode {
     }
 }
 
-const PANEL_KEY: &[ActionParam] = &[ActionParam::new(
+const PANEL_KEY_PARAM: ActionParam = ActionParam::new(
     "key",
     ActionValueKind::String,
     "The key the panel is registered under",
 )
-.required()];
+.required();
+
+const PANEL_KEY: &[ActionParam] = &[PANEL_KEY_PARAM];
 
 fn panel_args(key: impl Into<String>) -> ActionArgs {
     ActionArgs::new().with("key", key.into())
 }
 
 /// Opens the panel under the `key` argument, as [`OpenInspectorPanel`](dock::OpenInspectorPanel)
-/// does.
+/// does, in the dock group given by the optional `group` argument.
 pub struct OpenPanel;
 
 impl OpenPanel {
@@ -124,13 +127,25 @@ impl OpenPanel {
     pub fn args(key: impl Into<String>) -> ActionArgs {
         panel_args(key)
     }
+
+    /// The arguments that open the panel under `key` in the dock group `group`.
+    pub fn args_in_group(key: impl Into<String>, group: Entity) -> ActionArgs {
+        panel_args(key).with("group", group)
+    }
 }
 
 impl EditorAction for OpenPanel {
     const ID: &'static str = "inspector.panel.open";
     const LABEL: &'static str = "Open Panel";
     const DESCRIPTION: &'static str = "Opens an inspector panel and makes it the active tab";
-    const PARAMETERS: &'static [ActionParam] = PANEL_KEY;
+    const PARAMETERS: &'static [ActionParam] = &[
+        PANEL_KEY_PARAM,
+        ActionParam::new(
+            "group",
+            ActionValueKind::Entity,
+            "The dock group to show the panel in",
+        ),
+    ];
 
     fn run() -> impl ActionSystem {
         action_system(dock::open_panel)

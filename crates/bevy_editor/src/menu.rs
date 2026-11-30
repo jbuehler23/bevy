@@ -4,6 +4,7 @@ use bevy_app::App;
 use bevy_ecs::{
     change_detection::DetectChanges,
     component::Component,
+    component::Mutable,
     entity::Entity,
     hierarchy::{ChildOf, Children},
     query::With,
@@ -99,6 +100,58 @@ impl EditorMenu {
     }
 }
 
+#[derive(Debug)]
+pub(crate) struct MenuList {
+    menus: Vec<EditorMenu>,
+    others_before: Option<&'static str>,
+}
+
+impl MenuList {
+    fn new(standard: &[&'static str], others_before: Option<&'static str>) -> Self {
+        Self {
+            menus: standard
+                .iter()
+                .map(|title| EditorMenu {
+                    title: (*title).into(),
+                    entries: Vec::new(),
+                })
+                .collect(),
+            others_before,
+        }
+    }
+
+    fn menu_mut(&mut self, title: String) -> &mut EditorMenu {
+        let index = match self.menus.iter().position(|menu| menu.title == title) {
+            Some(index) => index,
+            None => {
+                let index = self
+                    .others_before
+                    .and_then(|before| self.menus.iter().position(|menu| menu.title == before))
+                    .unwrap_or(self.menus.len());
+                self.menus.insert(
+                    index,
+                    EditorMenu {
+                        title,
+                        entries: Vec::new(),
+                    },
+                );
+                index
+            }
+        };
+        &mut self.menus[index]
+    }
+
+    fn get(&self, title: &str) -> Option<&EditorMenu> {
+        self.menus.iter().find(|menu| menu.title == title)
+    }
+}
+
+/// A set of menus shown in a row, such as the menu bar.
+pub(crate) trait MenuSet: Resource {
+    fn list(&self) -> &MenuList;
+    fn is_standard(title: &str) -> bool;
+}
+
 /// The menus of the editor's menu bar, in the order they are shown.
 ///
 /// It always holds the standard menus [`FILE`](Self::FILE), [`EDIT`](Self::EDIT),
@@ -108,19 +161,13 @@ impl EditorMenu {
 /// rebuilt when this or [`EditorActions`] changes.
 #[derive(Resource, Debug)]
 pub struct EditorMenus {
-    menus: Vec<EditorMenu>,
+    list: MenuList,
 }
 
 impl Default for EditorMenus {
     fn default() -> Self {
         Self {
-            menus: Self::STANDARD
-                .into_iter()
-                .map(|title| EditorMenu {
-                    title: title.into(),
-                    entries: Vec::new(),
-                })
-                .collect(),
+            list: MenuList::new(&Self::STANDARD, Some(Self::HELP)),
         }
     }
 }
@@ -152,36 +199,89 @@ impl EditorMenus {
 
     /// Returns the menu titled `title`, adding an empty one before the Help menu if there is none.
     pub fn menu_mut(&mut self, title: impl Into<String>) -> &mut EditorMenu {
-        let title = title.into();
-        let index = match self.menus.iter().position(|menu| menu.title == title) {
-            Some(index) => index,
-            None => {
-                let index = self
-                    .menus
-                    .iter()
-                    .position(|menu| menu.title == Self::HELP)
-                    .unwrap_or(self.menus.len());
-                self.menus.insert(
-                    index,
-                    EditorMenu {
-                        title,
-                        entries: Vec::new(),
-                    },
-                );
-                index
-            }
-        };
-        &mut self.menus[index]
+        self.list.menu_mut(title.into())
     }
 
     /// Returns the menu titled `title`.
     pub fn get(&self, title: &str) -> Option<&EditorMenu> {
-        self.menus.iter().find(|menu| menu.title == title)
+        self.list.get(title)
     }
 
     /// Every menu, in the order they are shown.
     pub fn iter(&self) -> impl Iterator<Item = &EditorMenu> {
-        self.menus.iter()
+        self.list.menus.iter()
+    }
+}
+
+impl MenuSet for EditorMenus {
+    fn list(&self) -> &MenuList {
+        &self.list
+    }
+
+    fn is_standard(title: &str) -> bool {
+        Self::is_standard(title)
+    }
+}
+
+/// The menus in the header of the scene pane, the center of the editor's dock where the app shows.
+///
+/// It always holds the standard menus [`VIEW`](Self::VIEW), [`SELECT`](Self::SELECT),
+/// [`ADD`](Self::ADD) and [`ENTITY`](Self::ENTITY), in that order. Other menus go after them, in the
+/// order they are added. The header shows a standard menu with no entries as disabled and leaves
+/// out any other menu with no entries.
+#[derive(Resource, Debug)]
+pub struct ScenePaneMenus {
+    list: MenuList,
+}
+
+impl Default for ScenePaneMenus {
+    fn default() -> Self {
+        Self {
+            list: MenuList::new(&Self::STANDARD, None),
+        }
+    }
+}
+
+impl ScenePaneMenus {
+    /// The title of the standard View menu.
+    pub const VIEW: &'static str = "View";
+    /// The title of the standard Select menu.
+    pub const SELECT: &'static str = "Select";
+    /// The title of the standard Add menu.
+    pub const ADD: &'static str = "Add";
+    /// The title of the standard Entity menu.
+    pub const ENTITY: &'static str = "Entity";
+    /// The titles of the standard menus, in the order they are shown.
+    pub const STANDARD: [&'static str; 4] = [Self::VIEW, Self::SELECT, Self::ADD, Self::ENTITY];
+
+    /// Whether `title` is the title of a standard menu.
+    pub fn is_standard(title: &str) -> bool {
+        Self::STANDARD.contains(&title)
+    }
+
+    /// Returns the menu titled `title`, adding an empty one at the end if there is none.
+    pub fn menu_mut(&mut self, title: impl Into<String>) -> &mut EditorMenu {
+        self.list.menu_mut(title.into())
+    }
+
+    /// Returns the menu titled `title`.
+    pub fn get(&self, title: &str) -> Option<&EditorMenu> {
+        self.list.get(title)
+    }
+
+    /// Every menu, in the order they are shown.
+    pub fn iter(&self) -> impl Iterator<Item = &EditorMenu> {
+        self.list.menus.iter()
+    }
+}
+
+impl MenuSet for ScenePaneMenus {
+    fn list(&self) -> &MenuList {
+        &self.list
+    }
+
+    fn is_standard(title: &str) -> bool {
+        Self::is_standard(title)
     }
 }
 
@@ -192,6 +292,14 @@ pub trait EditorMenuAppExt {
 
     /// Adds `entry` as the last entry of the menu titled `menu`, adding the menu if needed.
     fn add_editor_menu_entry(
+        &mut self,
+        menu: impl Into<String>,
+        entry: EditorMenuEntry,
+    ) -> &mut Self;
+
+    /// Adds `entry` as the last entry of the scene pane menu titled `menu`, adding the menu if
+    /// needed.
+    fn add_scene_pane_menu_entry(
         &mut self,
         menu: impl Into<String>,
         entry: EditorMenuEntry,
@@ -217,16 +325,28 @@ impl EditorMenuAppExt for App {
             .push(entry);
         self
     }
+
+    fn add_scene_pane_menu_entry(
+        &mut self,
+        menu: impl Into<String>,
+        entry: EditorMenuEntry,
+    ) -> &mut Self {
+        self.world_mut()
+            .get_resource_or_init::<ScenePaneMenus>()
+            .menu_mut(menu)
+            .push(entry);
+        self
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
-struct BuiltMenu {
+pub(crate) struct BuiltMenu {
     title: String,
     entries: Vec<BuiltEntry>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
-enum BuiltEntry {
+pub(crate) enum BuiltEntry {
     Item { label: String, run: RunAction },
     Separator,
 }
@@ -237,6 +357,32 @@ pub(crate) struct EditorMenuBar {
     built: Vec<(BuiltMenu, Entity)>,
 }
 
+/// The row in the scene pane header that holds the menus of [`ScenePaneMenus`].
+#[derive(Component, Clone, Debug, Default)]
+pub(crate) struct ScenePaneMenuBar {
+    built: Vec<(BuiltMenu, Entity)>,
+}
+
+/// A row of menus built from a [`MenuSet`].
+pub(crate) trait MenuRow: Component<Mutability = Mutable> {
+    type Menus: MenuSet;
+    fn built_mut(&mut self) -> &mut Vec<(BuiltMenu, Entity)>;
+}
+
+impl MenuRow for EditorMenuBar {
+    type Menus = EditorMenus;
+    fn built_mut(&mut self) -> &mut Vec<(BuiltMenu, Entity)> {
+        &mut self.built
+    }
+}
+
+impl MenuRow for ScenePaneMenuBar {
+    type Menus = ScenePaneMenus;
+    fn built_mut(&mut self) -> &mut Vec<(BuiltMenu, Entity)> {
+        &mut self.built
+    }
+}
+
 /// Marker for the inspector's Panel menu, which the menu bar places after the Edit menu.
 #[derive(Component, Clone, Copy, Debug, Default)]
 pub(crate) struct EditorPanelMenu;
@@ -245,10 +391,12 @@ pub(crate) struct EditorPanelMenu;
 #[derive(Component, Clone, Copy, Debug, Default)]
 pub(crate) struct EditorMenuItem;
 
-fn built_menus(menus: &EditorMenus, actions: &EditorActions) -> Vec<BuiltMenu> {
+fn built_menus<M: MenuSet>(menus: &M, actions: &EditorActions) -> Vec<BuiltMenu> {
     menus
+        .list()
+        .menus
         .iter()
-        .filter(|menu| EditorMenus::is_standard(&menu.title) || !menu.entries.is_empty())
+        .filter(|menu| M::is_standard(&menu.title) || !menu.entries.is_empty())
         .map(|menu| BuiltMenu {
             title: menu.title.clone(),
             entries: menu
@@ -270,10 +418,10 @@ fn built_menus(menus: &EditorMenus, actions: &EditorActions) -> Vec<BuiltMenu> {
         .collect()
 }
 
-pub(crate) fn build_menu_bar(
-    menus: Res<EditorMenus>,
+pub(crate) fn build_menu_row<R: MenuRow>(
+    menus: Res<R::Menus>,
     actions: Res<EditorActions>,
-    mut bars: Query<(Entity, &mut EditorMenuBar, &Children)>,
+    mut bars: Query<(Entity, &mut R, Option<&Children>)>,
     panel_menus: Query<(), With<EditorPanelMenu>>,
     parents: Query<&ChildOf>,
     mut focus: Option<ResMut<InputFocus>>,
@@ -284,16 +432,16 @@ pub(crate) fn build_menu_bar(
         if !(changed || bar_menus.is_added()) {
             continue;
         }
-        let wanted = built_menus(&menus, &actions);
+        let wanted = built_menus(&*menus, &actions);
         if bar_menus
-            .built
+            .built_mut()
             .iter()
             .map(|(menu, _)| menu)
             .eq(wanted.iter())
         {
             continue;
         }
-        let mut stale = core::mem::take(&mut bar_menus.built);
+        let mut stale = core::mem::take(bar_menus.built_mut());
         let mut built = Vec::with_capacity(wanted.len());
         for menu in wanted {
             let entity = match stale.iter().position(|(old, _)| *old == menu) {
@@ -314,7 +462,8 @@ pub(crate) fn build_menu_bar(
         }
         let mut order: Vec<Entity> = built.iter().map(|(_, menu)| *menu).collect();
         if let Some(panel) = children
-            .iter()
+            .into_iter()
+            .flatten()
             .copied()
             .find(|&child| panel_menus.contains(child))
         {
@@ -325,7 +474,7 @@ pub(crate) fn build_menu_bar(
             order.insert(after_edit, panel);
         }
         commands.entity(bar).replace_children(&order);
-        bar_menus.built = built;
+        *bar_menus.built_mut() = built;
     }
 }
 

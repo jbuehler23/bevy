@@ -38,6 +38,7 @@ pub mod entity_tree;
 pub mod mode_toggle;
 mod outline;
 pub mod overlay;
+pub mod pane_header;
 mod picking;
 pub mod presentation;
 #[cfg(feature = "remote")]
@@ -85,6 +86,10 @@ pub use crate::dock::{
 };
 pub use crate::mode_toggle::mode_toggle;
 pub use crate::overlay::{InspectorOverlay, InspectorOverlayPlugin};
+pub use crate::pane_header::{
+    CenterHeaderRow, InspectorCenterHeader, PaneAddButton, PaneGrip, PaneHeader, PaneHeaderSlot,
+    PaneSelector,
+};
 pub use crate::presentation::{
     presentation_dropdown, presentation_menu, CurrentPresentation, InspectorPresentation,
     InspectorPresentationAppExt, InspectorPresentationPlugin, InspectorPresentationRoot,

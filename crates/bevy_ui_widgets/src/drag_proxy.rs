@@ -41,7 +41,8 @@ pub struct DragOverlayRoot;
 /// for [`bevy_ui::UiScale`]. The proxy is made unpickable and is despawned when the pointer drag
 /// completes or is cancelled. When this component is inserted, the visual must be a descendant of
 /// the pointer's drag source so source-disappearance cleanup can retain that identity after the
-/// proxy is reparented. The visual must have [`Node`], and an ancestor must have
+/// proxy is reparented. An ancestor with [`DragForwardedFrom`] stands for the handle it names. The
+/// visual must have [`Node`], and an ancestor must have
 /// [`DragOverlayRoot`]. An entity without [`Node`] is ignored. Without an overlay root, the proxy
 /// keeps its current parent and its absolute position remains relative to that parent.
 #[derive(Component, Debug, Clone, Copy, PartialEq, Reflect)]
@@ -55,6 +56,15 @@ pub struct DragProxy {
 
 #[derive(Component)]
 struct DragProxySource(Entity);
+
+/// Names the entity the pointer drags on behalf of this one, for a widget whose drag is forwarded
+/// from a separate handle.
+///
+/// A [`DragProxy`] inside this entity takes the named handle as its drag source, so it lives while
+/// the handle is dragged. Insert it before the forwarded drag starts and remove it when it ends.
+#[derive(Component, Debug, Clone, Copy, PartialEq, Eq, Reflect)]
+#[reflect(Component, Clone, PartialEq)]
+pub struct DragForwardedFrom(pub Entity);
 
 /// Plugin that manages the hierarchy, position, and lifetime of [`DragProxy`] entities.
 ///
@@ -86,6 +96,7 @@ fn update_drag_proxies(
     >,
     parents: Query<&ChildOf>,
     pointers: Query<(&PointerId, &PointerLocation)>,
+    forwarded: Query<&DragForwardedFrom>,
     entities: Query<()>,
     pointer_state: Option<Res<PointerState>>,
     ui_scale: Res<UiScale>,
@@ -101,9 +112,16 @@ fn update_drag_proxies(
             .is_added()
             .then(|| {
                 pointer_drag.and_then(|state| {
-                    parents
-                        .iter_ancestors(entity)
-                        .find(|ancestor| state.dragging.contains_key(ancestor))
+                    parents.iter_ancestors(entity).find_map(|ancestor| {
+                        if state.dragging.contains_key(&ancestor) {
+                            return Some(ancestor);
+                        }
+                        forwarded
+                            .get(ancestor)
+                            .ok()
+                            .map(|forwarded| forwarded.0)
+                            .filter(|handle| state.dragging.contains_key(handle))
+                    })
                 })
             })
             .flatten();
@@ -470,6 +488,90 @@ mod tests {
         app.update();
 
         assert!(app.world().get_entity(proxy).is_err());
+    }
+
+    fn proxy_fixture(dragged: &[usize]) -> (App, [Entity; 3]) {
+        let mut app = App::new();
+        app.add_plugins(DragProxyPlugin);
+        app.init_resource::<PointerState>();
+        app.init_resource::<PointerMap>();
+        let window = app
+            .world_mut()
+            .spawn((Window::default(), PrimaryWindow))
+            .id();
+        let overlay = app.world_mut().spawn(DragOverlayRoot).id();
+        let entities = [(); 3].map(|_| app.world_mut().spawn(ChildOf(overlay)).id());
+        let location = Location {
+            target: NormalizedRenderTarget::Window(
+                WindowRef::Entity(window).normalize(Some(window)).unwrap(),
+            ),
+            position: Vec2::ZERO,
+        };
+        app.world_mut()
+            .spawn((PointerId::Mouse, PointerLocation::new(location)));
+        for &index in dragged {
+            app.world_mut()
+                .resource_mut::<PointerState>()
+                .get_mut(PointerId::Mouse, PointerButton::Primary)
+                .dragging
+                .insert(
+                    entities[index],
+                    DragEntry {
+                        start_pos: Vec2::ZERO,
+                        latest_pos: Vec2::ZERO,
+                    },
+                );
+        }
+        (app, entities)
+    }
+
+    fn spawn_proxy(app: &mut App, parent: Entity) -> Entity {
+        app.world_mut()
+            .spawn((
+                Node::default(),
+                ChildOf(parent),
+                DragProxy {
+                    pointer_id: PointerId::Mouse,
+                    offset: Vec2::ZERO,
+                },
+            ))
+            .id()
+    }
+
+    #[test]
+    fn a_proxy_inside_a_forwarded_widget_lives_while_the_handle_is_dragged() {
+        let (mut app, [handle, widget, _]) = proxy_fixture(&[0]);
+        app.world_mut()
+            .entity_mut(widget)
+            .insert(DragForwardedFrom(handle));
+        let proxy = spawn_proxy(&mut app, widget);
+        app.update();
+        app.update();
+        assert_eq!(
+            app.world()
+                .entity(proxy)
+                .get::<DragProxySource>()
+                .map(|source| source.0),
+            Some(handle)
+        );
+
+        app.world_mut()
+            .resource_mut::<PointerState>()
+            .get_mut(PointerId::Mouse, PointerButton::Primary)
+            .dragging
+            .clear();
+        app.update();
+        assert!(app.world().get_entity(proxy).is_err());
+    }
+
+    #[test]
+    fn a_proxy_outside_the_dragged_entities_is_despawned_without_a_forwarded_handle() {
+        for dragged in [&[0][..], &[0, 1][..]] {
+            let (mut app, [_, _, widget]) = proxy_fixture(dragged);
+            let proxy = spawn_proxy(&mut app, widget);
+            app.update();
+            assert!(app.world().get_entity(proxy).is_err());
+        }
     }
 
     #[test]

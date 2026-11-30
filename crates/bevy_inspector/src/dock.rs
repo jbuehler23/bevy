@@ -56,7 +56,7 @@ use bevy_ui_widgets::{
 
 use crate::{
     actions::TogglePanel, details_panel::details_body, entity_tree::entity_tree_body,
-    resource_list::resource_list_body,
+    pane_header::CenterHeaderRow, resource_list::resource_list_body,
 };
 
 /// Marker for a dock that shows the panels in [`InspectorPanels`].
@@ -86,11 +86,14 @@ impl InspectorPanelPlacement {
     }
 }
 
+type SceneFn = Box<dyn Fn() -> Box<dyn Scene> + Send + Sync>;
+
 /// A panel the inspector shows as a dock tab.
 pub struct InspectorPanel {
     title: String,
     placement: InspectorPanelPlacement,
-    scene: Box<dyn Fn() -> Box<dyn Scene> + Send + Sync>,
+    scene: SceneFn,
+    header: Option<SceneFn>,
 }
 
 impl InspectorPanel {
@@ -104,7 +107,15 @@ impl InspectorPanel {
             title: title.into(),
             placement,
             scene: Box::new(move || -> Box<dyn Scene> { Box::new(scene()) }),
+            header: None,
         }
+    }
+
+    /// Adds controls built by `header`, which the pane header shows while the panel's tab is
+    /// active.
+    pub fn with_header<S: Scene>(mut self, header: impl Fn() -> S + Send + Sync + 'static) -> Self {
+        self.header = Some(Box::new(move || -> Box<dyn Scene> { Box::new(header()) }));
+        self
     }
 
     /// The title shown on the panel's tab.
@@ -121,12 +132,21 @@ impl InspectorPanel {
     pub fn scene(&self) -> Box<dyn Scene> {
         (self.scene)()
     }
+
+    /// Builds the panel's header controls, if it has any.
+    pub fn header_scene(&self) -> Option<Box<dyn Scene>> {
+        self.header.as_ref().map(|header| header())
+    }
+
+    pub(crate) fn has_header(&self) -> bool {
+        self.header.is_some()
+    }
 }
 
-struct RegisteredPanel {
+pub(crate) struct RegisteredPanel {
     key: String,
-    panel: InspectorPanel,
-    revision: u64,
+    pub(crate) panel: InspectorPanel,
+    pub(crate) revision: u64,
 }
 
 /// The panels of the inspector by dock panel key, in registration order.
@@ -218,11 +238,11 @@ impl InspectorPanels {
         self.registered(key).is_some() && !self.is_closed(key)
     }
 
-    fn is_closed(&self, key: &str) -> bool {
+    pub(crate) fn is_closed(&self, key: &str) -> bool {
         self.closed.iter().any(|closed| closed == key)
     }
 
-    fn registered(&self, key: &str) -> Option<&RegisteredPanel> {
+    pub(crate) fn registered(&self, key: &str) -> Option<&RegisteredPanel> {
         self.panels.iter().find(|registered| registered.key == key)
     }
 }
@@ -254,18 +274,32 @@ impl InspectorPanelAppExt for App {
 /// Opens the panel under `key` in every [`InspectorDock`] and makes it the active tab of its group.
 ///
 /// A closed panel joins its [`InspectorPanelPlacement`] group as a new tab, and a closed key with
-/// no registration joins the bottom group. It also marks the panel open in [`InspectorPanels`], so
-/// a dock spawned later is built with it. A hidden dock changes right away.
+/// no registration joins the bottom group. With a [`group`](Self::group), the dock of that group
+/// shows the panel there instead, moving its tab from another group if needed. It also marks the
+/// panel open in [`InspectorPanels`], so a dock spawned later is built with it. A hidden dock
+/// changes right away.
 #[derive(Event, Clone, Debug)]
 pub struct OpenInspectorPanel {
     /// The key the panel is registered under.
     pub key: String,
+    /// A group entity of an [`InspectorDock`], one with a [`DockNodeBinding`], to show the panel
+    /// in. Any other entity is ignored.
+    pub group: Option<Entity>,
 }
 
 impl OpenInspectorPanel {
     /// Creates the event for the panel under `key`.
     pub fn new(key: impl Into<String>) -> Self {
-        Self { key: key.into() }
+        Self {
+            key: key.into(),
+            group: None,
+        }
+    }
+
+    /// Shows the panel in `group` of its dock.
+    pub fn in_group(mut self, group: Entity) -> Self {
+        self.group = Some(group);
+        self
     }
 }
 
@@ -373,7 +407,7 @@ pub(crate) fn follow_panels(
     Ok(())
 }
 
-fn center_group(tree: &DockTree) -> Option<DockNodeId> {
+pub(crate) fn center_group(tree: &DockTree) -> Option<DockNodeId> {
     tree.leaves()
         .find(|(_, leaf)| leaf.is_persistent())
         .map(|(leaf, _)| leaf)
@@ -389,9 +423,11 @@ fn remove_tabs(tree: &mut DockTree, key: &str) -> Result<(), DockError> {
 pub(crate) fn open_inspector_panel(
     open: On<OpenInspectorPanel>,
     mut panels: ResMut<InspectorPanels>,
-    mut docks: Query<&mut DockTree, With<InspectorDock>>,
+    mut docks: Query<(Entity, &mut DockTree), With<InspectorDock>>,
+    groups: Query<&DockNodeBinding>,
 ) -> bevy_ecs::error::Result {
     let key = open.key.as_str();
+    let target = open.group.and_then(|group| groups.get(group).ok()).copied();
     let was_closed = panels.is_closed(key);
     if was_closed {
         panels.closed.retain(|closed| closed != key);
@@ -400,7 +436,24 @@ pub(crate) fn open_inspector_panel(
         .get(key)
         .map(InspectorPanel::placement)
         .or(was_closed.then_some(InspectorPanelPlacement::Bottom));
-    for mut tree in &mut docks {
+    for (dock, mut tree) in &mut docks {
+        if let Some(target) =
+            target.filter(|target| target.dock == dock && tree.leaf(target.node).is_some())
+        {
+            match tree.find_panel(key) {
+                Some((leaf, tab)) if leaf != target.node => {
+                    tree.move_tab(tab, target.node, None)?;
+                }
+                Some((leaf, tab)) => {
+                    tree.set_active(leaf, tab)?;
+                }
+                None if placement.is_some() => {
+                    tree.add_tab(target.node, key)?;
+                }
+                None => {}
+            }
+            continue;
+        }
         if tree.find_panel(key).is_none() {
             let (Some(placement), Some(center)) = (placement, center_group(&tree)) else {
                 continue;
@@ -433,7 +486,9 @@ pub(crate) fn open_panel(In(args): In<ActionArgs>, mut commands: Commands) -> Ac
     let Some(key) = args.get_str("key") else {
         return ActionResult::Canceled;
     };
-    commands.trigger(OpenInspectorPanel::new(key));
+    let mut open = OpenInspectorPanel::new(key);
+    open.group = args.get_entity("group");
+    commands.trigger(open);
     ActionResult::Finished
 }
 
@@ -608,6 +663,7 @@ pub(crate) fn see_through_empty_groups(
         Option<&SeeThroughGroup>,
     )>,
     tab_lists: Query<(), With<TabList>>,
+    center_headers: Query<(), With<CenterHeaderRow>>,
     pickables: Query<&Pickable>,
     mut nodes: Query<&mut Node>,
     mut commands: Commands,
@@ -631,6 +687,9 @@ pub(crate) fn see_through_empty_groups(
             }
             let mut strip_display = Display::None;
             for &child in children.iter().flat_map(|children| children.iter()) {
+                if center_headers.contains(child) {
+                    continue;
+                }
                 if !tab_lists.contains(child) {
                     pass_pointer(&mut commands, child, empty);
                 } else if let Ok(mut node) = nodes.get_mut(child) {

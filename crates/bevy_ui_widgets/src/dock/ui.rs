@@ -379,6 +379,7 @@ pub(crate) struct DockBuilder<'w, 's> {
     selected: Query<'w, 's, &'static SelectedTab>,
     nodes: Query<'w, 's, &'static mut Node>,
     drop_areas: Query<'w, 's, (), With<DockDropArea>>,
+    tab_headers: Query<'w, 's, (), With<DockTabBinding>>,
 }
 
 pub(crate) fn build_dock_ui(
@@ -658,7 +659,7 @@ impl DockBuilder<'_, '_> {
         if self.selected.get(tab_list) != Ok(&selected_tab) {
             self.commands.entity(tab_list).insert(selected_tab);
         }
-        self.set_children(tab_list, &headers);
+        self.set_tab_headers(tab_list, &headers);
         let mut active: Vec<Entity> = selected.map(|(_, content)| content).into_iter().collect();
         if let Ok(children) = self.children.get(area) {
             active.extend(
@@ -732,6 +733,35 @@ impl DockBuilder<'_, '_> {
                     });
             }
         }
+    }
+
+    /// Sets the tab headers of a tab list, keeping the children the dock did not spawn. The
+    /// headers take the place of the first header, or go last in a list without one.
+    fn set_tab_headers(&mut self, tab_list: Entity, headers: &[Entity]) {
+        let current = self.children.get(tab_list).map_or(&[][..], |c| &c[..]);
+        let others: Vec<Entity> = current
+            .iter()
+            .copied()
+            .filter(|child| !self.tab_headers.contains(*child))
+            .collect();
+        if others.is_empty() {
+            self.set_children(tab_list, headers);
+            return;
+        }
+        let leading = current
+            .iter()
+            .position(|child| self.tab_headers.contains(*child))
+            .map_or(others.len(), |first| {
+                current[..first]
+                    .iter()
+                    .filter(|child| !self.tab_headers.contains(**child))
+                    .count()
+            });
+        let mut children = Vec::with_capacity(others.len() + headers.len());
+        children.extend_from_slice(&others[..leading]);
+        children.extend_from_slice(headers);
+        children.extend_from_slice(&others[leading..]);
+        self.set_children(tab_list, &children);
     }
 
     fn set_children(&mut self, parent: Entity, children: &[Entity]) {
@@ -1466,6 +1496,39 @@ mod tests {
         let d_content = content_entity(world, d);
         assert_eq!(parent(world, parent(world, d_content)), expected[3]);
         assert!(shown(world, d_content));
+    }
+
+    #[test]
+    fn tab_lists_keep_children_the_dock_did_not_spawn() {
+        let mut app = app();
+        let (tree, left, center, _) = three_way();
+        let (_, a) = tree.find_panel("a").unwrap();
+        let (_, b) = tree.find_panel("b").unwrap();
+        let dock = spawn_dock(&mut app, tree);
+        let world = app.world_mut();
+        let list = tab_list(world, center);
+        let start = world.spawn(Node::default()).id();
+        let end = world.spawn(Node::default()).id();
+        world
+            .entity_mut(list)
+            .insert_children(0, &[start])
+            .add_child(end);
+
+        let mut added = None;
+        edit(&mut app, dock, |tree| {
+            added = Some(tree.add_tab(center, "e").unwrap());
+        });
+        let world = app.world_mut();
+        let headers = [a, b, added.unwrap()].map(|tab| header_entity(world, tab));
+        assert_eq!(
+            children(world, list),
+            vec![start, headers[0], headers[1], headers[2], end]
+        );
+
+        drop_tab(&mut app, a, left, 0);
+        drop_tab(&mut app, b, left, 0);
+        let world = app.world_mut();
+        assert_eq!(children(world, list), vec![start, headers[2], end]);
     }
 
     #[test]

@@ -31,13 +31,13 @@ mod tests;
 
 pub use menu::*;
 
-use menu::{build_menu_bar, EditorMenuBar, EditorPanelMenu};
+use menu::{build_menu_row, EditorMenuBar, EditorPanelMenu, ScenePaneMenuBar};
 
 use bevy_app::{App, AppExit, Plugin, PostUpdate, Update};
 use bevy_asset::embedded_asset;
 use bevy_ecs::{
     component::Component, hierarchy::Children, message::MessageWriter, name::Name,
-    schedule::IntoScheduleConfigs, system::In,
+    schedule::IntoScheduleConfigs, system::In, template::template,
 };
 use bevy_editor_actions::{
     action_system, ActionArgs, ActionResult, ActionSystem, EditorAction, EditorActionsAppExt,
@@ -53,7 +53,7 @@ use bevy_feathers::{
 };
 use bevy_inspector::{
     entity_tree::InspectorUi, inspector_dock, mode_toggle, panel_menu, presentation_dropdown,
-    time_controls::time_controls, InspectorMode, InspectorPresentation,
+    time_controls::time_controls, InspectorCenterHeader, InspectorMode, InspectorPresentation,
     InspectorPresentationAppExt, InspectorPresentationPlugin, PauseTime, PlayTime,
     SetInspectorMode, StepTime,
 };
@@ -87,6 +87,7 @@ impl Plugin for EditorPlugin {
         }
         embedded_asset!(app, "assets/bevy_bird.png");
         app.init_resource::<EditorMenus>()
+            .init_resource::<ScenePaneMenus>()
             .register_inspector_presentation(
                 Self::KEY,
                 InspectorPresentation::new("Editor", editor_scene),
@@ -109,7 +110,15 @@ impl Plugin for EditorPlugin {
                     .with_args(SetInspectorMode::args(InspectorMode::Preview))
                     .with_label("Preview Mode"),
             )
-            .add_systems(PostUpdate, build_menu_bar.before(UiSystems::Prepare))
+            .add_systems(
+                PostUpdate,
+                (
+                    build_menu_row::<EditorMenuBar>,
+                    build_menu_row::<ScenePaneMenuBar>,
+                )
+                    .chain()
+                    .before(UiSystems::Prepare),
+            )
             .add_systems(
                 Update,
                 (status::show_mode, status::show_frame_rate).ambiguous_with_all(),
@@ -163,6 +172,7 @@ fn editor_scene() -> impl Scene {
             @menu_bar()
             --
             @inspector_dock()
+            template(|_| Ok(InspectorCenterHeader::new(scene_pane_header)))
             --
             @status::status_bar()
         ]
@@ -237,5 +247,22 @@ fn menu_bar() -> impl Scene {
             --
             @time_controls()
         ]
+    }
+}
+
+fn scene_pane_header() -> impl Scene {
+    bsn! {
+        ScenePaneMenuBar
+        Node {
+            flex_direction: FlexDirection::Row,
+            align_items: AlignItems::Center,
+            column_gap: px(2),
+        }
+        InheritableThemeTextColor(tokens::PANE_HEADER_TEXT)
+        InheritableFont {
+            font: FontSourceTemplate::Families(fonts::SANS),
+            font_size: size::COMPACT_FONT,
+            weight: FontWeight::NORMAL,
+        }
     }
 }

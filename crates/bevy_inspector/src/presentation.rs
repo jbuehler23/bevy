@@ -61,6 +61,10 @@ use crate::{
     },
     entity_tree::InspectorUi,
     mode_toggle::sync_mode_toggles,
+    pane_header::{
+        attach_center_headers, attach_pane_headers, build_pane_menus, sync_pane_header_slots,
+        sync_pane_selector_checks,
+    },
     InspectorPlugin,
 };
 
@@ -120,7 +124,19 @@ impl Plugin for InspectorPresentationPlugin {
             )
             .add_systems(
                 PostUpdate,
-                (build_inspector_panels, see_through_empty_groups).in_set(DockSystems::Panels),
+                (
+                    build_inspector_panels,
+                    (
+                        see_through_empty_groups,
+                        attach_pane_headers,
+                        attach_center_headers,
+                        build_pane_menus,
+                        sync_pane_selector_checks,
+                        sync_pane_header_slots,
+                    )
+                        .chain(),
+                )
+                    .in_set(DockSystems::Panels),
             )
             .add_systems(
                 PostUpdate,
@@ -132,6 +148,7 @@ impl Plugin for InspectorPresentationPlugin {
                 )
                     .chain()
                     .after(follow_inspector_panels)
+                    .before(DockSystems::Structure)
                     .before(VisibilitySystems::VisibilityPropagate),
             );
         app.add_systems(

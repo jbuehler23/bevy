@@ -28,9 +28,9 @@ use bevy_feathers::{
 use bevy_input::{keyboard::KeyCode, ButtonInput};
 use bevy_input_focus::{tab_navigation::NavAction, InputFocus, InputFocusVisible};
 use bevy_inspector::{
-    entity_tree::InspectorUi, time_controls::TimeControls, CurrentPresentation, InspectorDock,
-    InspectorMode, InspectorPanel, InspectorPanelAppExt, InspectorPanelPlacement, InspectorPanels,
-    InspectorPresentation, InspectorPresentationAppExt, InspectorPresentationRoot,
+    entity_tree::InspectorUi, time_controls::TimeControls, CenterHeaderRow, CurrentPresentation,
+    InspectorDock, InspectorMode, InspectorPanel, InspectorPanelAppExt, InspectorPanelPlacement,
+    InspectorPanels, InspectorPresentation, InspectorPresentationAppExt, InspectorPresentationRoot,
     InspectorPresentations, PauseTime, PlayTime, SetInspectorMode, SetPresentation, StepTime,
     ToggleInspector,
 };
@@ -48,10 +48,10 @@ use bevy_ui_widgets::{
 };
 
 use crate::{
-    menu::{EditorMenuBar, EditorMenuItem, EditorPanelMenu},
+    menu::{EditorMenuBar, EditorMenuItem, EditorPanelMenu, ScenePaneMenuBar},
     status::{StatusFrameRate, StatusMode},
     EditorLogo, EditorMenu, EditorMenuAppExt, EditorMenuEntry, EditorMenus, EditorPlugin,
-    EditorRoot, Quit,
+    EditorRoot, Quit, ScenePaneMenus,
 };
 
 fn test_app() -> App {
@@ -842,4 +842,106 @@ fn the_menu_bar_starts_with_the_bevy_logo() {
         image.image.path().map(ToString::to_string).as_deref(),
         Some("embedded://bevy_editor/assets/bevy_bird.png")
     );
+}
+
+fn scene_pane_menus(app: &mut App) -> Vec<(String, bool)> {
+    let bar = single::<With<ScenePaneMenuBar>>(app);
+    let world = app.world();
+    descendants(world, bar)
+        .into_iter()
+        .filter(|&entity| world.get::<FeathersMenuButton>(entity).is_some())
+        .map(|button| {
+            (
+                text_under(world, button),
+                world.get::<InteractionDisabled>(button).is_some(),
+            )
+        })
+        .collect()
+}
+
+fn center_group(app: &mut App) -> Entity {
+    let dock = single::<With<InspectorDock>>(app);
+    let tree = app.world().get::<DockTree>(dock).unwrap().clone();
+    let center = tree
+        .leaves()
+        .find(|(_, leaf)| leaf.is_persistent())
+        .unwrap()
+        .0;
+    let world = app.world_mut();
+    world
+        .query::<(Entity, &DockNodeBinding)>()
+        .iter(world)
+        .find(|(_, binding)| binding.dock == dock && binding.node == center)
+        .unwrap()
+        .0
+}
+
+#[test]
+fn the_scene_pane_header_shows_the_scene_menus_disabled_while_empty() {
+    let mut app = test_app();
+    show_editor(&mut app);
+    let row = single::<With<CenterHeaderRow>>(&mut app);
+    let center = center_group(&mut app);
+    let world = app.world();
+    assert_eq!(world.get::<ChildOf>(row).map(ChildOf::parent), Some(center));
+    assert_eq!(world.get::<Children>(center).unwrap()[0], row);
+    assert_eq!(
+        world.get::<Node>(row).unwrap().display,
+        bevy_ui::Display::Flex
+    );
+    let bar = single::<With<ScenePaneMenuBar>>(&mut app);
+    assert!(descendants(app.world(), row).contains(&bar));
+    assert_eq!(
+        scene_pane_menus(&mut app),
+        ScenePaneMenus::STANDARD.map(|title| (title.to_string(), true))
+    );
+    assert_eq!(
+        ScenePaneMenus::STANDARD,
+        ["View", "Select", "Add", "Entity"]
+    );
+}
+
+#[test]
+fn the_scene_pane_header_catches_the_pointer_only_over_its_row() {
+    let mut app = test_app();
+    show_editor(&mut app);
+    let row = single::<With<CenterHeaderRow>>(&mut app);
+    let center = center_group(&mut app);
+    let world = app.world();
+    assert_eq!(world.get::<Pickable>(center), Some(&Pickable::IGNORE));
+    assert!(world.get::<BackgroundColor>(center).is_none());
+    assert!(world.get::<Pickable>(row).is_none());
+    assert!(world.get::<ThemeBackgroundColor>(row).is_some());
+    for &child in world.get::<Children>(center).unwrap() {
+        if child != row && world.get::<bevy_ui_widgets::TabList>(child).is_none() {
+            assert_eq!(world.get::<Pickable>(child), Some(&Pickable::IGNORE));
+        }
+    }
+}
+
+#[test]
+fn a_scene_pane_menu_enables_when_it_gains_an_entry_that_runs_its_action() {
+    let mut app = test_app_with(register_reset);
+    show_editor(&mut app);
+    app.add_scene_pane_menu_entry(
+        ScenePaneMenus::ADD,
+        EditorMenuEntry::action_by_id("test.reset"),
+    );
+    app.world_mut().resource_mut::<Resets>().allowed = true;
+    app.update();
+    assert_eq!(
+        scene_pane_menus(&mut app),
+        [
+            ("View".to_string(), true),
+            ("Select".to_string(), true),
+            ("Add".to_string(), false),
+            ("Entity".to_string(), true),
+        ]
+    );
+    let reset = menu_item(&mut app, "Reset Scene");
+    let bar = single::<With<ScenePaneMenuBar>>(&mut app);
+    assert!(descendants(app.world(), bar).contains(&reset));
+    app.world_mut().trigger(Activate { entity: reset });
+    app.update();
+    assert_eq!(app.world().resource::<Resets>().count, 1);
 }

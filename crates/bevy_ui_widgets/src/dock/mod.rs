@@ -63,6 +63,8 @@
 //! and the app fills it from a system in [`DockSystems::Panels`], choosing
 //! what to build from the tab's [`DockPanelKey`]. The tab shows its [`DockPanelTitle`], or the
 //! panel key if it has none. The UI is headless: it has the layout it needs and no colors.
+//! Children of a [`TabList`] that the dock did not spawn stay in the list, so an app can put its
+//! own controls next to the tabs.
 //!
 //! # Panels
 //!
