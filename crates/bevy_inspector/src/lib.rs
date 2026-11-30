@@ -36,6 +36,7 @@ mod picking;
 #[cfg(feature = "remote")]
 pub mod remote;
 pub mod resource_list;
+pub mod time_controls;
 pub mod world_tabs;
 
 use alloc::string::{String, ToString};
@@ -474,6 +475,7 @@ impl Plugin for InspectorPlugin {
         embedded_asset!(app, "assets/icons/eye-closed.png");
         embedded_asset!(app, "assets/icons/filter.png");
 
+        time_controls::add_time_controls(app);
         app.init_resource::<InspectorSources>()
             .init_resource::<InspectorSelection>()
             .init_resource::<InspectorMode>()
