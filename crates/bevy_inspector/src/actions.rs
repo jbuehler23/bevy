@@ -1,8 +1,9 @@
-//! Editor actions for the inspector's time controls, mode, panels and overlay.
+//! Editor actions for the inspector's time controls, mode, panels and presentations.
 //!
 //! [`InspectorPlugin`](crate::InspectorPlugin) registers the time and mode actions, and
-//! [`InspectorOverlayPlugin`](crate::overlay::InspectorOverlayPlugin) registers the panel and
-//! overlay actions. The toolbar's buttons and the Panel menu run them through `RunAction`.
+//! [`InspectorPresentationPlugin`](crate::presentation::InspectorPresentationPlugin) registers the
+//! panel and presentation actions. The toolbar's buttons and the Panel and View menus run them
+//! through `RunAction`.
 
 use alloc::string::String;
 
@@ -16,7 +17,7 @@ use bevy_editor_actions::{
 };
 use bevy_log::warn;
 
-use crate::{overlay, time_controls, InspectorMode};
+use crate::{dock, presentation, time_controls, InspectorMode};
 
 /// Resumes paused virtual time. Does nothing while it runs.
 pub struct PlayTime;
@@ -114,7 +115,7 @@ fn panel_args(key: impl Into<String>) -> ActionArgs {
     ActionArgs::new().with("key", key.into())
 }
 
-/// Opens the panel under the `key` argument, as [`OpenInspectorPanel`](overlay::OpenInspectorPanel)
+/// Opens the panel under the `key` argument, as [`OpenInspectorPanel`](dock::OpenInspectorPanel)
 /// does.
 pub struct OpenPanel;
 
@@ -132,12 +133,12 @@ impl EditorAction for OpenPanel {
     const PARAMETERS: &'static [ActionParam] = PANEL_KEY;
 
     fn run() -> impl ActionSystem {
-        action_system(overlay::open_panel)
+        action_system(dock::open_panel)
     }
 }
 
 /// Closes the panel under the `key` argument, as
-/// [`CloseInspectorPanel`](overlay::CloseInspectorPanel) does.
+/// [`CloseInspectorPanel`](dock::CloseInspectorPanel) does.
 pub struct ClosePanel;
 
 impl ClosePanel {
@@ -154,7 +155,7 @@ impl EditorAction for ClosePanel {
     const PARAMETERS: &'static [ActionParam] = PANEL_KEY;
 
     fn run() -> impl ActionSystem {
-        action_system(overlay::close_panel)
+        action_system(dock::close_panel)
     }
 }
 
@@ -175,19 +176,50 @@ impl EditorAction for TogglePanel {
     const PARAMETERS: &'static [ActionParam] = PANEL_KEY;
 
     fn run() -> impl ActionSystem {
-        action_system(overlay::toggle_panel)
+        action_system(dock::toggle_panel)
     }
 }
 
-/// Shows or hides the inspector overlay, spawning it the first time.
-pub struct ToggleInspectorOverlay;
+/// Shows or hides the [current presentation](presentation::CurrentPresentation) of the
+/// inspector, spawning it when it is not spawned. Canceled when no presentation is registered
+/// under its key.
+pub struct ToggleInspector;
 
-impl EditorAction for ToggleInspectorOverlay {
-    const ID: &'static str = "inspector.overlay.toggle";
+impl EditorAction for ToggleInspector {
+    const ID: &'static str = "inspector.toggle";
     const LABEL: &'static str = "Toggle Inspector";
-    const DESCRIPTION: &'static str = "Shows or hides the inspector overlay";
+    const DESCRIPTION: &'static str = "Shows or hides the inspector";
 
     fn run() -> impl ActionSystem {
-        action_system(overlay::toggle_overlay)
+        action_system(presentation::toggle_presentation)
+    }
+}
+
+/// Makes the presentation registered under the `key` argument the current one.
+///
+/// The spawned presentation is despawned and its dock layout kept. If it was shown, the new one is
+/// spawned in the same frame. Canceled when `key` is not registered or is already current.
+pub struct SetPresentation;
+
+impl SetPresentation {
+    /// The arguments that switch to the presentation under `key`.
+    pub fn args(key: impl Into<String>) -> ActionArgs {
+        ActionArgs::new().with("key", key.into())
+    }
+}
+
+impl EditorAction for SetPresentation {
+    const ID: &'static str = "inspector.presentation.set";
+    const LABEL: &'static str = "Set Presentation";
+    const DESCRIPTION: &'static str = "Switches how the inspector presents its panels";
+    const PARAMETERS: &'static [ActionParam] = &[ActionParam::new(
+        "key",
+        ActionValueKind::String,
+        "The key the presentation is registered under",
+    )
+    .required()];
+
+    fn run() -> impl ActionSystem {
+        action_system(presentation::set_presentation)
     }
 }

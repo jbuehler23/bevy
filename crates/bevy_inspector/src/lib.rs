@@ -10,7 +10,7 @@
 //!
 //! Apps are expected to add `bevy_feathers::FeathersPlugins` themselves, alongside
 //! [`InspectorPlugin`]. The `inspector` cargo feature of `bevy` instead adds the
-//! [`InspectorOverlayPlugin`](overlay::InspectorOverlayPlugin) to `DefaultPlugins`, so that any
+//! [`InspectorOverlayPlugin`] to `DefaultPlugins`, so that any
 //! app can open the inspector with a key.
 //!
 //! While the inspector is shown in [`InspectorMode::Edit`], clicking an entity in the app selects
@@ -33,10 +33,13 @@ pub mod column_split;
 #[cfg(feature = "remote")]
 pub mod connection_panel;
 pub mod details_panel;
+pub mod dock;
 pub mod entity_tree;
+pub mod mode_toggle;
 mod outline;
 pub mod overlay;
 mod picking;
+pub mod presentation;
 #[cfg(feature = "remote")]
 pub mod remote;
 pub mod resource_list;
@@ -75,6 +78,17 @@ use bevy_ui::{Display as NodeDisplay, Node, UiSystems};
 use bevy_ui_widgets::{DockSystems, SelectedTreeItem};
 
 pub use crate::actions::*;
+pub use crate::dock::{
+    inspector_dock, inspector_dock_tree, panel_menu, CloseInspectorPanel, InspectorDock,
+    InspectorPanel, InspectorPanelAppExt, InspectorPanelPlacement, InspectorPanels,
+    OpenInspectorPanel,
+};
+pub use crate::mode_toggle::mode_toggle;
+pub use crate::overlay::{InspectorOverlay, InspectorOverlayPlugin};
+pub use crate::presentation::{
+    presentation_menu, CurrentPresentation, InspectorPresentation, InspectorPresentationAppExt,
+    InspectorPresentationPlugin, InspectorPresentationRoot, InspectorPresentations,
+};
 
 use crate::column_split::ColumnSplitPlugin;
 use crate::details_panel::{
@@ -86,7 +100,6 @@ use crate::entity_tree::{
     EntityTreeFilter, EntityTreeFilterState, EntityTreeSync, InspectorEntityRow,
     InspectorHeaderRow, InspectorTreeView, TreeReveal, TreeRowIndex,
 };
-use crate::overlay::{InspectorOverlay, InspectorPanels};
 use crate::picking::pick_for_inspector;
 use crate::resource_list::{
     sync_resource_filter_input, sync_resource_list, InspectorResourceList, InspectorResourceRow,
@@ -261,7 +274,8 @@ pub(crate) fn component_short_name(world: &World, component_id: ComponentId) -> 
 
 /// Pacing of the synchronization passes of the panels marked with `M`.
 ///
-/// The first pass runs on the first tick, and a pass also runs on the tick a panel is shown again.
+/// The first pass runs on the first tick, and a pass also runs on the tick a panel is shown again
+/// or a new one is spawned.
 #[derive(Resource)]
 pub struct PanelSync<M: Component> {
     /// Time between synchronization passes.
@@ -311,9 +325,10 @@ impl<M: Component> PanelSync<M> {
 fn sync_when_shown<M: Component>(
     In(visible): In<bool>,
     mut was_visible: Local<bool>,
+    added: Query<(), Added<M>>,
     mut sync: ResMut<PanelSync<M>>,
 ) {
-    if visible && !*was_visible {
+    if visible && (!*was_visible || !added.is_empty()) {
         let duration = sync.timer.duration();
         sync.timer.set_elapsed(duration);
     }
@@ -350,7 +365,7 @@ pub(crate) fn shown(
 }
 
 pub(crate) fn inspector_shown(
-    overlays: Query<Entity, With<InspectorOverlay>>,
+    overlays: Query<Entity, Or<(With<InspectorOverlay>, With<InspectorPresentationRoot>)>>,
     panels: Query<
         Entity,
         Or<(

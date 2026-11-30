@@ -1,0 +1,571 @@
+use alloc::{
+    string::{String, ToString},
+    vec,
+    vec::Vec,
+};
+
+use bevy_app::{App, PostUpdate, TaskPoolPlugin};
+use bevy_asset::{AssetApp, AssetPlugin};
+use bevy_camera::visibility::{InheritedVisibility, Visibility};
+use bevy_diagnostic::{DiagnosticsPlugin, FrameCountPlugin, FrameTimeDiagnosticsPlugin};
+use bevy_ecs::{
+    entity::Entity,
+    hierarchy::{ChildOf, Children},
+    prelude::*,
+};
+use bevy_editor_actions::{
+    ActionArgs, ActionInfo, ActionResult, EditorAction, EditorActionsAppExt, EditorActionsWorldExt,
+};
+use bevy_feathers::{
+    controls::{
+        Dimensionless, FeathersDockPlugin, FeathersMenuButton, FeathersMenuDivider,
+        FeathersTabsPlugin, SplitPanePlugin, UnitsRegistry,
+    },
+    theme::{ThemeBackgroundColor, UiTheme},
+    FeathersSystems,
+};
+use bevy_input::{keyboard::KeyCode, ButtonInput};
+use bevy_input_focus::{tab_navigation::NavAction, InputFocus, InputFocusVisible};
+use bevy_inspector::{
+    entity_tree::InspectorUi, time_controls::TimeControls, InspectorDock, InspectorMode,
+    InspectorPanel, InspectorPanelAppExt, InspectorPanelPlacement, InspectorPanels,
+    InspectorPresentation, InspectorPresentations, PlayTime, SetPresentation, StepTime,
+    ToggleInspector,
+};
+use bevy_picking::Pickable;
+use bevy_scene::prelude::*;
+use bevy_time::TimeUpdateStrategy;
+use bevy_ui::{widget::Text, BackgroundColor, InteractionDisabled, Node, UiSystems};
+use bevy_ui_widgets::{
+    Activate, DockNodeBinding, DockPlugin, DockTree, MenuAction, MenuEvent, MenuFocusState,
+    MenuFocusSystem, MenuPlugin, TabPlugin,
+};
+
+use crate::{
+    menu::{EditorMenuBar, EditorMenuItem},
+    status::{StatusFrameRate, StatusMode},
+    EditorMenuAppExt, EditorMenuEntry, EditorMenus, EditorPlugin, EditorRoot,
+};
+
+fn test_app() -> App {
+    test_app_with(|_| {})
+}
+
+fn test_app_with(before_editor: impl FnOnce(&mut App)) -> App {
+    let mut app = App::new();
+    app.add_plugins((
+        TaskPoolPlugin::default(),
+        bevy_time::TimePlugin,
+        AssetPlugin::default(),
+        bevy_scene::ScenePlugin,
+        TabPlugin,
+        DockPlugin,
+        FeathersTabsPlugin,
+        SplitPanePlugin,
+        FeathersDockPlugin,
+        MenuPlugin,
+    ));
+    before_editor(&mut app);
+    app.add_plugins(EditorPlugin);
+    app.init_asset::<bevy_image::Image>();
+    app.init_asset::<bevy_text::Font>();
+    app.init_resource::<UiTheme>();
+    app.init_resource::<ButtonInput<KeyCode>>();
+    let mut units = UnitsRegistry::default();
+    units.insert(&Dimensionless);
+    app.insert_resource(units);
+    app.init_resource::<InputFocus>();
+    app.init_resource::<InputFocusVisible>();
+    app.add_systems(PostUpdate, inherit_visibility.before(MenuFocusSystem));
+    app.configure_sets(PostUpdate, (UiSystems::Prepare, UiSystems::Content).chain());
+    app.configure_sets(PostUpdate, FeathersSystems.in_set(UiSystems::Content));
+    app
+}
+
+fn inherit_visibility(
+    roots: Query<Entity, Without<ChildOf>>,
+    children: Query<&Children>,
+    mut nodes: Query<(Option<&Visibility>, &mut InheritedVisibility)>,
+) {
+    fn visit(
+        entity: Entity,
+        parent_visible: bool,
+        children: &Query<&Children>,
+        nodes: &mut Query<(Option<&Visibility>, &mut InheritedVisibility)>,
+    ) {
+        let mut visible = parent_visible;
+        if let Ok((visibility, mut inherited)) = nodes.get_mut(entity) {
+            visible = match visibility {
+                Some(Visibility::Hidden) => false,
+                Some(Visibility::Visible) => true,
+                _ => parent_visible,
+            };
+            inherited.set_if_neq(if visible {
+                InheritedVisibility::VISIBLE
+            } else {
+                InheritedVisibility::HIDDEN
+            });
+        }
+        for &child in children.get(entity).into_iter().flatten() {
+            visit(child, visible, children, nodes);
+        }
+    }
+    for root in &roots {
+        visit(root, true, &children, &mut nodes);
+    }
+}
+
+fn show_editor(app: &mut App) {
+    app.update();
+    let world = app.world_mut();
+    world
+        .run_editor_action_by_id_with(
+            SetPresentation::ID,
+            SetPresentation::args(EditorPlugin::KEY),
+        )
+        .unwrap();
+    world.run_editor_action::<ToggleInspector>().unwrap();
+    app.update();
+    app.update();
+}
+
+fn single<F: bevy_ecs::query::QueryFilter>(app: &mut App) -> Entity {
+    let world = app.world_mut();
+    world.query_filtered::<Entity, F>().single(world).unwrap()
+}
+
+fn text_under(world: &World, entity: Entity) -> String {
+    core::iter::once(entity)
+        .chain(descendants(world, entity))
+        .find_map(|entity| world.get::<Text>(entity).map(|text| text.0.clone()))
+        .unwrap_or_default()
+}
+
+fn descendants(world: &World, entity: Entity) -> Vec<Entity> {
+    let mut found = Vec::new();
+    for &child in world.get::<Children>(entity).into_iter().flatten() {
+        found.push(child);
+        found.extend(descendants(world, child));
+    }
+    found
+}
+
+#[derive(Debug, PartialEq)]
+enum Shown {
+    Item(String),
+    Separator,
+}
+
+fn menu_bar_menus(app: &mut App) -> Vec<(String, Vec<Shown>)> {
+    let bar = single::<With<EditorMenuBar>>(app);
+    let world = app.world();
+    world
+        .get::<Children>(bar)
+        .into_iter()
+        .flatten()
+        .map(|&menu| {
+            let children = world.get::<Children>(menu).unwrap();
+            let button = children
+                .iter()
+                .find(|&child| world.get::<FeathersMenuButton>(child).is_some())
+                .unwrap();
+            let popup = children
+                .iter()
+                .find(|&child| world.get::<FeathersMenuButton>(child).is_none())
+                .unwrap();
+            let entries = world
+                .get::<Children>(popup)
+                .into_iter()
+                .flatten()
+                .map(|&entry| {
+                    if world.get::<FeathersMenuDivider>(entry).is_some() {
+                        Shown::Separator
+                    } else {
+                        assert!(world.get::<EditorMenuItem>(entry).is_some());
+                        Shown::Item(text_under(world, entry))
+                    }
+                })
+                .collect();
+            (text_under(world, button), entries)
+        })
+        .collect()
+}
+
+fn item(label: &str) -> Shown {
+    Shown::Item(label.into())
+}
+
+fn menu_item(app: &mut App, label: &str) -> Entity {
+    let world = app.world_mut();
+    let items: Vec<Entity> = world
+        .query_filtered::<Entity, With<EditorMenuItem>>()
+        .iter(world)
+        .collect();
+    items
+        .into_iter()
+        .find(|&item| text_under(app.world(), item) == label)
+        .unwrap()
+}
+
+#[derive(Resource, Default)]
+struct Resets {
+    allowed: bool,
+    count: u32,
+}
+
+fn register_reset(app: &mut App) {
+    app.init_resource::<Resets>()
+        .register_editor_action_with_availability(
+            ActionInfo::new("test.reset", "Reset Scene"),
+            |In(_): In<ActionArgs>, mut resets: ResMut<Resets>| {
+                resets.count += 1;
+                ActionResult::Finished
+            },
+            |resets: Res<Resets>| resets.allowed,
+        );
+}
+
+#[test]
+fn the_menu_bar_lists_registered_menus_in_order_with_labels_from_the_actions() {
+    let mut app = test_app_with(register_reset);
+    app.add_editor_menu_entry("Scene", EditorMenuEntry::action_by_id("test.reset"))
+        .add_editor_menu_entry("Scene", EditorMenuEntry::Separator)
+        .add_editor_menu_entry(
+            "Scene",
+            EditorMenuEntry::action_by_id("test.reset").with_label("Reset Again"),
+        );
+    show_editor(&mut app);
+    assert_eq!(
+        menu_bar_menus(&mut app),
+        [
+            (
+                "Time".to_string(),
+                vec![item("Play"), item("Pause"), item("Step")]
+            ),
+            (
+                "Scene".to_string(),
+                vec![item("Reset Scene"), Shown::Separator, item("Reset Again")]
+            ),
+        ]
+    );
+}
+
+#[test]
+fn a_menu_entry_runs_its_action_and_is_disabled_while_unavailable() {
+    let mut app = test_app_with(register_reset);
+    app.add_editor_menu_entry("Scene", EditorMenuEntry::action_by_id("test.reset"));
+    show_editor(&mut app);
+    let reset = menu_item(&mut app, "Reset Scene");
+    assert!(app.world().get::<InteractionDisabled>(reset).is_some());
+    let step = menu_item(&mut app, "Step");
+    assert!(app.world().get::<InteractionDisabled>(step).is_some());
+    let play = menu_item(&mut app, "Play");
+    assert!(app.world().get::<InteractionDisabled>(play).is_none());
+
+    app.world_mut().resource_mut::<Resets>().allowed = true;
+    app.update();
+    assert!(app.world().get::<InteractionDisabled>(reset).is_none());
+    app.world_mut().trigger(Activate { entity: reset });
+    app.update();
+    assert_eq!(app.world().resource::<Resets>().count, 1);
+}
+
+#[test]
+fn an_entry_added_later_appears_in_the_menu_bar() {
+    let mut app = test_app_with(register_reset);
+    show_editor(&mut app);
+    assert_eq!(menu_bar_menus(&mut app).len(), 1);
+
+    app.add_editor_menu_entry("Time", EditorMenuEntry::Separator)
+        .add_editor_menu_entry("Scene", EditorMenuEntry::action_by_id("test.reset"));
+    app.update();
+    let menus = menu_bar_menus(&mut app);
+    assert_eq!(
+        menus[0].1,
+        [item("Play"), item("Pause"), item("Step"), Shown::Separator]
+    );
+    assert_eq!(menus[1], ("Scene".to_string(), vec![item("Reset Scene")]));
+}
+
+#[test]
+fn an_entry_for_an_action_registered_later_takes_its_label() {
+    let mut app = test_app();
+    app.add_editor_menu_entry("Scene", EditorMenuEntry::action_by_id("test.reset"));
+    show_editor(&mut app);
+    assert_eq!(menu_bar_menus(&mut app)[1].1, [item("test.reset")]);
+    let reset = menu_item(&mut app, "test.reset");
+    assert!(app.world().get::<InteractionDisabled>(reset).is_some());
+
+    register_reset(&mut app);
+    app.update();
+    assert_eq!(menu_bar_menus(&mut app)[1].1, [item("Reset Scene")]);
+}
+
+#[test]
+fn the_menu_bar_holds_the_inspector_menus_and_controls_after_the_registered_menus() {
+    let mut app = test_app();
+    show_editor(&mut app);
+    let root = single::<With<EditorRoot>>(&mut app);
+    let world = app.world();
+    let bar = world.get::<Children>(root).unwrap()[0];
+    let buttons: Vec<String> = descendants(world, bar)
+        .into_iter()
+        .filter(|&entity| world.get::<FeathersMenuButton>(entity).is_some())
+        .map(|button| text_under(world, button))
+        .collect();
+    assert_eq!(buttons, ["Time", "Panel", "View"]);
+    assert_eq!(text_under(world, bar), "Bevy");
+    assert!(descendants(world, bar)
+        .into_iter()
+        .any(|entity| world.get::<TimeControls>(entity).is_some()));
+    assert!(world.get::<InspectorUi>(root).is_some());
+}
+
+#[test]
+fn the_status_bar_shows_the_mode_and_follows_it() {
+    let mut app = test_app();
+    show_editor(&mut app);
+    let mode = single::<With<StatusMode>>(&mut app);
+    assert_eq!(app.world().get::<Text>(mode).unwrap().0, "Edit mode");
+
+    *app.world_mut().resource_mut::<InspectorMode>() = InspectorMode::Preview;
+    app.update();
+    assert_eq!(app.world().get::<Text>(mode).unwrap().0, "Preview mode");
+}
+
+#[test]
+fn the_frame_rate_is_left_out_without_frame_time_diagnostics() {
+    let mut app = test_app();
+    show_editor(&mut app);
+    let rate = single::<With<StatusFrameRate>>(&mut app);
+    assert_eq!(
+        app.world().get::<Node>(rate).unwrap().display,
+        bevy_ui::Display::None
+    );
+}
+
+#[test]
+fn the_frame_rate_is_shown_with_frame_time_diagnostics() {
+    let mut app = test_app_with(|app| {
+        app.add_plugins((
+            DiagnosticsPlugin,
+            FrameCountPlugin,
+            FrameTimeDiagnosticsPlugin::default(),
+        ))
+        .insert_resource(TimeUpdateStrategy::ManualDuration(
+            core::time::Duration::from_millis(20),
+        ));
+    });
+    show_editor(&mut app);
+    for _ in 0..3 {
+        app.update();
+    }
+    let rate = single::<With<StatusFrameRate>>(&mut app);
+    assert_ne!(
+        app.world().get::<Node>(rate).unwrap().display,
+        bevy_ui::Display::None
+    );
+    assert_eq!(app.world().get::<Text>(rate).unwrap().0, "50 FPS  20.0 ms");
+}
+
+#[derive(Component, Default, Clone)]
+struct AppPanel;
+
+fn app_panel() -> impl Scene {
+    bsn! { AppPanel }
+}
+
+#[test]
+fn the_editor_dock_shows_the_registered_panels_in_their_placements_around_a_see_through_center() {
+    let mut app = test_app();
+    app.register_inspector_panel(
+        "app.log",
+        InspectorPanel::new("Log", InspectorPanelPlacement::Bottom, app_panel),
+    );
+    show_editor(&mut app);
+    let dock = single::<With<InspectorDock>>(&mut app);
+    let root = single::<With<EditorRoot>>(&mut app);
+    assert_eq!(
+        app.world().get::<ChildOf>(dock).map(ChildOf::parent),
+        Some(root)
+    );
+    let tree = app.world().get::<DockTree>(dock).unwrap().clone();
+    let tabs_of = |key: &str| {
+        let (leaf, _) = tree.find_panel(key).unwrap();
+        let tabs: Vec<String> = tree
+            .leaf(leaf)
+            .unwrap()
+            .tabs()
+            .iter()
+            .map(|tab| tab.panel.as_str().into())
+            .collect();
+        (leaf, tabs)
+    };
+    let (left, left_tabs) = tabs_of(InspectorPanels::ENTITIES);
+    assert_eq!(
+        left_tabs,
+        [InspectorPanels::ENTITIES, InspectorPanels::RESOURCES]
+    );
+    let (right, right_tabs) = tabs_of(InspectorPanels::DETAILS);
+    assert_eq!(right_tabs, [InspectorPanels::DETAILS]);
+    let (bottom, bottom_tabs) = tabs_of("app.log");
+    assert_eq!(bottom_tabs, ["app.log"]);
+    let center = tree
+        .leaves()
+        .find(|(_, leaf)| leaf.is_persistent())
+        .unwrap()
+        .0;
+    assert_eq!(tree.parent_of(bottom), tree.parent_of(center));
+    let root_split = tree.node(tree.root()).unwrap().as_split().unwrap();
+    let columns: Vec<_> = root_split
+        .children()
+        .iter()
+        .map(|child| child.node)
+        .collect();
+    assert_eq!(columns, [left, tree.parent_of(center).unwrap(), right]);
+    single::<With<AppPanel>>(&mut app);
+
+    let world = app.world_mut();
+    let groups: Vec<(Entity, DockNodeBinding)> = world
+        .query::<(Entity, &DockNodeBinding)>()
+        .iter(world)
+        .filter(|(_, binding)| binding.dock == dock)
+        .map(|(entity, binding)| (entity, *binding))
+        .collect();
+    let group = |node| {
+        groups
+            .iter()
+            .find(|(_, binding)| binding.node == node)
+            .unwrap()
+            .0
+    };
+    let center_group = group(center);
+    let world = app.world();
+    assert_eq!(world.get::<Pickable>(center_group), Some(&Pickable::IGNORE));
+    assert!(world.get::<BackgroundColor>(center_group).is_none());
+    assert!(world.get::<ThemeBackgroundColor>(center_group).is_none());
+    for side in [left, right, bottom] {
+        assert!(world.get::<ThemeBackgroundColor>(group(side)).is_some());
+    }
+    assert_eq!(world.get::<Pickable>(root), Some(&Pickable::IGNORE));
+    assert_eq!(world.get::<Pickable>(dock), Some(&Pickable::IGNORE));
+}
+
+#[test]
+fn the_editor_is_registered_as_a_presentation_with_a_time_menu() {
+    let app = test_app();
+    let presentations = app.world().resource::<InspectorPresentations>();
+    assert_eq!(
+        presentations
+            .get(EditorPlugin::KEY)
+            .map(InspectorPresentation::label),
+        Some("Editor")
+    );
+    let menus = app.world().resource::<EditorMenus>();
+    let time = menus.get("Time").unwrap();
+    assert_eq!(time.entries()[0], EditorMenuEntry::action::<PlayTime>());
+    assert_eq!(time.entries()[2], EditorMenuEntry::action::<StepTime>());
+}
+
+#[test]
+fn toggling_hides_and_shows_the_editor() {
+    let mut app = test_app();
+    show_editor(&mut app);
+    let root = single::<With<EditorRoot>>(&mut app);
+    app.world_mut()
+        .run_editor_action::<ToggleInspector>()
+        .unwrap();
+    assert_eq!(
+        app.world().get::<Visibility>(root),
+        Some(&Visibility::Hidden)
+    );
+    app.world_mut()
+        .run_editor_action::<ToggleInspector>()
+        .unwrap();
+    assert_eq!(
+        app.world().get::<Visibility>(root),
+        Some(&Visibility::Inherited)
+    );
+}
+
+fn menu_titled(app: &mut App, title: &str) -> Entity {
+    let bar = single::<With<EditorMenuBar>>(app);
+    let world = app.world();
+    world
+        .get::<Children>(bar)
+        .unwrap()
+        .iter()
+        .find(|&menu| text_under(world, menu) == title)
+        .unwrap()
+}
+
+fn popup_of(app: &App, menu: Entity) -> Entity {
+    let world = app.world();
+    world
+        .get::<Children>(menu)
+        .unwrap()
+        .iter()
+        .find(|&child| world.get::<FeathersMenuButton>(child).is_none())
+        .unwrap()
+}
+
+fn open_menu(app: &mut App, title: &str) -> Entity {
+    let menu = menu_titled(app, title);
+    let button = app
+        .world()
+        .get::<Children>(menu)
+        .unwrap()
+        .iter()
+        .find(|&child| app.world().get::<FeathersMenuButton>(child).is_some())
+        .unwrap();
+    app.world_mut().trigger(MenuEvent {
+        source: button,
+        action: MenuAction::Open(NavAction::First),
+    });
+    app.update();
+    assert!(menu_is_open(app, menu));
+    menu
+}
+
+fn menu_is_open(app: &App, menu: Entity) -> bool {
+    let popup = popup_of(app, menu);
+    app.world().get::<Visibility>(popup) == Some(&Visibility::Visible)
+        && app.world().get::<MenuFocusState>(popup) == Some(&MenuFocusState::Open)
+}
+
+#[test]
+fn an_open_menu_stays_open_when_another_menu_gains_an_entry() {
+    let mut app = test_app_with(register_reset);
+    app.add_editor_menu_entry("Scene", EditorMenuEntry::action_by_id("test.reset"));
+    show_editor(&mut app);
+    let time = open_menu(&mut app, "Time");
+    let focused = app.world().resource::<InputFocus>().get();
+    assert!(focused.is_some());
+
+    app.add_editor_menu_entry("Scene", EditorMenuEntry::Separator);
+    app.update();
+    assert_eq!(menu_titled(&mut app, "Time"), time);
+    assert!(menu_is_open(&app, time));
+    assert_eq!(app.world().resource::<InputFocus>().get(), focused);
+    assert_eq!(
+        menu_bar_menus(&mut app)[1].1,
+        [item("Reset Scene"), Shown::Separator]
+    );
+}
+
+#[test]
+fn rebuilding_the_focused_menu_clears_the_focus() {
+    let mut app = test_app();
+    show_editor(&mut app);
+    let time = open_menu(&mut app, "Time");
+    assert!(app.world().resource::<InputFocus>().get().is_some());
+
+    app.add_editor_menu_entry("Time", EditorMenuEntry::Separator);
+    app.update();
+    assert!(app.world().get_entity(time).is_err());
+    assert_eq!(app.world().resource::<InputFocus>().get(), None);
+    assert_eq!(
+        menu_bar_menus(&mut app)[0].1,
+        [item("Play"), item("Pause"), item("Step"), Shown::Separator]
+    );
+}

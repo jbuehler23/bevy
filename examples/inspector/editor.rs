@@ -1,0 +1,122 @@
+//! Shows the inspector as an editor, with a menu bar across the top, the inspector's panels in a
+//! dock around the app, and a status bar along the bottom. F12 hides and shows it, and the View
+//! menu switches between the editor and the overlay.
+//!
+//! The app adds a "Spin" panel below the app, and a "Cube" menu whose entry runs an action of the
+//! app's own that resets the cube's rotation.
+//!
+//! Run with the `inspector` and `bevy_editor` features enabled:
+//! ```bash
+//! cargo run --example editor --features="inspector bevy_editor"
+//! ```
+
+use bevy::{
+    diagnostic::FrameTimeDiagnosticsPlugin,
+    editor::{EditorMenuAppExt, EditorMenuEntry, EditorPlugin},
+    editor_actions::prelude::*,
+    feathers::display::label,
+    inspector::{
+        InspectorPanel, InspectorPanelAppExt, InspectorPanelPlacement, InspectorPresentationPlugin,
+    },
+    prelude::*,
+};
+
+fn main() {
+    App::new()
+        .add_plugins((
+            DefaultPlugins.set(InspectorPresentationPlugin {
+                presentation: EditorPlugin::KEY.into(),
+                show_at_startup: true,
+                ..default()
+            }),
+            FrameTimeDiagnosticsPlugin::default(),
+            EditorPlugin,
+        ))
+        .register_inspector_panel(
+            "example.spin",
+            InspectorPanel::new("Spin", InspectorPanelPlacement::Bottom, spin_panel),
+        )
+        .register_editor_action::<ResetCube>()
+        .add_editor_menu_entry("Cube", EditorMenuEntry::action::<ResetCube>())
+        .add_systems(Startup, setup)
+        .add_systems(Update, (spin, show_angle))
+        .run();
+}
+
+#[derive(Component)]
+struct Spinner;
+
+#[derive(Component, Default, Clone)]
+struct AngleText;
+
+/// Turns the spinning cube back to its starting rotation.
+struct ResetCube;
+
+impl EditorAction for ResetCube {
+    const ID: &'static str = "example.cube.reset";
+    const LABEL: &'static str = "Reset Rotation";
+    const DESCRIPTION: &'static str = "Turns the cube back to its starting rotation";
+
+    fn run() -> impl ActionSystem {
+        action_system(
+            |In(_): In<ActionArgs>, mut cubes: Query<&mut Transform, With<Spinner>>| {
+                for mut transform in &mut cubes {
+                    transform.rotation = Quat::IDENTITY;
+                }
+                ActionResult::Finished
+            },
+        )
+    }
+}
+
+fn spin_panel() -> impl Scene {
+    bsn! {
+        Node {
+            padding: UiRect::all(px(8)),
+        }
+        Children [
+            @label("")
+            AngleText
+        ]
+    }
+}
+
+fn setup(
+    mut commands: Commands,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+) {
+    commands.spawn((
+        Camera3d::default(),
+        Transform::from_xyz(0.0, 2.0, 5.0).looking_at(Vec3::ZERO, Vec3::Y),
+    ));
+    commands.spawn((
+        DirectionalLight::default(),
+        Transform::from_xyz(3.0, 6.0, 4.0).looking_at(Vec3::ZERO, Vec3::Y),
+    ));
+    commands.spawn((
+        Name::new("Cube"),
+        Spinner,
+        Mesh3d(meshes.add(Cuboid::new(1.0, 1.0, 1.0))),
+        MeshMaterial3d(materials.add(Color::srgb(0.8, 0.5, 0.3))),
+    ));
+}
+
+fn spin(time: Res<Time>, mut cubes: Query<&mut Transform, With<Spinner>>) {
+    for mut transform in &mut cubes {
+        transform.rotate_y(time.delta_secs());
+    }
+}
+
+fn show_angle(
+    cubes: Query<&Transform, With<Spinner>>,
+    mut texts: Query<&mut Text, With<AngleText>>,
+) {
+    let Ok(cube) = cubes.single() else {
+        return;
+    };
+    let (angle, ..) = cube.rotation.to_euler(EulerRot::YXZ);
+    for mut text in &mut texts {
+        text.0 = format!("Cube angle: {:.0} degrees", angle.to_degrees());
+    }
+}

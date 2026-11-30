@@ -26,8 +26,8 @@ use bevy_ui_widgets::{DockChange, DockEdit, DockLeaf, DockPanelContent, DockTree
 use bevy_window::{PrimaryWindow, Window};
 
 use crate::{
+    dock::{InspectorDock, InspectorPanels},
     entity_tree::{InspectorUi, TreeReveal},
-    overlay::{InspectorPanels, OverlayDock},
     world_tabs::{InspectorPage, InspectorPageBody, InspectorPageTab},
     InspectableEntity, InspectorMode, InspectorSelection, InspectorSource, InspectorSources,
 };
@@ -171,7 +171,7 @@ pub(crate) struct EntitiesPage<'w, 's> {
     bodies: Query<'w, 's, (&'static InspectorPageBody, &'static Node, &'static ChildOf)>,
     parents: Query<'w, 's, &'static ChildOf>,
     contents: Query<'w, 's, &'static DockPanelContent>,
-    docks: Query<'w, 's, &'static DockTree, With<OverlayDock>>,
+    docks: Query<'w, 's, &'static DockTree, With<InspectorDock>>,
     commands: Commands<'w, 's>,
 }
 

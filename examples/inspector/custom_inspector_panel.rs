@@ -8,7 +8,7 @@
 
 use bevy::{
     feathers::display::label,
-    inspector::overlay::{InspectorPanel, InspectorPanelAppExt, InspectorPanelPlacement},
+    inspector::{InspectorPanel, InspectorPanelAppExt, InspectorPanelPlacement},
     prelude::*,
 };
 

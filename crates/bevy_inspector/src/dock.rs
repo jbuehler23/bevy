@@ -1,0 +1,781 @@
+//! The registry of inspector panels and the docks that show them.
+//!
+//! Every [presentation](crate::presentation) shows the panels in [`InspectorPanels`] in an
+//! [`InspectorDock`]. The inspector registers its own panels there, and an app or another crate
+//! adds one with [`register_inspector_panel`](InspectorPanelAppExt::register_inspector_panel). A
+//! panel registered while a dock exists is added as the last tab of the group that holds the
+//! panels with the same [`InspectorPanelPlacement`], or in a new group if there is none. A panel
+//! registered again has its open tab rebuilt with the new title and content.
+//!
+//! The Panel menu of [`panel_menu`] lists the registered panels and runs [`TogglePanel`] on them.
+//! The [`OpenPanel`](crate::OpenPanel), [`ClosePanel`](crate::ClosePanel) and [`TogglePanel`] actions trigger [`OpenInspectorPanel`] and
+//! [`CloseInspectorPanel`], which open and close panels in every dock. [`InspectorPanels`] keeps
+//! which panels are closed, and a closed panel stays closed until it is opened again, even when it
+//! is registered again.
+
+use alloc::{boxed::Box, string::String, vec::Vec};
+
+use accesskit::Role;
+use bevy_a11y::AccessibilityNode;
+use bevy_app::App;
+use bevy_camera::visibility::Visibility;
+use bevy_ecs::{
+    change_detection::{DetectChanges, DetectChangesMut, Ref},
+    component::Component,
+    entity::Entity,
+    event::Event,
+    hierarchy::Children,
+    observer::On,
+    query::{Added, Changed, Has, With},
+    resource::Resource,
+    system::{Commands, In, Query, Res, ResMut},
+    template::template,
+};
+use bevy_editor_actions::{ActionArgs, ActionResult, RunAction};
+use bevy_feathers::{
+    controls::{
+        ButtonVariant, FeathersDock, FeathersMenu, FeathersMenuButton, FeathersMenuItem,
+        FeathersMenuPopup,
+    },
+    display::caption,
+    theme::{InheritableThemeTextColor, ThemeBackgroundColor, ThemeBorderColor},
+    tokens,
+};
+use bevy_math::Rot2;
+use bevy_picking::Pickable;
+use bevy_scene::prelude::*;
+use bevy_ui::{
+    px, BackgroundColor, Checkable, Checked, Display, Node, PositionType, UiRect, UiTransform,
+};
+use bevy_ui_widgets::{
+    dock_self_update, DockEdge, DockError, DockLeaf, DockNode, DockNodeBinding, DockNodeId,
+    DockPanelContent, DockPanelTitle, DockTree, SplitPane, TabList,
+};
+
+use crate::{
+    actions::TogglePanel, details_panel::details_body, entity_tree::entity_tree_body,
+    resource_list::resource_list_body,
+};
+
+/// Marker for a dock that shows the panels in [`InspectorPanels`].
+///
+/// Its tabs follow the open and closed state of the panels, their content is built from the
+/// registry, and the group that holds no tabs is see-through. Spawn one with [`inspector_dock`].
+#[derive(Component, Clone, Copy, Debug, Default)]
+pub struct InspectorDock;
+
+/// The group of an [`InspectorDock`] a panel joins when the dock is first built.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum InspectorPanelPlacement {
+    /// The group left of the app.
+    Left,
+    /// The group right of the app.
+    Right,
+    /// A group below the app, created only when a panel is placed there.
+    Bottom,
+}
+
+impl InspectorPanelPlacement {
+    fn share_of_center(self) -> f32 {
+        match self {
+            InspectorPanelPlacement::Left | InspectorPanelPlacement::Bottom => 1.0 / 3.0,
+            InspectorPanelPlacement::Right => 1.3 / 3.0,
+        }
+    }
+}
+
+/// A panel the inspector shows as a dock tab.
+pub struct InspectorPanel {
+    title: String,
+    placement: InspectorPanelPlacement,
+    scene: Box<dyn Fn() -> Box<dyn Scene> + Send + Sync>,
+}
+
+impl InspectorPanel {
+    /// Creates a panel whose content is built by `scene` each time its tab is built.
+    pub fn new<S: Scene>(
+        title: impl Into<String>,
+        placement: InspectorPanelPlacement,
+        scene: impl Fn() -> S + Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            title: title.into(),
+            placement,
+            scene: Box::new(move || -> Box<dyn Scene> { Box::new(scene()) }),
+        }
+    }
+
+    /// The title shown on the panel's tab.
+    pub fn title(&self) -> &str {
+        &self.title
+    }
+
+    /// The group the panel joins when a dock is first built.
+    pub fn placement(&self) -> InspectorPanelPlacement {
+        self.placement
+    }
+
+    /// Builds the panel's content, which is spawned as the only child of the tab's content.
+    pub fn scene(&self) -> Box<dyn Scene> {
+        (self.scene)()
+    }
+}
+
+struct RegisteredPanel {
+    key: String,
+    panel: InspectorPanel,
+    revision: u64,
+}
+
+/// The panels of the inspector by dock panel key, in registration order.
+///
+/// The inspector's own panels come first, and registration order is the order of tabs in a group.
+/// It also keeps the keys of closed panels, which every dock leaves out.
+#[derive(Resource)]
+pub struct InspectorPanels {
+    panels: Vec<RegisteredPanel>,
+    next_revision: u64,
+    closed: Vec<String>,
+}
+
+impl Default for InspectorPanels {
+    fn default() -> Self {
+        let mut panels = Self {
+            panels: Vec::new(),
+            next_revision: 0,
+            closed: Vec::new(),
+        };
+        panels
+            .register(
+                Self::ENTITIES,
+                InspectorPanel::new("Entities", InspectorPanelPlacement::Left, entity_tree_body),
+            )
+            .register(
+                Self::RESOURCES,
+                InspectorPanel::new(
+                    "Resources",
+                    InspectorPanelPlacement::Left,
+                    resource_list_body,
+                ),
+            )
+            .register(
+                Self::DETAILS,
+                InspectorPanel::new("Details", InspectorPanelPlacement::Right, details_body),
+            );
+        panels
+    }
+}
+
+impl InspectorPanels {
+    /// The key of the entity tree panel.
+    pub const ENTITIES: &'static str = "inspector.entities";
+    /// The key of the resource list panel.
+    pub const RESOURCES: &'static str = "inspector.resources";
+    /// The key of the details panel.
+    pub const DETAILS: &'static str = "inspector.details";
+
+    /// Registers a panel under `key`. A panel registered again replaces its title and content in
+    /// open tabs, which stay where they are when the placement changes.
+    pub fn register(&mut self, key: impl Into<String>, panel: InspectorPanel) -> &mut Self {
+        let key = key.into();
+        let revision = self.next_revision;
+        self.next_revision += 1;
+        match self
+            .panels
+            .iter_mut()
+            .find(|registered| registered.key == key)
+        {
+            Some(registered) => {
+                registered.panel = panel;
+                registered.revision = revision;
+            }
+            None => self.panels.push(RegisteredPanel {
+                key,
+                panel,
+                revision,
+            }),
+        }
+        self
+    }
+
+    /// Returns the panel registered under `key`.
+    pub fn get(&self, key: &str) -> Option<&InspectorPanel> {
+        self.registered(key).map(|registered| &registered.panel)
+    }
+
+    /// Every registered panel with its key, in registration order.
+    pub fn iter(&self) -> impl Iterator<Item = (&str, &InspectorPanel)> {
+        self.panels
+            .iter()
+            .map(|registered| (registered.key.as_str(), &registered.panel))
+    }
+
+    /// Returns true if a panel is registered under `key` and has not been closed with
+    /// [`CloseInspectorPanel`].
+    pub fn is_open(&self, key: &str) -> bool {
+        self.registered(key).is_some() && !self.is_closed(key)
+    }
+
+    fn is_closed(&self, key: &str) -> bool {
+        self.closed.iter().any(|closed| closed == key)
+    }
+
+    fn registered(&self, key: &str) -> Option<&RegisteredPanel> {
+        self.panels.iter().find(|registered| registered.key == key)
+    }
+}
+
+/// Registers inspector panels on an [`App`].
+pub trait InspectorPanelAppExt {
+    /// Registers a panel in [`InspectorPanels`], whether or not
+    /// [`InspectorPlugin`](crate::InspectorPlugin) has been added.
+    fn register_inspector_panel(
+        &mut self,
+        key: impl Into<String>,
+        panel: InspectorPanel,
+    ) -> &mut Self;
+}
+
+impl InspectorPanelAppExt for App {
+    fn register_inspector_panel(
+        &mut self,
+        key: impl Into<String>,
+        panel: InspectorPanel,
+    ) -> &mut Self {
+        self.world_mut()
+            .get_resource_or_init::<InspectorPanels>()
+            .register(key, panel);
+        self
+    }
+}
+
+/// Opens the panel under `key` in every [`InspectorDock`] and makes it the active tab of its group.
+///
+/// A closed panel joins its [`InspectorPanelPlacement`] group as a new tab, and a closed key with
+/// no registration joins the bottom group. It also marks the panel open in [`InspectorPanels`], so
+/// a dock spawned later is built with it. A hidden dock changes right away.
+#[derive(Event, Clone, Debug)]
+pub struct OpenInspectorPanel {
+    /// The key the panel is registered under.
+    pub key: String,
+}
+
+impl OpenInspectorPanel {
+    /// Creates the event for the panel under `key`.
+    pub fn new(key: impl Into<String>) -> Self {
+        Self { key: key.into() }
+    }
+}
+
+/// Closes the panel under `key` in every [`InspectorDock`]. It stays closed until it is opened
+/// again, even if it is registered again.
+///
+/// It also marks the panel closed in [`InspectorPanels`], so a dock spawned later is built without
+/// it. A hidden dock loses the tab right away.
+#[derive(Event, Clone, Debug)]
+pub struct CloseInspectorPanel {
+    /// The key the panel is registered under.
+    pub key: String,
+}
+
+impl CloseInspectorPanel {
+    /// Creates the event for the panel under `key`.
+    pub fn new(key: impl Into<String>) -> Self {
+        Self { key: key.into() }
+    }
+}
+
+#[derive(Component, Clone, Default)]
+pub(crate) struct PanelMenu {
+    entries: Vec<(String, String)>,
+}
+
+#[derive(Component, Clone, Default)]
+pub(crate) struct PanelMenuItem(pub(crate) String);
+
+#[derive(Component, Clone, Default)]
+pub(crate) struct PanelMenuCheck(pub(crate) String);
+
+#[derive(Component, Clone)]
+pub(crate) struct SeeThroughGroup {
+    background: Option<ThemeBackgroundColor>,
+    strip_display: Display,
+}
+
+#[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct BuiltPanel(Option<u64>);
+
+pub(crate) fn build_inspector_panels(
+    contents: Query<(Entity, Ref<DockPanelContent>, Option<&BuiltPanel>)>,
+    docks: Query<(), With<InspectorDock>>,
+    panels: Res<InspectorPanels>,
+    mut commands: Commands,
+) {
+    for (content, panel, built) in &contents {
+        if !(panel.is_added() || panels.is_changed()) || !docks.contains(panel.dock) {
+            continue;
+        }
+        let key = panel.panel.as_str();
+        let registered = panels.registered(key);
+        let revision = BuiltPanel(registered.map(|registered| registered.revision));
+        if built == Some(&revision) {
+            continue;
+        }
+        let mut content = commands.entity(content);
+        if built.is_some() {
+            content.despawn_related::<Children>();
+        }
+        content.insert(revision);
+        let Some(registered) = registered else {
+            content.insert(DockPanelTitle::new(key));
+            continue;
+        };
+        let body = registered.panel.scene();
+        content
+            .insert(DockPanelTitle::new(registered.panel.title()))
+            .apply_scene(bsn! {
+                Children [
+                    @{body}
+                    Node { flex_grow: 1.0, min_width: px(0) }
+                ]
+            });
+    }
+}
+
+pub(crate) fn follow_inspector_panels(
+    panels: Res<InspectorPanels>,
+    mut docks: Query<&mut DockTree, With<InspectorDock>>,
+) -> bevy_ecs::error::Result {
+    for mut tree in &mut docks {
+        follow_panels(&panels, &mut tree)?;
+    }
+    Ok(())
+}
+
+/// Removes the tabs of closed panels from `tree` and adds the open panels it lacks.
+pub(crate) fn follow_panels(
+    panels: &InspectorPanels,
+    tree: &mut DockTree,
+) -> Result<(), DockError> {
+    for key in &panels.closed {
+        remove_tabs(tree, key)?;
+    }
+    let Some(center) = center_group(tree) else {
+        return Ok(());
+    };
+    for (key, panel) in panels.iter() {
+        if !panels.is_closed(key) && tree.find_panel(key).is_none() {
+            add_panel(tree, panels, center, key, panel.placement())?;
+        }
+    }
+    Ok(())
+}
+
+fn center_group(tree: &DockTree) -> Option<DockNodeId> {
+    tree.leaves()
+        .find(|(_, leaf)| leaf.is_persistent())
+        .map(|(leaf, _)| leaf)
+}
+
+fn remove_tabs(tree: &mut DockTree, key: &str) -> Result<(), DockError> {
+    while let Some((_, tab)) = tree.find_panel(key) {
+        tree.remove_tab(tab)?;
+    }
+    Ok(())
+}
+
+pub(crate) fn open_inspector_panel(
+    open: On<OpenInspectorPanel>,
+    mut panels: ResMut<InspectorPanels>,
+    mut docks: Query<&mut DockTree, With<InspectorDock>>,
+) -> bevy_ecs::error::Result {
+    let key = open.key.as_str();
+    let was_closed = panels.is_closed(key);
+    if was_closed {
+        panels.closed.retain(|closed| closed != key);
+    }
+    let placement = panels
+        .get(key)
+        .map(InspectorPanel::placement)
+        .or(was_closed.then_some(InspectorPanelPlacement::Bottom));
+    for mut tree in &mut docks {
+        if tree.find_panel(key).is_none() {
+            let (Some(placement), Some(center)) = (placement, center_group(&tree)) else {
+                continue;
+            };
+            add_panel(&mut tree, &panels, center, key, placement)?;
+        }
+        if let Some((leaf, tab)) = tree.find_panel(key) {
+            tree.set_active(leaf, tab)?;
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn close_inspector_panel(
+    close: On<CloseInspectorPanel>,
+    mut panels: ResMut<InspectorPanels>,
+    mut docks: Query<&mut DockTree, With<InspectorDock>>,
+) -> bevy_ecs::error::Result {
+    let key = close.key.as_str();
+    if !panels.is_closed(key) {
+        panels.closed.push(key.into());
+    }
+    for mut tree in &mut docks {
+        remove_tabs(&mut tree, key)?;
+    }
+    Ok(())
+}
+
+pub(crate) fn open_panel(In(args): In<ActionArgs>, mut commands: Commands) -> ActionResult {
+    let Some(key) = args.get_str("key") else {
+        return ActionResult::Canceled;
+    };
+    commands.trigger(OpenInspectorPanel::new(key));
+    ActionResult::Finished
+}
+
+pub(crate) fn close_panel(In(args): In<ActionArgs>, mut commands: Commands) -> ActionResult {
+    let Some(key) = args.get_str("key") else {
+        return ActionResult::Canceled;
+    };
+    commands.trigger(CloseInspectorPanel::new(key));
+    ActionResult::Finished
+}
+
+pub(crate) fn toggle_panel(
+    In(args): In<ActionArgs>,
+    panels: Res<InspectorPanels>,
+    mut commands: Commands,
+) -> ActionResult {
+    let Some(key) = args.get_str("key") else {
+        return ActionResult::Canceled;
+    };
+    if panels.is_closed(key) {
+        commands.trigger(OpenInspectorPanel::new(key));
+    } else {
+        commands.trigger(CloseInspectorPanel::new(key));
+    }
+    ActionResult::Finished
+}
+
+fn panel_menu_entries<'a>(
+    panels: &InspectorPanels,
+    trees: impl Iterator<Item = &'a DockTree>,
+) -> Vec<(String, String)> {
+    let mut unregistered: Vec<String> = trees
+        .flat_map(|tree| tree.tabs().map(|(_, tab)| tab.panel.as_str().to_owned()))
+        .chain(panels.closed.iter().cloned())
+        .filter(|key| panels.get(key).is_none())
+        .collect();
+    unregistered.sort_unstable();
+    unregistered.dedup();
+    panels
+        .iter()
+        .map(|(key, panel)| (key.to_owned(), panel.title().to_owned()))
+        .chain(unregistered.into_iter().map(|key| (key.clone(), key)))
+        .collect()
+}
+
+pub(crate) fn build_panel_menu(
+    panels: Res<InspectorPanels>,
+    docks: Query<Ref<DockTree>, With<InspectorDock>>,
+    mut menus: Query<(Entity, &mut PanelMenu)>,
+    mut commands: Commands,
+) {
+    let changed = panels.is_changed() || docks.iter().any(|tree| tree.is_changed());
+    for (menu, mut built) in &mut menus {
+        if !(changed || built.is_added()) {
+            continue;
+        }
+        let entries = panel_menu_entries(&panels, docks.iter().map(Ref::into_inner));
+        if built.entries == entries {
+            continue;
+        }
+        let items: Vec<_> = entries
+            .iter()
+            .map(|(key, title)| panel_menu_item(key.clone(), title.clone()))
+            .collect();
+        built.entries = entries;
+        commands
+            .entity(menu)
+            .despawn_related::<Children>()
+            .apply_scene(bsn! { Children [ {items} ] });
+    }
+}
+
+pub(crate) fn sync_panel_menu(
+    panels: Res<InspectorPanels>,
+    added: Query<(), Added<PanelMenuItem>>,
+    items: Query<(Entity, &PanelMenuItem, Has<Checked>)>,
+    mut checks: Query<(&PanelMenuCheck, &mut Visibility)>,
+    mut commands: Commands,
+) {
+    if !panels.is_changed() && added.is_empty() {
+        return;
+    }
+    for (item, PanelMenuItem(key), checked) in &items {
+        set_checked(&mut commands, item, checked, !panels.is_closed(key));
+    }
+    for (PanelMenuCheck(key), mut visibility) in &mut checks {
+        visibility.set_if_neq(check_visibility(!panels.is_closed(key)));
+    }
+}
+
+pub(crate) fn check_visibility(checked: bool) -> Visibility {
+    if checked {
+        Visibility::Inherited
+    } else {
+        Visibility::Hidden
+    }
+}
+
+pub(crate) fn set_checked(commands: &mut Commands, item: Entity, checked: bool, want: bool) {
+    match (want, checked) {
+        (true, false) => {
+            commands.entity(item).insert(Checked);
+        }
+        (false, true) => {
+            commands.entity(item).remove::<Checked>();
+        }
+        _ => {}
+    }
+}
+
+fn panel_menu_item(key: String, title: String) -> impl Scene {
+    let toggle = RunAction::new::<TogglePanel>().with_args(TogglePanel::args(key.clone()));
+    check_menu_item(
+        title,
+        PanelMenuItem(key.clone()),
+        PanelMenuCheck(key),
+        toggle,
+    )
+}
+
+/// A menu item with a check mark, which `item` and `check` mark and `run` runs.
+pub(crate) fn check_menu_item<I, C>(title: String, item: I, check: C, run: RunAction) -> impl Scene
+where
+    I: Component + Clone + Unpin,
+    C: Component + Clone + Unpin,
+{
+    bsn! {
+        @FeathersMenuItem {
+            @caption: bsn_list! {
+                Node {
+                    width: px(12),
+                    height: px(12),
+                    flex_shrink: 0.0,
+                    margin: UiRect::right(px(6)),
+                }
+                Children [
+                    Node {
+                        position_type: PositionType::Absolute,
+                        left: px(3),
+                        top: px(0),
+                        width: px(5),
+                        height: px(9),
+                        border: UiRect {
+                            bottom: px(2),
+                            right: px(2),
+                        },
+                    }
+                    UiTransform::from_rotation(Rot2::FRAC_PI_4)
+                    ThemeBorderColor(tokens::CHECKBOX_MARK)
+                    check
+                    Visibility::Hidden
+                ]
+                --
+                @caption(title)
+            }
+        }
+        AccessibilityNode({accesskit::Node::new(Role::MenuItemCheckBox)})
+        Checkable
+        item
+        run
+    }
+}
+
+pub(crate) fn see_through_empty_groups(
+    docks: Query<(Entity, &DockTree), (With<InspectorDock>, Changed<DockTree>)>,
+    groups: Query<(
+        Entity,
+        &DockNodeBinding,
+        Has<SplitPane>,
+        Option<&Children>,
+        Option<&ThemeBackgroundColor>,
+        Option<&SeeThroughGroup>,
+    )>,
+    tab_lists: Query<(), With<TabList>>,
+    pickables: Query<&Pickable>,
+    mut nodes: Query<&mut Node>,
+    mut commands: Commands,
+) {
+    for (dock, tree) in &docks {
+        for (group, binding, is_split, children, background, saved) in &groups {
+            if binding.dock != dock {
+                continue;
+            }
+            if is_split {
+                if pickables.get(group) != Ok(&Pickable::IGNORE) {
+                    commands.entity(group).insert(Pickable::IGNORE);
+                }
+                continue;
+            }
+            let empty = tree
+                .leaf(binding.node)
+                .is_some_and(|leaf| leaf.tabs().is_empty());
+            if empty == saved.is_some() {
+                continue;
+            }
+            let mut strip_display = Display::None;
+            for &child in children.iter().flat_map(|children| children.iter()) {
+                if !tab_lists.contains(child) {
+                    pass_pointer(&mut commands, child, empty);
+                } else if let Ok(mut node) = nodes.get_mut(child) {
+                    let display = saved.map_or(Display::None, |saved| saved.strip_display);
+                    strip_display = core::mem::replace(&mut node.display, display);
+                }
+            }
+            pass_pointer(&mut commands, group, empty);
+            let mut group = commands.entity(group);
+            match saved {
+                None => {
+                    group
+                        .remove::<(ThemeBackgroundColor, BackgroundColor)>()
+                        .insert(SeeThroughGroup {
+                            background: background.cloned(),
+                            strip_display,
+                        });
+                }
+                Some(saved) => {
+                    group.remove::<SeeThroughGroup>();
+                    if let Some(background) = saved.background.clone() {
+                        group.insert(background);
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn pass_pointer(commands: &mut Commands, entity: Entity, pass: bool) {
+    if pass {
+        commands.entity(entity).insert(Pickable::IGNORE);
+    } else {
+        commands.entity(entity).remove::<Pickable>();
+    }
+}
+
+fn add_panel(
+    tree: &mut DockTree,
+    panels: &InspectorPanels,
+    center: DockNodeId,
+    key: &str,
+    placement: InspectorPanelPlacement,
+) -> Result<(), DockError> {
+    let group = tree
+        .tabs()
+        .find(|(_, tab)| {
+            panels
+                .get(tab.panel.as_str())
+                .is_some_and(|panel| panel.placement() == placement)
+        })
+        .map(|(leaf, _)| leaf);
+    if let Some(group) = group {
+        let active = tree.leaf(group).and_then(DockLeaf::active);
+        tree.add_tab(group, key)?;
+        if let Some(active) = active {
+            tree.set_active(group, active)?;
+        }
+        return Ok(());
+    }
+    let (target, edge) = match placement {
+        InspectorPanelPlacement::Left => (tree.root(), DockEdge::Left),
+        InspectorPanelPlacement::Right => (tree.root(), DockEdge::Right),
+        InspectorPanelPlacement::Bottom => (center, DockEdge::Bottom),
+    };
+    let (group, _) = tree.split(target, edge, key)?;
+    if let Some((split, sizes)) = new_group_sizes(tree, group, center, placement) {
+        tree.set_sizes(split, &sizes).ok();
+    }
+    Ok(())
+}
+
+fn new_group_sizes(
+    tree: &DockTree,
+    group: DockNodeId,
+    center: DockNodeId,
+    placement: InspectorPanelPlacement,
+) -> Option<(DockNodeId, Vec<f32>)> {
+    let split = tree.parent_of(group)?;
+    let children = tree.node(split).and_then(DockNode::as_split)?.children();
+    let holds_center =
+        |node| core::iter::successors(Some(center), |&n| tree.parent_of(n)).any(|n| n == node);
+    let center_size = children.iter().find(|child| holds_center(child.node))?.size;
+    let sizes = children
+        .iter()
+        .map(|child| {
+            if child.node == group {
+                center_size * placement.share_of_center()
+            } else {
+                child.size
+            }
+        })
+        .collect();
+    Some((split, sizes))
+}
+
+/// The layout an [`InspectorDock`] starts with: the open panels of `panels` in the groups of their
+/// [`InspectorPanelPlacement`] around a persistent center group that holds no tabs.
+pub fn inspector_dock_tree(panels: &InspectorPanels) -> Result<DockTree, DockError> {
+    let mut tree = DockTree::new();
+    let center = tree.root();
+    tree.set_persistent(center, true)?;
+    for (key, panel) in panels.iter() {
+        if !panels.is_closed(key) {
+            add_panel(&mut tree, panels, center, key, panel.placement())?;
+        }
+    }
+    Ok(tree)
+}
+
+/// A dock that grows to fill its parent and shows the open panels of [`InspectorPanels`], laid
+/// out by [`inspector_dock_tree`].
+///
+/// It does not catch the pointer outside its groups and splitters, and its center group stays
+/// see-through while it holds no tabs.
+pub fn inspector_dock() -> impl Scene {
+    bsn! {
+        InspectorDock
+        FeathersDock
+        template(|context| Ok(inspector_dock_tree(
+            context.entity.world().resource::<InspectorPanels>()
+        )?))
+        Node {
+            flex_grow: 1.0,
+            min_width: px(0),
+            min_height: px(0),
+        }
+        InheritableThemeTextColor(tokens::TEXT_MAIN)
+        Pickable::IGNORE
+        on(dock_self_update)
+    }
+}
+
+/// A "Panel" menu listing the registered panels, with a check mark on the open ones.
+///
+/// Each entry runs [`TogglePanel`]. The menu button takes `variant`.
+pub fn panel_menu(variant: ButtonVariant) -> impl Scene {
+    bsn! {
+        @FeathersMenu
+        Children [
+            @FeathersMenuButton {
+                @caption: bsn! { @caption("Panel") },
+            }
+            variant
+            --
+            @FeathersMenuPopup
+            PanelMenu
+        ]
+    }
+}

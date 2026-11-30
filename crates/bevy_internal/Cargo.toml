@@ -296,6 +296,7 @@ bevy_inspector = [
   "bevy_editor_actions",
 ]
 bevy_editor_actions = ["dep:bevy_editor_actions"]
+bevy_editor = ["dep:bevy_editor", "bevy_inspector"]
 bevy_ui_widgets = ["dep:bevy_ui_widgets", "bevy_editor_actions?/ui"]
 inspector = ["bevy_inspector"]
 bevy_solari = ["dep:bevy_solari", "bevy_pbr"]
@@ -601,6 +602,7 @@ bevy_gizmos = { path = "../bevy_gizmos", optional = true, version = "0.20.0-dev"
 bevy_gizmos_render = { path = "../bevy_gizmos_render", optional = true, version = "0.20.0-dev", default-features = false }
 bevy_gltf = { path = "../bevy_gltf", optional = true, version = "0.20.0-dev" }
 bevy_feathers = { path = "../bevy_feathers", optional = true, version = "0.20.0-dev" }
+bevy_editor = { path = "../bevy_editor", optional = true, version = "0.20.0-dev" }
 bevy_editor_actions = { path = "../bevy_editor_actions", optional = true, version = "0.20.0-dev" }
 bevy_inspector = { path = "../bevy_inspector", optional = true, version = "0.20.0-dev" }
 bevy_image = { path = "../bevy_image", optional = true, version = "0.20.0-dev" }
