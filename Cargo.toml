@@ -441,6 +441,9 @@ bevy_settings = ["bevy_internal/bevy_settings"]
 # Feathers widget collection.
 bevy_feathers = ["bevy_internal/bevy_feathers", "bevy_ui_widgets"]
 
+# Named editor actions that buttons, menus and other tools can run.
+bevy_editor_actions = ["bevy_internal/bevy_editor_actions"]
+
 # Entity inspector built on bevy_ui and bevy_feathers.
 bevy_inspector = ["bevy_internal/bevy_inspector", "bevy_feathers"]
 
@@ -4935,6 +4938,18 @@ name = "Custom Inspector Panel"
 description = "Adds an app's own panel to the inspector overlay with one call"
 category = "Dev tools"
 wasm = false
+
+[[example]]
+name = "editor_actions"
+path = "examples/dev_tools/editor_actions.rs"
+doc-scrape-examples = true
+required-features = ["bevy_editor_actions", "bevy_feathers"]
+
+[package.metadata.example.editor_actions]
+name = "Editor Actions"
+description = "Binds buttons to editor actions that enable and disable with the app's state"
+category = "Dev tools"
+wasm = true
 
 [[example]]
 name = "local_inspector"
