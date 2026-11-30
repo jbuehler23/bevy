@@ -27,15 +27,18 @@ use bevy_feathers::{
 use bevy_input::{keyboard::KeyCode, ButtonInput};
 use bevy_input_focus::{tab_navigation::NavAction, InputFocus, InputFocusVisible};
 use bevy_inspector::{
-    entity_tree::InspectorUi, time_controls::TimeControls, InspectorDock, InspectorMode,
-    InspectorPanel, InspectorPanelAppExt, InspectorPanelPlacement, InspectorPanels,
-    InspectorPresentation, InspectorPresentations, PlayTime, SetPresentation, StepTime,
-    ToggleInspector,
+    entity_tree::InspectorUi, time_controls::TimeControls, CurrentPresentation, InspectorDock,
+    InspectorMode, InspectorPanel, InspectorPanelAppExt, InspectorPanelPlacement, InspectorPanels,
+    InspectorPresentation, InspectorPresentationAppExt, InspectorPresentationRoot,
+    InspectorPresentations, PlayTime, SetPresentation, StepTime, ToggleInspector,
 };
 use bevy_picking::Pickable;
 use bevy_scene::prelude::*;
 use bevy_time::TimeUpdateStrategy;
-use bevy_ui::{widget::Text, BackgroundColor, InteractionDisabled, Node, UiSystems};
+use bevy_ui::{
+    widget::{ImageNode, Text},
+    BackgroundColor, InteractionDisabled, Node, UiSystems,
+};
 use bevy_ui_widgets::{
     Activate, DockNodeBinding, DockPlugin, DockTree, MenuAction, MenuEvent, MenuFocusState,
     MenuFocusSystem, MenuPlugin, TabPlugin,
@@ -44,7 +47,7 @@ use bevy_ui_widgets::{
 use crate::{
     menu::{EditorMenuBar, EditorMenuItem},
     status::{StatusFrameRate, StatusMode},
-    EditorMenuAppExt, EditorMenuEntry, EditorMenus, EditorPlugin, EditorRoot,
+    EditorLogo, EditorMenuAppExt, EditorMenuEntry, EditorMenus, EditorPlugin, EditorRoot,
 };
 
 fn test_app() -> App {
@@ -313,7 +316,7 @@ fn the_menu_bar_holds_the_inspector_menus_and_controls_after_the_registered_menu
         .filter(|&entity| world.get::<FeathersMenuButton>(entity).is_some())
         .map(|button| text_under(world, button))
         .collect();
-    assert_eq!(buttons, ["Time", "Panel", "View"]);
+    assert_eq!(buttons, ["Time", "Panel", "Editor"]);
     assert_eq!(text_under(world, bar), "Bevy");
     assert!(descendants(world, bar)
         .into_iter()
@@ -567,5 +570,118 @@ fn rebuilding_the_focused_menu_clears_the_focus() {
     assert_eq!(
         menu_bar_menus(&mut app)[0].1,
         [item("Play"), item("Pause"), item("Step"), Shown::Separator]
+    );
+}
+
+fn menu_bar(app: &mut App) -> Entity {
+    let root = single::<With<EditorRoot>>(app);
+    app.world().get::<Children>(root).unwrap()[0]
+}
+
+fn bar_menu_buttons(app: &mut App) -> Vec<(String, Entity)> {
+    let bar = menu_bar(app);
+    let world = app.world();
+    descendants(world, bar)
+        .into_iter()
+        .filter(|&entity| world.get::<FeathersMenuButton>(entity).is_some())
+        .map(|button| (text_under(world, button), button))
+        .collect()
+}
+
+fn has_chevron(world: &World, button: Entity) -> bool {
+    descendants(world, button)
+        .into_iter()
+        .any(|entity| world.get::<ImageNode>(entity).is_some())
+}
+
+#[test]
+fn the_menu_bar_menus_are_plain_words_without_a_view_menu() {
+    let mut app = test_app();
+    show_editor(&mut app);
+    let buttons = bar_menu_buttons(&mut app);
+    assert!(buttons.iter().all(|(title, _)| title != "View"));
+    let world = app.world();
+    for (title, button) in &buttons {
+        assert_eq!(
+            has_chevron(world, *button),
+            title == "Editor",
+            "chevron on {title}"
+        );
+    }
+}
+
+const SECOND: &str = "second";
+
+#[derive(Component, Default, Clone)]
+struct SecondRoot;
+
+fn second_presentation() -> impl Scene {
+    bsn! { SecondRoot }
+}
+
+fn register_second(app: &mut App) {
+    app.register_inspector_presentation(
+        SECOND,
+        InspectorPresentation::new("Second", second_presentation),
+    );
+}
+
+#[test]
+fn the_presentation_dropdown_shows_the_current_presentation() {
+    let mut app = test_app_with(register_second);
+    show_editor(&mut app);
+    let (_, dropdown) = bar_menu_buttons(&mut app).pop().unwrap();
+    assert_eq!(text_under(app.world(), dropdown), "Editor");
+
+    *app.world_mut().resource_mut::<CurrentPresentation>() = CurrentPresentation::new(SECOND);
+    app.update();
+    assert_eq!(text_under(app.world(), dropdown), "Second");
+}
+
+#[test]
+fn choosing_a_presentation_from_the_dropdown_switches_to_it() {
+    let mut app = test_app_with(register_second);
+    show_editor(&mut app);
+    let (_, dropdown) = bar_menu_buttons(&mut app).pop().unwrap();
+    let menu = app.world().get::<ChildOf>(dropdown).unwrap().parent();
+    let popup = popup_of(&app, menu);
+    let world = app.world();
+    let items: Vec<(String, Entity)> = world
+        .get::<Children>(popup)
+        .unwrap()
+        .iter()
+        .map(|item| (text_under(world, item), item))
+        .collect();
+    let labels: Vec<&str> = items.iter().map(|(label, _)| label.as_str()).collect();
+    assert_eq!(labels, ["Second", "Editor"]);
+
+    app.world_mut().trigger(Activate { entity: items[0].1 });
+    app.update();
+    assert_eq!(app.world().resource::<CurrentPresentation>().key(), SECOND);
+    let world = app.world_mut();
+    let roots: Vec<String> = world
+        .query::<&InspectorPresentationRoot>()
+        .iter(world)
+        .map(|root| root.key().to_string())
+        .collect();
+    assert_eq!(roots, [SECOND]);
+    single::<With<SecondRoot>>(&mut app);
+}
+
+#[test]
+fn the_menu_bar_starts_with_the_bevy_logo() {
+    let mut app = test_app();
+    show_editor(&mut app);
+    let bar = menu_bar(&mut app);
+    let logo = single::<With<EditorLogo>>(&mut app);
+    let world = app.world();
+    assert_eq!(
+        descendants(world, bar).first(),
+        Some(&world.get::<ChildOf>(logo).unwrap().parent())
+    );
+    let image = world.get::<ImageNode>(logo).unwrap();
+    assert_eq!(
+        image.image.path().map(ToString::to_string).as_deref(),
+        Some("embedded://bevy_editor/assets/bevy_bird.png")
     );
 }

@@ -764,13 +764,15 @@ pub fn inspector_dock() -> impl Scene {
 
 /// A "Panel" menu listing the registered panels, with a check mark on the open ones.
 ///
-/// Each entry runs [`TogglePanel`]. The menu button takes `variant`.
-pub fn panel_menu(variant: ButtonVariant) -> impl Scene {
+/// Each entry runs [`TogglePanel`]. The menu button takes `variant`, and shows a chevron after its
+/// caption when `arrow` is true.
+pub fn panel_menu(variant: ButtonVariant, arrow: bool) -> impl Scene {
     bsn! {
         @FeathersMenu
         Children [
             @FeathersMenuButton {
                 @caption: bsn! { @caption("Panel") },
+                @arrow: {arrow},
             }
             variant
             --

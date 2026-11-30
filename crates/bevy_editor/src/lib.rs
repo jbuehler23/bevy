@@ -8,14 +8,15 @@
 //! status bar.
 //!
 //! [`EditorPlugin`] registers the presentation [`EditorPlugin::KEY`] with the inspector. The
-//! inspector's View menu or the `inspector.presentation.set` action switches to it, and the
+//! inspector's presentation list or the `inspector.presentation.set` action switches to it, and the
 //! inspector's toggle key shows and hides it. To start with it, set the `presentation` of
 //! [`InspectorPresentationPlugin`] to [`EditorPlugin::KEY`]. Its dock shows the same panels as the
 //! overlay in a layout of its own, and the group in the middle shows the app.
 //!
-//! The menu bar holds, from left to right, the menus of [`EditorMenus`], the inspector's Panel and
-//! View menus, and the Edit and Preview toggle with the time controls. Each menu entry runs an
-//! editor action and is disabled while the action is unavailable. The status bar shows the
+//! The menu bar holds, from left to right, the Bevy logo, the menus of [`EditorMenus`], the
+//! inspector's Panel menu, the Edit and Preview toggle, a dropdown with the current presentation,
+//! and the time controls. Each menu entry runs an editor action and is disabled while the action
+//! is unavailable. The status bar shows the
 //! [`InspectorMode`], and the frame rate and frame time when `FrameTimeDiagnosticsPlugin` is
 //! added.
 //!
@@ -34,6 +35,7 @@ pub use menu::*;
 use menu::{build_menu_bar, EditorMenuBar};
 
 use bevy_app::{App, Plugin, PostUpdate, Update};
+use bevy_asset::embedded_asset;
 use bevy_ecs::{
     component::Component, hierarchy::Children, name::Name, schedule::IntoScheduleConfigs,
 };
@@ -47,7 +49,7 @@ use bevy_feathers::{
     tokens,
 };
 use bevy_inspector::{
-    entity_tree::InspectorUi, inspector_dock, mode_toggle, panel_menu, presentation_menu,
+    entity_tree::InspectorUi, inspector_dock, mode_toggle, panel_menu, presentation_dropdown,
     time_controls::time_controls, InspectorPresentation, InspectorPresentationAppExt,
     InspectorPresentationPlugin, PauseTime, PlayTime, StepTime,
 };
@@ -55,7 +57,8 @@ use bevy_picking::Pickable;
 use bevy_scene::prelude::*;
 use bevy_text::{FontSourceTemplate, FontWeight};
 use bevy_ui::{
-    percent, px, AlignItems, FlexDirection, GlobalZIndex, Node, PositionType, UiRect, UiSystems,
+    percent, px, widget::ImageNode, AlignItems, FlexDirection, GlobalZIndex, Node, PositionType,
+    UiRect, UiSystems,
 };
 use bevy_ui_widgets::DragOverlayRoot;
 
@@ -76,6 +79,7 @@ impl Plugin for EditorPlugin {
         if !app.is_plugin_added::<InspectorPresentationPlugin>() {
             app.add_plugins(InspectorPresentationPlugin::default());
         }
+        embedded_asset!(app, "assets/bevy_bird.png");
         app.init_resource::<EditorMenus>()
             .register_inspector_presentation(
                 Self::KEY,
@@ -96,7 +100,13 @@ impl Plugin for EditorPlugin {
 #[derive(Component, Clone, Copy, Debug, Default)]
 pub struct EditorRoot;
 
+/// Marker for the Bevy logo at the start of the menu bar.
+#[derive(Component, Clone, Copy, Debug, Default)]
+pub struct EditorLogo;
+
 const EDITOR_Z: i32 = 40;
+const MENU_BAR_HEIGHT: f32 = 26.0;
+const LOGO: &str = "embedded://bevy_editor/assets/bevy_bird.png";
 
 fn editor_scene() -> impl Scene {
     bsn! {
@@ -128,8 +138,8 @@ fn menu_bar() -> impl Scene {
             flex_direction: FlexDirection::Row,
             align_items: AlignItems::Center,
             flex_shrink: 0.0,
-            min_height: size::ROW_HEIGHT,
-            padding: UiRect::axes(px(6), px(1)),
+            height: px(MENU_BAR_HEIGHT),
+            padding: UiRect::horizontal(px(12)),
             column_gap: px(2),
             border: UiRect::bottom(px(1)),
         }
@@ -142,10 +152,30 @@ fn menu_bar() -> impl Scene {
             weight: FontWeight::NORMAL,
         }
         Children [
-            @caption("Bevy")
             Node {
-                margin: UiRect::right(px(8)),
+                flex_direction: FlexDirection::Row,
+                align_items: AlignItems::Center,
+                column_gap: px(7),
+                margin: UiRect::right(px(7)),
             }
+            InheritableThemeTextColor(tokens::BUTTON_TEXT)
+            InheritableFont {
+                font: FontSourceTemplate::Families(fonts::SANS),
+                font_size: size::MEDIUM_FONT,
+                weight: FontWeight::BOLD,
+            }
+            Children [
+                EditorLogo
+                Node {
+                    width: px(18),
+                    height: px(18),
+                }
+                ImageNode {
+                    image: LOGO
+                }
+                --
+                @caption("Bevy")
+            ]
             --
             EditorMenuBar
             Node {
@@ -154,18 +184,19 @@ fn menu_bar() -> impl Scene {
                 column_gap: px(2),
             }
             --
-            @panel_menu(ButtonVariant::Plain)
-            --
-            @presentation_menu(ButtonVariant::Plain)
+            @panel_menu(ButtonVariant::Plain, false)
             --
             @flex_spacer()
             --
             @mode_toggle()
             --
+            @presentation_dropdown()
             Node {
-                margin: UiRect::left(px(6)),
+                min_width: px(130),
+                margin: UiRect::horizontal(px(6)),
             }
-            Children [ @time_controls() ]
+            --
+            @time_controls()
         ]
     }
 }

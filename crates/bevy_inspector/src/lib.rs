@@ -86,8 +86,9 @@ pub use crate::dock::{
 pub use crate::mode_toggle::mode_toggle;
 pub use crate::overlay::{InspectorOverlay, InspectorOverlayPlugin};
 pub use crate::presentation::{
-    presentation_menu, CurrentPresentation, InspectorPresentation, InspectorPresentationAppExt,
-    InspectorPresentationPlugin, InspectorPresentationRoot, InspectorPresentations,
+    presentation_dropdown, presentation_menu, CurrentPresentation, InspectorPresentation,
+    InspectorPresentationAppExt, InspectorPresentationPlugin, InspectorPresentationRoot,
+    InspectorPresentations,
 };
 
 use crate::column_split::ColumnSplitPlugin;

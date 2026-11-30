@@ -266,6 +266,7 @@ fn editor_menu(menu: BuiltMenu) -> impl Scene {
         Children [
             @FeathersMenuButton {
                 @caption: bsn! { @caption(title) },
+                @arrow: false,
             }
             ButtonVariant::Plain
             --

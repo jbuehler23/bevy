@@ -1,6 +1,6 @@
 //! Shows the inspector as an editor, with a menu bar across the top, the inspector's panels in a
-//! dock around the app, and a status bar along the bottom. F12 hides and shows it, and the View
-//! menu switches between the editor and the overlay.
+//! dock around the app, and a status bar along the bottom. F12 hides and shows it, and the
+//! dropdown at the right of the menu bar switches between the editor and the overlay.
 //!
 //! The app adds a "Spin" panel below the app, and a "Cube" menu whose entry runs an action of the
 //! app's own that resets the cube's rotation.

@@ -13,8 +13,8 @@
 //! despawned and restored when it is spawned again.
 //!
 //! Every presentation shows the panels in [`InspectorPanels`] and shares their open and closed
-//! state. The View menu of [`presentation_menu`] lists the presentations and runs
-//! [`SetPresentation`].
+//! state. The View menu of [`presentation_menu`] and the dropdown of [`presentation_dropdown`]
+//! list the presentations and run [`SetPresentation`].
 
 use alloc::{
     boxed::Box,
@@ -25,7 +25,7 @@ use alloc::{
 use bevy_app::{App, Plugin, PostStartup, PostUpdate, PreUpdate, Update};
 use bevy_camera::visibility::{Visibility, VisibilitySystems};
 use bevy_ecs::{
-    change_detection::{DetectChanges, DetectChangesMut},
+    change_detection::{DetectChanges, DetectChangesMut, Ref},
     component::Component,
     entity::Entity,
     hierarchy::{ChildOf, Children},
@@ -48,7 +48,7 @@ use bevy_input_focus::InputFocus;
 use bevy_log::warn;
 use bevy_platform::collections::HashMap;
 use bevy_scene::prelude::*;
-use bevy_ui::{Checked, DefaultUiCamera};
+use bevy_ui::{widget::Text, Checked, DefaultUiCamera, Node, UiSystems};
 use bevy_ui_widgets::{DockSystems, DockTree, MenuAction, MenuEvent, MenuPopup};
 
 use crate::{
@@ -67,9 +67,10 @@ use crate::{
 /// Adds what every inspector presentation needs, without the widget plugins they render with.
 ///
 /// It adds [`InspectorPlugin`], keeps every [`InspectorDock`] in step with [`InspectorPanels`],
-/// fills the Panel and View menus and the mode toggles, shows and hides the current presentation
-/// when [`toggle_key`](Self::toggle_key) is pressed, and registers the [`ToggleInspector`],
-/// [`SetPresentation`], [`OpenPanel`], [`ClosePanel`] and [`TogglePanel`] actions.
+/// fills the Panel and View menus, the presentation dropdown and the mode toggles, shows and hides
+/// the current presentation when [`toggle_key`](Self::toggle_key) is pressed, and registers the
+/// [`ToggleInspector`], [`SetPresentation`], [`OpenPanel`], [`ClosePanel`] and [`TogglePanel`]
+/// actions.
 ///
 /// It is part of `DefaultPlugins` with the `inspector` cargo feature, so an app configures it with
 /// `DefaultPlugins.set(InspectorPresentationPlugin { .. })`.
@@ -133,6 +134,12 @@ impl Plugin for InspectorPresentationPlugin {
                     .after(follow_inspector_panels)
                     .before(VisibilitySystems::VisibilityPropagate),
             );
+        app.add_systems(
+            PostUpdate,
+            sync_presentation_captions
+                .after(DockSystems::Titles)
+                .before(UiSystems::Prepare),
+        );
         if self.show_at_startup {
             app.add_systems(PostStartup, show_current_presentation);
         }
@@ -533,6 +540,45 @@ pub fn presentation_menu(variant: ButtonVariant) -> impl Scene {
     }
 }
 
+#[derive(Component, Clone, Default)]
+pub(crate) struct PresentationCaption;
+
+/// A dropdown that shows the current presentation's label and opens the list of presentations.
+///
+/// The list is the one of [`presentation_menu`], and each entry runs [`SetPresentation`].
+pub fn presentation_dropdown() -> impl Scene {
+    bsn! {
+        @FeathersMenu
+        Children [
+            @FeathersMenuButton {
+                @caption: bsn! { @caption("") PresentationCaption },
+            }
+            Node {
+                flex_grow: 1.0,
+            }
+            --
+            @FeathersMenuPopup
+            PresentationMenu
+        ]
+    }
+}
+
+pub(crate) fn sync_presentation_captions(
+    current: Res<CurrentPresentation>,
+    presentations: Res<InspectorPresentations>,
+    mut captions: Query<(&mut Text, Ref<PresentationCaption>)>,
+) {
+    let refresh = current.is_changed() || presentations.is_changed();
+    let label = presentations
+        .get(current.key())
+        .map_or(current.key(), InspectorPresentation::label);
+    for (mut text, caption) in &mut captions {
+        if (refresh || caption.is_added()) && text.0 != label {
+            text.0 = label.to_string();
+        }
+    }
+}
+
 pub(crate) fn build_presentation_menu(
     presentations: Res<InspectorPresentations>,
     mut menus: Query<(Entity, &mut PresentationMenu)>,
@@ -599,7 +645,7 @@ mod tests {
     use bevy_ecs::name::Name;
     use bevy_editor_actions::{ActionError, EditorAction, EditorActions, EditorActionsWorldExt};
     use bevy_picking::Pickable;
-    use bevy_ui::{percent, widget::Text, Node, PositionType};
+    use bevy_ui::{percent, PositionType};
 
     const TEST_PRESENTATION: &str = "test";
 

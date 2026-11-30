@@ -122,7 +122,7 @@ fn toolbar() -> impl Scene {
             --
             @time_controls()
             --
-            @panel_menu(ButtonVariant::Normal)
+            @panel_menu(ButtonVariant::Normal, true)
             --
             @presentation_menu(ButtonVariant::Normal)
             --
