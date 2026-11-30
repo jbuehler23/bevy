@@ -6,7 +6,7 @@ use bevy_ecs::{
     change_detection::DetectChanges,
     entity::Entity,
     hierarchy::Children,
-    lifecycle::RemovedComponents,
+    lifecycle::{Add, RemovedComponents},
     observer::On,
     query::{Added, Changed, Has, Or, With},
     reflect::ReflectComponent,
@@ -571,6 +571,35 @@ fn update_menuitem_styles(
     }
 }
 
+fn update_menuitem_styles_on_disabled(
+    add: On<Add<InteractionDisabled>>,
+    q_menuitems: Query<
+        (
+            Has<Pressed>,
+            &Hovered,
+            &ThemeBackgroundColor,
+            &InheritableThemeTextColor,
+        ),
+        With<FeathersMenuItem>,
+    >,
+    focus: Res<InputFocus>,
+    focus_visible: Res<InputFocusVisible>,
+    mut commands: Commands,
+) {
+    if let Ok((pressed, hovered, bg_color, font_color)) = q_menuitems.get(add.entity) {
+        set_menuitem_colors(
+            add.entity,
+            true,
+            pressed,
+            hovered.0,
+            Some(add.entity) == focus.get() && focus_visible.0,
+            bg_color,
+            font_color,
+            &mut commands,
+        );
+    }
+}
+
 fn update_menuitem_styles_remove(
     q_menuitems: Query<
         (
@@ -703,6 +732,7 @@ pub struct MenuPlugin;
 
 impl Plugin for MenuPlugin {
     fn build(&self, app: &mut bevy_app::App) {
+        app.add_observer(update_menuitem_styles_on_disabled);
         app.add_systems(
             PreUpdate,
             (

@@ -4,7 +4,7 @@ use bevy_app::{App, PostUpdate};
 use bevy_ecs::{
     component::Component,
     entity::Entity,
-    lifecycle::Remove,
+    lifecycle::{Insert, Remove},
     observer::On,
     query::{Has, QueryState, With},
     schedule::IntoScheduleConfigs,
@@ -58,6 +58,7 @@ struct DisabledByAction;
 
 pub(crate) fn build(app: &mut App) {
     app.add_observer(run_on_activate)
+        .add_observer(disable_on_bind)
         .add_observer(clear_on_unbind)
         .add_systems(
             PostUpdate,
@@ -71,6 +72,24 @@ fn run_on_activate(activate: On<Activate>, bindings: Query<&RunAction>, mut comm
     if let Ok(binding) = bindings.get(activate.entity) {
         commands.run_editor_action_by_id_with(binding.id.clone(), binding.args.clone());
     }
+}
+
+fn disable_on_bind(insert: On<Insert<RunAction>>, mut commands: Commands) {
+    let entity = insert.entity;
+    commands.queue(move |world: &mut World| {
+        let Some(binding) = world.get::<RunAction>(entity).cloned() else {
+            return;
+        };
+        if world.get::<InteractionDisabled>(entity).is_some() {
+            return;
+        }
+        let available = world
+            .is_editor_action_available_with(&binding.id, binding.args)
+            .unwrap_or(false);
+        if !available && let Ok(mut entity) = world.get_entity_mut(entity) {
+            entity.insert((DisabledByAction, InteractionDisabled));
+        }
+    });
 }
 
 fn clear_on_unbind(

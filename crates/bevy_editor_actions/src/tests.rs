@@ -748,6 +748,15 @@ mod ui {
     }
 
     #[test]
+    fn widget_bound_to_an_unavailable_action_is_disabled_before_the_next_update() {
+        let mut app = test_app();
+        let world = app.world_mut();
+        let widget = world.spawn(RunAction::by_id("test.missing")).id();
+        world.flush();
+        assert!(world.entity(widget).contains::<InteractionDisabled>());
+    }
+
+    #[test]
     fn widget_bound_to_unknown_id_is_disabled() {
         let mut app = test_app();
         let widget = app.world_mut().spawn(RunAction::by_id("test.missing")).id();
