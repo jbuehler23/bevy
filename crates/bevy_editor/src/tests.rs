@@ -4,7 +4,7 @@ use alloc::{
     vec::Vec,
 };
 
-use bevy_app::{App, PostUpdate, TaskPoolPlugin};
+use bevy_app::{App, AppExit, PostUpdate, TaskPoolPlugin};
 use bevy_asset::{AssetApp, AssetPlugin};
 use bevy_camera::visibility::{InheritedVisibility, Visibility};
 use bevy_diagnostic::{DiagnosticsPlugin, FrameCountPlugin, FrameTimeDiagnosticsPlugin};
@@ -21,6 +21,7 @@ use bevy_feathers::{
         Dimensionless, FeathersDockPlugin, FeathersMenuButton, FeathersMenuDivider,
         FeathersTabsPlugin, SplitPanePlugin, UnitsRegistry,
     },
+    font_styles::InheritableFont,
     theme::{ThemeBackgroundColor, UiTheme},
     FeathersSystems,
 };
@@ -30,10 +31,12 @@ use bevy_inspector::{
     entity_tree::InspectorUi, time_controls::TimeControls, CurrentPresentation, InspectorDock,
     InspectorMode, InspectorPanel, InspectorPanelAppExt, InspectorPanelPlacement, InspectorPanels,
     InspectorPresentation, InspectorPresentationAppExt, InspectorPresentationRoot,
-    InspectorPresentations, PlayTime, SetPresentation, StepTime, ToggleInspector,
+    InspectorPresentations, PauseTime, PlayTime, SetInspectorMode, SetPresentation, StepTime,
+    ToggleInspector,
 };
 use bevy_picking::Pickable;
 use bevy_scene::prelude::*;
+use bevy_text::FontSize;
 use bevy_time::TimeUpdateStrategy;
 use bevy_ui::{
     widget::{ImageNode, Text},
@@ -45,9 +48,10 @@ use bevy_ui_widgets::{
 };
 
 use crate::{
-    menu::{EditorMenuBar, EditorMenuItem},
+    menu::{EditorMenuBar, EditorMenuItem, EditorPanelMenu},
     status::{StatusFrameRate, StatusMode},
-    EditorLogo, EditorMenuAppExt, EditorMenuEntry, EditorMenus, EditorPlugin, EditorRoot,
+    EditorLogo, EditorMenu, EditorMenuAppExt, EditorMenuEntry, EditorMenus, EditorPlugin,
+    EditorRoot, Quit,
 };
 
 fn test_app() -> App {
@@ -166,6 +170,7 @@ fn menu_bar_menus(app: &mut App) -> Vec<(String, Vec<Shown>)> {
         .get::<Children>(bar)
         .into_iter()
         .flatten()
+        .filter(|&&menu| world.get::<EditorPanelMenu>(menu).is_none())
         .map(|&menu| {
             let children = world.get::<Children>(menu).unwrap();
             let button = children
@@ -192,6 +197,17 @@ fn menu_bar_menus(app: &mut App) -> Vec<(String, Vec<Shown>)> {
             (text_under(world, button), entries)
         })
         .collect()
+}
+
+fn debug_entries() -> Vec<Shown> {
+    vec![
+        item("Play"),
+        item("Pause"),
+        item("Step"),
+        Shown::Separator,
+        item("Edit Mode"),
+        item("Preview Mode"),
+    ]
 }
 
 fn item(label: &str) -> Shown {
@@ -229,26 +245,29 @@ fn register_reset(app: &mut App) {
 }
 
 #[test]
-fn the_menu_bar_lists_registered_menus_in_order_with_labels_from_the_actions() {
+fn the_menu_bar_lists_the_standard_menus_with_labels_from_the_actions() {
     let mut app = test_app_with(register_reset);
-    app.add_editor_menu_entry("Scene", EditorMenuEntry::action_by_id("test.reset"))
-        .add_editor_menu_entry("Scene", EditorMenuEntry::Separator)
-        .add_editor_menu_entry(
-            "Scene",
-            EditorMenuEntry::action_by_id("test.reset").with_label("Reset Again"),
-        );
+    app.add_editor_menu_entry(
+        EditorMenus::PROJECT,
+        EditorMenuEntry::action_by_id("test.reset"),
+    )
+    .add_editor_menu_entry(EditorMenus::PROJECT, EditorMenuEntry::Separator)
+    .add_editor_menu_entry(
+        EditorMenus::PROJECT,
+        EditorMenuEntry::action_by_id("test.reset").with_label("Reset Again"),
+    );
     show_editor(&mut app);
     assert_eq!(
         menu_bar_menus(&mut app),
         [
+            ("File".to_string(), vec![item("Quit")]),
+            ("Edit".to_string(), vec![]),
+            ("Debug".to_string(), debug_entries()),
             (
-                "Time".to_string(),
-                vec![item("Play"), item("Pause"), item("Step")]
-            ),
-            (
-                "Scene".to_string(),
+                "Project".to_string(),
                 vec![item("Reset Scene"), Shown::Separator, item("Reset Again")]
             ),
+            ("Help".to_string(), vec![]),
         ]
     );
 }
@@ -256,7 +275,10 @@ fn the_menu_bar_lists_registered_menus_in_order_with_labels_from_the_actions() {
 #[test]
 fn a_menu_entry_runs_its_action_and_is_disabled_while_unavailable() {
     let mut app = test_app_with(register_reset);
-    app.add_editor_menu_entry("Scene", EditorMenuEntry::action_by_id("test.reset"));
+    app.add_editor_menu_entry(
+        EditorMenus::PROJECT,
+        EditorMenuEntry::action_by_id("test.reset"),
+    );
     show_editor(&mut app);
     let reset = menu_item(&mut app, "Reset Scene");
     assert!(app.world().get::<InteractionDisabled>(reset).is_some());
@@ -277,23 +299,26 @@ fn a_menu_entry_runs_its_action_and_is_disabled_while_unavailable() {
 fn an_entry_added_later_appears_in_the_menu_bar() {
     let mut app = test_app_with(register_reset);
     show_editor(&mut app);
-    assert_eq!(menu_bar_menus(&mut app).len(), 1);
-
-    app.add_editor_menu_entry("Time", EditorMenuEntry::Separator)
-        .add_editor_menu_entry("Scene", EditorMenuEntry::action_by_id("test.reset"));
+    app.add_editor_menu_entry(EditorMenus::DEBUG, EditorMenuEntry::Separator)
+        .add_editor_menu_entry(
+            EditorMenus::EDIT,
+            EditorMenuEntry::action_by_id("test.reset"),
+        );
     app.update();
     let menus = menu_bar_menus(&mut app);
-    assert_eq!(
-        menus[0].1,
-        [item("Play"), item("Pause"), item("Step"), Shown::Separator]
-    );
-    assert_eq!(menus[1], ("Scene".to_string(), vec![item("Reset Scene")]));
+    assert_eq!(menus[1], ("Edit".to_string(), vec![item("Reset Scene")]));
+    let mut debug = debug_entries();
+    debug.push(Shown::Separator);
+    assert_eq!(menus[2].1, debug);
 }
 
 #[test]
 fn an_entry_for_an_action_registered_later_takes_its_label() {
     let mut app = test_app();
-    app.add_editor_menu_entry("Scene", EditorMenuEntry::action_by_id("test.reset"));
+    app.add_editor_menu_entry(
+        EditorMenus::EDIT,
+        EditorMenuEntry::action_by_id("test.reset"),
+    );
     show_editor(&mut app);
     assert_eq!(menu_bar_menus(&mut app)[1].1, [item("test.reset")]);
     let reset = menu_item(&mut app, "test.reset");
@@ -305,23 +330,136 @@ fn an_entry_for_an_action_registered_later_takes_its_label() {
 }
 
 #[test]
-fn the_menu_bar_holds_the_inspector_menus_and_controls_after_the_registered_menus() {
+fn the_menu_bar_shows_the_standard_menus_with_the_panel_menu_and_the_presentation_dropdown() {
     let mut app = test_app();
     show_editor(&mut app);
+    let titles: Vec<String> = bar_menu_buttons(&mut app)
+        .into_iter()
+        .map(|(title, _)| title)
+        .collect();
+    assert_eq!(
+        titles,
+        ["File", "Edit", "Panel", "Debug", "Project", "Help", "Editor"]
+    );
+    let logo = single::<With<EditorLogo>>(&mut app);
+    let world = app.world();
+    let brand = world.get::<ChildOf>(logo).unwrap().parent();
+    let title_fonts = bar_menu_buttons(&mut app)
+        .into_iter()
+        .filter(|(title, _)| title != "Editor")
+        .map(|(_, button)| button)
+        .chain([brand]);
+    for entity in title_fonts {
+        let font = app.world().get::<InheritableFont>(entity).unwrap();
+        assert!(matches!(font.font_size, FontSize::Px(13.0)));
+    }
+    let bar = menu_bar(&mut app);
     let root = single::<With<EditorRoot>>(&mut app);
     let world = app.world();
-    let bar = world.get::<Children>(root).unwrap()[0];
-    let buttons: Vec<String> = descendants(world, bar)
-        .into_iter()
-        .filter(|&entity| world.get::<FeathersMenuButton>(entity).is_some())
-        .map(|button| text_under(world, button))
-        .collect();
-    assert_eq!(buttons, ["Time", "Panel", "Editor"]);
     assert_eq!(text_under(world, bar), "Bevy");
     assert!(descendants(world, bar)
         .into_iter()
         .any(|entity| world.get::<TimeControls>(entity).is_some()));
     assert!(world.get::<InspectorUi>(root).is_some());
+}
+
+#[test]
+fn an_app_menu_sits_between_project_and_help_and_is_hidden_while_empty() {
+    let mut app = test_app_with(register_reset);
+    app.add_editor_menu("Scene");
+    show_editor(&mut app);
+    let titles = |app: &mut App| -> Vec<String> {
+        bar_menu_buttons(app)
+            .into_iter()
+            .map(|(title, _)| title)
+            .collect()
+    };
+    assert!(!titles(&mut app).contains(&"Scene".to_string()));
+
+    app.add_editor_menu_entry("Scene", EditorMenuEntry::action_by_id("test.reset"));
+    app.update();
+    assert_eq!(
+        titles(&mut app),
+        ["File", "Edit", "Panel", "Debug", "Project", "Scene", "Help", "Editor"]
+    );
+}
+
+#[test]
+fn an_empty_standard_menu_is_disabled_until_it_gains_an_entry() {
+    let mut app = test_app_with(register_reset);
+    show_editor(&mut app);
+    let button = |app: &mut App, title: &str| {
+        bar_menu_buttons(app)
+            .into_iter()
+            .find(|(shown, _)| shown == title)
+            .unwrap()
+            .1
+    };
+    for (title, disabled) in [
+        ("File", false),
+        ("Edit", true),
+        ("Panel", false),
+        ("Debug", false),
+        ("Project", true),
+        ("Help", true),
+    ] {
+        let button = button(&mut app, title);
+        assert_eq!(
+            app.world().get::<InteractionDisabled>(button).is_some(),
+            disabled,
+            "{title}"
+        );
+    }
+
+    let help = button(&mut app, "Help");
+    app.world_mut().trigger(Activate { entity: help });
+    app.update();
+    let menu = menu_titled(&mut app, "Help");
+    let popup = popup_of(&app, menu);
+    assert_ne!(
+        app.world().get::<Visibility>(popup),
+        Some(&Visibility::Visible)
+    );
+
+    app.add_editor_menu_entry(
+        EditorMenus::HELP,
+        EditorMenuEntry::action_by_id("test.reset"),
+    );
+    app.update();
+    let help = button(&mut app, "Help");
+    assert!(app.world().get::<InteractionDisabled>(help).is_none());
+}
+
+#[test]
+fn quit_writes_app_exit() {
+    let mut app = test_app();
+    show_editor(&mut app);
+    assert_eq!(app.should_exit(), None);
+    let quit = menu_item(&mut app, "Quit");
+    app.world_mut().trigger(Activate { entity: quit });
+    app.update();
+    assert_eq!(app.should_exit(), Some(AppExit::Success));
+}
+
+#[test]
+fn the_mode_entries_set_the_inspector_mode() {
+    let mut app = test_app();
+    show_editor(&mut app);
+    let preview = menu_item(&mut app, "Preview Mode");
+    app.world_mut().trigger(Activate { entity: preview });
+    app.update();
+    assert_eq!(
+        *app.world().resource::<InspectorMode>(),
+        InspectorMode::Preview
+    );
+
+    let edit = menu_item(&mut app, "Edit Mode");
+    app.world_mut().trigger(Activate { entity: edit });
+    app.update();
+    assert_eq!(
+        *app.world().resource::<InspectorMode>(),
+        InspectorMode::Edit
+    );
 }
 
 #[test]
@@ -455,7 +593,7 @@ fn the_editor_dock_shows_the_registered_panels_in_their_placements_around_a_see_
 }
 
 #[test]
-fn the_editor_is_registered_as_a_presentation_with_a_time_menu() {
+fn the_editor_is_registered_as_a_presentation_with_the_standard_menus() {
     let app = test_app();
     let presentations = app.world().resource::<InspectorPresentations>();
     assert_eq!(
@@ -465,9 +603,27 @@ fn the_editor_is_registered_as_a_presentation_with_a_time_menu() {
         Some("Editor")
     );
     let menus = app.world().resource::<EditorMenus>();
-    let time = menus.get("Time").unwrap();
-    assert_eq!(time.entries()[0], EditorMenuEntry::action::<PlayTime>());
-    assert_eq!(time.entries()[2], EditorMenuEntry::action::<StepTime>());
+    let titles: Vec<&str> = menus.iter().map(EditorMenu::title).collect();
+    assert_eq!(titles, EditorMenus::STANDARD);
+    assert_eq!(
+        menus.get(EditorMenus::FILE).unwrap().entries(),
+        [EditorMenuEntry::action::<Quit>()]
+    );
+    assert_eq!(
+        menus.get(EditorMenus::DEBUG).unwrap().entries(),
+        [
+            EditorMenuEntry::action::<PlayTime>(),
+            EditorMenuEntry::action::<PauseTime>(),
+            EditorMenuEntry::action::<StepTime>(),
+            EditorMenuEntry::Separator,
+            EditorMenuEntry::action::<SetInspectorMode>()
+                .with_args(SetInspectorMode::args(InspectorMode::Edit))
+                .with_label("Edit Mode"),
+            EditorMenuEntry::action::<SetInspectorMode>()
+                .with_args(SetInspectorMode::args(InspectorMode::Preview))
+                .with_label("Preview Mode"),
+        ]
+    );
 }
 
 #[test]
@@ -539,16 +695,19 @@ fn menu_is_open(app: &App, menu: Entity) -> bool {
 #[test]
 fn an_open_menu_stays_open_when_another_menu_gains_an_entry() {
     let mut app = test_app_with(register_reset);
-    app.add_editor_menu_entry("Scene", EditorMenuEntry::action_by_id("test.reset"));
+    app.add_editor_menu_entry(
+        EditorMenus::EDIT,
+        EditorMenuEntry::action_by_id("test.reset"),
+    );
     show_editor(&mut app);
-    let time = open_menu(&mut app, "Time");
+    let debug = open_menu(&mut app, "Debug");
     let focused = app.world().resource::<InputFocus>().get();
     assert!(focused.is_some());
 
-    app.add_editor_menu_entry("Scene", EditorMenuEntry::Separator);
+    app.add_editor_menu_entry(EditorMenus::EDIT, EditorMenuEntry::Separator);
     app.update();
-    assert_eq!(menu_titled(&mut app, "Time"), time);
-    assert!(menu_is_open(&app, time));
+    assert_eq!(menu_titled(&mut app, "Debug"), debug);
+    assert!(menu_is_open(&app, debug));
     assert_eq!(app.world().resource::<InputFocus>().get(), focused);
     assert_eq!(
         menu_bar_menus(&mut app)[1].1,
@@ -560,17 +719,16 @@ fn an_open_menu_stays_open_when_another_menu_gains_an_entry() {
 fn rebuilding_the_focused_menu_clears_the_focus() {
     let mut app = test_app();
     show_editor(&mut app);
-    let time = open_menu(&mut app, "Time");
+    let debug = open_menu(&mut app, "Debug");
     assert!(app.world().resource::<InputFocus>().get().is_some());
 
-    app.add_editor_menu_entry("Time", EditorMenuEntry::Separator);
+    app.add_editor_menu_entry(EditorMenus::DEBUG, EditorMenuEntry::Separator);
     app.update();
-    assert!(app.world().get_entity(time).is_err());
+    assert!(app.world().get_entity(debug).is_err());
     assert_eq!(app.world().resource::<InputFocus>().get(), None);
-    assert_eq!(
-        menu_bar_menus(&mut app)[0].1,
-        [item("Play"), item("Pause"), item("Step"), Shown::Separator]
-    );
+    let mut entries = debug_entries();
+    entries.push(Shown::Separator);
+    assert_eq!(menu_bar_menus(&mut app)[2].1, entries);
 }
 
 fn menu_bar(app: &mut App) -> Entity {

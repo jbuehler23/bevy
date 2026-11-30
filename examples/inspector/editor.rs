@@ -2,8 +2,8 @@
 //! dock around the app, and a status bar along the bottom. F12 hides and shows it, and the
 //! dropdown at the right of the menu bar switches between the editor and the overlay.
 //!
-//! The app adds a "Spin" panel below the app, and a "Cube" menu whose entry runs an action of the
-//! app's own that resets the cube's rotation.
+//! The app adds a "Spin" panel below the app, and an entry to the Debug menu that runs an action of
+//! the app's own that resets the cube's rotation.
 //!
 //! Run with the `inspector` and `bevy_editor` features enabled:
 //! ```bash
@@ -12,7 +12,7 @@
 
 use bevy::{
     diagnostic::FrameTimeDiagnosticsPlugin,
-    editor::{EditorMenuAppExt, EditorMenuEntry, EditorPlugin},
+    editor::{EditorMenuAppExt, EditorMenuEntry, EditorMenus, EditorPlugin},
     editor_actions::prelude::*,
     feathers::display::label,
     inspector::{
@@ -37,7 +37,8 @@ fn main() {
             InspectorPanel::new("Spin", InspectorPanelPlacement::Bottom, spin_panel),
         )
         .register_editor_action::<ResetCube>()
-        .add_editor_menu_entry("Cube", EditorMenuEntry::action::<ResetCube>())
+        .add_editor_menu_entry(EditorMenus::DEBUG, EditorMenuEntry::Separator)
+        .add_editor_menu_entry(EditorMenus::DEBUG, EditorMenuEntry::action::<ResetCube>())
         .add_systems(Startup, setup)
         .add_systems(Update, (spin, show_angle))
         .run();

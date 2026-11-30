@@ -13,12 +13,11 @@
 //! [`InspectorPresentationPlugin`] to [`EditorPlugin::KEY`]. Its dock shows the same panels as the
 //! overlay in a layout of its own, and the group in the middle shows the app.
 //!
-//! The menu bar holds, from left to right, the Bevy logo, the menus of [`EditorMenus`], the
-//! inspector's Panel menu, the Edit and Preview toggle, a dropdown with the current presentation,
-//! and the time controls. Each menu entry runs an editor action and is disabled while the action
-//! is unavailable. The status bar shows the
-//! [`InspectorMode`], and the frame rate and frame time when `FrameTimeDiagnosticsPlugin` is
-//! added.
+//! The menu bar holds, from left to right, the Bevy logo, the menus of [`EditorMenus`] with the
+//! inspector's Panel menu after Edit, the Edit and Preview toggle, a dropdown with the current
+//! presentation, and the time controls. Each menu entry runs an editor action and is disabled
+//! while the action is unavailable. The status bar shows the [`InspectorMode`], and the frame rate
+//! and frame time when `FrameTimeDiagnosticsPlugin` is added.
 //!
 //! [`InspectorMode`]: bevy_inspector::InspectorMode
 
@@ -32,12 +31,16 @@ mod tests;
 
 pub use menu::*;
 
-use menu::{build_menu_bar, EditorMenuBar};
+use menu::{build_menu_bar, EditorMenuBar, EditorPanelMenu};
 
-use bevy_app::{App, Plugin, PostUpdate, Update};
+use bevy_app::{App, AppExit, Plugin, PostUpdate, Update};
 use bevy_asset::embedded_asset;
 use bevy_ecs::{
-    component::Component, hierarchy::Children, name::Name, schedule::IntoScheduleConfigs,
+    component::Component, hierarchy::Children, message::MessageWriter, name::Name,
+    schedule::IntoScheduleConfigs, system::In,
+};
+use bevy_editor_actions::{
+    action_system, ActionArgs, ActionResult, ActionSystem, EditorAction, EditorActionsAppExt,
 };
 use bevy_feathers::{
     constants::{fonts, size},
@@ -50,8 +53,9 @@ use bevy_feathers::{
 };
 use bevy_inspector::{
     entity_tree::InspectorUi, inspector_dock, mode_toggle, panel_menu, presentation_dropdown,
-    time_controls::time_controls, InspectorPresentation, InspectorPresentationAppExt,
-    InspectorPresentationPlugin, PauseTime, PlayTime, StepTime,
+    time_controls::time_controls, InspectorMode, InspectorPresentation,
+    InspectorPresentationAppExt, InspectorPresentationPlugin, PauseTime, PlayTime,
+    SetInspectorMode, StepTime,
 };
 use bevy_picking::Pickable;
 use bevy_scene::prelude::*;
@@ -64,8 +68,9 @@ use bevy_ui_widgets::DragOverlayRoot;
 
 /// Registers the editor presentation with the inspector.
 ///
-/// It adds [`InspectorPresentationPlugin`] if needed, and a "Time" menu with the inspector's play,
-/// pause and step actions. The presentation renders with `bevy_feathers`, so the app also needs
+/// It adds [`InspectorPresentationPlugin`] if needed, registers [`Quit`], and fills the standard
+/// menus: File with Quit, and Debug with the inspector's play, pause and step actions and the Edit
+/// and Preview modes. The presentation renders with `bevy_feathers`, so the app also needs
 /// `FeathersPlugins`, which the inspector overlay in `DefaultPlugins` adds.
 pub struct EditorPlugin;
 
@@ -85,14 +90,45 @@ impl Plugin for EditorPlugin {
                 Self::KEY,
                 InspectorPresentation::new("Editor", editor_scene),
             )
-            .add_editor_menu_entry("Time", EditorMenuEntry::action::<PlayTime>())
-            .add_editor_menu_entry("Time", EditorMenuEntry::action::<PauseTime>())
-            .add_editor_menu_entry("Time", EditorMenuEntry::action::<StepTime>())
+            .register_editor_action::<Quit>()
+            .add_editor_menu_entry(EditorMenus::FILE, EditorMenuEntry::action::<Quit>())
+            .add_editor_menu_entry(EditorMenus::DEBUG, EditorMenuEntry::action::<PlayTime>())
+            .add_editor_menu_entry(EditorMenus::DEBUG, EditorMenuEntry::action::<PauseTime>())
+            .add_editor_menu_entry(EditorMenus::DEBUG, EditorMenuEntry::action::<StepTime>())
+            .add_editor_menu_entry(EditorMenus::DEBUG, EditorMenuEntry::Separator)
+            .add_editor_menu_entry(
+                EditorMenus::DEBUG,
+                EditorMenuEntry::action::<SetInspectorMode>()
+                    .with_args(SetInspectorMode::args(InspectorMode::Edit))
+                    .with_label("Edit Mode"),
+            )
+            .add_editor_menu_entry(
+                EditorMenus::DEBUG,
+                EditorMenuEntry::action::<SetInspectorMode>()
+                    .with_args(SetInspectorMode::args(InspectorMode::Preview))
+                    .with_label("Preview Mode"),
+            )
             .add_systems(PostUpdate, build_menu_bar.before(UiSystems::Prepare))
             .add_systems(
                 Update,
                 (status::show_mode, status::show_frame_rate).ambiguous_with_all(),
             );
+    }
+}
+
+/// Quits the app by writing [`AppExit::Success`].
+pub struct Quit;
+
+impl EditorAction for Quit {
+    const ID: &'static str = "editor.quit";
+    const LABEL: &'static str = "Quit";
+    const DESCRIPTION: &'static str = "Quits the app";
+
+    fn run() -> impl ActionSystem {
+        action_system(|In(_): In<ActionArgs>, mut exit: MessageWriter<AppExit>| {
+            exit.write(AppExit::Success);
+            ActionResult::Finished
+        })
     }
 }
 
@@ -161,7 +197,7 @@ fn menu_bar() -> impl Scene {
             InheritableThemeTextColor(tokens::BUTTON_TEXT)
             InheritableFont {
                 font: FontSourceTemplate::Families(fonts::SANS),
-                font_size: size::MEDIUM_FONT,
+                font_size: size::COMPACT_FONT,
                 weight: FontWeight::BOLD,
             }
             Children [
@@ -183,8 +219,10 @@ fn menu_bar() -> impl Scene {
                 align_items: AlignItems::Center,
                 column_gap: px(2),
             }
-            --
-            @panel_menu(ButtonVariant::Plain, false)
+            Children [
+                @panel_menu(ButtonVariant::Plain, false, size::COMPACT_FONT)
+                EditorPanelMenu
+            ]
             --
             @flex_spacer()
             --

@@ -38,12 +38,14 @@ use bevy_feathers::{
         FeathersMenuPopup,
     },
     display::caption,
+    font_styles::InheritableFont,
     theme::{InheritableThemeTextColor, ThemeBackgroundColor, ThemeBorderColor},
     tokens,
 };
 use bevy_math::Rot2;
 use bevy_picking::Pickable;
 use bevy_scene::prelude::*;
+use bevy_text::FontSize;
 use bevy_ui::{
     px, BackgroundColor, Checkable, Checked, Display, Node, PositionType, UiRect, UiTransform,
 };
@@ -764,9 +766,9 @@ pub fn inspector_dock() -> impl Scene {
 
 /// A "Panel" menu listing the registered panels, with a check mark on the open ones.
 ///
-/// Each entry runs [`TogglePanel`]. The menu button takes `variant`, and shows a chevron after its
-/// caption when `arrow` is true.
-pub fn panel_menu(variant: ButtonVariant, arrow: bool) -> impl Scene {
+/// Each entry runs [`TogglePanel`]. The menu button takes `variant` and `font_size`, and shows a
+/// chevron after its caption when `arrow` is true.
+pub fn panel_menu(variant: ButtonVariant, arrow: bool, font_size: FontSize) -> impl Scene {
     bsn! {
         @FeathersMenu
         Children [
@@ -775,6 +777,9 @@ pub fn panel_menu(variant: ButtonVariant, arrow: bool) -> impl Scene {
                 @arrow: {arrow},
             }
             variant
+            InheritableFont {
+                font_size: {font_size},
+            }
             --
             @FeathersMenuPopup
             PanelMenu

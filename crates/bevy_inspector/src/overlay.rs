@@ -17,7 +17,7 @@
 use bevy_app::{App, Plugin};
 use bevy_ecs::{component::Component, hierarchy::Children, name::Name};
 use bevy_feathers::{
-    constants::icons,
+    constants::{icons, size},
     controls::ButtonVariant,
     display::icon,
     theme::{InheritableThemeTextColor, ThemeBackgroundColor, ThemeBorderColor},
@@ -122,7 +122,7 @@ fn toolbar() -> impl Scene {
             --
             @time_controls()
             --
-            @panel_menu(ButtonVariant::Normal, true)
+            @panel_menu(ButtonVariant::Normal, true, size::MEDIUM_FONT)
             --
             @presentation_menu(ButtonVariant::Normal)
             --
