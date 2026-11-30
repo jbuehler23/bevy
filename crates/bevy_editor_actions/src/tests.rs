@@ -560,7 +560,7 @@ fn commands_warn_on_skipped_run_without_error() {
 }
 
 #[test]
-fn commands_send_unknown_id_to_error_handler() {
+fn commands_do_not_send_unknown_id_to_error_handler() {
     static FAILED: AtomicBool = AtomicBool::new(false);
 
     let mut app = test_app();
@@ -570,7 +570,7 @@ fn commands_send_unknown_id_to_error_handler() {
     let world = app.world_mut();
     world.commands().run_editor_action_by_id("test.missing");
     world.flush();
-    assert!(FAILED.load(Ordering::Relaxed));
+    assert!(!FAILED.load(Ordering::Relaxed));
 }
 
 #[test]

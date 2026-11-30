@@ -332,10 +332,10 @@ fn check_available(
 
 /// Queues editor actions to run from [`Commands`].
 ///
-/// When the command applies, an unavailable action is logged at debug level and a run system
-/// skipped by failed parameter validation is logged as a warning. Any other [`ActionError`]
-/// goes to the command error handler. Queuing a run from inside a run system is the way to
-/// chain actions, including the same action.
+/// When the command applies, an unavailable action is logged at debug level. An unknown id, a
+/// rejected argument and a run system skipped by failed parameter validation are logged as
+/// warnings. A failing system goes to the command error handler. Queuing a run from inside a
+/// run system is the way to chain actions, including the same action.
 pub trait EditorActionsCommandsExt {
     /// Queues `A` to run with no arguments.
     fn run_editor_action<A: EditorAction>(&mut self);
@@ -372,7 +372,11 @@ impl EditorActionsCommandsExt for Commands<'_, '_> {
                     debug!("editor action `{id}` is not available");
                     Ok(())
                 }
-                Err(error @ ActionError::Skipped { .. }) => {
+                Err(
+                    error @ (ActionError::Skipped { .. }
+                    | ActionError::Unknown(_)
+                    | ActionError::Argument { .. }),
+                ) => {
                     warn!("{error}");
                     Ok(())
                 }
