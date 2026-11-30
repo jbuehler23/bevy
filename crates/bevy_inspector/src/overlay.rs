@@ -17,18 +17,25 @@
 //! registered while the overlay exists is added as the last tab of the group that holds the
 //! panels with the same [`InspectorPanelPlacement`], or in a new group if there is none. A panel
 //! registered again has its open tab rebuilt with the new title and content.
+//!
+//! The toolbar's Panel menu lists the registered panels and opens or closes them, as do
+//! [`OpenInspectorPanel`] and [`CloseInspectorPanel`]. [`InspectorPanels`] keeps which panels
+//! are closed, and a closed panel stays closed until it is opened again, even when it is
+//! registered again.
 
+use accesskit::Role;
+use bevy_a11y::AccessibilityNode;
 use bevy_app::{App, Plugin, PostUpdate, PreUpdate, Update};
-use bevy_camera::visibility::Visibility;
+use bevy_camera::visibility::{Visibility, VisibilitySystems};
 use bevy_ecs::{
     change_detection::{DetectChanges, DetectChangesMut, Ref},
     component::Component,
     entity::Entity,
-    event::EntityEvent,
-    hierarchy::Children,
+    event::{EntityEvent, Event},
+    hierarchy::{ChildOf, Children},
     name::Name,
     observer::On,
-    query::{Changed, Has, With},
+    query::{Added, Changed, Has, With, Without},
     resource::Resource,
     schedule::{common_conditions::resource_changed, IntoScheduleConfigs},
     system::{Commands, Query, Res, ResMut},
@@ -36,7 +43,10 @@ use bevy_ecs::{
 };
 use bevy_feathers::{
     constants::icons,
-    controls::{ButtonVariant, FeathersButton, FeathersDock},
+    controls::{
+        ButtonVariant, FeathersButton, FeathersDock, FeathersMenu, FeathersMenuButton,
+        FeathersMenuItem, FeathersMenuPopup,
+    },
     dark_theme::create_dark_theme,
     display::{caption, icon},
     rounded_corners::RoundedCorners,
@@ -44,17 +54,19 @@ use bevy_feathers::{
     tokens, FeathersPlugins,
 };
 use bevy_input::{keyboard::KeyCode, ButtonInput, InputSystems};
+use bevy_input_focus::InputFocus;
 use bevy_log::warn;
+use bevy_math::Rot2;
 use bevy_picking::{cursor::EntityCursor, Pickable};
 use bevy_scene::prelude::*;
 use bevy_ui::{
-    percent, px, AlignItems, BackgroundColor, BorderRadius, DefaultUiCamera, Display,
-    FlexDirection, FlexWrap, GlobalZIndex, Node, PositionType, UiRect,
+    percent, px, AlignItems, BackgroundColor, BorderRadius, Checkable, Checked, DefaultUiCamera,
+    Display, FlexDirection, FlexWrap, GlobalZIndex, Node, PositionType, UiRect, UiTransform,
 };
 use bevy_ui_widgets::{
     dock_self_update, Activate, Dialog, DialogDragHandle, DockEdge, DockError, DockLeaf, DockNode,
     DockNodeBinding, DockNodeId, DockPanelContent, DockPanelTitle, DockSystems, DockTree,
-    DragOverlayRoot, SplitPane, TabList,
+    DragOverlayRoot, MenuAction, MenuEvent, SplitPane, TabList,
 };
 use bevy_window::SystemCursorIcon;
 
@@ -94,15 +106,24 @@ impl Plugin for InspectorOverlayPlugin {
                     .before(bevy_picking::hover::generate_hovermap),
             )
             .add_systems(Update, sync_mode_toggles)
+            .add_observer(open_inspector_panel)
+            .add_observer(close_inspector_panel)
             .add_systems(
                 PostUpdate,
-                add_registered_panels
+                follow_inspector_panels
                     .run_if(resource_changed::<InspectorPanels>)
                     .before(DockSystems::Structure),
             )
             .add_systems(
                 PostUpdate,
                 (build_overlay_panels, see_through_empty_groups).in_set(DockSystems::Panels),
+            )
+            .add_systems(
+                PostUpdate,
+                (build_panel_menu, sync_panel_menu)
+                    .chain()
+                    .after(follow_inspector_panels)
+                    .before(VisibilitySystems::VisibilityPropagate),
             );
         app.world_mut()
             .resource_mut::<DetailsCollapsed>()
@@ -188,10 +209,12 @@ struct RegisteredPanel {
 /// The panels of the inspector overlay by dock panel key, in registration order.
 ///
 /// The inspector's own panels come first, and registration order is the order of tabs in a group.
+/// It also keeps the keys of closed panels, which the overlay leaves out of its dock.
 #[derive(Resource)]
 pub struct InspectorPanels {
     panels: Vec<RegisteredPanel>,
     next_revision: u64,
+    closed: Vec<String>,
 }
 
 impl Default for InspectorPanels {
@@ -199,6 +222,7 @@ impl Default for InspectorPanels {
         let mut panels = Self {
             panels: Vec::new(),
             next_revision: 0,
+            closed: Vec::new(),
         };
         panels
             .register(
@@ -265,6 +289,16 @@ impl InspectorPanels {
             .map(|registered| (registered.key.as_str(), &registered.panel))
     }
 
+    /// Returns true if a panel is registered under `key` and has not been closed with
+    /// [`CloseInspectorPanel`].
+    pub fn is_open(&self, key: &str) -> bool {
+        self.registered(key).is_some() && !self.is_closed(key)
+    }
+
+    fn is_closed(&self, key: &str) -> bool {
+        self.closed.iter().any(|closed| closed == key)
+    }
+
     fn registered(&self, key: &str) -> Option<&RegisteredPanel> {
         self.panels.iter().find(|registered| registered.key == key)
     }
@@ -293,6 +327,54 @@ impl InspectorPanelAppExt for App {
     }
 }
 
+/// Opens the panel under `key` in the inspector overlay and makes it the active tab of its group.
+///
+/// A closed panel joins its [`InspectorPanelPlacement`] group as a new tab, and a closed key with
+/// no registration joins the bottom group. Before the overlay is first shown, this only marks the
+/// panel open in [`InspectorPanels`], and the dock is built with it. A hidden overlay's dock
+/// changes right away.
+#[derive(Event, Clone, Debug)]
+pub struct OpenInspectorPanel {
+    /// The key the panel is registered under.
+    pub key: String,
+}
+
+impl OpenInspectorPanel {
+    /// Creates the event for the panel under `key`.
+    pub fn new(key: impl Into<String>) -> Self {
+        Self { key: key.into() }
+    }
+}
+
+/// Closes the panel under `key` in the inspector overlay, which stays closed until it is opened
+/// again, even if it is registered again.
+///
+/// Before the overlay is first shown, this only marks the panel closed in [`InspectorPanels`], and
+/// the dock is built without it. A hidden overlay's dock loses the tab right away.
+#[derive(Event, Clone, Debug)]
+pub struct CloseInspectorPanel {
+    /// The key the panel is registered under.
+    pub key: String,
+}
+
+impl CloseInspectorPanel {
+    /// Creates the event for the panel under `key`.
+    pub fn new(key: impl Into<String>) -> Self {
+        Self { key: key.into() }
+    }
+}
+
+#[derive(Component, Clone, Default)]
+struct PanelMenu {
+    entries: Vec<(String, String)>,
+}
+
+#[derive(Component, Clone, Default)]
+struct PanelMenuItem(String);
+
+#[derive(Component, Clone, Default)]
+struct PanelMenuCheck(String);
+
 #[derive(Component, Clone)]
 struct SeeThroughGroup {
     background: Option<ThemeBackgroundColor>,
@@ -305,7 +387,10 @@ struct ModeToggle(InspectorMode);
 fn toggle_inspector_overlay(
     key: Res<InspectorOverlayKey>,
     keys: Option<Res<ButtonInput<KeyCode>>>,
-    mut overlays: Query<&mut Visibility, With<InspectorOverlay>>,
+    mut overlays: Query<(Entity, &mut Visibility), With<InspectorOverlay>>,
+    menus: Query<(Entity, &Visibility), (With<PanelMenu>, Without<InspectorOverlay>)>,
+    parents: Query<&ChildOf>,
+    focus: Option<ResMut<InputFocus>>,
     mut theme: ResMut<UiTheme>,
     ui_camera: DefaultUiCamera,
     mut commands: Commands,
@@ -313,11 +398,27 @@ fn toggle_inspector_overlay(
     if !keys.is_some_and(|keys| keys.just_pressed(key.0)) {
         return;
     }
-    if let Ok(mut visibility) = overlays.single_mut() {
-        *visibility = match *visibility {
-            Visibility::Hidden => Visibility::Inherited,
-            _ => Visibility::Hidden,
-        };
+    if let Ok((overlay, mut visibility)) = overlays.single_mut() {
+        if *visibility == Visibility::Hidden {
+            *visibility = Visibility::Inherited;
+            return;
+        }
+        *visibility = Visibility::Hidden;
+        for (menu, visibility) in &menus {
+            if *visibility != Visibility::Hidden {
+                commands.trigger(MenuEvent {
+                    source: menu,
+                    action: MenuAction::CloseAll,
+                });
+            }
+        }
+        if let Some(mut focus) = focus
+            && focus.get().is_some_and(|focused| {
+                focused == overlay || parents.iter_ancestors(focused).any(|e| e == overlay)
+            })
+        {
+            focus.clear();
+        }
         return;
     }
     if theme.0.token_assignments.is_empty() {
@@ -388,21 +489,210 @@ fn build_overlay_panels(
     }
 }
 
-fn add_registered_panels(
+fn follow_inspector_panels(
     panels: Res<InspectorPanels>,
     mut docks: Query<&mut DockTree, With<OverlayDock>>,
 ) -> bevy_ecs::error::Result {
     for mut tree in &mut docks {
-        let Some((center, _)) = tree.leaves().find(|(_, leaf)| leaf.is_persistent()) else {
+        for key in &panels.closed {
+            remove_tabs(&mut tree, key)?;
+        }
+        let Some(center) = center_group(&tree) else {
             continue;
         };
         for (key, panel) in panels.iter() {
-            if tree.find_panel(key).is_none() {
+            if !panels.is_closed(key) && tree.find_panel(key).is_none() {
                 add_panel(&mut tree, &panels, center, key, panel.placement())?;
             }
         }
     }
     Ok(())
+}
+
+fn center_group(tree: &DockTree) -> Option<DockNodeId> {
+    tree.leaves()
+        .find(|(_, leaf)| leaf.is_persistent())
+        .map(|(leaf, _)| leaf)
+}
+
+fn remove_tabs(tree: &mut DockTree, key: &str) -> Result<(), DockError> {
+    while let Some((_, tab)) = tree.find_panel(key) {
+        tree.remove_tab(tab)?;
+    }
+    Ok(())
+}
+
+fn open_inspector_panel(
+    open: On<OpenInspectorPanel>,
+    mut panels: ResMut<InspectorPanels>,
+    mut docks: Query<&mut DockTree, With<OverlayDock>>,
+) -> bevy_ecs::error::Result {
+    let key = open.key.as_str();
+    let was_closed = panels.is_closed(key);
+    if was_closed {
+        panels.closed.retain(|closed| closed != key);
+    }
+    let placement = panels
+        .get(key)
+        .map(InspectorPanel::placement)
+        .or(was_closed.then_some(InspectorPanelPlacement::Bottom));
+    for mut tree in &mut docks {
+        if tree.find_panel(key).is_none() {
+            let (Some(placement), Some(center)) = (placement, center_group(&tree)) else {
+                continue;
+            };
+            add_panel(&mut tree, &panels, center, key, placement)?;
+        }
+        if let Some((leaf, tab)) = tree.find_panel(key) {
+            tree.set_active(leaf, tab)?;
+        }
+    }
+    Ok(())
+}
+
+fn close_inspector_panel(
+    close: On<CloseInspectorPanel>,
+    mut panels: ResMut<InspectorPanels>,
+    mut docks: Query<&mut DockTree, With<OverlayDock>>,
+) -> bevy_ecs::error::Result {
+    let key = close.key.as_str();
+    if !panels.is_closed(key) {
+        panels.closed.push(key.into());
+    }
+    for mut tree in &mut docks {
+        remove_tabs(&mut tree, key)?;
+    }
+    Ok(())
+}
+
+fn panel_menu_entries<'a>(
+    panels: &InspectorPanels,
+    trees: impl Iterator<Item = &'a DockTree>,
+) -> Vec<(String, String)> {
+    let mut unregistered: Vec<String> = trees
+        .flat_map(|tree| tree.tabs().map(|(_, tab)| tab.panel.as_str().to_owned()))
+        .chain(panels.closed.iter().cloned())
+        .filter(|key| panels.get(key).is_none())
+        .collect();
+    unregistered.sort_unstable();
+    unregistered.dedup();
+    panels
+        .iter()
+        .map(|(key, panel)| (key.to_owned(), panel.title().to_owned()))
+        .chain(unregistered.into_iter().map(|key| (key.clone(), key)))
+        .collect()
+}
+
+fn build_panel_menu(
+    panels: Res<InspectorPanels>,
+    docks: Query<Ref<DockTree>, With<OverlayDock>>,
+    mut menus: Query<(Entity, &mut PanelMenu)>,
+    mut commands: Commands,
+) {
+    let changed = panels.is_changed() || docks.iter().any(|tree| tree.is_changed());
+    for (menu, mut built) in &mut menus {
+        if !(changed || built.is_added()) {
+            continue;
+        }
+        let entries = panel_menu_entries(&panels, docks.iter().map(Ref::into_inner));
+        if built.entries == entries {
+            continue;
+        }
+        let items: Vec<_> = entries
+            .iter()
+            .map(|(key, title)| panel_menu_item(key.clone(), title.clone()))
+            .collect();
+        built.entries = entries;
+        commands
+            .entity(menu)
+            .despawn_related::<Children>()
+            .apply_scene(bsn! { Children [ {items} ] });
+    }
+}
+
+fn sync_panel_menu(
+    panels: Res<InspectorPanels>,
+    added: Query<(), Added<PanelMenuItem>>,
+    items: Query<(Entity, &PanelMenuItem, Has<Checked>)>,
+    mut checks: Query<(&PanelMenuCheck, &mut Visibility)>,
+    mut commands: Commands,
+) {
+    if !panels.is_changed() && added.is_empty() {
+        return;
+    }
+    for (item, PanelMenuItem(key), checked) in &items {
+        match (panels.is_closed(key), checked) {
+            (false, false) => {
+                commands.entity(item).insert(Checked);
+            }
+            (true, true) => {
+                commands.entity(item).remove::<Checked>();
+            }
+            _ => {}
+        }
+    }
+    for (PanelMenuCheck(key), mut visibility) in &mut checks {
+        visibility.set_if_neq(if panels.is_closed(key) {
+            Visibility::Hidden
+        } else {
+            Visibility::Inherited
+        });
+    }
+}
+
+fn on_panel_menu_item(
+    activate: On<Activate>,
+    items: Query<&PanelMenuItem>,
+    panels: Res<InspectorPanels>,
+    mut commands: Commands,
+) {
+    let Ok(PanelMenuItem(key)) = items.get(activate.event_target()) else {
+        return;
+    };
+    if panels.is_closed(key) {
+        commands.trigger(OpenInspectorPanel::new(key.clone()));
+    } else {
+        commands.trigger(CloseInspectorPanel::new(key.clone()));
+    }
+}
+
+fn panel_menu_item(key: String, title: String) -> impl Scene {
+    let check = key.clone();
+    bsn! {
+        @FeathersMenuItem {
+            @caption: bsn_list! {
+                Node {
+                    width: px(12),
+                    height: px(12),
+                    flex_shrink: 0.0,
+                    margin: UiRect::right(px(6)),
+                }
+                Children [
+                    Node {
+                        position_type: PositionType::Absolute,
+                        left: px(3),
+                        top: px(0),
+                        width: px(5),
+                        height: px(9),
+                        border: UiRect {
+                            bottom: px(2),
+                            right: px(2),
+                        },
+                    }
+                    UiTransform::from_rotation(Rot2::FRAC_PI_4)
+                    ThemeBorderColor(tokens::CHECKBOX_MARK)
+                    PanelMenuCheck({check})
+                    Visibility::Hidden
+                ]
+                --
+                @caption(title)
+            }
+        }
+        AccessibilityNode({accesskit::Node::new(Role::MenuItemCheckBox)})
+        Checkable
+        PanelMenuItem({key})
+        on(on_panel_menu_item)
+    }
 }
 
 fn see_through_empty_groups(
@@ -481,7 +771,9 @@ fn overlay_dock_tree(panels: &InspectorPanels) -> Result<DockTree, DockError> {
     let center = tree.root();
     tree.set_persistent(center, true)?;
     for (key, panel) in panels.iter() {
-        add_panel(&mut tree, panels, center, key, panel.placement())?;
+        if !panels.is_closed(key) {
+            add_panel(&mut tree, panels, center, key, panel.placement())?;
+        }
     }
     Ok(tree)
 }
@@ -622,6 +914,16 @@ fn toolbar() -> impl Scene {
             --
             @time_controls()
             --
+            @FeathersMenu
+            Children [
+                @FeathersMenuButton {
+                    @caption: bsn! { @caption("Panel") },
+                }
+                --
+                @FeathersMenuPopup
+                PanelMenu
+            ]
+            --
             DialogDragHandle
             EntityCursor::System(SystemCursorIcon::Grab)
             Node {
@@ -646,6 +948,7 @@ mod tests {
     };
     use bevy_app::TaskPoolPlugin;
     use bevy_asset::{AssetApp, AssetPlugin};
+    use bevy_camera::visibility::InheritedVisibility;
     use bevy_ecs::{
         entity::Entity, hierarchy::ChildOf, name::Name, prelude::*, system::RunSystemOnce,
     };
@@ -656,9 +959,15 @@ mod tests {
         theme::UiTheme,
         FeathersSystems,
     };
+    use bevy_input::{
+        keyboard::{Key, KeyboardInput},
+        ButtonState,
+    };
+    use bevy_input_focus::{tab_navigation::NavAction, FocusedInput, InputFocusVisible};
     use bevy_ui::UiSystems;
     use bevy_ui_widgets::{
-        DockChange, DockEdit, DockNodeId, DockPlugin, SelectedTreeItem, TabPlugin, ValueChange,
+        DockChange, DockEdit, DockNodeId, DockPlugin, MenuFocusState, MenuFocusSystem, MenuPlugin,
+        SelectedTreeItem, TabPlugin, ValueChange,
     };
 
     const ENTITIES: &str = InspectorPanels::ENTITIES;
@@ -682,6 +991,7 @@ mod tests {
             FeathersTabsPlugin,
             SplitPanePlugin,
             FeathersDockPlugin,
+            MenuPlugin,
             InspectorPlugin,
         ));
         app.init_asset::<bevy_image::Image>();
@@ -691,7 +1001,8 @@ mod tests {
         let mut units = UnitsRegistry::default();
         units.insert(&Dimensionless);
         app.insert_resource(units);
-        app.init_resource::<bevy_input_focus::InputFocus>();
+        app.init_resource::<InputFocus>();
+        app.init_resource::<InputFocusVisible>();
         app.insert_resource(InspectorOverlayKey(KeyCode::F12));
         app.add_systems(
             Update,
@@ -699,7 +1010,7 @@ mod tests {
         );
         app.add_systems(
             PostUpdate,
-            add_registered_panels
+            follow_inspector_panels
                 .run_if(resource_changed::<InspectorPanels>)
                 .before(DockSystems::Structure),
         );
@@ -707,9 +1018,56 @@ mod tests {
             PostUpdate,
             (build_overlay_panels, see_through_empty_groups).in_set(DockSystems::Panels),
         );
+        app.add_observer(open_inspector_panel)
+            .add_observer(close_inspector_panel)
+            .add_systems(
+                PostUpdate,
+                (build_panel_menu, sync_panel_menu)
+                    .chain()
+                    .after(follow_inspector_panels),
+            )
+            .add_systems(
+                PostUpdate,
+                inherit_visibility
+                    .after(sync_panel_menu)
+                    .before(MenuFocusSystem),
+            );
         app.configure_sets(PostUpdate, (UiSystems::Prepare, UiSystems::Content).chain());
         app.configure_sets(PostUpdate, FeathersSystems.in_set(UiSystems::Content));
         app
+    }
+
+    fn inherit_visibility(
+        roots: Query<Entity, Without<ChildOf>>,
+        children: Query<&Children>,
+        mut nodes: Query<(Option<&Visibility>, &mut InheritedVisibility)>,
+    ) {
+        fn visit(
+            entity: Entity,
+            parent_visible: bool,
+            children: &Query<&Children>,
+            nodes: &mut Query<(Option<&Visibility>, &mut InheritedVisibility)>,
+        ) {
+            let mut visible = parent_visible;
+            if let Ok((visibility, mut inherited)) = nodes.get_mut(entity) {
+                visible = match visibility {
+                    Some(Visibility::Hidden) => false,
+                    Some(Visibility::Visible) => true,
+                    _ => parent_visible,
+                };
+                inherited.set_if_neq(if visible {
+                    InheritedVisibility::VISIBLE
+                } else {
+                    InheritedVisibility::HIDDEN
+                });
+            }
+            for &child in children.get(entity).into_iter().flatten() {
+                visit(child, visible, children, nodes);
+            }
+        }
+        for root in &roots {
+            visit(root, true, &children, &mut nodes);
+        }
     }
 
     fn press(app: &mut App) {
@@ -1641,5 +1999,392 @@ mod tests {
         assert_eq!(single::<With<InspectorTreeView>>(&mut app), tree_view);
         let (tabs, _) = group_tabs(&mut app, DETAILS);
         assert_eq!(tabs, [DETAILS, "app.stats"]);
+    }
+
+    fn open_panel(app: &mut App, key: &str) {
+        app.world_mut().trigger(OpenInspectorPanel::new(key));
+        app.update();
+    }
+
+    fn close_panel(app: &mut App, key: &str) {
+        app.world_mut().trigger(CloseInspectorPanel::new(key));
+        app.update();
+    }
+
+    fn is_open(app: &mut App, key: &str) -> bool {
+        app.world().resource::<InspectorPanels>().is_open(key)
+    }
+
+    #[derive(Debug, PartialEq)]
+    struct MenuEntry {
+        key: String,
+        title: String,
+        checked: bool,
+    }
+
+    fn menu_entries(app: &mut App) -> Vec<MenuEntry> {
+        let menu = single::<With<PanelMenu>>(app);
+        app.world_mut()
+            .run_system_once(
+                move |children: Query<&Children>,
+                      items: Query<(
+                    &PanelMenuItem,
+                    Has<Checked>,
+                    Has<Checkable>,
+                    &AccessibilityNode,
+                )>,
+                      checks: Query<(&PanelMenuCheck, &Visibility)>,
+                      texts: Query<&bevy_ui::widget::Text>| {
+                    children
+                        .get(menu)
+                        .unwrap()
+                        .iter()
+                        .map(|item| {
+                            let (PanelMenuItem(key), checked, checkable, node) =
+                                items.get(item).unwrap();
+                            assert!(checkable);
+                            assert_eq!(node.role(), Role::MenuItemCheckBox);
+                            let mut title = None;
+                            for entity in children.iter_descendants(item) {
+                                if let Ok((check, visibility)) = checks.get(entity) {
+                                    assert_eq!(&check.0, key);
+                                    assert_eq!(*visibility == Visibility::Inherited, checked);
+                                }
+                                if let Ok(text) = texts.get(entity) {
+                                    title = Some(text.0.clone());
+                                }
+                            }
+                            MenuEntry {
+                                key: key.clone(),
+                                title: title.unwrap(),
+                                checked,
+                            }
+                        })
+                        .collect::<Vec<_>>()
+                },
+            )
+            .unwrap()
+    }
+
+    fn entry(key: &str, title: &str, checked: bool) -> MenuEntry {
+        MenuEntry {
+            key: key.into(),
+            title: title.into(),
+            checked,
+        }
+    }
+
+    fn menu_item(app: &mut App, key: &str) -> Entity {
+        let world = app.world_mut();
+        world
+            .query::<(Entity, &PanelMenuItem)>()
+            .iter(world)
+            .find(|(_, item)| item.0 == key)
+            .unwrap()
+            .0
+    }
+
+    fn menu_items(app: &mut App) -> Vec<Entity> {
+        let menu = single::<With<PanelMenu>>(app);
+        app.world().get::<Children>(menu).unwrap().to_vec()
+    }
+
+    fn menu_is_open(app: &mut App) -> bool {
+        let menu = single::<With<PanelMenu>>(app);
+        app.world().get::<Visibility>(menu) == Some(&Visibility::Visible)
+            && app.world().get::<MenuFocusState>(menu) == Some(&MenuFocusState::Open)
+    }
+
+    fn open_menu(app: &mut App) {
+        let button = single::<With<FeathersMenuButton>>(app);
+        app.world_mut().trigger(MenuEvent {
+            source: button,
+            action: MenuAction::Open(NavAction::First),
+        });
+        app.update();
+        assert!(menu_is_open(app));
+    }
+
+    fn choose(app: &mut App, key: &str) {
+        let item = menu_item(app, key);
+        let input = KeyboardInput {
+            key_code: KeyCode::Enter,
+            logical_key: Key::Enter,
+            state: ButtonState::Pressed,
+            text: None,
+            repeat: false,
+            window: item,
+        };
+        app.world_mut()
+            .trigger(FocusedInput::new(item, input, item));
+        app.update();
+    }
+
+    #[test]
+    fn a_closed_panel_loses_its_tab_and_stays_closed_when_another_panel_is_registered() {
+        let mut app = test_app();
+        press(&mut app);
+        close_panel(&mut app, RESOURCES);
+        assert!(dock_tree(&mut app).find_panel(RESOURCES).is_none());
+        assert!(!is_open(&mut app, RESOURCES));
+        let world = app.world_mut();
+        assert_eq!(
+            world.query::<&InspectorResourceList>().iter(world).count(),
+            0
+        );
+
+        register(
+            &mut app,
+            "app.stats",
+            "Stats",
+            InspectorPanelPlacement::Left,
+        );
+        app.update();
+        let (tabs, _) = group_tabs(&mut app, ENTITIES);
+        assert_eq!(tabs, [ENTITIES, "app.stats"]);
+        assert!(!is_open(&mut app, RESOURCES));
+
+        app.register_inspector_panel(
+            RESOURCES,
+            InspectorPanel::new("Resources", InspectorPanelPlacement::Left, app_panel),
+        );
+        app.update();
+        assert!(!is_open(&mut app, RESOURCES));
+        assert!(dock_tree(&mut app).find_panel(RESOURCES).is_none());
+    }
+
+    #[test]
+    fn panels_closed_or_opened_before_the_overlay_is_first_shown_shape_its_dock() {
+        let mut app = test_app();
+        app.update();
+        app.world_mut().trigger(CloseInspectorPanel::new(RESOURCES));
+        app.world_mut().trigger(CloseInspectorPanel::new(DETAILS));
+        app.world_mut().trigger(OpenInspectorPanel::new(DETAILS));
+        assert!(!is_open(&mut app, RESOURCES));
+        assert!(is_open(&mut app, DETAILS));
+        assert!(is_open(&mut app, ENTITIES));
+        assert!(!is_open(&mut app, "app.unknown"));
+
+        press(&mut app);
+        let tree = dock_tree(&mut app);
+        assert!(tree.find_panel(RESOURCES).is_none());
+        let (tabs, _) = group_tabs(&mut app, ENTITIES);
+        assert_eq!(tabs, [ENTITIES]);
+        let (tabs, _) = group_tabs(&mut app, DETAILS);
+        assert_eq!(tabs, [DETAILS]);
+        assert_eq!(tree.leaves().count(), 3);
+
+        press(&mut app);
+        open_panel(&mut app, RESOURCES);
+        assert!(is_open(&mut app, RESOURCES));
+        let (tabs, active) = group_tabs(&mut app, ENTITIES);
+        assert_eq!(tabs, [ENTITIES, RESOURCES]);
+        assert_eq!(active.as_deref(), Some(RESOURCES));
+    }
+
+    #[test]
+    fn opening_a_closed_panel_puts_it_back_in_its_placement_group() {
+        let mut app = test_app();
+        press(&mut app);
+        close_panel(&mut app, RESOURCES);
+        open_panel(&mut app, RESOURCES);
+        let (tabs, active) = group_tabs(&mut app, ENTITIES);
+        assert_eq!(tabs, [ENTITIES, RESOURCES]);
+        assert_eq!(active.as_deref(), Some(RESOURCES));
+        assert!(shows(&mut app, RESOURCES));
+
+        close_panel(&mut app, DETAILS);
+        open_panel(&mut app, DETAILS);
+        let tree = dock_tree(&mut app);
+        let (right, _) = tree.find_panel(DETAILS).unwrap();
+        let root = tree.node(tree.root()).unwrap().as_split().unwrap();
+        let nodes: Vec<DockNodeId> = root.children().iter().map(|child| child.node).collect();
+        let (left, _) = tree.find_panel(ENTITIES).unwrap();
+        assert_eq!(nodes, [left, center(&tree), right]);
+        assert!(shows(&mut app, DETAILS));
+    }
+
+    #[test]
+    fn opening_an_open_panel_makes_it_the_active_tab() {
+        let mut app = test_app();
+        press(&mut app);
+        let tree = dock_tree(&mut app);
+        open_panel(&mut app, RESOURCES);
+        let (tabs, active) = group_tabs(&mut app, ENTITIES);
+        assert_eq!(tabs, [ENTITIES, RESOURCES]);
+        assert_eq!(active.as_deref(), Some(RESOURCES));
+        assert_eq!(dock_tree(&mut app).leaves().count(), tree.leaves().count());
+        assert!(shows(&mut app, RESOURCES));
+        assert!(!shows(&mut app, ENTITIES));
+    }
+
+    #[test]
+    fn closing_the_last_panel_of_a_side_group_keeps_the_center_and_the_other_side() {
+        let mut app = test_app();
+        press(&mut app);
+        let tree = dock_tree(&mut app);
+        let center = center(&tree);
+        let center_group = group(&mut app, center);
+        let (left, _) = tree.find_panel(ENTITIES).unwrap();
+
+        close_panel(&mut app, DETAILS);
+        let tree = dock_tree(&mut app);
+        let root = tree.node(tree.root()).unwrap().as_split().unwrap();
+        let nodes: Vec<DockNodeId> = root.children().iter().map(|child| child.node).collect();
+        assert_eq!(nodes, [left, center]);
+        assert!(tree.leaf(center).unwrap().is_persistent());
+        assert_eq!(group(&mut app, center), center_group);
+        assert!(see_through(&mut app, center_group));
+        let (tabs, active) = group_tabs(&mut app, ENTITIES);
+        assert_eq!(tabs, [ENTITIES, RESOURCES]);
+        assert_eq!(active.as_deref(), Some(ENTITIES));
+        assert!(!shows(&mut app, DETAILS));
+        assert!(shows(&mut app, ENTITIES));
+    }
+
+    #[test]
+    fn the_panel_menu_lists_panels_in_order_checks_open_ones_and_toggles_them() {
+        let mut app = test_app();
+        press(&mut app);
+        close_panel(&mut app, RESOURCES);
+        assert_eq!(
+            menu_entries(&mut app),
+            [
+                entry(ENTITIES, "Entities", true),
+                entry(RESOURCES, "Resources", false),
+                entry(DETAILS, "Details", true),
+            ]
+        );
+
+        open_menu(&mut app);
+        choose(&mut app, RESOURCES);
+        assert!(!menu_is_open(&mut app));
+        assert!(is_open(&mut app, RESOURCES));
+        assert!(dock_tree(&mut app).find_panel(RESOURCES).is_some());
+
+        open_menu(&mut app);
+        choose(&mut app, DETAILS);
+        assert!(!is_open(&mut app, DETAILS));
+        assert!(dock_tree(&mut app).find_panel(DETAILS).is_none());
+        assert_eq!(
+            menu_entries(&mut app),
+            [
+                entry(ENTITIES, "Entities", true),
+                entry(RESOURCES, "Resources", true),
+                entry(DETAILS, "Details", false),
+            ]
+        );
+    }
+
+    #[test]
+    fn hiding_the_overlay_closes_the_panel_menu() {
+        let mut app = test_app();
+        press(&mut app);
+        open_menu(&mut app);
+        assert!(app.world().resource::<InputFocus>().get().is_some());
+
+        press(&mut app);
+        let menu = single::<With<PanelMenu>>(&mut app);
+        assert_eq!(
+            app.world().get::<Visibility>(menu),
+            Some(&Visibility::Hidden)
+        );
+        assert_eq!(app.world().resource::<InputFocus>().get(), None);
+
+        press(&mut app);
+        assert_eq!(
+            app.world().get::<Visibility>(menu),
+            Some(&Visibility::Hidden)
+        );
+    }
+
+    #[test]
+    fn a_panel_registered_after_the_menu_was_built_appears_in_it() {
+        let mut app = test_app();
+        press(&mut app);
+        assert_eq!(menu_entries(&mut app).len(), 3);
+        register(
+            &mut app,
+            "app.stats",
+            "Stats",
+            InspectorPanelPlacement::Right,
+        );
+        app.update();
+        let entries = menu_entries(&mut app);
+        assert_eq!(entries.len(), 4);
+        assert_eq!(entries[3], entry("app.stats", "Stats", true));
+
+        close_panel(&mut app, "app.stats");
+        assert_eq!(
+            menu_entries(&mut app)[3],
+            entry("app.stats", "Stats", false)
+        );
+    }
+
+    #[test]
+    fn an_open_menu_keeps_its_entries_until_a_title_or_key_changes() {
+        let mut app = test_app();
+        press(&mut app);
+        let items = menu_items(&mut app);
+        open_menu(&mut app);
+
+        close_panel(&mut app, RESOURCES);
+        app.register_inspector_panel(
+            DETAILS,
+            InspectorPanel::new("Details", InspectorPanelPlacement::Right, app_panel),
+        );
+        app.update();
+        assert_eq!(menu_items(&mut app), items);
+        assert!(menu_is_open(&mut app));
+        assert_eq!(
+            menu_entries(&mut app)[1],
+            entry(RESOURCES, "Resources", false)
+        );
+
+        app.register_inspector_panel(
+            DETAILS,
+            InspectorPanel::new("Properties", InspectorPanelPlacement::Right, app_panel),
+        );
+        app.update();
+        assert_ne!(menu_items(&mut app), items);
+        assert_eq!(
+            menu_entries(&mut app)[2],
+            entry(DETAILS, "Properties", true)
+        );
+    }
+
+    #[test]
+    fn a_closed_key_with_no_registration_stays_in_the_menu_and_reopens() {
+        let mut app = test_app();
+        press(&mut app);
+        let dock = single::<With<OverlayDock>>(&mut app);
+        let mut tree = app.world_mut().get_mut::<DockTree>(dock).unwrap();
+        let center = center(&tree);
+        tree.add_tab(center, "other.build.panel").unwrap();
+        app.update();
+        assert_eq!(
+            menu_entries(&mut app)[3],
+            entry("other.build.panel", "other.build.panel", true)
+        );
+
+        close_panel(&mut app, "other.build.panel");
+        assert!(dock_tree(&mut app)
+            .find_panel("other.build.panel")
+            .is_none());
+        assert_eq!(
+            menu_entries(&mut app)[3],
+            entry("other.build.panel", "other.build.panel", false)
+        );
+
+        open_menu(&mut app);
+        choose(&mut app, "other.build.panel");
+        let tree = dock_tree(&mut app);
+        let (bottom, _) = tree.find_panel("other.build.panel").unwrap();
+        assert_eq!(tree.parent_of(bottom), tree.parent_of(center));
+        assert_eq!(title(&mut app, "other.build.panel"), "other.build.panel");
+        assert_eq!(
+            menu_entries(&mut app)[3],
+            entry("other.build.panel", "other.build.panel", true)
+        );
     }
 }
