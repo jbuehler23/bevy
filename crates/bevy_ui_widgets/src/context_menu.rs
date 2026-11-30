@@ -348,6 +348,8 @@ mod tests {
         .init_asset::<bevy_image::TextureAtlasLayout>()
         .init_resource::<bevy_picking::hover::HoverMap>()
         .init_resource::<bevy_picking::events::PointerState>()
+        .add_message::<bevy_picking::pointer::PointerInput>()
+        .add_message::<bevy_picking::backend::PointerHits>()
         .init_resource::<bevy_time::Time<bevy_time::Real>>()
         .init_resource::<Activated>()
         .init_resource::<Spawned>()
