@@ -22,9 +22,13 @@
 //! can be clicked without `MeshPickingPlugin`, and when it is added its settings and filters apply
 //! instead. In Edit mode the selected entity is also outlined with a gizmo box.
 //! [`InspectorMode::Preview`] leaves the pointer to the app and draws no outline.
+//!
+//! The inspector's controls run editor actions, such as [`PlayTime`] and [`TogglePanel`], which
+//! other tools can run by id too.
 
 extern crate alloc;
 
+mod actions;
 pub mod column_split;
 #[cfg(feature = "remote")]
 pub mod connection_panel;
@@ -60,6 +64,7 @@ use bevy_ecs::{
     system::{In, IntoSystem, Local, Query, Res, ResMut},
     world::World,
 };
+use bevy_editor_actions::{EditorActionsAppExt, EditorActionsPlugin};
 use bevy_feathers::FeathersSystems;
 use bevy_picking::{backend::PointerHits, pointer::PointerInput};
 use bevy_platform::collections::HashSet;
@@ -68,6 +73,8 @@ use bevy_text::EditableTextSystems;
 use bevy_time::{Real, Time, Timer, TimerMode};
 use bevy_ui::{Display as NodeDisplay, Node, UiSystems};
 use bevy_ui_widgets::{DockSystems, SelectedTreeItem};
+
+pub use crate::actions::*;
 
 use crate::column_split::ColumnSplitPlugin;
 use crate::details_panel::{
@@ -443,6 +450,8 @@ fn show_selection_in_lists(
 /// This plugin does not add the widget plugins the inspector renders with; the app is expected to
 /// add `bevy_feathers::FeathersPlugins` as well. Adding this plugin again has no effect.
 ///
+/// It adds [`EditorActionsPlugin`] if needed and registers the time and mode actions.
+///
 /// The local tree, resource list and details synchronization systems only run while
 /// [`entity_tree_visible`], [`resource_list_visible`] and [`details_panel_visible`] are `true`.
 pub struct InspectorPlugin;
@@ -470,6 +479,13 @@ impl Plugin for InspectorPlugin {
         if !app.is_plugin_added::<ColumnSplitPlugin>() {
             app.add_plugins(ColumnSplitPlugin);
         }
+        if !app.is_plugin_added::<EditorActionsPlugin>() {
+            app.add_plugins(EditorActionsPlugin);
+        }
+        app.register_editor_action::<PlayTime>()
+            .register_editor_action::<PauseTime>()
+            .register_editor_action::<StepTime>()
+            .register_editor_action::<SetInspectorMode>();
 
         embedded_asset!(app, "assets/icons/eye.png");
         embedded_asset!(app, "assets/icons/eye-closed.png");

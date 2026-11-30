@@ -12,13 +12,13 @@ use bevy_ecs::{
     hierarchy::Children,
     message::message_update_system,
     observer::On,
-    query::Has,
     reflect::ReflectComponent,
     resource::Resource,
     schedule::IntoScheduleConfigs,
-    system::{Commands, Local, Query, Res, ResMut},
+    system::{Commands, In, Local, Query, Res, ResMut},
     template::template,
 };
+use bevy_editor_actions::{ActionArgs, ActionResult, RunAction};
 use bevy_feathers::{
     controls::{ButtonVariant, FeathersButton, FeathersNumberInput, NumberInputStep, SoftLimit},
     display::caption,
@@ -27,12 +27,13 @@ use bevy_feathers::{
 use bevy_reflect::{prelude::ReflectDefault, Reflect};
 use bevy_scene::{bsn, on, Scene};
 use bevy_time::{Time, TimeSystems, Virtual};
-use bevy_ui::{
-    px, AlignItems, Display, FlexDirection, FlexWrap, InteractionDisabled, Node, UiSystems,
-};
-use bevy_ui_widgets::{Activate, NumericValue, ValueChange};
+use bevy_ui::{px, AlignItems, Display, FlexDirection, FlexWrap, Node, UiSystems};
+use bevy_ui_widgets::{NumericValue, ValueChange};
 
-use crate::entity_tree::InspectorUi;
+use crate::{
+    actions::{PauseTime, PlayTime, StepTime},
+    entity_tree::InspectorUi,
+};
 
 /// Marker for the root of [`time_controls`].
 #[derive(Component, Debug, Default, Clone, Copy, Reflect)]
@@ -64,16 +65,26 @@ pub const MAX_SPEED: f32 = 100.0;
 
 /// A one frame step of paused virtual time.
 #[derive(Resource, Debug, Default, Clone, Copy, PartialEq, Eq)]
-struct FrameStep {
+pub(crate) struct FrameStep {
     requested: bool,
     running: bool,
+}
+
+impl FrameStep {
+    fn paused(&self, time: &Time<Virtual>) -> bool {
+        time.is_paused() || self.running
+    }
 }
 
 /// A group of buttons that resume, pause and step virtual time, and an input for its speed.
 ///
 /// The controls act on the [`Time<Virtual>`] of the app the inspector runs in, and need
-/// [`InspectorPlugin`](crate::InspectorPlugin).
+/// [`InspectorPlugin`](crate::InspectorPlugin). The buttons run [`PlayTime`], [`PauseTime`] and
+/// [`StepTime`].
 pub fn time_controls() -> impl Scene {
+    let play = RunAction::new::<PlayTime>();
+    let pause = RunAction::new::<PauseTime>();
+    let step = RunAction::new::<StepTime>();
     bsn! {
         TimeControls
         InspectorUi
@@ -96,22 +107,21 @@ pub fn time_controls() -> impl Scene {
                     @corners: RoundedCorners::Left,
                 }
                 TimeControl::Play
-                on(time_control_activated)
+                play
                 --
                 @FeathersButton {
                     @caption: bsn! { @caption("Pause") },
                     @corners: RoundedCorners::None,
                 }
                 TimeControl::Pause
-                on(time_control_activated)
+                pause
                 --
                 @FeathersButton {
                     @caption: bsn! { @caption("Step") },
                     @corners: RoundedCorners::Right,
                 }
                 TimeControl::Step
-                InteractionDisabled
-                on(time_control_activated)
+                step
             ]
             --
             @FeathersNumberInput {
@@ -138,31 +148,38 @@ pub(crate) fn add_time_controls(app: &mut App) {
         .add_systems(PostUpdate, sync_time_controls.before(UiSystems::Prepare));
 }
 
-fn time_control_activated(
-    activate: On<Activate>,
-    controls: Query<&TimeControl>,
+pub(crate) fn play(
+    In(_): In<ActionArgs>,
     time: Option<ResMut<Time<Virtual>>>,
-    step: Option<ResMut<FrameStep>>,
-) {
-    let (Ok(control), Some(mut time)) = (controls.get(activate.entity), time) else {
-        return;
+    mut step: ResMut<FrameStep>,
+) -> ActionResult {
+    let Some(mut time) = time.filter(|time| step.paused(time)) else {
+        return ActionResult::Canceled;
     };
-    let paused = time.is_paused() || step.as_ref().is_some_and(|step| step.running);
-    match control {
-        TimeControl::Play if paused => {
-            time.unpause();
-            if let Some(mut step) = step {
-                *step = FrameStep::default();
-            }
-        }
-        TimeControl::Pause if !paused => time.pause(),
-        TimeControl::Step if paused => {
-            if let Some(mut step) = step {
-                step.requested = true;
-            }
-        }
-        TimeControl::Play | TimeControl::Pause | TimeControl::Step | TimeControl::Speed => {}
-    }
+    time.unpause();
+    *step = FrameStep::default();
+    ActionResult::Finished
+}
+
+pub(crate) fn pause(
+    In(_): In<ActionArgs>,
+    time: Option<ResMut<Time<Virtual>>>,
+    step: Res<FrameStep>,
+) -> ActionResult {
+    let Some(mut time) = time.filter(|time| !step.paused(time)) else {
+        return ActionResult::Canceled;
+    };
+    time.pause();
+    ActionResult::Finished
+}
+
+pub(crate) fn step(In(_): In<ActionArgs>, mut step: ResMut<FrameStep>) -> ActionResult {
+    step.requested = true;
+    ActionResult::Finished
+}
+
+pub(crate) fn step_available(time: Option<Res<Time<Virtual>>>, step: Res<FrameStep>) -> bool {
+    time.is_some_and(|time| step.paused(&time))
 }
 
 fn speed_changed(
@@ -217,7 +234,6 @@ fn sync_time_controls(
         &TimeControl,
         Option<&mut ButtonVariant>,
         Option<&NumericValue>,
-        Has<InteractionDisabled>,
     )>,
     mut commands: Commands,
 ) {
@@ -241,21 +257,15 @@ fn sync_time_controls(
     let Some(time) = time else {
         return;
     };
-    let paused = time.is_paused() || step.running;
+    let paused = step.paused(&time);
     let speed = NumericValue::F32(time.relative_speed());
-    for (entity, control, variant, value, disabled) in &mut controls {
+    for (entity, control, variant, value) in &mut controls {
         match control {
             TimeControl::Play | TimeControl::Pause => {
                 let selected = (*control == TimeControl::Pause) == paused;
                 if let Some(mut variant) = variant {
                     variant.set_if_neq(ButtonVariant::selected(selected));
                 }
-            }
-            TimeControl::Step if paused && disabled => {
-                commands.entity(entity).remove::<InteractionDisabled>();
-            }
-            TimeControl::Step if !paused && !disabled => {
-                commands.entity(entity).insert(InteractionDisabled);
             }
             TimeControl::Speed if value != Some(&speed) => {
                 commands.entity(entity).insert(speed);
@@ -271,6 +281,7 @@ mod tests {
     use bevy_app::{TaskPoolPlugin, Update};
     use bevy_asset::{AssetApp, AssetPlugin};
     use bevy_ecs::{query::With, world::World};
+    use bevy_editor_actions::{ActionError, EditorAction, EditorActions, EditorActionsWorldExt};
     use bevy_feathers::{
         controls::{Dimensionless, UnitsRegistry},
         theme::UiTheme,
@@ -278,9 +289,11 @@ mod tests {
     use bevy_input_focus::InputFocus;
     use bevy_scene::WorldSceneExt;
     use bevy_time::{TimePlugin, TimeUpdateStrategy};
+    use bevy_ui::InteractionDisabled;
+    use bevy_ui_widgets::Activate;
     use core::time::Duration;
 
-    use crate::InspectorPlugin;
+    use crate::{InspectorPlugin, SetInspectorMode};
 
     const FRAME: Duration = Duration::from_millis(20);
 
@@ -570,7 +583,9 @@ mod tests {
     fn without_the_inspector_plugin_clicks_do_not_panic_and_do_not_step() {
         let mut app = app_with(true, false);
         click(&mut app, TimeControl::Pause);
-        assert!(virtual_time(&app).is_paused());
+        assert!(!virtual_time(&app).is_paused());
+        app.world_mut().resource_mut::<Time<Virtual>>().pause();
+        app.update();
         let paused_at = virtual_time(&app).elapsed();
         click(&mut app, TimeControl::Step);
         set_speed(&mut app, 2.0);
@@ -602,5 +617,89 @@ mod tests {
         app.insert_resource(Time::<Virtual>::default());
         app.update();
         assert_eq!(root_display(app.world_mut()), Display::Flex);
+    }
+
+    #[test]
+    fn the_inspector_plugin_registers_the_time_and_mode_actions() {
+        let app = test_app(true);
+        let actions = app.world().resource::<EditorActions>();
+        for id in [
+            PlayTime::ID,
+            PauseTime::ID,
+            StepTime::ID,
+            SetInspectorMode::ID,
+        ] {
+            assert!(actions.contains(id), "{id} is not registered");
+        }
+    }
+
+    #[test]
+    fn running_step_by_id_while_time_runs_is_unavailable_and_does_nothing() {
+        let mut app = test_app(true);
+        let world = app.world_mut();
+        assert!(!world.is_editor_action_available(StepTime::ID).unwrap());
+        assert!(matches!(
+            world.run_editor_action_by_id(StepTime::ID),
+            Err(ActionError::Unavailable(_))
+        ));
+        assert!(!world.resource::<FrameStep>().requested);
+        app.update();
+        assert!(!virtual_time(&app).is_paused());
+    }
+
+    #[test]
+    fn step_is_unavailable_without_virtual_time() {
+        let mut app = test_app(false);
+        let world = app.world_mut();
+        assert!(!world.is_editor_action_available(StepTime::ID).unwrap());
+    }
+
+    #[test]
+    fn the_buttons_run_the_time_actions_and_step_follows_its_availability() {
+        let mut app = test_app(true);
+        for (kind, id) in [
+            (TimeControl::Play, PlayTime::ID),
+            (TimeControl::Pause, PauseTime::ID),
+            (TimeControl::Step, StepTime::ID),
+        ] {
+            let button = control(&mut app, kind);
+            assert_eq!(app.world().get::<RunAction>(button).unwrap().id, id);
+        }
+        assert!(step_disabled(&mut app));
+
+        app.world_mut().run_editor_action::<PauseTime>().unwrap();
+        app.update();
+        assert!(app
+            .world_mut()
+            .is_editor_action_available(StepTime::ID)
+            .unwrap());
+        assert!(!step_disabled(&mut app));
+
+        app.world_mut().run_editor_action::<PlayTime>().unwrap();
+        app.update();
+        assert!(step_disabled(&mut app));
+    }
+
+    #[test]
+    fn play_and_pause_stay_enabled_and_do_nothing_when_already_in_that_state() {
+        let mut app = test_app(true);
+        let world = app.world_mut();
+        assert_eq!(
+            world.run_editor_action::<PlayTime>().unwrap(),
+            ActionResult::Canceled
+        );
+        assert_eq!(
+            world.run_editor_action::<PauseTime>().unwrap(),
+            ActionResult::Finished
+        );
+        assert_eq!(
+            world.run_editor_action::<PauseTime>().unwrap(),
+            ActionResult::Canceled
+        );
+        app.update();
+        for kind in [TimeControl::Play, TimeControl::Pause] {
+            let button = control(&mut app, kind);
+            assert!(app.world().get::<InteractionDisabled>(button).is_none());
+        }
     }
 }

@@ -9,7 +9,8 @@
 //! on the left and the details on the right. The group between them has no tabs and shows the
 //! app, and the pointer reaches the app or picks for the inspector there, depending on the
 //! [`InspectorMode`]. Tabs can be dragged between groups or to the edge of one, and a draggable
-//! toolbar switches the mode and holds the [`time_controls`].
+//! toolbar switches the mode and holds the [`time_controls`]. The toolbar's controls run editor
+//! actions, and the key runs [`ToggleInspectorOverlay`].
 //!
 //! The overlay shows the panels in [`InspectorPanels`]. The inspector registers its own panels
 //! there, and an app or another crate adds one with
@@ -18,8 +19,9 @@
 //! panels with the same [`InspectorPanelPlacement`], or in a new group if there is none. A panel
 //! registered again has its open tab rebuilt with the new title and content.
 //!
-//! The toolbar's Panel menu lists the registered panels and opens or closes them, as do
-//! [`OpenInspectorPanel`] and [`CloseInspectorPanel`]. [`InspectorPanels`] keeps which panels
+//! The toolbar's Panel menu lists the registered panels and runs [`TogglePanel`] on them. The
+//! [`OpenPanel`], [`ClosePanel`] and [`TogglePanel`] actions trigger [`OpenInspectorPanel`] and
+//! [`CloseInspectorPanel`], which open and close panels. [`InspectorPanels`] keeps which panels
 //! are closed, and a closed panel stays closed until it is opened again, even when it is
 //! registered again.
 
@@ -31,15 +33,18 @@ use bevy_ecs::{
     change_detection::{DetectChanges, DetectChangesMut, Ref},
     component::Component,
     entity::Entity,
-    event::{EntityEvent, Event},
+    event::Event,
     hierarchy::{ChildOf, Children},
     name::Name,
     observer::On,
     query::{Added, Changed, Has, With, Without},
     resource::Resource,
     schedule::{common_conditions::resource_changed, IntoScheduleConfigs},
-    system::{Commands, Query, Res, ResMut},
+    system::{Commands, In, Query, Res, ResMut},
     template::template,
+};
+use bevy_editor_actions::{
+    ActionArgs, ActionResult, EditorActionsAppExt, EditorActionsCommandsExt, RunAction,
 };
 use bevy_feathers::{
     constants::icons,
@@ -64,13 +69,14 @@ use bevy_ui::{
     Display, FlexDirection, FlexWrap, GlobalZIndex, Node, PositionType, UiRect, UiTransform,
 };
 use bevy_ui_widgets::{
-    dock_self_update, Activate, Dialog, DialogDragHandle, DockEdge, DockError, DockLeaf, DockNode,
+    dock_self_update, Dialog, DialogDragHandle, DockEdge, DockError, DockLeaf, DockNode,
     DockNodeBinding, DockNodeId, DockPanelContent, DockPanelTitle, DockSystems, DockTree,
     DragOverlayRoot, MenuAction, MenuEvent, SplitPane, TabList,
 };
 use bevy_window::SystemCursorIcon;
 
 use crate::{
+    actions::{ClosePanel, OpenPanel, SetInspectorMode, ToggleInspectorOverlay, TogglePanel},
     details_panel::{details_body, DetailsCollapsed},
     entity_tree::{entity_tree_body, InspectorUi},
     resource_list::resource_list_body,
@@ -81,7 +87,8 @@ use crate::{
 /// Adds the inspector to an app as an overlay, hidden until [`toggle_key`](Self::toggle_key) is
 /// pressed.
 ///
-/// The inspector only walks the world while a view of it is showing.
+/// The inspector only walks the world while a view of it is showing. The plugin registers the
+/// [`ToggleInspectorOverlay`], [`OpenPanel`], [`ClosePanel`] and [`TogglePanel`] actions.
 pub struct InspectorOverlayPlugin {
     /// The key that shows and hides the overlay.
     pub toggle_key: KeyCode,
@@ -125,10 +132,18 @@ impl Plugin for InspectorOverlayPlugin {
                     .after(follow_inspector_panels)
                     .before(VisibilitySystems::VisibilityPropagate),
             );
+        register_overlay_actions(app);
         app.world_mut()
             .resource_mut::<DetailsCollapsed>()
             .by_default = true;
     }
+}
+
+fn register_overlay_actions(app: &mut App) {
+    app.register_editor_action::<ToggleInspectorOverlay>()
+        .register_editor_action::<OpenPanel>()
+        .register_editor_action::<ClosePanel>()
+        .register_editor_action::<TogglePanel>();
 }
 
 #[derive(Resource)]
@@ -365,7 +380,7 @@ impl CloseInspectorPanel {
 }
 
 #[derive(Component, Clone, Default)]
-struct PanelMenu {
+pub(crate) struct PanelMenu {
     entries: Vec<(String, String)>,
 }
 
@@ -387,6 +402,15 @@ struct ModeToggle(InspectorMode);
 fn toggle_inspector_overlay(
     key: Res<InspectorOverlayKey>,
     keys: Option<Res<ButtonInput<KeyCode>>>,
+    mut commands: Commands,
+) {
+    if keys.is_some_and(|keys| keys.just_pressed(key.0)) {
+        commands.run_editor_action::<ToggleInspectorOverlay>();
+    }
+}
+
+pub(crate) fn toggle_overlay(
+    In(_): In<ActionArgs>,
     mut overlays: Query<(Entity, &mut Visibility), With<InspectorOverlay>>,
     menus: Query<(Entity, &Visibility), (With<PanelMenu>, Without<InspectorOverlay>)>,
     parents: Query<&ChildOf>,
@@ -394,14 +418,11 @@ fn toggle_inspector_overlay(
     mut theme: ResMut<UiTheme>,
     ui_camera: DefaultUiCamera,
     mut commands: Commands,
-) {
-    if !keys.is_some_and(|keys| keys.just_pressed(key.0)) {
-        return;
-    }
+) -> ActionResult {
     if let Ok((overlay, mut visibility)) = overlays.single_mut() {
         if *visibility == Visibility::Hidden {
             *visibility = Visibility::Inherited;
-            return;
+            return ActionResult::Finished;
         }
         *visibility = Visibility::Hidden;
         for (menu, visibility) in &menus {
@@ -419,7 +440,7 @@ fn toggle_inspector_overlay(
         {
             focus.clear();
         }
-        return;
+        return ActionResult::Finished;
     }
     if theme.0.token_assignments.is_empty() {
         theme.0 = create_dark_theme();
@@ -428,16 +449,7 @@ fn toggle_inspector_overlay(
         warn!("The inspector overlay renders through the default UI camera, but there is none.");
     }
     commands.spawn_scene(overlay_scene());
-}
-
-fn on_mode_toggle(
-    activate: On<Activate>,
-    toggles: Query<&ModeToggle>,
-    mut mode: ResMut<InspectorMode>,
-) {
-    if let Ok(toggle) = toggles.get(activate.event_target()) {
-        mode.set_if_neq(toggle.0);
-    }
+    ActionResult::Finished
 }
 
 fn sync_mode_toggles(
@@ -565,6 +577,38 @@ fn close_inspector_panel(
     Ok(())
 }
 
+pub(crate) fn open_panel(In(args): In<ActionArgs>, mut commands: Commands) -> ActionResult {
+    let Some(key) = args.get_str("key") else {
+        return ActionResult::Canceled;
+    };
+    commands.trigger(OpenInspectorPanel::new(key));
+    ActionResult::Finished
+}
+
+pub(crate) fn close_panel(In(args): In<ActionArgs>, mut commands: Commands) -> ActionResult {
+    let Some(key) = args.get_str("key") else {
+        return ActionResult::Canceled;
+    };
+    commands.trigger(CloseInspectorPanel::new(key));
+    ActionResult::Finished
+}
+
+pub(crate) fn toggle_panel(
+    In(args): In<ActionArgs>,
+    panels: Res<InspectorPanels>,
+    mut commands: Commands,
+) -> ActionResult {
+    let Some(key) = args.get_str("key") else {
+        return ActionResult::Canceled;
+    };
+    if panels.is_closed(key) {
+        commands.trigger(OpenInspectorPanel::new(key));
+    } else {
+        commands.trigger(CloseInspectorPanel::new(key));
+    }
+    ActionResult::Finished
+}
+
 fn panel_menu_entries<'a>(
     panels: &InspectorPanels,
     trees: impl Iterator<Item = &'a DockTree>,
@@ -640,24 +684,9 @@ fn sync_panel_menu(
     }
 }
 
-fn on_panel_menu_item(
-    activate: On<Activate>,
-    items: Query<&PanelMenuItem>,
-    panels: Res<InspectorPanels>,
-    mut commands: Commands,
-) {
-    let Ok(PanelMenuItem(key)) = items.get(activate.event_target()) else {
-        return;
-    };
-    if panels.is_closed(key) {
-        commands.trigger(OpenInspectorPanel::new(key.clone()));
-    } else {
-        commands.trigger(CloseInspectorPanel::new(key.clone()));
-    }
-}
-
 fn panel_menu_item(key: String, title: String) -> impl Scene {
     let check = key.clone();
+    let toggle = RunAction::new::<TogglePanel>().with_args(TogglePanel::args(key.clone()));
     bsn! {
         @FeathersMenuItem {
             @caption: bsn_list! {
@@ -691,7 +720,7 @@ fn panel_menu_item(key: String, title: String) -> impl Scene {
         AccessibilityNode({accesskit::Node::new(Role::MenuItemCheckBox)})
         Checkable
         PanelMenuItem({key})
-        on(on_panel_menu_item)
+        toggle
     }
 }
 
@@ -871,6 +900,10 @@ fn overlay_scene() -> impl Scene {
 }
 
 fn toolbar() -> impl Scene {
+    let edit =
+        RunAction::new::<SetInspectorMode>().with_args(SetInspectorMode::args(InspectorMode::Edit));
+    let preview = RunAction::new::<SetInspectorMode>()
+        .with_args(SetInspectorMode::args(InspectorMode::Preview));
     bsn! {
         Dialog
         Node {
@@ -902,14 +935,14 @@ fn toolbar() -> impl Scene {
                     @corners: RoundedCorners::Left,
                 }
                 ModeToggle(InspectorMode::Edit)
-                on(on_mode_toggle)
+                edit
                 --
                 @FeathersButton {
                     @caption: bsn! { @caption("Preview") },
                     @corners: RoundedCorners::Right,
                 }
                 ModeToggle(InspectorMode::Preview)
-                on(on_mode_toggle)
+                preview
             ]
             --
             @time_controls()
@@ -952,6 +985,7 @@ mod tests {
     use bevy_ecs::{
         entity::Entity, hierarchy::ChildOf, name::Name, prelude::*, system::RunSystemOnce,
     };
+    use bevy_editor_actions::{ActionError, EditorAction, EditorActions, EditorActionsWorldExt};
     use bevy_feathers::{
         controls::{
             Dimensionless, FeathersDockPlugin, FeathersTabsPlugin, SplitPanePlugin, UnitsRegistry,
@@ -966,8 +1000,8 @@ mod tests {
     use bevy_input_focus::{tab_navigation::NavAction, FocusedInput, InputFocusVisible};
     use bevy_ui::UiSystems;
     use bevy_ui_widgets::{
-        DockChange, DockEdit, DockNodeId, DockPlugin, MenuFocusState, MenuFocusSystem, MenuPlugin,
-        SelectedTreeItem, TabPlugin, ValueChange,
+        Activate, DockChange, DockEdit, DockNodeId, DockPlugin, MenuFocusState, MenuFocusSystem,
+        MenuPlugin, SelectedTreeItem, TabPlugin, ValueChange,
     };
 
     const ENTITIES: &str = InspectorPanels::ENTITIES;
@@ -1034,6 +1068,7 @@ mod tests {
             );
         app.configure_sets(PostUpdate, (UiSystems::Prepare, UiSystems::Content).chain());
         app.configure_sets(PostUpdate, FeathersSystems.in_set(UiSystems::Content));
+        register_overlay_actions(&mut app);
         app
     }
 
@@ -2386,5 +2421,110 @@ mod tests {
             menu_entries(&mut app)[3],
             entry("other.build.panel", "other.build.panel", true)
         );
+    }
+
+    #[test]
+    fn the_overlay_registers_the_panel_and_overlay_actions() {
+        let app = test_app();
+        let actions = app.world().resource::<EditorActions>();
+        for id in [
+            ToggleInspectorOverlay::ID,
+            OpenPanel::ID,
+            ClosePanel::ID,
+            TogglePanel::ID,
+        ] {
+            assert!(actions.contains(id), "{id} is not registered");
+        }
+    }
+
+    #[test]
+    fn running_the_toggle_overlay_action_shows_and_hides_the_overlay() {
+        let mut app = test_app();
+        app.update();
+        assert!(overlays(&mut app).is_empty());
+
+        let result = app
+            .world_mut()
+            .run_editor_action_by_id(ToggleInspectorOverlay::ID);
+        assert_eq!(result.unwrap(), ActionResult::Finished);
+        app.update();
+        let overlay = overlays(&mut app)[0];
+        assert!(shows(&mut app, ENTITIES));
+
+        app.world_mut()
+            .run_editor_action::<ToggleInspectorOverlay>()
+            .unwrap();
+        app.update();
+        assert_eq!(
+            app.world().get::<Visibility>(overlay),
+            Some(&Visibility::Hidden)
+        );
+        assert!(!shows(&mut app, ENTITIES));
+
+        app.world_mut()
+            .run_editor_action::<ToggleInspectorOverlay>()
+            .unwrap();
+        app.update();
+        assert_eq!(overlays(&mut app), [overlay]);
+        assert!(shows(&mut app, ENTITIES));
+    }
+
+    #[test]
+    fn a_panel_menu_entry_runs_toggle_panel_with_its_key() {
+        let mut app = test_app();
+        press(&mut app);
+        let item = menu_item(&mut app, RESOURCES);
+        assert_eq!(
+            app.world().get::<RunAction>(item),
+            Some(&RunAction::new::<TogglePanel>().with_args(TogglePanel::args(RESOURCES)))
+        );
+
+        click(&mut app, item);
+        assert!(!is_open(&mut app, RESOURCES));
+        assert!(dock_tree(&mut app).find_panel(RESOURCES).is_none());
+
+        let item = menu_item(&mut app, RESOURCES);
+        click(&mut app, item);
+        assert!(is_open(&mut app, RESOURCES));
+        assert!(dock_tree(&mut app).find_panel(RESOURCES).is_some());
+    }
+
+    #[test]
+    fn panels_opened_and_closed_by_id_before_the_overlay_is_first_shown_shape_its_dock() {
+        let mut app = test_app();
+        register(
+            &mut app,
+            "app.stats",
+            "Stats",
+            InspectorPanelPlacement::Bottom,
+        );
+        app.update();
+        let world = app.world_mut();
+        world
+            .run_editor_action_by_id_with(ClosePanel::ID, ClosePanel::args("app.stats"))
+            .unwrap();
+        world
+            .run_editor_action_by_id_with(ClosePanel::ID, ClosePanel::args(RESOURCES))
+            .unwrap();
+        assert!(!is_open(&mut app, "app.stats"));
+
+        app.world_mut()
+            .run_editor_action_by_id_with(OpenPanel::ID, OpenPanel::args("app.stats"))
+            .unwrap();
+        assert!(is_open(&mut app, "app.stats"));
+        assert!(overlays(&mut app).is_empty());
+
+        press(&mut app);
+        let tree = dock_tree(&mut app);
+        assert!(tree.find_panel("app.stats").is_some());
+        assert!(tree.find_panel(RESOURCES).is_none());
+        assert_eq!(title(&mut app, "app.stats"), "Stats");
+    }
+
+    #[test]
+    fn the_panel_actions_require_a_key() {
+        let mut app = test_app();
+        let result = app.world_mut().run_editor_action::<OpenPanel>();
+        assert!(matches!(result, Err(ActionError::Argument { .. })));
     }
 }
