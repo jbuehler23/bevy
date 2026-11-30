@@ -1,0 +1,683 @@
+use alloc::{borrow::Cow, string::String, vec, vec::Vec};
+use core::sync::atomic::{AtomicBool, Ordering};
+
+use bevy_app::App;
+use bevy_ecs::{error::FallbackErrorHandler, prelude::*, system::RegisteredSystemError};
+
+use crate::{prelude::*, ActionError, ActionInfo, ActionRan, ArgumentProblem, EditorActions};
+
+#[derive(Resource, Default)]
+struct Log(Vec<String>);
+
+#[derive(Resource)]
+struct Enabled(bool);
+
+#[derive(Component)]
+struct Marker;
+
+struct Greet;
+
+impl EditorAction for Greet {
+    const ID: &'static str = "test.greet";
+    const LABEL: &'static str = "Greet";
+    const DESCRIPTION: &'static str = "Adds a greeting to the log";
+    const PARAMETERS: &'static [ActionParam] = &[
+        ActionParam::new("name", ActionValueKind::String, "Who to greet"),
+        ActionParam::new("volume", ActionValueKind::Float, ""),
+    ];
+
+    fn run() -> impl ActionSystem {
+        action_system(|In(args): In<ActionArgs>, mut log: ResMut<Log>| {
+            let name = args.get_str("name").unwrap_or("world");
+            log.0.push(alloc::format!("hello {name}"));
+            ActionResult::Finished
+        })
+    }
+
+    fn availability() -> impl AvailabilitySystem {
+        availability_system(|enabled: Res<Enabled>| enabled.0)
+    }
+}
+
+struct Decline;
+
+impl EditorAction for Decline {
+    const ID: &'static str = "test.decline";
+    const LABEL: &'static str = "Decline";
+
+    fn run() -> impl ActionSystem {
+        action_system(|In(_): In<ActionArgs>| ActionResult::Canceled)
+    }
+}
+
+struct GreetLoudly;
+
+impl EditorAction for GreetLoudly {
+    const ID: &'static str = Greet::ID;
+    const LABEL: &'static str = "Greet Loudly";
+
+    fn run() -> impl ActionSystem {
+        action_system(|In(_): In<ActionArgs>, mut log: ResMut<Log>| {
+            log.0.push("HELLO".into());
+            ActionResult::Finished
+        })
+    }
+}
+
+struct Scale;
+
+impl EditorAction for Scale {
+    const ID: &'static str = "test.scale";
+    const LABEL: &'static str = "Scale";
+    const PARAMETERS: &'static [ActionParam] =
+        &[ActionParam::new("factor", ActionValueKind::Float, "").required()];
+
+    fn run() -> impl ActionSystem {
+        action_system(|In(args): In<ActionArgs>, mut log: ResMut<Log>| {
+            log.0.push(alloc::format!("{:?}", args.get_f64("factor")));
+            ActionResult::Finished
+        })
+    }
+}
+
+struct NeedsMarker;
+
+impl EditorAction for NeedsMarker {
+    const ID: &'static str = "test.needs_marker";
+    const LABEL: &'static str = "Needs Marker";
+
+    fn run() -> impl ActionSystem {
+        action_system(|In(_): In<ActionArgs>, _marker: Single<&Marker>| ActionResult::Finished)
+    }
+}
+
+fn test_app() -> App {
+    let mut app = App::new();
+    app.add_plugins(EditorActionsPlugin)
+        .init_resource::<Log>()
+        .insert_resource(Enabled(true))
+        .register_editor_action::<Greet>()
+        .register_editor_action::<Decline>();
+    app
+}
+
+fn log(app: &App) -> &[String] {
+    &app.world().resource::<Log>().0
+}
+
+fn count_failures(app: &mut App) -> &'static AtomicBool {
+    static FAILED: AtomicBool = AtomicBool::new(false);
+    app.insert_resource(FallbackErrorHandler(|_, _| {
+        FAILED.store(true, Ordering::Relaxed);
+    }));
+    &FAILED
+}
+
+#[test]
+fn registers_before_plugin_is_added() {
+    let mut app = App::new();
+    app.register_editor_action::<Decline>()
+        .add_plugins(EditorActionsPlugin);
+    assert!(app
+        .world()
+        .resource::<EditorActions>()
+        .contains(Decline::ID));
+    assert_eq!(
+        app.world_mut().run_editor_action::<Decline>().unwrap(),
+        ActionResult::Canceled
+    );
+}
+
+#[test]
+fn registers_after_plugin_is_added() {
+    let mut app = App::new();
+    app.add_plugins(EditorActionsPlugin)
+        .register_editor_action::<Decline>();
+    assert!(app
+        .world()
+        .resource::<EditorActions>()
+        .contains(Decline::ID));
+}
+
+#[test]
+fn lists_actions_in_registration_order() {
+    let app = test_app();
+    let actions = app.world().resource::<EditorActions>();
+    let ids: Vec<_> = actions.iter().map(ActionInfo::id).collect();
+    assert_eq!(ids, [Greet::ID, Decline::ID]);
+    let greet = actions.get(Greet::ID).unwrap();
+    assert_eq!(greet.label(), "Greet");
+    assert_eq!(greet.description(), "Adds a greeting to the log");
+    assert_eq!(greet.parameters()[0].name(), "name");
+    assert_eq!(greet.parameters()[0].kind(), ActionValueKind::String);
+    assert_eq!(greet.parameters()[0].description(), "Who to greet");
+    assert!(!greet.parameters()[0].is_required());
+}
+
+#[test]
+fn runs_by_type_and_by_id() {
+    let mut app = test_app();
+    app.world_mut().run_editor_action::<Greet>().unwrap();
+    app.world_mut().run_editor_action_by_id(Greet::ID).unwrap();
+    assert_eq!(log(&app), ["hello world", "hello world"]);
+}
+
+#[test]
+fn passes_args_to_run_system() {
+    let mut app = test_app();
+    let args = ActionArgs::new().with("name", "bevy");
+    app.world_mut()
+        .run_editor_action_with::<Greet>(args.clone())
+        .unwrap();
+    app.world_mut()
+        .run_editor_action_by_id_with(Greet::ID, args)
+        .unwrap();
+    assert_eq!(log(&app), ["hello bevy", "hello bevy"]);
+}
+
+#[test]
+fn returns_run_system_result() {
+    let mut app = test_app();
+    let world = app.world_mut();
+    assert_eq!(
+        world.run_editor_action::<Greet>().unwrap(),
+        ActionResult::Finished
+    );
+    assert_eq!(
+        world.run_editor_action::<Decline>().unwrap(),
+        ActionResult::Canceled
+    );
+}
+
+#[test]
+fn unavailable_action_does_not_run() {
+    let mut app = test_app();
+    app.insert_resource(Enabled(false));
+    let world = app.world_mut();
+    assert!(!world.is_editor_action_available(Greet::ID).unwrap());
+    assert!(matches!(
+        world.run_editor_action::<Greet>(),
+        Err(ActionError::Unavailable(id)) if id == Greet::ID
+    ));
+    assert!(log(&app).is_empty());
+}
+
+#[test]
+fn skipped_availability_means_unavailable() {
+    let mut app = test_app();
+    app.register_editor_action_with_availability(
+        ActionInfo::new("test.marked", "Marked"),
+        |In(_): In<ActionArgs>| ActionResult::Finished,
+        |_marker: Single<&Marker>| true,
+    );
+    let world = app.world_mut();
+    assert!(!world.is_editor_action_available("test.marked").unwrap());
+    world.spawn(Marker);
+    assert!(world.is_editor_action_available("test.marked").unwrap());
+}
+
+#[test]
+fn failed_availability_reports_an_error() {
+    let mut app = test_app();
+    app.world_mut().remove_resource::<Enabled>();
+    assert!(matches!(
+        app.world_mut().run_editor_action::<Greet>(),
+        Err(ActionError::Availability { id, .. }) if id == Greet::ID
+    ));
+    assert!(log(&app).is_empty());
+}
+
+#[test]
+fn unknown_id_is_an_error() {
+    let mut app = test_app();
+    let world = app.world_mut();
+    assert!(matches!(
+        world.run_editor_action_by_id("test.missing"),
+        Err(ActionError::Unknown(id)) if id == "test.missing"
+    ));
+    assert!(matches!(
+        world.is_editor_action_available("test.missing"),
+        Err(ActionError::Unknown(_))
+    ));
+}
+
+#[test]
+fn undeclared_argument_is_rejected() {
+    let mut app = test_app();
+    let result = app
+        .world_mut()
+        .run_editor_action_with::<Greet>(ActionArgs::new().with("shout", true));
+    assert!(matches!(
+        result,
+        Err(ActionError::Argument { name, problem: ArgumentProblem::Undeclared, .. }) if name == "shout"
+    ));
+    assert!(log(&app).is_empty());
+}
+
+#[test]
+fn argument_of_wrong_kind_is_rejected() {
+    let mut app = test_app();
+    let result = app
+        .world_mut()
+        .run_editor_action_with::<Greet>(ActionArgs::new().with("name", 3));
+    assert!(matches!(
+        result,
+        Err(ActionError::Argument {
+            problem: ArgumentProblem::WrongKind {
+                expected: ActionValueKind::String,
+                found: ActionValueKind::Int
+            },
+            ..
+        })
+    ));
+    assert!(log(&app).is_empty());
+}
+
+#[test]
+fn int_argument_is_accepted_as_float() {
+    let mut app = test_app();
+    app.register_editor_action::<Scale>();
+    app.world_mut()
+        .run_editor_action_with::<Scale>(ActionArgs::new().with("factor", 2))
+        .unwrap();
+    assert_eq!(log(&app), ["Some(2.0)"]);
+}
+
+#[test]
+fn missing_required_argument_is_rejected() {
+    let mut app = test_app();
+    app.register_editor_action::<Scale>();
+    assert!(matches!(
+        app.world_mut().run_editor_action::<Scale>(),
+        Err(ActionError::Argument { name, problem: ArgumentProblem::Missing, .. }) if name == "factor"
+    ));
+    assert!(log(&app).is_empty());
+}
+
+#[test]
+fn reregistering_replaces_entry_and_unregisters_old_systems() {
+    let mut app = test_app();
+    let actions = app.world().resource::<EditorActions>();
+    let old = actions.entry(Greet::ID).unwrap();
+    let (old_run, old_available) = (old.run, old.available.unwrap());
+
+    app.register_editor_action::<GreetLoudly>();
+
+    let actions = app.world().resource::<EditorActions>();
+    assert_eq!(actions.len(), 2);
+    assert_eq!(actions.iter().next().unwrap().label(), "Greet Loudly");
+
+    let world = app.world_mut();
+    assert!(matches!(
+        world.run_system_with(old_run, ActionArgs::new()),
+        Err(RegisteredSystemError::SystemIdNotRegistered(_))
+    ));
+    assert!(matches!(
+        world.run_system(old_available),
+        Err(RegisteredSystemError::SystemIdNotRegistered(_))
+    ));
+
+    world.run_editor_action_by_id(Greet::ID).unwrap();
+    assert_eq!(log(&app), ["HELLO"]);
+}
+
+#[test]
+fn runtime_action_with_owned_id_runs_and_unregisters() {
+    let mut app = test_app();
+    let id = String::from("runtime.add");
+    let info = ActionInfo::new(id.clone(), String::from("Add"))
+        .with_description(String::from("Adds to the log"))
+        .with_parameters(vec![ActionParam::owned(
+            String::from("text"),
+            ActionValueKind::String,
+            "",
+        )
+        .required()]);
+    app.register_editor_action_with(info, |In(args): In<ActionArgs>, mut log: ResMut<Log>| {
+        log.0.push(args.get_str("text").unwrap().into());
+        ActionResult::Finished
+    });
+
+    let world = app.world_mut();
+    let run = world
+        .resource::<EditorActions>()
+        .entry(&id)
+        .map(|entry| entry.run)
+        .unwrap();
+    world
+        .run_editor_action_by_id_with(&id, ActionArgs::new().with("text", "runtime"))
+        .unwrap();
+
+    assert!(world.unregister_editor_action(&id));
+    assert!(!world.unregister_editor_action(&id));
+    assert!(!world.resource::<EditorActions>().contains(&id));
+    assert!(matches!(
+        world.run_system_with(run, ActionArgs::new()),
+        Err(RegisteredSystemError::SystemIdNotRegistered(_))
+    ));
+    assert!(matches!(
+        world.run_editor_action_by_id(&id),
+        Err(ActionError::Unknown(_))
+    ));
+    assert_eq!(log(&app), ["runtime"]);
+}
+
+#[test]
+fn unregistering_keeps_order_of_the_rest() {
+    let mut app = test_app();
+    app.register_editor_action::<Scale>();
+    assert!(app.world_mut().unregister_editor_action(Greet::ID));
+    let actions = app.world().resource::<EditorActions>();
+    let ids: Vec<_> = actions.iter().map(ActionInfo::id).collect();
+    assert_eq!(ids, [Decline::ID, Scale::ID]);
+    assert_eq!(actions.get(Scale::ID).unwrap().label(), "Scale");
+}
+
+#[test]
+fn action_runs_other_actions_directly_and_through_commands() {
+    let mut app = test_app();
+    app.register_editor_action_with(
+        ActionInfo::new("test.both", "Both"),
+        |In(_): In<ActionArgs>, world: &mut World| {
+            world.run_editor_action::<Greet>().unwrap();
+            world
+                .commands()
+                .run_editor_action_with::<Greet>(ActionArgs::new().with("name", "later"));
+            world.resource_mut::<Log>().0.push("both".into());
+            ActionResult::Finished
+        },
+    );
+    app.world_mut()
+        .run_editor_action_by_id("test.both")
+        .unwrap();
+    assert_eq!(log(&app), ["hello world", "both", "hello later"]);
+}
+
+#[test]
+fn action_running_itself_directly_gets_an_error() {
+    #[derive(Resource)]
+    struct Nested(bool);
+
+    let mut app = test_app();
+    app.register_editor_action_with(
+        ActionInfo::new("test.again", "Again"),
+        |In(_): In<ActionArgs>, world: &mut World| {
+            let nested = world.run_editor_action_by_id("test.again");
+            world.insert_resource(Nested(matches!(nested, Err(ActionError::Run { .. }))));
+            ActionResult::Finished
+        },
+    );
+    app.world_mut()
+        .run_editor_action_by_id("test.again")
+        .unwrap();
+    assert!(app.world().resource::<Nested>().0);
+}
+
+#[test]
+fn action_can_unregister_itself_while_running() {
+    let mut app = test_app();
+    app.register_editor_action_with(
+        ActionInfo::new("test.once", "Once"),
+        |In(_): In<ActionArgs>, world: &mut World| {
+            assert!(world.unregister_editor_action("test.once"));
+            ActionResult::Finished
+        },
+    );
+    let world = app.world_mut();
+    let run = world
+        .resource::<EditorActions>()
+        .entry("test.once")
+        .unwrap()
+        .run;
+    assert_eq!(
+        world.run_editor_action_by_id("test.once").unwrap(),
+        ActionResult::Finished
+    );
+    assert!(!world.resource::<EditorActions>().contains("test.once"));
+    assert!(matches!(
+        world.run_system_with(run, ActionArgs::new()),
+        Err(RegisteredSystemError::SystemIdNotRegistered(_))
+    ));
+}
+
+#[test]
+fn action_can_replace_itself_while_running() {
+    let mut app = test_app();
+    app.register_editor_action_with(
+        ActionInfo::new(Greet::ID, "Replace"),
+        |In(_): In<ActionArgs>, world: &mut World| {
+            world.register_editor_action::<GreetLoudly>();
+            ActionResult::Finished
+        },
+    );
+    let world = app.world_mut();
+    world.run_editor_action_by_id(Greet::ID).unwrap();
+    world.run_editor_action_by_id(Greet::ID).unwrap();
+    assert_eq!(log(&app), ["HELLO"]);
+}
+
+#[test]
+fn skipped_run_system_is_reported_from_world() {
+    let mut app = test_app();
+    app.register_editor_action::<NeedsMarker>();
+    assert!(matches!(
+        app.world_mut().run_editor_action::<NeedsMarker>(),
+        Err(ActionError::Skipped { id, .. }) if id == NeedsMarker::ID
+    ));
+}
+
+#[test]
+fn ran_event_reports_id_and_result() {
+    #[derive(Resource, Default)]
+    struct Ran(Vec<ActionRan>);
+
+    let mut app = test_app();
+    app.init_resource::<Ran>()
+        .add_observer(|ran: On<ActionRan>, mut seen: ResMut<Ran>| seen.0.push(ran.clone()));
+
+    app.world_mut().run_editor_action::<Greet>().unwrap();
+    app.world_mut().run_editor_action::<Decline>().unwrap();
+    app.insert_resource(Enabled(false));
+    app.world_mut().run_editor_action::<Greet>().ok();
+
+    assert_eq!(
+        app.world().resource::<Ran>().0,
+        vec![
+            ActionRan {
+                id: Cow::Borrowed(Greet::ID),
+                result: ActionResult::Finished
+            },
+            ActionRan {
+                id: Cow::Borrowed(Decline::ID),
+                result: ActionResult::Canceled
+            },
+        ]
+    );
+}
+
+#[test]
+fn ran_event_sees_commands_of_the_action() {
+    #[derive(Resource, Default)]
+    struct MarkersSeen(usize);
+
+    let mut app = test_app();
+    app.init_resource::<MarkersSeen>()
+        .register_editor_action_with(
+            ActionInfo::new("test.spawn", "Spawn"),
+            |In(_): In<ActionArgs>, mut commands: Commands| {
+                commands.spawn(Marker);
+                ActionResult::Finished
+            },
+        )
+        .add_observer(
+            |_ran: On<ActionRan>, markers: Query<&Marker>, mut seen: ResMut<MarkersSeen>| {
+                seen.0 = markers.iter().count();
+            },
+        );
+    app.world_mut()
+        .run_editor_action_by_id("test.spawn")
+        .unwrap();
+    assert_eq!(app.world().resource::<MarkersSeen>().0, 1);
+}
+
+#[test]
+fn commands_run_actions_by_type_and_by_id() {
+    let mut app = test_app();
+    let world = app.world_mut();
+    let mut commands = world.commands();
+    commands.run_editor_action::<Greet>();
+    commands.run_editor_action_with::<Greet>(ActionArgs::new().with("name", "a"));
+    commands.run_editor_action_by_id(Greet::ID);
+    commands.run_editor_action_by_id_with(Greet::ID, ActionArgs::new().with("name", "b"));
+    world.flush();
+    assert_eq!(
+        log(&app),
+        ["hello world", "hello a", "hello world", "hello b"]
+    );
+}
+
+#[test]
+fn commands_skip_unavailable_action_without_error() {
+    let mut app = test_app();
+    let failed = count_failures(&mut app);
+    app.insert_resource(Enabled(false));
+    let world = app.world_mut();
+    world.commands().run_editor_action::<Greet>();
+    world.flush();
+    assert!(log(&app).is_empty());
+    assert!(!failed.load(Ordering::Relaxed));
+}
+
+#[test]
+fn commands_warn_on_skipped_run_without_error() {
+    let mut app = test_app();
+    let failed = count_failures(&mut app);
+    app.register_editor_action::<NeedsMarker>();
+    let world = app.world_mut();
+    world.commands().run_editor_action::<NeedsMarker>();
+    world.flush();
+    assert!(!failed.load(Ordering::Relaxed));
+}
+
+#[test]
+fn commands_send_unknown_id_to_error_handler() {
+    static FAILED: AtomicBool = AtomicBool::new(false);
+
+    let mut app = test_app();
+    app.insert_resource(FallbackErrorHandler(|_, _| {
+        FAILED.store(true, Ordering::Relaxed);
+    }));
+    let world = app.world_mut();
+    world.commands().run_editor_action_by_id("test.missing");
+    world.flush();
+    assert!(FAILED.load(Ordering::Relaxed));
+}
+
+#[test]
+fn args_keep_order_and_replace_in_place() {
+    let mut args = ActionArgs::new().with("a", 1).with("b", true);
+    args.set("a", 2.5);
+    let entries: Vec<_> = args
+        .iter()
+        .map(|(name, value)| (name, value.clone()))
+        .collect();
+    assert_eq!(
+        entries,
+        [
+            ("a", crate::ActionValue::Float(2.5)),
+            ("b", crate::ActionValue::Bool(true))
+        ]
+    );
+    assert_eq!(args.get_i64("a"), None);
+    assert_eq!(args.get_f64("a"), Some(2.5));
+    assert_eq!(args.get("missing"), None);
+}
+
+#[cfg(feature = "ui")]
+mod ui {
+    use bevy_ui::InteractionDisabled;
+    use bevy_ui_widgets::Activate;
+
+    use super::*;
+
+    #[test]
+    fn activating_bound_widget_runs_action_with_args() {
+        let mut app = test_app();
+        let binding = RunAction::new::<Greet>().with_args(ActionArgs::new().with("name", "button"));
+        let widget = app.world_mut().spawn(binding).id();
+        let other = app.world_mut().spawn_empty().id();
+
+        app.world_mut().trigger(Activate { entity: widget });
+        app.world_mut().trigger(Activate { entity: other });
+        app.world_mut().flush();
+
+        assert_eq!(log(&app), ["hello button"]);
+    }
+
+    #[test]
+    fn activating_widget_with_skipped_run_does_not_reach_error_handler() {
+        let mut app = test_app();
+        let failed = count_failures(&mut app);
+        app.register_editor_action::<NeedsMarker>();
+        let widget = app.world_mut().spawn(RunAction::new::<NeedsMarker>()).id();
+        app.world_mut().trigger(Activate { entity: widget });
+        app.world_mut().flush();
+        assert!(!failed.load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn widget_is_disabled_while_action_is_unavailable() {
+        let mut app = test_app();
+        let widget = app.world_mut().spawn(RunAction::by_id(Greet::ID)).id();
+
+        app.update();
+        assert!(!app.world().entity(widget).contains::<InteractionDisabled>());
+
+        app.insert_resource(Enabled(false));
+        app.update();
+        assert!(app.world().entity(widget).contains::<InteractionDisabled>());
+
+        app.insert_resource(Enabled(true));
+        app.update();
+        assert!(!app.world().entity(widget).contains::<InteractionDisabled>());
+    }
+
+    #[test]
+    fn widget_bound_to_unknown_id_is_disabled() {
+        let mut app = test_app();
+        let widget = app.world_mut().spawn(RunAction::by_id("test.missing")).id();
+        app.update();
+        assert!(app.world().entity(widget).contains::<InteractionDisabled>());
+    }
+
+    #[test]
+    fn existing_interaction_disabled_is_left_alone() {
+        let mut app = test_app();
+        let widget = app
+            .world_mut()
+            .spawn((RunAction::new::<Greet>(), InteractionDisabled))
+            .id();
+
+        app.update();
+        assert!(app.world().entity(widget).contains::<InteractionDisabled>());
+
+        app.insert_resource(Enabled(false));
+        app.update();
+        app.insert_resource(Enabled(true));
+        app.update();
+        assert!(app.world().entity(widget).contains::<InteractionDisabled>());
+    }
+
+    #[test]
+    fn removing_binding_clears_the_disabled_state_it_added() {
+        let mut app = test_app();
+        app.insert_resource(Enabled(false));
+        let widget = app.world_mut().spawn(RunAction::new::<Greet>()).id();
+        app.update();
+        assert!(app.world().entity(widget).contains::<InteractionDisabled>());
+
+        app.world_mut().entity_mut(widget).remove::<RunAction>();
+        app.world_mut().flush();
+        assert!(!app.world().entity(widget).contains::<InteractionDisabled>());
+    }
+}
