@@ -48,7 +48,7 @@ use bevy_input_focus::InputFocus;
 use bevy_log::warn;
 use bevy_platform::collections::HashMap;
 use bevy_scene::prelude::*;
-use bevy_ui::{widget::Text, Checked, DefaultUiCamera, Node, UiSystems};
+use bevy_ui::{widget::Text, Checked, DefaultUiCamera, Display, Node, UiSystems};
 use bevy_ui_widgets::{DockSystems, DockTree, MenuAction, MenuEvent, MenuPopup};
 
 use crate::{
@@ -524,7 +524,8 @@ pub(crate) struct PresentationMenuCheck(pub(crate) String);
 
 /// A "View" menu listing the registered presentations, with a check mark on the current one.
 ///
-/// Each entry runs [`SetPresentation`]. The menu button takes `variant`.
+/// Each entry runs [`SetPresentation`]. The menu button takes `variant`. The menu is hidden while
+/// fewer than two presentations are registered.
 pub fn presentation_menu(variant: ButtonVariant) -> impl Scene {
     bsn! {
         @FeathersMenu
@@ -581,10 +582,11 @@ pub(crate) fn sync_presentation_captions(
 
 pub(crate) fn build_presentation_menu(
     presentations: Res<InspectorPresentations>,
-    mut menus: Query<(Entity, &mut PresentationMenu)>,
+    mut menus: Query<(Entity, &mut PresentationMenu, &ChildOf)>,
+    mut nodes: Query<&mut Node>,
     mut commands: Commands,
 ) {
-    for (menu, mut built) in &mut menus {
+    for (menu, mut built, parent) in &mut menus {
         if !(presentations.is_changed() || built.is_added()) {
             continue;
         }
@@ -592,6 +594,16 @@ pub(crate) fn build_presentation_menu(
             .iter()
             .map(|(key, presentation)| (key.to_string(), presentation.label().to_string()))
             .collect();
+        let display = if entries.len() > 1 {
+            Display::Flex
+        } else {
+            Display::None
+        };
+        if let Ok(mut node) = nodes.get_mut(parent.parent())
+            && node.display != display
+        {
+            node.display = display;
+        }
         if built.entries == entries {
             continue;
         }
@@ -925,6 +937,28 @@ mod tests {
             .find(|(_, item)| item.0 == key)
             .unwrap()
             .0
+    }
+
+    fn view_menu_display(app: &mut App) -> Display {
+        let menu = single::<With<PresentationMenu>>(app);
+        let world = app.world();
+        let parent = world.get::<ChildOf>(menu).unwrap().parent();
+        world.get::<Node>(parent).unwrap().display
+    }
+
+    #[test]
+    fn the_view_menu_is_hidden_until_a_second_presentation_is_registered() {
+        let mut app = test_app();
+        press(&mut app);
+        app.update();
+        assert_eq!(view_menu_display(&mut app), Display::None);
+
+        app.register_inspector_presentation(
+            TEST_PRESENTATION,
+            InspectorPresentation::new("Test", test_presentation),
+        );
+        app.update();
+        assert_eq!(view_menu_display(&mut app), Display::Flex);
     }
 
     #[test]
