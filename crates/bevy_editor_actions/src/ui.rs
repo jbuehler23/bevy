@@ -61,7 +61,9 @@ pub(crate) fn build(app: &mut App) {
         .add_observer(clear_on_unbind)
         .add_systems(
             PostUpdate,
-            sync_action_availability.before(UiSystems::Prepare),
+            sync_action_availability
+                .ambiguous_with_all()
+                .before(UiSystems::Prepare),
         );
 }
 
