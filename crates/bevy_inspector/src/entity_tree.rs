@@ -3,6 +3,7 @@
 use alloc::{
     format,
     string::{String, ToString},
+    vec,
     vec::Vec,
 };
 use core::cmp::Ordering;
@@ -23,10 +24,11 @@ use bevy_ecs::{
     query::{Added, Changed, Has, Or, With},
     reflect::{AppTypeRegistry, ReflectComponent, ReflectResource},
     resource::{IsResource, Resource},
-    system::{Commands, Query, Res, ResMut, SystemIdMarker},
+    system::{Commands, In, Query, Res, ResMut, SystemIdMarker},
     template::template,
     world::World,
 };
+use bevy_editor_actions::{ActionArgs, ActionContextMenu, ActionResult};
 use bevy_feathers::{
     constants::{fonts, size},
     containers::{subpane, subpane_body, subpane_header},
@@ -60,7 +62,10 @@ use bevy_ui_widgets::{
 };
 use bevy_utils::DebugName;
 
-use crate::{InspectableEntity, InspectorSelection, InspectorSource, InspectorSources, PanelSync};
+use crate::{
+    actions::ENTITY_CONTEXT, InspectableEntity, InspectorSelection, InspectorSource,
+    InspectorSources, PanelSync,
+};
 
 /// The minimum height of a row's header line, in logical pixels.
 const ROW_HEIGHT: f32 = 21.0;
@@ -1187,6 +1192,14 @@ fn apply_sync(world: &mut World, plan: SyncPlan) -> bool {
             }
         };
         style_row(world, row, spawn.expandable);
+        if spawn.source == InspectorSource::Local
+            && let Some(header) = child_with::<FeathersTreeItemHeader>(world, row)
+        {
+            world.entity_mut(header).insert(
+                ActionContextMenu::new(ENTITY_CONTEXT)
+                    .with_args(ActionArgs::new().with("entity", spawn.inspected)),
+            );
+        }
         if let Some(hidden) = spawn.eye {
             spawn_eye(world, row, spawn.inspected, hidden);
         }
@@ -1734,12 +1747,179 @@ fn toggle_visibility(
     let Ok(mut visibility) = visibilities.get_mut(toggle.inspected) else {
         return;
     };
+    flip_visibility(&mut visibility);
+    sync.set_dirty();
+}
+
+fn flip_visibility(visibility: &mut Visibility) {
     *visibility = if *visibility == Visibility::Hidden {
         Visibility::Inherited
     } else {
         Visibility::Hidden
     };
+}
+
+/// Selects the entity of the `entity` argument in the world the inspector runs in, and scrolls
+/// its row into view. Canceled when it does not exist or is already selected.
+pub(crate) fn select_entity(
+    In(args): In<ActionArgs>,
+    entities: Query<()>,
+    mut selection: ResMut<InspectorSelection>,
+    mut reveal: ResMut<TreeReveal>,
+) -> ActionResult {
+    let Some(entity) = args.get_entity("entity").filter(|e| entities.contains(*e)) else {
+        return ActionResult::Canceled;
+    };
+    let selected = Some(InspectableEntity::new(entity, InspectorSource::Local));
+    if selection.0 == selected {
+        return ActionResult::Canceled;
+    }
+    selection.0 = selected;
+    reveal.0 = Some(entity);
+    ActionResult::Finished
+}
+
+/// Whether [`select_entity`] would select the entity of the `entity` argument.
+pub(crate) fn select_available(
+    In(args): In<ActionArgs>,
+    entities: Query<()>,
+    selection: Res<InspectorSelection>,
+) -> bool {
+    args.get_entity("entity").is_some_and(|entity| {
+        entities.contains(entity)
+            && selection.0 != Some(InspectableEntity::new(entity, InspectorSource::Local))
+    })
+}
+
+/// Whether the entity of the `entity` argument has a [`Visibility`] to toggle.
+pub(crate) fn toggle_visibility_available(
+    In(args): In<ActionArgs>,
+    visibilities: Query<(), With<Visibility>>,
+) -> bool {
+    args.get_entity("entity")
+        .is_some_and(|entity| visibilities.contains(entity))
+}
+
+/// Whether the row of the entity of the `entity` argument has rows below it.
+pub(crate) fn expand_subtree_available(In(args): In<ActionArgs>, world: &World) -> bool {
+    args.get_entity("entity")
+        .is_some_and(|entity| has_child_rows(world, entity))
+}
+
+/// Whether the row of the entity of the `entity` argument has rows below it and it or one of
+/// them is expanded.
+pub(crate) fn collapse_subtree_available(In(args): In<ActionArgs>, world: &World) -> bool {
+    let Some(entity) = args.get_entity("entity") else {
+        return false;
+    };
+    if !has_child_rows(world, entity) {
+        return false;
+    }
+    let Some(row) = world
+        .get_resource::<TreeRowIndex>()
+        .and_then(|index| index.row(entity, InspectorSource::Local))
+    else {
+        return false;
+    };
+    let mut stack = vec![row];
+    while let Some(current) = stack.pop() {
+        let Ok(current) = world.get_entity(current) else {
+            continue;
+        };
+        if current.contains::<TreeItem>() && current.contains::<Expanded>() {
+            return true;
+        }
+        if let Some(children) = current.get::<Children>() {
+            stack.extend(children.iter().copied());
+        }
+    }
+    false
+}
+
+fn has_child_rows(world: &World, entity: Entity) -> bool {
+    world.get_entity(entity).is_ok()
+        && !is_excluded(world, entity)
+        && !visible_children(world, entity).is_empty()
+}
+
+/// Hides or shows the entity of the `entity` argument as its eye in the entity tree does.
+/// Canceled when it has no [`Visibility`].
+pub(crate) fn toggle_entity_visibility(
+    In(args): In<ActionArgs>,
+    mut visibilities: Query<&mut Visibility>,
+    mut sync: ResMut<EntityTreeSync>,
+) -> ActionResult {
+    let Some(mut visibility) = args
+        .get_entity("entity")
+        .and_then(|entity| visibilities.get_mut(entity).ok())
+    else {
+        return ActionResult::Canceled;
+    };
+    flip_visibility(&mut visibility);
     sync.set_dirty();
+    ActionResult::Finished
+}
+
+/// Expands the row of the entity of the `entity` argument and every row below it.
+pub(crate) fn expand_subtree(In(args): In<ActionArgs>, world: &mut World) -> ActionResult {
+    set_subtree_expanded(world, args.get_entity("entity"), true)
+}
+
+/// Collapses the row of the entity of the `entity` argument and every row below it.
+pub(crate) fn collapse_subtree(In(args): In<ActionArgs>, world: &mut World) -> ActionResult {
+    set_subtree_expanded(world, args.get_entity("entity"), false)
+}
+
+/// Expands or collapses the rows of `root` and its descendants in the world the inspector runs
+/// in. Expanding populates rows as it goes, so it repeats until every row below `root` exists.
+fn set_subtree_expanded(world: &mut World, root: Option<Entity>, expanded: bool) -> ActionResult {
+    let Some(root) =
+        root.filter(|root| world.get_entity(*root).is_ok() && !is_excluded(world, *root))
+    else {
+        return ActionResult::Canceled;
+    };
+    let mut subtree = vec![root];
+    let mut next = 0;
+    while let Some(&entity) = subtree.get(next) {
+        subtree.extend(visible_children(world, entity));
+        next += 1;
+    }
+    let mut changed = false;
+    for _ in 0..=subtree.len() {
+        let index = world.resource::<TreeRowIndex>();
+        let pending: Vec<(Entity, Entity)> = subtree
+            .iter()
+            .filter_map(|entity| index.row(*entity, InspectorSource::Local))
+            .filter(|row| {
+                world.get_entity(*row).is_ok_and(|row| {
+                    row.get::<TreeItem>().is_some_and(|item| item.expandable)
+                        && row.contains::<Expanded>() != expanded
+                })
+            })
+            .filter_map(|row| Some((owning_tree(world, row)?, row)))
+            .collect();
+        if pending.is_empty() {
+            break;
+        }
+        for (tree, item) in pending {
+            world.trigger(TreeItemExpandChange {
+                tree,
+                item,
+                expanded,
+            });
+        }
+        world.flush();
+        changed = true;
+        if !expanded {
+            break;
+        }
+        sync_rows(world);
+    }
+    if changed {
+        ActionResult::Finished
+    } else {
+        ActionResult::Canceled
+    }
 }
 
 /// The components of `entity` the inspector shows, see [`entity_label`].
@@ -1970,6 +2150,59 @@ mod tests {
         let sources = row_sources(app.world(), local_header.unwrap());
         assert!(sources.contains(&local));
         assert!(!sources.contains(&parent));
+    }
+
+    #[cfg(feature = "remote")]
+    #[test]
+    fn only_rows_of_local_entities_have_a_context_menu() {
+        use crate::{
+            remote::{
+                tests::{apply, row},
+                RemoteSource,
+            },
+            WorldKind,
+        };
+        use serde_json::json;
+
+        let mut app = test_app();
+        app.register_type::<Name>();
+        app.insert_resource(InspectorSources::remote_main("localhost", 1));
+        app.update();
+        let panel = app.world_mut().spawn(InspectorUi).id();
+        app.world_mut().spawn((InspectorTreeView, ChildOf(panel)));
+        let local = app.world_mut().spawn(Name::new("Local")).id();
+        let remote_entity = Entity::from_raw_u32(40).unwrap();
+        apply(
+            app.world_mut(),
+            alloc::vec![row(
+                remote_entity,
+                json!({ "bevy_ecs::name::Name": "Remote" })
+            )],
+        );
+        app.update();
+        let has_menu = |app: &App, row: Entity| {
+            child_with::<FeathersTreeItemHeader>(app.world(), row)
+                .is_some_and(|header| app.world().get::<ActionContextMenu>(header).is_some())
+        };
+
+        let remote = InspectorSource::Remote(RemoteSource::new("localhost", 1, WorldKind::Main));
+        let remote_row = app
+            .world()
+            .resource::<TreeRowIndex>()
+            .row(remote_entity, remote)
+            .unwrap();
+        assert!(!has_menu(&app, remote_row));
+
+        app.insert_resource(InspectorSources::local());
+        app.update();
+        app.world_mut().resource_mut::<EntityTreeSync>().set_dirty();
+        app.update();
+        let local_row = app
+            .world()
+            .resource::<TreeRowIndex>()
+            .row(local, InspectorSource::Local)
+            .unwrap();
+        assert!(has_menu(&app, local_row));
     }
 
     #[test]

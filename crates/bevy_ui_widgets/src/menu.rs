@@ -23,6 +23,11 @@
 //! Pressing the ESC key also closes the menu, but in that case focus reverts back to the menu
 //! button.
 //!
+//! A [`SubmenuItem`] is a menu item whose first [`MenuPopup`] child is a nested menu. The nested
+//! popup opens to the side of the item on hover, on the right arrow key, on Enter or on a click,
+//! and is shown and hidden through its [`Visibility`]. The left arrow or ESC closes only the nested
+//! popup and returns focus to its item, while activating an item inside it closes every menu.
+//!
 //! Finally, there's no rule against the menu entity having additional children besides the button
 //! and the popup; for example, for something like a combo box widget, you might have a text input
 //! widget that is a sibling of the menu button, both of which are contained inside a decorative
@@ -31,17 +36,19 @@
 use accesskit::Role;
 use bevy_a11y::AccessibilityNode;
 use bevy_app::{App, Plugin, PostUpdate};
-use bevy_camera::visibility::VisibilitySystems;
+use bevy_camera::visibility::{Visibility, VisibilitySystems};
 use bevy_ecs::{
     component::Component,
     entity::Entity,
     event::EntityEvent,
-    hierarchy::ChildOf,
+    hierarchy::{ChildOf, Children},
     observer::On,
     query::{Has, With},
     reflect::{ReflectComponent, ReflectEvent},
+    resource::Resource,
     schedule::{IntoScheduleConfigs, SystemSet},
     system::{Commands, Query, Res, ResMut},
+    world::World,
 };
 use bevy_input::{
     keyboard::{KeyCode, KeyboardInput},
@@ -49,17 +56,24 @@ use bevy_input::{
 };
 use bevy_input_focus::{
     tab_navigation::{NavAction, TabGroup, TabNavigation},
-    FocusCause, Focusable, FocusedInput, InputFocus, InputFocusSystems,
+    AcquireFocus, FocusCause, Focusable, FocusedInput, InputFocus, InputFocusSystems,
 };
 use bevy_log::warn;
 use bevy_picking::{
-    events::{PointerCancel, PointerClick, PointerDragEnd, PointerPress, PointerRelease},
+    events::{
+        PointerCancel, PointerClick, PointerDrag, PointerDragEnd, PointerDragStart, PointerOut,
+        PointerOver, PointerPress, PointerRelease,
+    },
     pointer::PointerButton,
 };
-use bevy_reflect::Reflect;
+use bevy_reflect::{std_traits::ReflectDefault, Reflect};
+use bevy_time::{Real, Time};
 use bevy_ui::{InteractionDisabled, Pressed, UiSystems};
+use core::time::Duration;
 
-use crate::{text_input::text_input_autoscroll_system, Activate, ActivateOnPress, Button};
+use crate::{
+    context_menu, text_input::text_input_autoscroll_system, Activate, ActivateOnPress, Button,
+};
 
 /// Action type for [`MenuEvent`].
 #[derive(Clone, Copy, Debug, Reflect)]
@@ -71,6 +85,9 @@ pub enum MenuAction {
     Toggle,
     /// Close the entire menu stack.
     CloseAll,
+    /// Close only the nested popup that sent it, leaving the menus around it open. A
+    /// [`SubmenuItem`] handles it for its popup.
+    Close,
     /// Set focus to the menu button or other owner of the popup stack. This happens when
     /// the menu is closed by pressing the escape key.
     FocusRoot,
@@ -138,6 +155,26 @@ pub struct MenuPopup {
 #[reflect(Component)]
 pub struct MenuItem;
 
+/// A menu item that opens a nested menu: its first child with a [`MenuPopup`].
+///
+/// The nested popup should start hidden. It is shown with [`Visibility::Inherited`] and hidden
+/// with [`Visibility::Hidden`], so it hides along with the menu around it.
+#[derive(Component, Debug, Clone, Default, Reflect)]
+#[require(MenuItem)]
+#[reflect(Component, Default, Clone)]
+pub struct SubmenuItem;
+
+/// How long the pointer rests on a menu item before its submenu opens, or before the open
+/// submenu of another item in the same menu closes.
+pub const SUBMENU_HOVER_DELAY: Duration = Duration::from_millis(250);
+
+/// The menu item the pointer rests on, and when it got there.
+#[derive(Resource, Debug, Default)]
+struct SubmenuHover {
+    item: Option<Entity>,
+    since: Duration,
+}
+
 /// Component used to manage focus on the popup. Menu popups remain open only so long as they
 /// contain focus.
 #[derive(Component, Debug, Clone, Default, PartialEq, Reflect)]
@@ -189,6 +226,7 @@ fn menu_acquire_focus(
 fn menu_on_lose_focus(
     mut q_menus: Query<(Entity, &mut MenuFocusState), With<MenuPopup>>,
     q_parent: Query<&ChildOf>,
+    q_submenu: Query<(), With<SubmenuItem>>,
     focus: Res<InputFocus>,
     mut commands: Commands,
 ) {
@@ -196,8 +234,6 @@ fn menu_on_lose_focus(
     for (menu, mut menu_focus) in q_menus.iter_mut() {
         match *menu_focus {
             MenuFocusState::Opening(_) | MenuFocusState::Open => {
-                // TODO: Change this logic when we support submenus. Don't want to send multiple close
-                // events. Perhaps what we can do is add `MenuLostFocus` to the whole stack.
                 let contains_focus = match focus.get() {
                     Some(focus_ent) => {
                         focus_ent == menu
@@ -208,9 +244,13 @@ fn menu_on_lose_focus(
 
                 if !contains_focus {
                     *menu_focus = MenuFocusState::Closed;
+                    let action = match parent_submenu(menu, &q_parent, &q_submenu) {
+                        Some(_) => MenuAction::Close,
+                        None => MenuAction::CloseAll,
+                    };
                     commands.trigger(MenuEvent {
                         source: menu,
-                        action: MenuAction::CloseAll,
+                        action,
                     });
                 }
             }
@@ -222,55 +262,86 @@ fn menu_on_lose_focus(
 
 fn menu_on_key_event(
     mut ev: On<FocusedInput<KeyboardInput>>,
-    q_item: Query<Has<InteractionDisabled>, With<MenuItem>>,
+    q_item: Query<(Has<InteractionDisabled>, Has<SubmenuItem>), With<MenuItem>>,
     q_popup: Query<&MenuPopup>,
+    q_parent: Query<&ChildOf>,
+    q_submenu: Query<(), With<SubmenuItem>>,
     tab_navigation: TabNavigation,
     mut focus: ResMut<InputFocus>,
     mut commands: Commands,
 ) {
-    if let Ok(disabled) = q_item.get(ev.focused_entity) {
-        if !disabled {
-            let event = &ev.event().input;
-            let entity = ev.event().focused_entity;
-            if !event.repeat && event.state == ButtonState::Pressed {
-                match event.key_code {
-                    // Activate the item and close the popup
-                    KeyCode::Enter | KeyCode::NumpadEnter | KeyCode::Space => {
-                        ev.propagate(false);
-                        // Trigger the action for this menu item.
-                        commands.trigger(Activate { entity });
-                        // Set the focus to the menu button.
-                        commands.trigger(MenuEvent {
-                            source: entity,
-                            action: MenuAction::FocusRoot,
-                        });
-                        // Close the stack
-                        commands.trigger(MenuEvent {
-                            source: entity,
-                            action: MenuAction::CloseAll,
-                        });
-                    }
-
-                    _ => (),
-                }
-            }
+    let entity = ev.event().focused_entity;
+    if let Ok((disabled, submenu)) = q_item.get(entity) {
+        let event = &ev.event().input;
+        if disabled
+            || event.repeat
+            || event.state != ButtonState::Pressed
+            || crosses_popup(ev.original_event_target(), entity, &q_parent, &q_popup)
+        {
+            return;
         }
-    } else if let Ok(menu) = q_popup.get(ev.focused_entity) {
+        match event.key_code {
+            KeyCode::Enter | KeyCode::NumpadEnter | KeyCode::Space | KeyCode::ArrowRight
+                if submenu =>
+            {
+                ev.propagate(false);
+                commands.trigger(MenuEvent {
+                    source: entity,
+                    action: MenuAction::Open(NavAction::First),
+                });
+            }
+
+            // Activate the item and close the popup
+            KeyCode::Enter | KeyCode::NumpadEnter | KeyCode::Space => {
+                ev.propagate(false);
+                // Trigger the action for this menu item.
+                commands.trigger(Activate { entity });
+                // Set the focus to the menu button.
+                commands.trigger(MenuEvent {
+                    source: entity,
+                    action: MenuAction::FocusRoot,
+                });
+                // Close the stack
+                commands.trigger(MenuEvent {
+                    source: entity,
+                    action: MenuAction::CloseAll,
+                });
+            }
+
+            _ => (),
+        }
+    } else if let Ok(menu) = q_popup.get(entity) {
         let event = &ev.event().input;
         if !event.repeat && event.state == ButtonState::Pressed {
+            let submenu = parent_submenu(entity, &q_parent, &q_submenu);
             match event.key_code {
+                KeyCode::Escape | KeyCode::ArrowLeft
+                    if submenu.is_some()
+                        && (event.key_code == KeyCode::Escape
+                            || menu.layout == MenuLayout::Column) =>
+                {
+                    ev.propagate(false);
+                    if let Some(item) = submenu {
+                        focus.set(item, FocusCause::Navigated);
+                    }
+                    commands.trigger(MenuEvent {
+                        source: entity,
+                        action: MenuAction::Close,
+                    });
+                }
+
                 // Close the popup
                 KeyCode::Escape => {
                     ev.propagate(false);
-                    // Close the stack
-                    commands.trigger(MenuEvent {
-                        source: ev.focused_entity,
-                        action: MenuAction::CloseAll,
-                    });
                     // Set the focus to the menu button.
                     commands.trigger(MenuEvent {
-                        source: ev.focused_entity,
+                        source: entity,
                         action: MenuAction::FocusRoot,
+                    });
+                    // Close the stack
+                    commands.trigger(MenuEvent {
+                        source: entity,
+                        action: MenuAction::CloseAll,
                     });
                 }
 
@@ -339,17 +410,247 @@ fn menu_on_key_event(
     }
 }
 
+/// The [`SubmenuItem`] whose nested popup `popup` is.
+fn parent_submenu(
+    popup: Entity,
+    q_parent: &Query<&ChildOf>,
+    q_submenu: &Query<(), With<SubmenuItem>>,
+) -> Option<Entity> {
+    q_parent
+        .get(popup)
+        .ok()
+        .map(ChildOf::parent)
+        .filter(|parent| q_submenu.contains(*parent))
+}
+
+/// The nested popup of a [`SubmenuItem`].
+fn submenu_popup(
+    item: Entity,
+    q_children: &Query<&Children, With<SubmenuItem>>,
+    q_popup: &Query<&MenuFocusState, With<MenuPopup>>,
+) -> Option<(Entity, MenuFocusState)> {
+    q_children.get(item).ok()?.iter().find_map(|child| {
+        q_popup
+            .get(*child)
+            .ok()
+            .map(|state| (*child, state.clone()))
+    })
+}
+
+/// Whether a [`MenuPopup`] lies between `descendant` and its ancestor `ancestor`, including
+/// `descendant` itself.
+fn crosses_popup(
+    descendant: Entity,
+    ancestor: Entity,
+    q_parent: &Query<&ChildOf>,
+    q_popup: &Query<&MenuPopup>,
+) -> bool {
+    core::iter::once(descendant)
+        .chain(q_parent.iter_ancestors(descendant))
+        .take_while(|entity| *entity != ancestor)
+        .any(|entity| q_popup.contains(entity))
+}
+
+/// The closest [`MenuItem`] that is `entity` or one of its ancestors.
+fn nearest_item(
+    entity: Entity,
+    q_parent: &Query<&ChildOf>,
+    q_item: &Query<(), With<MenuItem>>,
+) -> Option<Entity> {
+    core::iter::once(entity)
+        .chain(q_parent.iter_ancestors(entity))
+        .find(|entity| q_item.contains(*entity))
+}
+
+fn submenu_on_menu_event(
+    mut ev: On<MenuEvent>,
+    q_children: Query<&Children, With<SubmenuItem>>,
+    q_popup: Query<&MenuFocusState, With<MenuPopup>>,
+    mut commands: Commands,
+) {
+    let item = ev.event_target();
+    let Some((popup, state)) = submenu_popup(item, &q_children, &q_popup) else {
+        return;
+    };
+    let from_item = ev.original_event_target() == item;
+    match ev.action {
+        MenuAction::Open(nav) if from_item => {
+            ev.propagate(false);
+            commands
+                .entity(popup)
+                .insert((Visibility::Inherited, MenuFocusState::Opening(nav)));
+        }
+        MenuAction::Toggle if from_item => {
+            ev.propagate(false);
+            if state == MenuFocusState::Closed {
+                commands.entity(popup).insert((
+                    Visibility::Inherited,
+                    MenuFocusState::Opening(NavAction::First),
+                ));
+            } else {
+                commands
+                    .entity(popup)
+                    .insert((Visibility::Hidden, MenuFocusState::Closed));
+            }
+        }
+        MenuAction::Close if !from_item => {
+            ev.propagate(false);
+            commands
+                .entity(popup)
+                .insert((Visibility::Hidden, MenuFocusState::Closed));
+        }
+        MenuAction::CloseAll if state != MenuFocusState::Closed => {
+            commands
+                .entity(popup)
+                .insert((Visibility::Hidden, MenuFocusState::Closed));
+        }
+        _ => {}
+    }
+}
+
+fn menu_item_on_pointer_over(
+    ev: On<PointerOver>,
+    q_item: Query<(), With<MenuItem>>,
+    q_parent: Query<&ChildOf>,
+    time: Option<Res<Time<Real>>>,
+    mut hover: ResMut<SubmenuHover>,
+) {
+    if q_item.contains(ev.entity)
+        && nearest_item(ev.original_event_target(), &q_parent, &q_item) == Some(ev.entity)
+    {
+        hover.item = Some(ev.entity);
+        hover.since = time.map_or(Duration::ZERO, |time| time.elapsed());
+    }
+}
+
+fn menu_item_on_pointer_out(
+    ev: On<PointerOut>,
+    q_item: Query<(), With<MenuItem>>,
+    q_parent: Query<&ChildOf>,
+    mut hover: ResMut<SubmenuHover>,
+) {
+    if hover.item == Some(ev.entity)
+        && nearest_item(ev.original_event_target(), &q_parent, &q_item) == Some(ev.entity)
+    {
+        hover.item = None;
+    }
+}
+
+/// Opens the submenu of the item the pointer rests on, or closes the open submenu of another
+/// item in the same menu by moving focus to the hovered item.
+///
+/// It runs before visibility propagation, so a submenu it opens is visible by the time
+/// [`menu_acquire_focus`] looks for an item to focus.
+fn open_submenu_on_hover(
+    mut hover: ResMut<SubmenuHover>,
+    time: Option<Res<Time<Real>>>,
+    q_children: Query<&Children, With<SubmenuItem>>,
+    q_submenus: Query<Entity, With<SubmenuItem>>,
+    q_popup_state: Query<&MenuFocusState, With<MenuPopup>>,
+    q_popup: Query<(), With<MenuPopup>>,
+    q_disabled: Query<Has<InteractionDisabled>, With<MenuItem>>,
+    q_parent: Query<&ChildOf>,
+    mut commands: Commands,
+) {
+    let (Some(item), Some(time)) = (hover.item, time) else {
+        return;
+    };
+    if time.elapsed().saturating_sub(hover.since) < SUBMENU_HOVER_DELAY {
+        return;
+    }
+    hover.item = None;
+    let Ok(disabled) = q_disabled.get(item) else {
+        return;
+    };
+    if let Some((_, state)) = submenu_popup(item, &q_children, &q_popup_state) {
+        if state == MenuFocusState::Closed && !disabled {
+            commands.trigger(MenuEvent {
+                source: item,
+                action: MenuAction::Open(NavAction::First),
+            });
+        }
+        return;
+    }
+    let nearest_popup = |entity: Entity| {
+        q_parent
+            .iter_ancestors(entity)
+            .find(|e| q_popup.contains(*e))
+    };
+    let Some(menu) = nearest_popup(item) else {
+        return;
+    };
+    let sibling_open = q_submenus.iter().any(|sibling| {
+        sibling != item
+            && nearest_popup(sibling) == Some(menu)
+            && submenu_popup(sibling, &q_children, &q_popup_state)
+                .is_some_and(|(_, state)| state != MenuFocusState::Closed)
+    });
+    if sibling_open {
+        commands.queue(move |world: &mut World| {
+            if let Some(mut focus) = world.get_resource_mut::<InputFocus>() {
+                focus.set(item, FocusCause::Navigated);
+            }
+        });
+    }
+}
+
+fn popup_stops_pointer_press(mut ev: On<PointerPress>, q_popup: Query<(), With<MenuPopup>>) {
+    if q_popup.contains(ev.entity) {
+        ev.propagate(false);
+    }
+}
+
+fn popup_stops_pointer_release(mut ev: On<PointerRelease>, q_popup: Query<(), With<MenuPopup>>) {
+    if q_popup.contains(ev.entity) {
+        ev.propagate(false);
+    }
+}
+
+fn popup_stops_pointer_click(mut ev: On<PointerClick>, q_popup: Query<(), With<MenuPopup>>) {
+    if q_popup.contains(ev.entity) {
+        ev.propagate(false);
+    }
+}
+
+fn popup_stops_pointer_drag_start(
+    mut ev: On<PointerDragStart>,
+    q_popup: Query<(), With<MenuPopup>>,
+) {
+    if q_popup.contains(ev.entity) {
+        ev.propagate(false);
+    }
+}
+
+fn popup_stops_pointer_drag(mut ev: On<PointerDrag>, q_popup: Query<(), With<MenuPopup>>) {
+    if q_popup.contains(ev.entity) {
+        ev.propagate(false);
+    }
+}
+
+/// Keeps focus where it is when a part of a popup that cannot take focus is pressed, so pressing
+/// a divider or the padding of a menu does not close it.
+fn popup_keeps_focus(mut ev: On<AcquireFocus>, q_popup: Query<(), With<MenuPopup>>) {
+    if q_popup.contains(ev.focused_entity) {
+        ev.propagate(false);
+    }
+}
+
 fn menu_item_on_pointer_click(
     mut ev: On<PointerClick>,
-    mut q_state: Query<(Has<Pressed>, Has<InteractionDisabled>), With<MenuItem>>,
+    mut q_state: Query<(Has<Pressed>, Has<InteractionDisabled>, Has<SubmenuItem>), With<MenuItem>>,
     mut commands: Commands,
 ) {
     if ev.button != PointerButton::Primary {
         return;
     }
-    if let Ok((pressed, disabled)) = q_state.get_mut(ev.entity) {
+    if let Ok((pressed, disabled, submenu)) = q_state.get_mut(ev.entity) {
         ev.propagate(false);
-        if pressed && !disabled {
+        if pressed && !disabled && submenu {
+            commands.trigger(MenuEvent {
+                source: ev.entity,
+                action: MenuAction::Open(NavAction::First),
+            });
+        } else if pressed && !disabled {
             // Trigger the menu action.
             commands.trigger(Activate { entity: ev.entity });
             // Set the focus to the menu button.
@@ -492,26 +793,43 @@ pub struct MenuPlugin;
 
 impl Plugin for MenuPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(
-            PostUpdate,
-            (
-                menu_acquire_focus.in_set(MenuFocusSystem),
-                menu_on_lose_focus,
+        app.init_resource::<SubmenuHover>()
+            .add_systems(
+                PostUpdate,
+                open_submenu_on_hover
+                    .before(VisibilitySystems::VisibilityPropagate)
+                    .before(MenuFocusSystem),
             )
-                .chain()
-                .after(VisibilitySystems::VisibilityPropagate)
-                .before(InputFocusSystems::FocusChangeEvents)
-                .before(text_input_autoscroll_system)
-                .before(UiSystems::PostLayout),
-        )
-        .add_observer(menu_on_key_event)
-        .add_observer(menu_item_on_pointer_down)
-        .add_observer(menu_item_on_pointer_up)
-        .add_observer(menu_item_on_pointer_click)
-        .add_observer(menu_item_on_pointer_drag_end)
-        .add_observer(menu_item_on_pointer_cancel)
-        .add_observer(menubutton_on_key_event)
-        .add_observer(menubutton_on_activate);
+            .add_systems(
+                PostUpdate,
+                (
+                    menu_acquire_focus.in_set(MenuFocusSystem),
+                    menu_on_lose_focus,
+                )
+                    .chain()
+                    .after(VisibilitySystems::VisibilityPropagate)
+                    .before(InputFocusSystems::FocusChangeEvents)
+                    .before(text_input_autoscroll_system)
+                    .before(UiSystems::PostLayout),
+            )
+            .add_observer(menu_on_key_event)
+            .add_observer(menu_item_on_pointer_down)
+            .add_observer(menu_item_on_pointer_up)
+            .add_observer(menu_item_on_pointer_click)
+            .add_observer(menu_item_on_pointer_drag_end)
+            .add_observer(menu_item_on_pointer_cancel)
+            .add_observer(menubutton_on_key_event)
+            .add_observer(menubutton_on_activate)
+            .add_observer(submenu_on_menu_event)
+            .add_observer(menu_item_on_pointer_over)
+            .add_observer(menu_item_on_pointer_out)
+            .add_observer(popup_stops_pointer_press)
+            .add_observer(popup_stops_pointer_release)
+            .add_observer(popup_stops_pointer_click)
+            .add_observer(popup_stops_pointer_drag_start)
+            .add_observer(popup_stops_pointer_drag)
+            .add_observer(popup_keeps_focus);
+        context_menu::build(app);
     }
 }
 
@@ -520,7 +838,7 @@ mod tests {
     use super::*;
     use bevy_ecs::resource::Resource;
     use bevy_input::InputPlugin;
-    use bevy_input_focus::{tab_navigation::TabIndex, InputFocusPlugin};
+    use bevy_input_focus::{tab_navigation::TabIndex, InputDispatchPlugin, InputFocusPlugin};
     use bevy_window::{PrimaryWindow, Window};
 
     /// Counts `MenuEvent`s with `CloseAll`, so tests can assert the menu asked to close.
@@ -628,5 +946,447 @@ mod tests {
             MenuFocusState::Closed,
         );
         assert_eq!(app.world().resource::<CloseAllCount>().0, 1);
+    }
+
+    /// A menu app with real visibility propagation, so a hidden popup's items cannot take focus
+    /// until it is shown.
+    fn submenu_app() -> (App, Entity) {
+        use bevy_asset::{AssetApp, AssetPlugin};
+        let mut app = App::new();
+        app.add_plugins((
+            bevy_app::TaskPoolPlugin::default(),
+            AssetPlugin::default(),
+            bevy_camera::visibility::VisibilityPlugin,
+            InputPlugin,
+            InputFocusPlugin,
+            InputDispatchPlugin,
+            bevy_input_focus::pointer_focus::PointerFocusPlugin,
+            MenuPlugin,
+        ))
+        .init_asset::<bevy_mesh::Mesh>()
+        .init_asset::<bevy_mesh::skinning::SkinnedMeshInverseBindposes>();
+        app.init_resource::<CloseAllCount>();
+        app.add_observer(count_close_all);
+        let mut time = Time::<Real>::default();
+        time.update_with_duration(Duration::ZERO);
+        app.insert_resource(time);
+        let window = app
+            .world_mut()
+            .spawn((Window::default(), PrimaryWindow))
+            .id();
+        app.update();
+        (app, window)
+    }
+
+    /// The menu actions that reached the owner of the menu stack, in order.
+    #[derive(Resource, Default)]
+    struct OwnerLog(Vec<String>);
+
+    /// The pointer events that reached the owner of the menu stack.
+    #[derive(Component, Default)]
+    struct PointerLog(Vec<&'static str>);
+
+    struct Submenu {
+        owner: Entity,
+        menu: Entity,
+        plain: Entity,
+        item: Entity,
+        popup: Entity,
+        first: Entity,
+        second: Entity,
+        /// A child of the nested popup that is not an item.
+        divider: Entity,
+        /// A child of the outer popup that is not an item.
+        padding: Entity,
+    }
+
+    /// An open menu holding a plain item and a submenu item whose closed popup holds two items,
+    /// with focus on the plain item.
+    fn spawn_submenu(app: &mut App) -> Submenu {
+        app.init_resource::<OwnerLog>();
+        let world = app.world_mut();
+        let owner = world
+            .spawn((Visibility::Inherited, PointerLog::default()))
+            .observe(|mut ev: On<MenuEvent>, mut log: ResMut<OwnerLog>| {
+                ev.propagate(false);
+                log.0.push(format!("{:?}", ev.action));
+            })
+            .id();
+        let menu = world
+            .spawn((
+                MenuPopup::default(),
+                MenuFocusState::Open,
+                Visibility::Inherited,
+                ChildOf(owner),
+            ))
+            .id();
+        let plain = world
+            .spawn((MenuItem, TabIndex(0), Visibility::Inherited, ChildOf(menu)))
+            .id();
+        let item = world
+            .spawn((
+                SubmenuItem,
+                TabIndex(0),
+                Visibility::Inherited,
+                ChildOf(menu),
+            ))
+            .id();
+        let popup = world
+            .spawn((MenuPopup::default(), Visibility::Hidden, ChildOf(item)))
+            .id();
+        let first = world
+            .spawn((MenuItem, TabIndex(0), Visibility::Inherited, ChildOf(popup)))
+            .id();
+        let second = world
+            .spawn((MenuItem, TabIndex(0), Visibility::Inherited, ChildOf(popup)))
+            .id();
+        let divider = world.spawn((Visibility::Inherited, ChildOf(popup))).id();
+        let padding = world.spawn((Visibility::Inherited, ChildOf(menu))).id();
+        world
+            .resource_mut::<InputFocus>()
+            .set(plain, FocusCause::Navigated);
+        app.update();
+        Submenu {
+            owner,
+            menu,
+            plain,
+            item,
+            popup,
+            first,
+            second,
+            divider,
+            padding,
+        }
+    }
+
+    fn focus(app: &mut App, entity: Entity) {
+        app.world_mut()
+            .resource_mut::<InputFocus>()
+            .set(entity, FocusCause::Navigated);
+        app.update();
+    }
+
+    fn press_key(app: &mut App, key_code: KeyCode, window: Entity) {
+        use bevy_input::keyboard::{Key, NativeKey};
+        let logical_key = match key_code {
+            KeyCode::ArrowLeft => Key::ArrowLeft,
+            KeyCode::ArrowRight => Key::ArrowRight,
+            KeyCode::ArrowDown => Key::ArrowDown,
+            KeyCode::Enter => Key::Enter,
+            KeyCode::Escape => Key::Escape,
+            _ => Key::Unidentified(NativeKey::Unidentified),
+        };
+        app.world_mut().write_message(KeyboardInput {
+            key_code,
+            logical_key,
+            state: ButtonState::Pressed,
+            text: None,
+            repeat: false,
+            window,
+        });
+        app.update();
+    }
+
+    fn pointer(window: Entity) -> bevy_picking::events::Pointer {
+        use bevy_camera::NormalizedRenderTarget;
+        use bevy_picking::{events::Pointer, pointer::Location, pointer::PointerId};
+        use bevy_window::WindowRef;
+        Pointer::new(
+            PointerId::Mouse,
+            Location {
+                target: NormalizedRenderTarget::Window(
+                    WindowRef::Entity(window).normalize(Some(window)).unwrap(),
+                ),
+                position: bevy_math::Vec2::ZERO,
+            },
+        )
+    }
+
+    fn click(app: &mut App, target: Entity, window: Entity) {
+        use bevy_picking::backend::HitData;
+        let hit = HitData::new(window, 0.0, None, None);
+        let pointer = pointer(window);
+        let button = PointerButton::Primary;
+        let world = app.world_mut();
+        world.trigger(PointerPress {
+            entity: target,
+            pointer: pointer.clone(),
+            button,
+            hit: hit.clone(),
+            count: 1,
+        });
+        world.flush();
+        world.trigger(PointerClick {
+            entity: target,
+            pointer: pointer.clone(),
+            button,
+            hit: hit.clone(),
+            duration: Duration::from_millis(10),
+            count: 1,
+        });
+        world.flush();
+        world.trigger(PointerRelease {
+            entity: target,
+            pointer,
+            button,
+            hit,
+        });
+        app.update();
+    }
+
+    fn hover(app: &mut App, target: Entity, window: Entity) {
+        use bevy_picking::backend::HitData;
+        app.world_mut().trigger(PointerOver {
+            entity: target,
+            pointer: pointer(window),
+            hit: HitData::new(window, 0.0, None, None),
+        });
+        app.update();
+    }
+
+    fn wait(app: &mut App, duration: Duration) {
+        app.world_mut()
+            .resource_mut::<Time<Real>>()
+            .update_with_duration(duration);
+        app.update();
+    }
+
+    fn state(app: &App, popup: Entity) -> MenuFocusState {
+        app.world().get::<MenuFocusState>(popup).unwrap().clone()
+    }
+
+    fn assert_open(app: &App, sub: &Submenu) {
+        assert_eq!(state(app, sub.popup), MenuFocusState::Open);
+        assert_eq!(
+            app.world().get::<Visibility>(sub.popup),
+            Some(&Visibility::Inherited)
+        );
+        assert_eq!(app.world().resource::<InputFocus>().get(), Some(sub.first));
+    }
+
+    fn assert_closed(app: &App, sub: &Submenu) {
+        assert_eq!(state(app, sub.popup), MenuFocusState::Closed);
+        assert_eq!(
+            app.world().get::<Visibility>(sub.popup),
+            Some(&Visibility::Hidden)
+        );
+    }
+
+    #[test]
+    fn right_arrow_on_submenu_item_opens_it_and_focuses_its_first_item() {
+        let (mut app, window) = submenu_app();
+        let sub = spawn_submenu(&mut app);
+        focus(&mut app, sub.item);
+
+        press_key(&mut app, KeyCode::ArrowRight, window);
+
+        assert_open(&app, &sub);
+        assert_eq!(state(&app, sub.menu), MenuFocusState::Open);
+    }
+
+    #[test]
+    fn enter_on_submenu_item_opens_it() {
+        let (mut app, window) = submenu_app();
+        let sub = spawn_submenu(&mut app);
+        focus(&mut app, sub.item);
+
+        press_key(&mut app, KeyCode::Enter, window);
+
+        assert_open(&app, &sub);
+        assert!(app.world().resource::<OwnerLog>().0.is_empty());
+    }
+
+    #[test]
+    fn clicking_submenu_item_opens_it() {
+        let (mut app, window) = submenu_app();
+        let sub = spawn_submenu(&mut app);
+
+        click(&mut app, sub.item, window);
+
+        assert_open(&app, &sub);
+    }
+
+    #[test]
+    fn hovering_submenu_item_opens_it_after_a_delay() {
+        let (mut app, window) = submenu_app();
+        let sub = spawn_submenu(&mut app);
+
+        hover(&mut app, sub.item, window);
+        wait(&mut app, SUBMENU_HOVER_DELAY / 2);
+        assert_closed(&app, &sub);
+
+        wait(&mut app, SUBMENU_HOVER_DELAY);
+        assert_open(&app, &sub);
+    }
+
+    #[test]
+    fn hovering_another_item_closes_the_open_submenu() {
+        let (mut app, window) = submenu_app();
+        let sub = spawn_submenu(&mut app);
+        focus(&mut app, sub.item);
+        press_key(&mut app, KeyCode::ArrowRight, window);
+
+        hover(&mut app, sub.plain, window);
+        wait(&mut app, SUBMENU_HOVER_DELAY);
+
+        assert_closed(&app, &sub);
+        assert_eq!(state(&app, sub.menu), MenuFocusState::Open);
+        assert_eq!(app.world().resource::<InputFocus>().get(), Some(sub.plain));
+    }
+
+    #[test]
+    fn left_arrow_closes_only_the_submenu_and_focuses_its_item() {
+        let (mut app, window) = submenu_app();
+        let sub = spawn_submenu(&mut app);
+        focus(&mut app, sub.item);
+        press_key(&mut app, KeyCode::ArrowRight, window);
+        press_key(&mut app, KeyCode::ArrowDown, window);
+        assert_eq!(app.world().resource::<InputFocus>().get(), Some(sub.second));
+
+        press_key(&mut app, KeyCode::ArrowLeft, window);
+
+        assert_closed(&app, &sub);
+        assert_eq!(state(&app, sub.menu), MenuFocusState::Open);
+        assert_eq!(app.world().resource::<InputFocus>().get(), Some(sub.item));
+        assert!(app.world().resource::<OwnerLog>().0.is_empty());
+    }
+
+    #[test]
+    fn escape_closes_only_the_submenu_and_focuses_its_item() {
+        let (mut app, window) = submenu_app();
+        let sub = spawn_submenu(&mut app);
+        focus(&mut app, sub.item);
+        press_key(&mut app, KeyCode::ArrowRight, window);
+
+        press_key(&mut app, KeyCode::Escape, window);
+
+        assert_closed(&app, &sub);
+        assert_eq!(state(&app, sub.menu), MenuFocusState::Open);
+        assert_eq!(app.world().resource::<InputFocus>().get(), Some(sub.item));
+        assert!(app.world().resource::<OwnerLog>().0.is_empty());
+        assert_eq!(app.world().resource::<CloseAllCount>().0, 0);
+    }
+
+    #[test]
+    fn activating_an_item_in_a_submenu_closes_every_menu() {
+        #[derive(Resource, Default)]
+        struct Activated(Vec<Entity>);
+
+        let (mut app, window) = submenu_app();
+        app.init_resource::<Activated>().add_observer(
+            |activate: On<Activate>, mut activated: ResMut<Activated>| {
+                activated.0.push(activate.entity);
+            },
+        );
+        let sub = spawn_submenu(&mut app);
+        focus(&mut app, sub.item);
+        press_key(&mut app, KeyCode::ArrowRight, window);
+
+        click(&mut app, sub.second, window);
+
+        assert_eq!(app.world().resource::<Activated>().0, vec![sub.second]);
+        assert_closed(&app, &sub);
+        let log = &app.world().resource::<OwnerLog>().0;
+        assert_eq!(log.first().map(String::as_str), Some("FocusRoot"));
+        assert!(log.iter().any(|action| action == "CloseAll"));
+    }
+
+    fn press(app: &mut App, target: Entity, window: Entity) {
+        use bevy_picking::backend::HitData;
+        app.world_mut().trigger(PointerPress {
+            entity: target,
+            pointer: pointer(window),
+            button: PointerButton::Primary,
+            hit: HitData::new(window, 0.0, None, None),
+            count: 1,
+        });
+        app.update();
+    }
+
+    #[test]
+    fn pointer_events_on_a_popup_stop_at_the_popup() {
+        use bevy_picking::backend::HitData;
+        let (mut app, window) = submenu_app();
+        let sub = spawn_submenu(&mut app);
+        let mut owner = app.world_mut().entity_mut(sub.owner);
+        owner
+            .observe(|ev: On<PointerPress>, mut log: Query<&mut PointerLog>| {
+                log.get_mut(ev.entity).unwrap().0.push("press");
+            })
+            .observe(|ev: On<PointerRelease>, mut log: Query<&mut PointerLog>| {
+                log.get_mut(ev.entity).unwrap().0.push("release");
+            })
+            .observe(|ev: On<PointerClick>, mut log: Query<&mut PointerLog>| {
+                log.get_mut(ev.entity).unwrap().0.push("click");
+            })
+            .observe(
+                |ev: On<PointerDragStart>, mut log: Query<&mut PointerLog>| {
+                    log.get_mut(ev.entity).unwrap().0.push("drag start");
+                },
+            )
+            .observe(|ev: On<PointerDrag>, mut log: Query<&mut PointerLog>| {
+                log.get_mut(ev.entity).unwrap().0.push("drag");
+            });
+        let hit = HitData::new(window, 0.0, None, None);
+        let button = PointerButton::Primary;
+        let target = sub.padding;
+        let world = app.world_mut();
+        world.trigger(PointerPress {
+            entity: target,
+            pointer: pointer(window),
+            button,
+            hit: hit.clone(),
+            count: 1,
+        });
+        world.trigger(PointerDragStart {
+            entity: target,
+            pointer: pointer(window),
+            button,
+            hit: hit.clone(),
+        });
+        world.trigger(PointerDrag {
+            entity: target,
+            pointer: pointer(window),
+            button,
+            distance: bevy_math::Vec2::ONE,
+            delta: bevy_math::Vec2::ONE,
+        });
+        world.trigger(PointerClick {
+            entity: target,
+            pointer: pointer(window),
+            button,
+            hit: hit.clone(),
+            duration: Duration::from_millis(10),
+            count: 1,
+        });
+        world.trigger(PointerRelease {
+            entity: target,
+            pointer: pointer(window),
+            button,
+            hit,
+        });
+        app.update();
+
+        assert!(app
+            .world()
+            .get::<PointerLog>(sub.owner)
+            .unwrap()
+            .0
+            .is_empty());
+        assert_eq!(state(&app, sub.menu), MenuFocusState::Open);
+        assert_eq!(app.world().resource::<InputFocus>().get(), Some(sub.plain));
+    }
+
+    #[test]
+    fn pressing_a_part_of_a_submenu_that_is_not_an_item_keeps_it_open() {
+        let (mut app, window) = submenu_app();
+        let sub = spawn_submenu(&mut app);
+        focus(&mut app, sub.item);
+        press_key(&mut app, KeyCode::ArrowRight, window);
+
+        press(&mut app, sub.divider, window);
+
+        assert_open(&app, &sub);
+        assert_eq!(state(&app, sub.menu), MenuFocusState::Open);
     }
 }

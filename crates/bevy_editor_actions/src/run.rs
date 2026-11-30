@@ -51,7 +51,7 @@ pub enum ActionError {
         /// The action id.
         id: Cow<'static, str>,
         /// The underlying error.
-        source: RegisteredSystemError<(), bool>,
+        source: RegisteredSystemError<In<ActionArgs>, bool>,
     },
     /// The run system was skipped because its parameters failed validation.
     #[error("editor action `{id}` was skipped: {source}")]
@@ -85,7 +85,7 @@ pub trait EditorActionsAppExt {
     ) -> &mut Self;
 
     /// Registers an action described by `info` whose `availability` system reports whether it
-    /// can run.
+    /// can run with the arguments it receives.
     fn register_editor_action_with_availability<M, N, S>(
         &mut self,
         info: ActionInfo,
@@ -93,7 +93,7 @@ pub trait EditorActionsAppExt {
         availability: S,
     ) -> &mut Self
     where
-        S: IntoSystem<(), bool, N, System: ReadOnlySystem> + 'static;
+        S: IntoSystem<In<ActionArgs>, bool, N, System: ReadOnlySystem> + 'static;
 }
 
 impl EditorActionsAppExt for App {
@@ -118,7 +118,7 @@ impl EditorActionsAppExt for App {
         availability: S,
     ) -> &mut Self
     where
-        S: IntoSystem<(), bool, N, System: ReadOnlySystem> + 'static,
+        S: IntoSystem<In<ActionArgs>, bool, N, System: ReadOnlySystem> + 'static,
     {
         self.world_mut()
             .register_editor_action_with_availability(info, run, availability);
@@ -143,14 +143,14 @@ pub trait EditorActionsWorldExt {
     );
 
     /// Registers an action described by `info` whose `availability` system reports whether it
-    /// can run.
+    /// can run with the arguments it receives.
     fn register_editor_action_with_availability<M, N, S>(
         &mut self,
         info: ActionInfo,
         run: impl IntoSystem<In<ActionArgs>, ActionResult, M> + 'static,
         availability: S,
     ) where
-        S: IntoSystem<(), bool, N, System: ReadOnlySystem> + 'static;
+        S: IntoSystem<In<ActionArgs>, bool, N, System: ReadOnlySystem> + 'static;
 
     /// Removes the action registered under `id` and unregisters its systems. Returns whether
     /// it was registered.
@@ -180,8 +180,18 @@ pub trait EditorActionsWorldExt {
         args: ActionArgs,
     ) -> Result<ActionResult, ActionError>;
 
-    /// Returns whether the action registered under `id` can run right now.
+    /// Returns whether the action registered under `id` can run right now with no arguments.
+    /// See [`is_editor_action_available_with`](Self::is_editor_action_available_with).
     fn is_editor_action_available(&mut self, id: &str) -> Result<bool, ActionError>;
+
+    /// Returns whether the action registered under `id` can run right now with `args`.
+    ///
+    /// Arguments that do not match the action's parameters return [`ActionError::Argument`].
+    fn is_editor_action_available_with(
+        &mut self,
+        id: &str,
+        args: ActionArgs,
+    ) -> Result<bool, ActionError>;
 }
 
 impl EditorActionsWorldExt for World {
@@ -215,7 +225,7 @@ impl EditorActionsWorldExt for World {
         run: impl IntoSystem<In<ActionArgs>, ActionResult, M> + 'static,
         availability: S,
     ) where
-        S: IntoSystem<(), bool, N, System: ReadOnlySystem> + 'static,
+        S: IntoSystem<In<ActionArgs>, bool, N, System: ReadOnlySystem> + 'static,
     {
         let run = self.register_system(run);
         let available = Some(self.register_system(availability));
@@ -262,15 +272,8 @@ impl EditorActionsWorldExt for World {
         id: &str,
         mut args: ActionArgs,
     ) -> Result<ActionResult, ActionError> {
-        let (id, run, available) = {
-            let entry = lookup(self, id)?;
-            let id = entry.info.id_cow().clone();
-            if let Err((name, problem)) = args.check(entry.info.parameters()) {
-                return Err(ActionError::Argument { id, name, problem });
-            }
-            (id, entry.run, entry.available)
-        };
-        if !check_available(self, || id.clone(), available)? {
+        let Checked { id, run, available } = checked(self, id, &mut args)?;
+        if !check_available(self, || id.clone(), available, &args)? {
             return Err(ActionError::Unavailable(id));
         }
         let result = match self.run_system_with(run, args) {
@@ -288,9 +291,16 @@ impl EditorActionsWorldExt for World {
     }
 
     fn is_editor_action_available(&mut self, id: &str) -> Result<bool, ActionError> {
-        let entry = lookup(self, id)?;
-        let (id, available) = (entry.info.id_cow().clone(), entry.available);
-        check_available(self, || id.clone(), available)
+        self.is_editor_action_available_with(id, ActionArgs::new())
+    }
+
+    fn is_editor_action_available_with(
+        &mut self,
+        id: &str,
+        mut args: ActionArgs,
+    ) -> Result<bool, ActionError> {
+        let Checked { id, available, .. } = checked(self, id, &mut args)?;
+        check_available(self, || id.clone(), available, &args)
     }
 }
 
@@ -315,15 +325,36 @@ fn lookup<'w>(world: &'w World, id: &str) -> Result<&'w ActionEntry, ActionError
         .ok_or_else(|| ActionError::Unknown(Cow::Owned(id.into())))
 }
 
+struct Checked {
+    id: Cow<'static, str>,
+    run: SystemId<In<ActionArgs>, ActionResult>,
+    available: Option<SystemId<In<ActionArgs>, bool>>,
+}
+
+/// Looks up the action under `id` and checks `args` against its parameters.
+fn checked(world: &World, id: &str, args: &mut ActionArgs) -> Result<Checked, ActionError> {
+    let entry = lookup(world, id)?;
+    let id = entry.info.id_cow().clone();
+    if let Err((name, problem)) = args.check(entry.info.parameters()) {
+        return Err(ActionError::Argument { id, name, problem });
+    }
+    Ok(Checked {
+        id,
+        run: entry.run,
+        available: entry.available,
+    })
+}
+
 fn check_available(
     world: &mut World,
     id: impl FnOnce() -> Cow<'static, str>,
-    available: Option<SystemId<(), bool>>,
+    available: Option<SystemId<In<ActionArgs>, bool>>,
+    args: &ActionArgs,
 ) -> Result<bool, ActionError> {
     let Some(available) = available else {
         return Ok(true);
     };
-    match world.run_system(available) {
+    match world.run_system_with(available, args.clone()) {
         Ok(available) => Ok(available),
         Err(RegisteredSystemError::Skipped(_)) => Ok(false),
         Err(source) => Err(ActionError::Availability { id: id(), source }),

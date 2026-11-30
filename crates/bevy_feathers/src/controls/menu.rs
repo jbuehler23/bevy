@@ -22,10 +22,12 @@ use bevy_text::{FontSourceTemplate, FontWeight};
 use bevy_ui::{
     px, AlignItems, AlignSelf, BoxShadow, Display, FlexDirection, GlobalZIndex,
     InteractionDisabled, JustifyContent, Node, OverrideClip, PositionType, Pressed, UiRect,
+    UiTargetCamera,
 };
 use bevy_ui_widgets::{
     popover::{Popover, PopoverAlign, PopoverPlacement, PopoverSide},
-    ActivateOnPress, MenuAction, MenuButton, MenuEvent, MenuFocusState, MenuItem, MenuPopup,
+    ActivateOnPress, ContextMenu, ContextMenuRequest, MenuAction, MenuButton, MenuEvent,
+    MenuFocusState, MenuItem, MenuPopup, SubmenuItem,
 };
 
 use crate::{
@@ -109,7 +111,7 @@ fn on_menu_event(
             }
             warn!("Menu popup not found");
         }
-        MenuAction::CloseAll => {
+        MenuAction::CloseAll | MenuAction::Close => {
             let Ok(children) = q_menu_children.get(ev.source) else {
                 return;
             };
@@ -222,7 +224,7 @@ fn on_lazy_menu_event(
                     });
             }
         }
-        MenuAction::CloseAll => {
+        MenuAction::CloseAll | MenuAction::Close => {
             let Ok(children) = q_menu_children.get(ev.source) else {
                 return;
             };
@@ -442,6 +444,100 @@ impl FeathersMenuItem {
     }
 }
 
+/// A menu item that opens a nested menu to its side, with a chevron at its trailing edge.
+///
+/// This is spawnable by inheriting it as a "scene component" with optional
+/// [`FeathersSubmenuItemProps`].
+#[derive(SceneComponent, Default, Clone)]
+#[scene(FeathersSubmenuItemProps)]
+#[derive(Reflect)]
+#[reflect(Component, Default, Clone)]
+pub struct FeathersSubmenuItem;
+
+/// Props used to construct a [`FeathersSubmenuItem`] scene.
+pub struct FeathersSubmenuItemProps {
+    /// Label for this menu item
+    pub caption: Box<dyn SceneList>,
+    /// The items of the nested menu
+    pub items: Box<dyn SceneList>,
+}
+
+impl Default for FeathersSubmenuItemProps {
+    fn default() -> Self {
+        Self {
+            caption: Box::new(bsn_list! {}),
+            items: Box::new(bsn_list! {}),
+        }
+    }
+}
+
+impl FeathersSubmenuItem {
+    fn scene(props: FeathersSubmenuItemProps) -> impl Scene {
+        let popover = submenu_popover();
+        bsn! {
+            @FeathersMenuItem {
+                @caption: {props.caption},
+            }
+            SubmenuItem
+            FeathersSubmenuItem
+            Children [
+                Node {
+                    flex_grow: 1.0,
+                    min_width: px(16),
+                }
+                --
+                @icon(icons::CHEVRON_RIGHT)
+                --
+                @FeathersMenuPopup
+                popover
+                Children [ {props.items} ]
+            ]
+        }
+    }
+}
+
+fn submenu_popover() -> Popover {
+    let at = |side, align| PopoverPlacement {
+        side,
+        align,
+        gap: 0.0,
+    };
+    Popover {
+        positions: vec![
+            at(PopoverSide::Right, PopoverAlign::Start),
+            at(PopoverSide::Left, PopoverAlign::Start),
+            at(PopoverSide::Right, PopoverAlign::End),
+            at(PopoverSide::Left, PopoverAlign::End),
+        ],
+        window_margin: 4.0,
+    }
+}
+
+/// A context menu opened by `request`, holding `items`.
+///
+/// Spawn it from an observer of [`ContextMenuRequest`]. The popup opens at the requested point and
+/// focuses its first item.
+pub fn context_menu(request: &ContextMenuRequest, items: impl SceneList) -> impl Scene {
+    let root = ContextMenu::new(request.entity);
+    let node = ContextMenu::node(request.position);
+    let popover = ContextMenu::popover();
+    let camera = request
+        .camera
+        .map(|camera| bsn! { UiTargetCamera({camera}) });
+    bsn! {
+        root
+        node
+        @{camera}
+        Children [
+            @FeathersMenuPopup
+            popover
+            Visibility::Visible
+            MenuFocusState::Opening(NavAction::First)
+            Children [ {items} ]
+        ]
+    }
+}
+
 fn update_menuitem_styles(
     q_menuitems: Query<
         (
@@ -649,5 +745,80 @@ mod tests {
                 });
             })
             .unwrap();
+    }
+
+    #[test]
+    fn escape_focuses_the_menu_button_before_closing_the_menu() {
+        use alloc::{format, string::String, vec::Vec};
+        use bevy_app::App;
+        use bevy_ecs::resource::Resource;
+        use bevy_input::{
+            keyboard::{Key, KeyCode, KeyboardInput},
+            ButtonState, InputPlugin,
+        };
+        use bevy_input_focus::{tab_navigation::TabIndex, InputDispatchPlugin, InputFocusPlugin};
+        use bevy_window::{PrimaryWindow, Window};
+
+        #[derive(Resource, Default)]
+        struct Log(Vec<String>);
+
+        let mut app = App::new();
+        app.add_plugins((
+            InputPlugin,
+            InputFocusPlugin,
+            InputDispatchPlugin,
+            bevy_ui_widgets::MenuPlugin,
+        ))
+        .init_resource::<Log>();
+        let window = app
+            .world_mut()
+            .spawn((Window::default(), PrimaryWindow))
+            .id();
+        let world = app.world_mut();
+        let menu = world
+            .spawn_empty()
+            .observe(|ev: On<MenuEvent>, mut log: ResMut<Log>| {
+                log.0.push(format!("{:?}", ev.action));
+            })
+            .observe(on_menu_event)
+            .id();
+        let button = world
+            .spawn((FeathersMenuButton, MenuButton, TabIndex(0), ChildOf(menu)))
+            .id();
+        let popup = world
+            .spawn((
+                FeathersMenuPopup,
+                MenuPopup::default(),
+                Visibility::Visible,
+                MenuFocusState::Open,
+                ChildOf(menu),
+            ))
+            .id();
+        let item = world.spawn((MenuItem, TabIndex(0), ChildOf(popup))).id();
+        world
+            .resource_mut::<InputFocus>()
+            .set(item, FocusCause::Navigated);
+        app.update();
+
+        app.world_mut().write_message(KeyboardInput {
+            key_code: KeyCode::Escape,
+            logical_key: Key::Escape,
+            state: ButtonState::Pressed,
+            text: None,
+            repeat: false,
+            window,
+        });
+        app.update();
+
+        let log = &app.world().resource::<Log>().0;
+        assert_eq!(
+            log.get(..2),
+            Some(&[String::from("FocusRoot"), String::from("CloseAll")][..])
+        );
+        assert_eq!(app.world().resource::<InputFocus>().get(), Some(button));
+        assert_eq!(
+            app.world().get::<Visibility>(popup),
+            Some(&Visibility::Hidden)
+        );
     }
 }

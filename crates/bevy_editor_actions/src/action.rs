@@ -20,12 +20,14 @@ pub trait EditorAction: 'static {
     /// The system that runs the action, usually built with [`action_system`].
     fn run() -> impl ActionSystem;
 
-    /// The system that reports whether the action can run. Defaults to always available.
+    /// The system that reports whether the action can run with the arguments it is given.
+    /// Defaults to always available.
     ///
+    /// It receives the arguments after they were checked against [`PARAMETERS`](Self::PARAMETERS).
     /// If it is skipped because its parameters failed validation, the action is unavailable.
     /// If it fails, running the action returns [`ActionError::Availability`](crate::ActionError::Availability).
     fn availability() -> impl AvailabilitySystem {
-        availability_system(|| true)
+        availability_system(|_: In<ActionArgs>| true)
     }
 }
 
@@ -34,10 +36,10 @@ pub trait ActionSystem: System<In = In<ActionArgs>, Out = ActionResult> {}
 
 impl<S: System<In = In<ActionArgs>, Out = ActionResult>> ActionSystem for S {}
 
-/// A read-only system that returns whether an action can run.
-pub trait AvailabilitySystem: ReadOnlySystem<In = (), Out = bool> {}
+/// A read-only system that returns whether an action can run with the [`ActionArgs`] it receives.
+pub trait AvailabilitySystem: ReadOnlySystem<In = In<ActionArgs>, Out = bool> {}
 
-impl<S: ReadOnlySystem<In = (), Out = bool>> AvailabilitySystem for S {}
+impl<S: ReadOnlySystem<In = In<ActionArgs>, Out = bool>> AvailabilitySystem for S {}
 
 /// Turns a function or closure into an [`ActionSystem`].
 pub fn action_system<M>(
@@ -46,10 +48,11 @@ pub fn action_system<M>(
     IntoSystem::into_system(system)
 }
 
-/// Turns a read-only function or closure into an [`AvailabilitySystem`].
+/// Turns a read-only function or closure that takes [`In<ActionArgs>`](In) into an
+/// [`AvailabilitySystem`].
 pub fn availability_system<M, S>(system: S) -> impl AvailabilitySystem
 where
-    S: IntoSystem<(), bool, M, System: ReadOnlySystem>,
+    S: IntoSystem<In<ActionArgs>, bool, M, System: ReadOnlySystem>,
 {
     IntoSystem::into_system(system)
 }

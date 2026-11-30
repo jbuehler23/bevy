@@ -178,7 +178,11 @@ pub(crate) fn step(In(_): In<ActionArgs>, mut step: ResMut<FrameStep>) -> Action
     ActionResult::Finished
 }
 
-pub(crate) fn step_available(time: Option<Res<Time<Virtual>>>, step: Res<FrameStep>) -> bool {
+pub(crate) fn step_available(
+    _: In<ActionArgs>,
+    time: Option<Res<Time<Virtual>>>,
+    step: Res<FrameStep>,
+) -> bool {
     time.is_some_and(|time| step.paused(&time))
 }
 

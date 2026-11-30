@@ -1,4 +1,4 @@
-use alloc::{borrow::Cow, boxed::Box, string::String, vec::Vec};
+use alloc::{string::String, vec::Vec};
 
 use bevy_app::App;
 use bevy_ecs::{
@@ -11,69 +11,22 @@ use bevy_ecs::{
     resource::Resource,
     system::{Commands, Query, Res, ResMut},
 };
-use bevy_editor_actions::{ActionArgs, EditorAction, EditorActions, RunAction};
+use bevy_editor_actions::{
+    action_menu_items, ActionArgs, ActionMenuEntry, ActionMenuItem, EditorActions,
+};
 use bevy_feathers::{
     constants::size,
-    controls::{
-        ButtonVariant, FeathersMenu, FeathersMenuButton, FeathersMenuDivider, FeathersMenuItem,
-        FeathersMenuPopup,
-    },
+    controls::{ButtonVariant, FeathersMenu, FeathersMenuButton, FeathersMenuPopup},
     display::caption,
     font_styles::InheritableFont,
 };
 use bevy_input_focus::InputFocus;
+use bevy_inspector::action_menu::action_menu_scenes;
 use bevy_scene::prelude::*;
 use bevy_ui::InteractionDisabled;
 
-/// One entry of an [`EditorMenu`].
-#[derive(Clone, Debug, PartialEq)]
-pub enum EditorMenuEntry {
-    /// An item that runs an editor action.
-    Action {
-        /// The id of the action to run.
-        id: Cow<'static, str>,
-        /// The arguments to run it with.
-        args: ActionArgs,
-        /// The text shown instead of the action's label.
-        label: Option<String>,
-    },
-    /// A line between items.
-    Separator,
-}
-
-impl EditorMenuEntry {
-    /// An item that runs `A` with no arguments, labeled with its label.
-    pub fn action<A: EditorAction>() -> Self {
-        Self::action_by_id(A::ID)
-    }
-
-    /// An item that runs the action registered under `id` with no arguments, labeled with its
-    /// label.
-    pub fn action_by_id(id: impl Into<Cow<'static, str>>) -> Self {
-        Self::Action {
-            id: id.into(),
-            args: ActionArgs::new(),
-            label: None,
-        }
-    }
-
-    /// Sets the arguments an item runs its action with. A separator is returned unchanged.
-    pub fn with_args(mut self, args: ActionArgs) -> Self {
-        if let Self::Action { args: old, .. } = &mut self {
-            *old = args;
-        }
-        self
-    }
-
-    /// Sets the text an item shows instead of its action's label. A separator is returned
-    /// unchanged.
-    pub fn with_label(mut self, label: impl Into<String>) -> Self {
-        if let Self::Action { label: old, .. } = &mut self {
-            *old = Some(label.into());
-        }
-        self
-    }
-}
+/// One entry of an [`EditorMenu`]: an item that runs an editor action, a separator, or a submenu.
+pub type EditorMenuEntry = ActionMenuEntry;
 
 /// A top-level menu of the editor's menu bar.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -342,13 +295,7 @@ impl EditorMenuAppExt for App {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct BuiltMenu {
     title: String,
-    entries: Vec<BuiltEntry>,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) enum BuiltEntry {
-    Item { label: String, run: RunAction },
-    Separator,
+    entries: Vec<ActionMenuItem>,
 }
 
 /// The part of the menu bar that holds the menus of [`EditorMenus`] and the Panel menu.
@@ -387,9 +334,8 @@ impl MenuRow for ScenePaneMenuBar {
 #[derive(Component, Clone, Copy, Debug, Default)]
 pub(crate) struct EditorPanelMenu;
 
-/// Marker for a menu item built from an [`EditorMenuEntry`].
-#[derive(Component, Clone, Copy, Debug, Default)]
-pub(crate) struct EditorMenuItem;
+#[cfg(test)]
+pub(crate) use bevy_inspector::action_menu::ActionMenuItemNode as EditorMenuItem;
 
 fn built_menus<M: MenuSet>(menus: &M, actions: &EditorActions) -> Vec<BuiltMenu> {
     menus
@@ -399,21 +345,7 @@ fn built_menus<M: MenuSet>(menus: &M, actions: &EditorActions) -> Vec<BuiltMenu>
         .filter(|menu| M::is_standard(&menu.title) || !menu.entries.is_empty())
         .map(|menu| BuiltMenu {
             title: menu.title.clone(),
-            entries: menu
-                .entries
-                .iter()
-                .map(|entry| match entry {
-                    EditorMenuEntry::Action { id, args, label } => BuiltEntry::Item {
-                        label: label.clone().unwrap_or_else(|| {
-                            actions
-                                .get(id)
-                                .map_or_else(|| id.clone().into_owned(), |info| info.label().into())
-                        }),
-                        run: RunAction::by_id(id.clone()).with_args(args.clone()),
-                    },
-                    EditorMenuEntry::Separator => BuiltEntry::Separator,
-                })
-                .collect(),
+            entries: action_menu_items(&menu.entries, actions, &ActionArgs::new()),
         })
         .collect()
 }
@@ -485,7 +417,7 @@ fn editor_menu(menu: BuiltMenu) -> impl Scene {
     } else {
         None
     };
-    let entries: Vec<Box<dyn Scene>> = menu.entries.into_iter().map(menu_entry).collect();
+    let entries = action_menu_scenes(menu.entries);
     bsn! {
         @FeathersMenu
         Children [
@@ -502,18 +434,5 @@ fn editor_menu(menu: BuiltMenu) -> impl Scene {
             @FeathersMenuPopup
             Children [ {entries} ]
         ]
-    }
-}
-
-fn menu_entry(entry: BuiltEntry) -> Box<dyn Scene> {
-    match entry {
-        BuiltEntry::Item { label, run } => Box::new(bsn! {
-            @FeathersMenuItem {
-                @caption: bsn_list! { @caption(label) },
-            }
-            EditorMenuItem
-            run
-        }),
-        BuiltEntry::Separator => Box::new(bsn! { @FeathersMenuDivider }),
     }
 }

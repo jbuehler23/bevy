@@ -28,6 +28,7 @@
 
 extern crate alloc;
 
+pub mod action_menu;
 mod actions;
 pub mod column_split;
 #[cfg(feature = "remote")]
@@ -507,6 +508,7 @@ impl Plugin for InspectorPlugin {
             .register_editor_action::<PauseTime>()
             .register_editor_action::<StepTime>()
             .register_editor_action::<SetInspectorMode>();
+        register_inspector_actions(app);
 
         embedded_asset!(app, "assets/icons/eye.png");
         embedded_asset!(app, "assets/icons/eye-closed.png");
@@ -531,6 +533,7 @@ impl Plugin for InspectorPlugin {
             .add_message::<PointerHits>()
             .add_message::<PointerInput>()
             .add_observer(apply_field_edit)
+            .add_observer(action_menu::show_action_context_menu)
             .add_systems(
                 PreUpdate,
                 inspector_shown

@@ -49,15 +49,19 @@ use bevy_log::warn;
 use bevy_platform::collections::HashMap;
 use bevy_scene::prelude::*;
 use bevy_ui::{widget::Text, Checked, DefaultUiCamera, Display, Node, UiSystems};
-use bevy_ui_widgets::{DockSystems, DockTree, MenuAction, MenuEvent, MenuPopup};
+use bevy_ui_widgets::{ContextMenu, DockSystems, DockTree, MenuAction, MenuEvent, MenuPopup};
 
 use crate::{
-    actions::{ClosePanel, OpenPanel, SetPresentation, ToggleInspector, TogglePanel},
+    actions::{
+        add_panel_context_menu, ClosePanel, MovePanel, OpenPanel, SetPresentation, ToggleInspector,
+        TogglePanel,
+    },
     details_panel::DetailsCollapsed,
     dock::{
         build_inspector_panels, build_panel_menu, check_menu_item, check_visibility,
         close_inspector_panel, follow_inspector_panels, follow_panels, open_inspector_panel,
-        see_through_empty_groups, set_checked, sync_panel_menu, InspectorDock, InspectorPanels,
+        see_through_empty_groups, set_checked, sync_panel_menu, sync_tab_context_menus,
+        InspectorDock, InspectorPanels,
     },
     entity_tree::InspectorUi,
     mode_toggle::sync_mode_toggles,
@@ -126,6 +130,7 @@ impl Plugin for InspectorPresentationPlugin {
                 PostUpdate,
                 (
                     build_inspector_panels,
+                    sync_tab_context_menus,
                     (
                         see_through_empty_groups,
                         attach_pane_headers,
@@ -172,7 +177,9 @@ pub(crate) fn register_presentation_actions(app: &mut App) {
         .register_editor_action::<SetPresentation>()
         .register_editor_action::<OpenPanel>()
         .register_editor_action::<ClosePanel>()
-        .register_editor_action::<TogglePanel>();
+        .register_editor_action::<TogglePanel>()
+        .register_editor_action::<MovePanel>();
+    add_panel_context_menu(app);
 }
 
 #[derive(Resource)]
@@ -341,6 +348,7 @@ pub(crate) struct PresentationRoots<'w, 's> {
         (With<MenuPopup>, Without<InspectorPresentationRoot>),
     >,
     docks: Query<'w, 's, (Entity, &'static DockTree), With<InspectorDock>>,
+    context_menus: Query<'w, 's, Entity, (With<ContextMenu>, With<InspectorUi>)>,
     parents: Query<'w, 's, &'static ChildOf>,
     layouts: ResMut<'w, PresentationLayouts>,
     focus: Option<ResMut<'w, InputFocus>>,
@@ -370,7 +378,14 @@ impl PresentationRoots<'_, '_> {
             .any(|(.., visibility)| *visibility != Visibility::Hidden)
     }
 
+    fn close_context_menus(&mut self) {
+        for menu in &self.context_menus {
+            self.commands.entity(menu).try_despawn();
+        }
+    }
+
     pub(crate) fn hide(&mut self) {
+        self.close_context_menus();
         let shown: Vec<Entity> = self
             .roots
             .iter()
@@ -400,6 +415,7 @@ impl PresentationRoots<'_, '_> {
     }
 
     fn despawn_all(&mut self) {
+        self.close_context_menus();
         let roots: Vec<(Entity, String)> = self
             .roots
             .iter()

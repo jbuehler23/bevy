@@ -31,7 +31,7 @@ use bevy_ecs::{
     system::{Commands, In, Query, Res, ResMut},
     template::template,
 };
-use bevy_editor_actions::{ActionArgs, ActionResult, RunAction};
+use bevy_editor_actions::{ActionArgs, ActionContextMenu, ActionResult, RunAction};
 use bevy_feathers::{
     controls::{
         ButtonVariant, FeathersDock, FeathersMenu, FeathersMenuButton, FeathersMenuItem,
@@ -42,6 +42,7 @@ use bevy_feathers::{
     theme::{InheritableThemeTextColor, ThemeBackgroundColor, ThemeBorderColor},
     tokens,
 };
+use bevy_log::warn;
 use bevy_math::Rot2;
 use bevy_picking::Pickable;
 use bevy_scene::prelude::*;
@@ -51,12 +52,15 @@ use bevy_ui::{
 };
 use bevy_ui_widgets::{
     dock_self_update, DockEdge, DockError, DockLeaf, DockNode, DockNodeBinding, DockNodeId,
-    DockPanelContent, DockPanelTitle, DockTree, SplitPane, TabList,
+    DockPanelContent, DockPanelTitle, DockTabBinding, DockTree, SplitPane, TabList,
 };
 
 use crate::{
-    actions::TogglePanel, details_panel::details_body, entity_tree::entity_tree_body,
-    pane_header::CenterHeaderRow, resource_list::resource_list_body,
+    actions::{TogglePanel, PANEL_CONTEXT},
+    details_panel::details_body,
+    entity_tree::entity_tree_body,
+    pane_header::CenterHeaderRow,
+    resource_list::resource_list_body,
 };
 
 /// Marker for a dock that shows the panels in [`InspectorPanels`].
@@ -78,6 +82,25 @@ pub enum InspectorPanelPlacement {
 }
 
 impl InspectorPanelPlacement {
+    /// The placement named `"left"`, `"right"` or `"bottom"`.
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "left" => Some(Self::Left),
+            "right" => Some(Self::Right),
+            "bottom" => Some(Self::Bottom),
+            _ => None,
+        }
+    }
+
+    /// The name of the placement: `"left"`, `"right"` or `"bottom"`.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Left => "left",
+            Self::Right => "right",
+            Self::Bottom => "bottom",
+        }
+    }
+
     fn share_of_center(self) -> f32 {
         match self {
             InspectorPanelPlacement::Left | InspectorPanelPlacement::Bottom => 1.0 / 3.0,
@@ -734,15 +757,7 @@ fn add_panel(
     key: &str,
     placement: InspectorPanelPlacement,
 ) -> Result<(), DockError> {
-    let group = tree
-        .tabs()
-        .find(|(_, tab)| {
-            panels
-                .get(tab.panel.as_str())
-                .is_some_and(|panel| panel.placement() == placement)
-        })
-        .map(|(leaf, _)| leaf);
-    if let Some(group) = group {
+    if let Some(group) = placement_group(tree, panels, placement, None) {
         let active = tree.leaf(group).and_then(DockLeaf::active);
         tree.add_tab(group, key)?;
         if let Some(active) = active {
@@ -750,16 +765,187 @@ fn add_panel(
         }
         return Ok(());
     }
-    let (target, edge) = match placement {
+    let (target, edge) = placement_edge(tree, center, placement);
+    let (group, _) = tree.split(target, edge, key)?;
+    size_new_group(tree, group, center, placement);
+    Ok(())
+}
+
+/// The group holding a panel registered with `placement`, other than the panel under `except`.
+fn placement_group(
+    tree: &DockTree,
+    panels: &InspectorPanels,
+    placement: InspectorPanelPlacement,
+    except: Option<&str>,
+) -> Option<DockNodeId> {
+    tree.tabs()
+        .find(|(_, tab)| {
+            except != Some(tab.panel.as_str())
+                && panels
+                    .get(tab.panel.as_str())
+                    .is_some_and(|panel| panel.placement() == placement)
+        })
+        .map(|(leaf, _)| leaf)
+}
+
+/// Where a new group for `placement` goes: the edge of the dock beside the app, or below it.
+fn placement_edge(
+    tree: &DockTree,
+    center: DockNodeId,
+    placement: InspectorPanelPlacement,
+) -> (DockNodeId, DockEdge) {
+    match placement {
         InspectorPanelPlacement::Left => (tree.root(), DockEdge::Left),
         InspectorPanelPlacement::Right => (tree.root(), DockEdge::Right),
         InspectorPanelPlacement::Bottom => (center, DockEdge::Bottom),
-    };
-    let (group, _) = tree.split(target, edge, key)?;
+    }
+}
+
+fn size_new_group(
+    tree: &mut DockTree,
+    group: DockNodeId,
+    center: DockNodeId,
+    placement: InspectorPanelPlacement,
+) {
     if let Some((split, sizes)) = new_group_sizes(tree, group, center, placement) {
         tree.set_sizes(split, &sizes).ok();
     }
-    Ok(())
+}
+
+/// Moves the tab of the panel under `key` to the group of `placement`, chosen as for a panel
+/// registered there, and makes it active. Returns whether it moved.
+pub(crate) fn move_panel_tab(
+    tree: &mut DockTree,
+    panels: &InspectorPanels,
+    key: &str,
+    placement: InspectorPanelPlacement,
+) -> Result<bool, DockError> {
+    let (Some((leaf, tab)), Some(center)) = (tree.find_panel(key), center_group(tree)) else {
+        return Ok(false);
+    };
+    match placement_group(tree, panels, placement, Some(key)) {
+        Some(group) if group == leaf => Ok(false),
+        Some(group) => {
+            tree.move_tab(tab, group, None)?;
+            Ok(true)
+        }
+        None => {
+            let alone = tree.leaf(leaf).is_some_and(|leaf| leaf.tabs().len() == 1);
+            let (target, edge) = placement_edge(tree, center, placement);
+            if alone && at_edge(tree, leaf, target, edge) {
+                return Ok(false);
+            }
+            let group = tree.move_tab_to_edge(tab, target, edge)?;
+            size_new_group(tree, group, center, placement);
+            Ok(true)
+        }
+    }
+}
+
+/// Whether `leaf` is where a split of `target` at `edge` would put a new group.
+fn at_edge(tree: &DockTree, leaf: DockNodeId, target: DockNodeId, edge: DockEdge) -> bool {
+    let Some(parent) = tree.parent_of(leaf) else {
+        return false;
+    };
+    let Some(split) = tree.node(parent).and_then(DockNode::as_split) else {
+        return false;
+    };
+    if split.orientation() != edge.orientation() {
+        return false;
+    }
+    let position = |node| split.children().iter().position(|child| child.node == node);
+    let Some(index) = position(leaf) else {
+        return false;
+    };
+    if parent == target {
+        return match edge.is_start() {
+            true => index == 0,
+            false => index + 1 == split.children().len(),
+        };
+    }
+    position(target).is_some_and(|target| match edge.is_start() {
+        true => index + 1 == target,
+        false => index == target + 1,
+    })
+}
+
+/// Moves the open panel under the `key` argument to the group of the `placement` argument,
+/// `"left"`, `"right"` or `"bottom"`, in every [`InspectorDock`]. Canceled when it moved nowhere.
+pub(crate) fn move_panel(
+    In(args): In<ActionArgs>,
+    panels: Res<InspectorPanels>,
+    mut docks: Query<&mut DockTree, With<InspectorDock>>,
+) -> ActionResult {
+    let (Some(key), Some(placement)) = (
+        args.get_str("key"),
+        args.get_str("placement")
+            .and_then(InspectorPanelPlacement::from_name),
+    ) else {
+        return ActionResult::Canceled;
+    };
+    let mut moved = false;
+    for mut tree in &mut docks {
+        let mut moved_tree = tree.bypass_change_detection().clone();
+        match move_panel_tab(&mut moved_tree, &panels, key, placement) {
+            Ok(true) => {
+                *tree = moved_tree;
+                moved = true;
+            }
+            Ok(false) => {}
+            Err(error) => warn!("failed to move inspector panel `{key}`: {error}"),
+        }
+    }
+    if moved {
+        ActionResult::Finished
+    } else {
+        ActionResult::Canceled
+    }
+}
+
+/// Whether [`move_panel`] would move the open panel under the `key` argument.
+pub(crate) fn move_panel_available(
+    In(args): In<ActionArgs>,
+    panels: Res<InspectorPanels>,
+    docks: Query<&DockTree, With<InspectorDock>>,
+) -> bool {
+    let (Some(key), Some(placement)) = (
+        args.get_str("key"),
+        args.get_str("placement")
+            .and_then(InspectorPanelPlacement::from_name),
+    ) else {
+        return false;
+    };
+    docks
+        .iter()
+        .any(|tree| move_panel_tab(&mut tree.clone(), &panels, key, placement).unwrap_or(false))
+}
+
+/// Keeps the context menu of each tab header of an [`InspectorDock`] pointing at its panel.
+pub(crate) fn sync_tab_context_menus(
+    docks: Query<Ref<DockTree>, With<InspectorDock>>,
+    tabs: Query<(Entity, &DockTabBinding, Option<&ActionContextMenu>)>,
+    mut commands: Commands,
+) {
+    for (header, binding, menu) in &tabs {
+        let Ok(tree) = docks.get(binding.dock) else {
+            continue;
+        };
+        if !tree.is_changed() && menu.is_some() {
+            continue;
+        }
+        let Some(key) = tree
+            .tabs()
+            .find(|(_, tab)| tab.id == binding.tab)
+            .map(|(_, tab)| tab.panel.as_str())
+        else {
+            continue;
+        };
+        let wanted =
+            ActionContextMenu::new(PANEL_CONTEXT).with_args(ActionArgs::new().with("key", key));
+        if menu != Some(&wanted) {
+            commands.entity(header).insert(wanted);
+        }
+    }
 }
 
 fn new_group_sizes(

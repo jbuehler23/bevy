@@ -21,6 +21,7 @@ use bevy_ecs::{
     resource::IsResource,
     world::World,
 };
+use bevy_editor_actions::{ActionArgs, ActionContextMenu};
 use bevy_feathers::{
     constants::{fonts, size},
     controls::FeathersDisclosureToggle,
@@ -58,8 +59,8 @@ use super::{
     InspectorDetailsComponent, InspectorDetailsFields, RowLayout, CARD_PADDING, CARD_RADIUS,
 };
 use crate::{
-    column_split::ColumnSplit, entity_tree::InspectorUi, InspectableEntity, InspectorSelection,
-    InspectorSource,
+    actions::COMPONENT_CONTEXT, column_split::ColumnSplit, entity_tree::InspectorUi,
+    InspectableEntity, InspectorSelection, InspectorSource,
 };
 
 fn empty_message(text: &'static str) -> impl Scene {
@@ -437,6 +438,12 @@ fn spawn_group(world: &mut World, body: Entity, component: &ComponentDetails, ex
         return;
     };
     let header = descendant_with::<InspectorDetailsHeader>(world, group);
+    if let Some(header) = header {
+        world.entity_mut(header).insert(
+            ActionContextMenu::new(COMPONENT_CONTEXT)
+                .with_args(ActionArgs::new().with("component", component.key.0.to_string())),
+        );
+    }
     let ticks = expanded
         .then(|| spawn_ticks_row(world, group, component))
         .flatten();

@@ -44,7 +44,7 @@ use bevy_ui::{
 };
 use bevy_ui_widgets::{
     Activate, DockNodeBinding, DockPlugin, DockTree, MenuAction, MenuEvent, MenuFocusState,
-    MenuFocusSystem, MenuPlugin, TabPlugin,
+    MenuFocusSystem, MenuPlugin, SubmenuItem, TabPlugin,
 };
 
 use crate::{
@@ -240,7 +240,7 @@ fn register_reset(app: &mut App) {
                 resets.count += 1;
                 ActionResult::Finished
             },
-            |resets: Res<Resets>| resets.allowed,
+            |_: In<ActionArgs>, resets: Res<Resets>| resets.allowed,
         );
 }
 
@@ -290,6 +290,31 @@ fn a_menu_entry_runs_its_action_and_is_disabled_while_unavailable() {
     app.world_mut().resource_mut::<Resets>().allowed = true;
     app.update();
     assert!(app.world().get::<InteractionDisabled>(reset).is_none());
+    app.world_mut().trigger(Activate { entity: reset });
+    app.update();
+    assert_eq!(app.world().resource::<Resets>().count, 1);
+}
+
+#[test]
+fn a_submenu_entry_holds_items_that_run_their_actions() {
+    let mut app = test_app_with(register_reset);
+    app.add_editor_menu_entry(
+        EditorMenus::PROJECT,
+        EditorMenuEntry::submenu("Scene", [EditorMenuEntry::action_by_id("test.reset")]),
+    );
+    app.world_mut().resource_mut::<Resets>().allowed = true;
+    show_editor(&mut app);
+
+    let reset = menu_item(&mut app, "Reset Scene");
+    let submenu = app
+        .world()
+        .get::<ChildOf>(reset)
+        .and_then(|popup| app.world().get::<ChildOf>(popup.parent()))
+        .map(ChildOf::parent)
+        .unwrap();
+    assert!(app.world().get::<SubmenuItem>(submenu).is_some());
+    assert_eq!(text_under(app.world(), submenu), "Scene");
+
     app.world_mut().trigger(Activate { entity: reset });
     app.update();
     assert_eq!(app.world().resource::<Resets>().count, 1);

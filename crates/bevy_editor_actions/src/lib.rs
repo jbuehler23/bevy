@@ -8,11 +8,14 @@
 //!
 //! An action is a type implementing [`EditorAction`], or an [`ActionInfo`] registered with
 //! systems at runtime. It has an id, a label, declared parameters, a run system and an
-//! optional availability system. Registered actions live in the [`EditorActions`] resource
-//! and run by type or by id from a [`World`](bevy_ecs::world::World) or from
-//! [`Commands`](bevy_ecs::system::Commands). Each run triggers [`ActionRan`].
+//! optional availability system, which receives the same arguments as the run. Registered
+//! actions live in the [`EditorActions`] resource and run by type or by id from a
+//! [`World`](bevy_ecs::world::World) or from [`Commands`](bevy_ecs::system::Commands). Each run
+//! triggers [`ActionRan`].
 //!
-//! With the `ui` feature, a `RunAction` component binds a widget to an action.
+//! With the `ui` feature, a `RunAction` component binds a widget to an action, and
+//! `ActionContextMenu` gives a widget a context menu whose items run actions. The entries of each
+//! context menu live in `ActionContextMenus` under a context name, so any crate can add to them.
 //!
 //! ```
 //! use bevy_app::App;
@@ -38,7 +41,9 @@
 //!     }
 //!
 //!     fn availability() -> impl AvailabilitySystem {
-//!         availability_system(|zoom: Res<Zoom>| zoom.0 < 4.0)
+//!         availability_system(|In(args): In<ActionArgs>, zoom: Res<Zoom>| {
+//!             zoom.0 + args.get_f64("step").unwrap_or(1.0) <= 4.0
+//!         })
 //!     }
 //! }
 //!
@@ -60,6 +65,8 @@ extern crate alloc;
 
 mod action;
 mod args;
+#[cfg(feature = "ui")]
+mod menu;
 mod registry;
 mod run;
 #[cfg(feature = "ui")]
@@ -70,6 +77,11 @@ mod tests;
 
 pub use action::*;
 pub use args::*;
+#[cfg(feature = "ui")]
+pub use menu::{
+    action_menu_items, ActionContextMenu, ActionContextMenuAppExt, ActionContextMenus,
+    ActionMenuEntry, ActionMenuItem, ShowActionContextMenu,
+};
 pub use registry::{ActionInfo, EditorActions};
 pub use run::*;
 #[cfg(feature = "ui")]
@@ -77,19 +89,20 @@ pub use ui::RunAction;
 
 /// The types and functions needed to declare, register and run actions.
 pub mod prelude {
-    #[cfg(feature = "ui")]
-    pub use crate::RunAction;
     pub use crate::{
         action_system, availability_system, ActionArgs, ActionParam, ActionResult, ActionSystem,
         ActionValueKind, AvailabilitySystem, EditorAction, EditorActionsAppExt,
         EditorActionsCommandsExt, EditorActionsPlugin, EditorActionsWorldExt,
     };
+    #[cfg(feature = "ui")]
+    pub use crate::{ActionContextMenu, ActionContextMenuAppExt, ActionMenuEntry, RunAction};
 }
 
 use bevy_app::{App, Plugin};
 use registry::ActionEntry;
 
-/// Adds the [`EditorActions`] registry, and with the `ui` feature the `RunAction` binding.
+/// Adds the [`EditorActions`] registry, and with the `ui` feature the `RunAction` binding and
+/// the context menus of `ActionContextMenus`.
 #[derive(Default)]
 pub struct EditorActionsPlugin;
 
@@ -97,6 +110,9 @@ impl Plugin for EditorActionsPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<EditorActions>();
         #[cfg(feature = "ui")]
-        ui::build(app);
+        {
+            ui::build(app);
+            menu::build(app);
+        }
     }
 }

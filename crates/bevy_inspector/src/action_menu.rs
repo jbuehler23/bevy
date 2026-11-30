@@ -1,0 +1,482 @@
+//! Menus whose items run editor actions, drawn with `bevy_feathers`.
+//!
+//! [`action_menu_scenes`] builds the items of a menu from [`ActionMenuItem`]s, for the editor's
+//! menu bar and for context menus. [`InspectorPlugin`](crate::InspectorPlugin) opens the menu of a
+//! [`ShowActionContextMenu`] at the point it asks for.
+
+use alloc::{boxed::Box, vec::Vec};
+
+use bevy_ecs::{component::Component, observer::On, system::Commands};
+use bevy_editor_actions::{ActionMenuItem, ShowActionContextMenu};
+use bevy_feathers::{
+    controls::{context_menu, FeathersMenuDivider, FeathersMenuItem, FeathersSubmenuItem},
+    display::caption,
+};
+use bevy_scene::prelude::*;
+
+use crate::entity_tree::InspectorUi;
+
+/// Marker for a menu item built from an [`ActionMenuItem::Action`].
+#[derive(Component, Clone, Copy, Debug, Default)]
+pub struct ActionMenuItemNode;
+
+/// The scenes of the items of a menu built from `items`, in order.
+pub fn action_menu_scenes(items: Vec<ActionMenuItem>) -> Vec<Box<dyn Scene>> {
+    items.into_iter().map(action_menu_scene).collect()
+}
+
+fn action_menu_scene(item: ActionMenuItem) -> Box<dyn Scene> {
+    match item {
+        ActionMenuItem::Action { label, run } => Box::new(bsn! {
+            @FeathersMenuItem {
+                @caption: bsn_list! { @caption(label) },
+            }
+            ActionMenuItemNode
+            run
+        }),
+        ActionMenuItem::Separator => Box::new(bsn! { @FeathersMenuDivider }),
+        ActionMenuItem::Submenu { title, items } => {
+            let items = action_menu_scenes(items);
+            Box::new(bsn! {
+                @FeathersSubmenuItem {
+                    @caption: bsn_list! { @caption(title) },
+                    @items: bsn_list! { {items} },
+                }
+            })
+        }
+    }
+}
+
+pub(crate) fn show_action_context_menu(show: On<ShowActionContextMenu>, mut commands: Commands) {
+    let menu = context_menu(&show.request, action_menu_scenes(show.items.clone()));
+    commands.spawn_scene(bsn! {
+        @{menu}
+        InspectorUi
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use alloc::{string::String, vec::Vec};
+
+    use bevy_app::App;
+    use bevy_camera::visibility::Visibility;
+    use bevy_ecs::{
+        entity::Entity,
+        hierarchy::{ChildOf, Children},
+        name::Name,
+        query::With,
+    };
+    use bevy_editor_actions::{ActionContextMenu, ActionValue, RunAction};
+    use bevy_input::{
+        keyboard::{Key, KeyCode, KeyboardInput},
+        ButtonState,
+    };
+    use bevy_input_focus::FocusedInput;
+    use bevy_input_focus::InputFocus;
+    use bevy_math::Vec2;
+    use bevy_picking::{
+        backend::HitData,
+        events::{Pointer, PointerClick},
+        pointer::{Location, PointerButton, PointerId},
+    };
+    use bevy_ui::{Expanded, InteractionDisabled};
+    use bevy_ui_widgets::{ContextMenu, DockTabBinding, MenuFocusState, MenuPopup, SubmenuItem};
+    use bevy_window::{PrimaryWindow, Window, WindowRef};
+    use core::time::Duration;
+
+    use crate::{
+        actions::{COMPONENT_CONTEXT, ENTITY_CONTEXT, PANEL_CONTEXT},
+        details_panel::{ComponentKey, DetailsCollapsed, DetailsPanelSync},
+        dock::InspectorPanels,
+        entity_tree::EntityTreeSync,
+        overlay::tests::*,
+        InspectableEntity, InspectorSelection, InspectorSource,
+    };
+
+    /// The overlay, shown, with a primary window for pointer events.
+    fn shown_app() -> (App, Entity) {
+        let mut app = test_app();
+        let window = app
+            .world_mut()
+            .spawn((Window::default(), PrimaryWindow))
+            .id();
+        press(&mut app);
+        (app, window)
+    }
+
+    /// The entity whose [`ActionContextMenu`] is for `context` and has `arg` set to `value`.
+    fn menu_target(app: &mut App, context: &str, arg: &str, value: ActionValue) -> Entity {
+        let world = app.world_mut();
+        world
+            .query::<(Entity, &ActionContextMenu)>()
+            .iter(world)
+            .find(|(_, menu)| menu.context == context && menu.args.get(arg) == Some(&value))
+            .unwrap_or_else(|| panic!("no {context} menu with {arg} = {value:?}"))
+            .0
+    }
+
+    fn right_click(app: &mut App, window: Entity, target: Entity) {
+        let location = Location {
+            target: bevy_camera::NormalizedRenderTarget::Window(
+                WindowRef::Entity(window).normalize(Some(window)).unwrap(),
+            ),
+            position: Vec2::new(20.0, 20.0),
+        };
+        app.world_mut().trigger(PointerClick {
+            entity: target,
+            pointer: Pointer::new(PointerId::Mouse, location),
+            button: PointerButton::Secondary,
+            hit: HitData::new(window, 0.0, None, None),
+            duration: Duration::from_millis(10),
+            count: 1,
+        });
+        app.update();
+    }
+
+    fn open_menus(app: &mut App) -> Vec<Entity> {
+        let world = app.world_mut();
+        world
+            .query_filtered::<Entity, With<ContextMenu>>()
+            .iter(world)
+            .collect()
+    }
+
+    /// The items under `root` that run actions, in order, with their action ids and arguments.
+    fn items(app: &App, root: Entity) -> Vec<(Entity, String, Vec<(String, ActionValue)>)> {
+        let mut found = Vec::new();
+        let mut stack = alloc::vec![root];
+        while let Some(entity) = stack.pop() {
+            if let Some(run) = app.world().get::<RunAction>(entity) {
+                let args = run
+                    .args
+                    .iter()
+                    .map(|(name, value)| (String::from(name), value.clone()))
+                    .collect();
+                found.push((entity, run.id.clone().into_owned(), args));
+            }
+            if let Some(children) = app.world().get::<Children>(entity) {
+                stack.extend(children.iter().rev());
+            }
+        }
+        found
+    }
+
+    fn item(app: &App, root: Entity, id: &str, args: &[(&str, ActionValue)]) -> Entity {
+        items(app, root)
+            .into_iter()
+            .find(|(_, item_id, item_args)| {
+                item_id == id
+                    && args
+                        .iter()
+                        .all(|(name, value)| item_args.iter().any(|(n, v)| n == name && v == value))
+            })
+            .unwrap_or_else(|| panic!("no item for {id}"))
+            .0
+    }
+
+    fn submenu_item(app: &App, root: Entity) -> Entity {
+        let mut stack = alloc::vec![root];
+        while let Some(entity) = stack.pop() {
+            if app.world().get::<SubmenuItem>(entity).is_some() {
+                return entity;
+            }
+            if let Some(children) = app.world().get::<Children>(entity) {
+                stack.extend(children.iter());
+            }
+        }
+        panic!("no submenu under {root}");
+    }
+
+    fn press_enter(app: &mut App, item: Entity) {
+        let input = KeyboardInput {
+            key_code: KeyCode::Enter,
+            logical_key: Key::Enter,
+            state: ButtonState::Pressed,
+            text: None,
+            repeat: false,
+            window: item,
+        };
+        app.world_mut()
+            .trigger(FocusedInput::new(item, input, item));
+        app.update();
+    }
+
+    fn spawn_shown(app: &mut App, bundle: impl bevy_ecs::bundle::Bundle) -> Entity {
+        let entity = app.world_mut().spawn(bundle).id();
+        app.world_mut().resource_mut::<EntityTreeSync>().set_dirty();
+        app.update();
+        entity
+    }
+
+    fn tab_header(app: &mut App, key: &str) -> Entity {
+        menu_target(app, PANEL_CONTEXT, "key", ActionValue::from(key))
+    }
+
+    #[test]
+    fn tree_row_menu_lists_the_entity_actions_and_toggles_visibility() {
+        let (mut app, window) = shown_app();
+        let subject = spawn_shown(&mut app, (Name::new("Subject"), Visibility::Inherited));
+        let row = menu_target(&mut app, ENTITY_CONTEXT, "entity", subject.into());
+
+        right_click(&mut app, window, row);
+
+        let menus = open_menus(&mut app);
+        assert_eq!(menus.len(), 1);
+        let listed: Vec<(String, Vec<(String, ActionValue)>)> = items(&app, menus[0])
+            .into_iter()
+            .map(|(_, id, args)| (id, args))
+            .collect();
+        let with_entity = |id: &str| {
+            (
+                String::from(id),
+                alloc::vec![(String::from("entity"), subject.into())],
+            )
+        };
+        assert_eq!(
+            listed,
+            [
+                with_entity("inspector.entity.select"),
+                with_entity("inspector.entity.visibility.toggle"),
+                with_entity("inspector.tree.expand_all"),
+                with_entity("inspector.tree.collapse_all"),
+            ]
+        );
+
+        let toggle = item(&app, menus[0], "inspector.entity.visibility.toggle", &[]);
+        press_enter(&mut app, toggle);
+
+        assert_eq!(
+            app.world().get::<Visibility>(subject),
+            Some(&Visibility::Hidden)
+        );
+        assert!(open_menus(&mut app).is_empty());
+    }
+
+    #[test]
+    fn tree_row_menu_selects_the_entity() {
+        let (mut app, window) = shown_app();
+        let subject = spawn_shown(&mut app, Name::new("Subject"));
+        let row = menu_target(&mut app, ENTITY_CONTEXT, "entity", subject.into());
+        right_click(&mut app, window, row);
+        let root = open_menus(&mut app)[0];
+
+        let select = item(&app, root, "inspector.entity.select", &[]);
+        press_enter(&mut app, select);
+
+        assert_eq!(
+            app.world().resource::<InspectorSelection>().0,
+            Some(InspectableEntity::new(subject, InspectorSource::Local))
+        );
+    }
+
+    #[test]
+    fn tree_row_menu_expands_and_collapses_the_rows_below() {
+        let (mut app, window) = shown_app();
+        let parent = spawn_shown(&mut app, Name::new("Parent"));
+        let child = app
+            .world_mut()
+            .spawn((Name::new("Child"), ChildOf(parent)))
+            .id();
+        let grandchild = spawn_shown(&mut app, (Name::new("Grandchild"), ChildOf(child)));
+        let row = menu_target(&mut app, ENTITY_CONTEXT, "entity", parent.into());
+
+        right_click(&mut app, window, row);
+        let root = open_menus(&mut app)[0];
+        let expand = item(&app, root, "inspector.tree.expand_all", &[]);
+        press_enter(&mut app, expand);
+
+        let index = app.world().resource::<crate::entity_tree::TreeRowIndex>();
+        let rows: Vec<Option<Entity>> = [parent, child, grandchild]
+            .iter()
+            .map(|entity| index.row(*entity, InspectorSource::Local))
+            .collect();
+        assert!(rows.iter().all(Option::is_some), "every row below exists");
+        for row in &rows[..2] {
+            assert!(app.world().entity(row.unwrap()).contains::<Expanded>());
+        }
+
+        right_click(&mut app, window, row);
+        let root = open_menus(&mut app)[0];
+        let collapse = item(&app, root, "inspector.tree.collapse_all", &[]);
+        press_enter(&mut app, collapse);
+
+        for row in &rows[..2] {
+            assert!(!app.world().entity(row.unwrap()).contains::<Expanded>());
+        }
+    }
+
+    #[test]
+    fn tree_row_menu_items_are_disabled_for_targets_they_do_not_apply_to() {
+        let (mut app, window) = shown_app();
+        let plain = spawn_shown(&mut app, Name::new("Plain"));
+        let visible = spawn_shown(&mut app, (Name::new("Visible"), Visibility::Inherited));
+        let disabled = |app: &mut App, entity: Entity, id: &str| {
+            let row = menu_target(app, ENTITY_CONTEXT, "entity", entity.into());
+            right_click(app, window, row);
+            let root = open_menus(app)[0];
+            let found = item(app, root, id, &[]);
+            app.world().get::<InteractionDisabled>(found).is_some()
+        };
+
+        assert!(disabled(
+            &mut app,
+            plain,
+            "inspector.entity.visibility.toggle"
+        ));
+        assert!(!disabled(
+            &mut app,
+            visible,
+            "inspector.entity.visibility.toggle"
+        ));
+        assert!(disabled(&mut app, plain, "inspector.tree.expand_all"));
+        assert!(disabled(&mut app, plain, "inspector.tree.collapse_all"));
+        assert!(!disabled(&mut app, plain, "inspector.entity.select"));
+
+        app.world_mut().resource_mut::<InspectorSelection>().0 =
+            Some(InspectableEntity::new(plain, InspectorSource::Local));
+        assert!(disabled(&mut app, plain, "inspector.entity.select"));
+        assert!(!disabled(&mut app, visible, "inspector.entity.select"));
+    }
+
+    #[test]
+    fn hiding_the_inspector_closes_its_context_menu() {
+        let (mut app, window) = shown_app();
+        let subject = spawn_shown(&mut app, Name::new("Subject"));
+        let row = menu_target(&mut app, ENTITY_CONTEXT, "entity", subject.into());
+        right_click(&mut app, window, row);
+        assert_eq!(open_menus(&mut app).len(), 1);
+
+        press(&mut app);
+        app.update();
+
+        assert!(open_menus(&mut app).is_empty());
+    }
+
+    #[test]
+    fn tab_menu_close_closes_the_panel() {
+        let (mut app, window) = shown_app();
+        let header = tab_header(&mut app, DETAILS);
+        assert!(app.world().get::<DockTabBinding>(header).is_some());
+
+        right_click(&mut app, window, header);
+        let root = open_menus(&mut app)[0];
+        let close = item(
+            &app,
+            root,
+            "inspector.panel.close",
+            &[("key", DETAILS.into())],
+        );
+        press_enter(&mut app, close);
+
+        assert!(!app.world().resource::<InspectorPanels>().is_open(DETAILS));
+        assert!(dock_tree(&mut app).find_panel(DETAILS).is_none());
+    }
+
+    #[test]
+    fn tab_menu_move_to_right_moves_the_panel_to_the_right_group() {
+        let (mut app, window) = shown_app();
+        let header = tab_header(&mut app, RESOURCES);
+
+        right_click(&mut app, window, header);
+        let root = open_menus(&mut app)[0];
+        let submenu = submenu_item(&app, root);
+        press_enter(&mut app, submenu);
+        let popup = app
+            .world()
+            .get::<Children>(submenu)
+            .unwrap()
+            .iter()
+            .copied()
+            .find(|child| app.world().get::<MenuPopup>(*child).is_some())
+            .unwrap();
+        assert_eq!(
+            app.world().get::<MenuFocusState>(popup),
+            Some(&MenuFocusState::Open)
+        );
+        assert_eq!(
+            app.world().get::<Visibility>(popup),
+            Some(&Visibility::Inherited)
+        );
+        let left = item(
+            &app,
+            submenu,
+            "inspector.panel.move",
+            &[("key", RESOURCES.into()), ("placement", "left".into())],
+        );
+        assert!(app.world().get::<InteractionDisabled>(left).is_some());
+        let right = item(
+            &app,
+            submenu,
+            "inspector.panel.move",
+            &[("key", RESOURCES.into()), ("placement", "right".into())],
+        );
+        assert!(app.world().get::<InteractionDisabled>(right).is_none());
+        assert_eq!(app.world().resource::<InputFocus>().get(), Some(left));
+        press_enter(&mut app, right);
+
+        let (tabs, active) = group_tabs(&mut app, RESOURCES);
+        assert!(tabs.iter().any(|tab| tab == DETAILS));
+        assert_eq!(active.as_deref(), Some(RESOURCES));
+        assert!(open_menus(&mut app).is_empty());
+    }
+
+    #[test]
+    fn component_card_menu_collapses_and_expands_cards() {
+        let (mut app, window) = shown_app();
+        let subject = app.world_mut().spawn(Name::new("Card")).id();
+        app.world_mut().resource_mut::<InspectorSelection>().0 =
+            Some(InspectableEntity::new(subject, InspectorSource::Local));
+        app.world_mut()
+            .resource_mut::<DetailsPanelSync>()
+            .set_dirty();
+        app.update();
+        let name = "bevy_ecs::name::Name";
+        let key = ComponentKey::from(name);
+        assert!(app
+            .world()
+            .resource::<DetailsCollapsed>()
+            .is_collapsed(&key));
+        let choose = |app: &mut App, id: &str| {
+            let header = menu_target(app, COMPONENT_CONTEXT, "component", name.into());
+            right_click(app, window, header);
+            let root = open_menus(app)[0];
+            let chosen = item(app, root, id, &[]);
+            press_enter(app, chosen);
+        };
+
+        let collapse_disabled = |app: &mut App| {
+            let header = menu_target(app, COMPONENT_CONTEXT, "component", name.into());
+            right_click(app, window, header);
+            let root = open_menus(app)[0];
+            let collapse = item(app, root, "inspector.details.collapse", &[]);
+            app.world().get::<InteractionDisabled>(collapse).is_some()
+        };
+        assert!(collapse_disabled(&mut app));
+
+        choose(&mut app, "inspector.details.expand");
+        assert!(!collapse_disabled(&mut app));
+        assert!(!app
+            .world()
+            .resource::<DetailsCollapsed>()
+            .is_collapsed(&key));
+
+        choose(&mut app, "inspector.details.collapse");
+        assert!(app
+            .world()
+            .resource::<DetailsCollapsed>()
+            .is_collapsed(&key));
+
+        choose(&mut app, "inspector.details.expand_all");
+        assert!(!app
+            .world()
+            .resource::<DetailsCollapsed>()
+            .is_collapsed(&key));
+
+        choose(&mut app, "inspector.details.collapse_all");
+        assert!(app
+            .world()
+            .resource::<DetailsCollapsed>()
+            .is_collapsed(&key));
+    }
+}

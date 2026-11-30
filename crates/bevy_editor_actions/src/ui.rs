@@ -11,7 +11,6 @@ use bevy_ecs::{
     system::{Commands, Local, Query},
     world::World,
 };
-use bevy_platform::collections::HashMap;
 use bevy_ui::{InteractionDisabled, UiSystems};
 use bevy_ui_widgets::Activate;
 
@@ -20,7 +19,8 @@ use crate::{ActionArgs, EditorAction, EditorActionsCommandsExt, EditorActionsWor
 /// Runs an editor action when the widget it is on emits [`Activate`].
 ///
 /// While bound, the binding owns the widget's disabled state: it adds [`InteractionDisabled`]
-/// while the action is unavailable, unknown or its availability check fails, and removes it
+/// while the action is unavailable with [`args`](Self::args), unknown, rejects the arguments or
+/// its availability check fails, and removes it
 /// again when the action becomes available or the binding is removed. An
 /// [`InteractionDisabled`] that was already on the widget when the action became unavailable
 /// is left alone.
@@ -88,6 +88,7 @@ fn clear_on_unbind(
 struct Binding {
     entity: Entity,
     id: Cow<'static, str>,
+    args: ActionArgs,
     disabled: bool,
     disabled_by_action: bool,
 }
@@ -101,7 +102,7 @@ fn sync_action_availability(
         Has<DisabledByAction>,
     )>,
     mut scratch: Local<Vec<Binding>>,
-    mut available: Local<HashMap<Cow<'static, str>, bool>>,
+    mut available: Local<Vec<(Cow<'static, str>, ActionArgs, bool)>>,
 ) {
     let mut pending = core::mem::take(&mut *scratch);
     pending.extend(
@@ -110,6 +111,7 @@ fn sync_action_availability(
             .map(|(entity, binding, disabled, disabled_by_action)| Binding {
                 entity,
                 id: binding.id.clone(),
+                args: binding.args.clone(),
                 disabled,
                 disabled_by_action,
             }),
@@ -121,13 +123,17 @@ fn sync_action_availability(
 
     available.clear();
     for binding in pending.drain(..) {
-        let is_available = match available.get(&binding.id) {
-            Some(&is_available) => is_available,
+        let known = available
+            .iter()
+            .find(|(id, args, _)| *id == binding.id && *args == binding.args)
+            .map(|(.., is_available)| *is_available);
+        let is_available = match known {
+            Some(is_available) => is_available,
             None => {
                 let is_available = world
-                    .is_editor_action_available(&binding.id)
+                    .is_editor_action_available_with(&binding.id, binding.args.clone())
                     .unwrap_or(false);
-                available.insert(binding.id, is_available);
+                available.push((binding.id, binding.args, is_available));
                 is_available
             }
         };

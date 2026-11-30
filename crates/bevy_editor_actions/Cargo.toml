@@ -25,6 +25,9 @@ bevy_ui_widgets = { path = "../bevy_ui_widgets", version = "0.20.0-dev", optiona
 # other
 thiserror = { version = "2", default-features = false }
 
+[dev-dependencies]
+bevy_math = { path = "../bevy_math", version = "0.20.0-dev" }
+
 [lints]
 workspace = true
 

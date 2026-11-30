@@ -231,6 +231,14 @@ pub enum ArgumentProblem {
     Missing,
 }
 
+impl ActionValueKind {
+    /// Whether a parameter of this kind accepts `value`. A [`Float`](Self::Float) parameter also
+    /// accepts an [`ActionValue::Int`].
+    pub fn accepts(self, value: &ActionValue) -> bool {
+        value.kind() == self || (self == Self::Float && value.kind() == Self::Int)
+    }
+}
+
 impl ActionArgs {
     pub(crate) fn check(
         &mut self,

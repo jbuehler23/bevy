@@ -85,7 +85,7 @@ impl ActionInfo {
 pub(crate) struct ActionEntry {
     pub(crate) info: ActionInfo,
     pub(crate) run: SystemId<In<ActionArgs>, ActionResult>,
-    pub(crate) available: Option<SystemId<(), bool>>,
+    pub(crate) available: Option<SystemId<In<ActionArgs>, bool>>,
 }
 
 impl EditorActions {

@@ -35,7 +35,7 @@ impl EditorAction for Greet {
     }
 
     fn availability() -> impl AvailabilitySystem {
-        availability_system(|enabled: Res<Enabled>| enabled.0)
+        availability_system(|_: In<ActionArgs>, enabled: Res<Enabled>| enabled.0)
     }
 }
 
@@ -76,6 +76,34 @@ impl EditorAction for Scale {
         action_system(|In(args): In<ActionArgs>, mut log: ResMut<Log>| {
             log.0.push(alloc::format!("{:?}", args.get_f64("factor")));
             ActionResult::Finished
+        })
+    }
+}
+
+/// Available only when its `limit` argument is at least the [`Ceiling`].
+struct UpTo;
+
+#[derive(Resource)]
+struct Ceiling(i64);
+
+impl EditorAction for UpTo {
+    const ID: &'static str = "test.up_to";
+    const LABEL: &'static str = "Up To";
+    const PARAMETERS: &'static [ActionParam] =
+        &[ActionParam::new("limit", ActionValueKind::Int, "").required()];
+
+    fn run() -> impl ActionSystem {
+        action_system(|In(args): In<ActionArgs>, mut log: ResMut<Log>| {
+            log.0
+                .push(alloc::format!("up to {:?}", args.get_i64("limit")));
+            ActionResult::Finished
+        })
+    }
+
+    fn availability() -> impl AvailabilitySystem {
+        availability_system(|In(args): In<ActionArgs>, ceiling: Res<Ceiling>| {
+            args.get_i64("limit")
+                .is_some_and(|limit| limit >= ceiling.0)
         })
     }
 }
@@ -208,7 +236,7 @@ fn skipped_availability_means_unavailable() {
     app.register_editor_action_with_availability(
         ActionInfo::new("test.marked", "Marked"),
         |In(_): In<ActionArgs>| ActionResult::Finished,
-        |_marker: Single<&Marker>| true,
+        |_: In<ActionArgs>, _marker: Single<&Marker>| true,
     );
     let world = app.world_mut();
     assert!(!world.is_editor_action_available("test.marked").unwrap());
@@ -313,7 +341,7 @@ fn reregistering_replaces_entry_and_unregisters_old_systems() {
         Err(RegisteredSystemError::SystemIdNotRegistered(_))
     ));
     assert!(matches!(
-        world.run_system(old_available),
+        world.run_system_with(old_available, ActionArgs::new()),
         Err(RegisteredSystemError::SystemIdNotRegistered(_))
     ));
 
@@ -593,6 +621,41 @@ fn args_keep_order_and_replace_in_place() {
     assert_eq!(args.get("missing"), None);
 }
 
+#[test]
+fn availability_receives_the_arguments_of_the_run() {
+    let mut app = test_app();
+    app.insert_resource(Ceiling(5))
+        .register_editor_action::<UpTo>();
+    let world = app.world_mut();
+
+    assert!(world
+        .is_editor_action_available_with(UpTo::ID, ActionArgs::new().with("limit", 7))
+        .unwrap());
+    assert!(!world
+        .is_editor_action_available_with(UpTo::ID, ActionArgs::new().with("limit", 2))
+        .unwrap());
+    assert!(matches!(
+        world.run_editor_action_with::<UpTo>(ActionArgs::new().with("limit", 2)),
+        Err(ActionError::Unavailable(_))
+    ));
+    world
+        .run_editor_action_with::<UpTo>(ActionArgs::new().with("limit", 7))
+        .unwrap();
+    assert_eq!(log(&app), ["up to Some(7)"]);
+}
+
+#[test]
+fn availability_with_rejected_arguments_is_an_error() {
+    let mut app = test_app();
+    app.insert_resource(Ceiling(5))
+        .register_editor_action::<UpTo>();
+
+    assert!(matches!(
+        app.world_mut().is_editor_action_available(UpTo::ID),
+        Err(ActionError::Argument { .. })
+    ));
+}
+
 #[cfg(feature = "ui")]
 mod ui {
     use bevy_ui::InteractionDisabled;
@@ -643,6 +706,48 @@ mod ui {
     }
 
     #[test]
+    fn widgets_bound_to_one_action_with_different_args_get_their_own_disabled_state() {
+        let mut app = test_app();
+        app.insert_resource(Ceiling(5))
+            .register_editor_action::<UpTo>();
+        let bind =
+            |limit: i64| RunAction::new::<UpTo>().with_args(ActionArgs::new().with("limit", limit));
+        let low = app.world_mut().spawn(bind(2)).id();
+        let high = app.world_mut().spawn(bind(7)).id();
+        let high_again = app.world_mut().spawn(bind(7)).id();
+
+        app.update();
+        assert!(app.world().entity(low).contains::<InteractionDisabled>());
+        assert!(!app.world().entity(high).contains::<InteractionDisabled>());
+        assert!(!app
+            .world()
+            .entity(high_again)
+            .contains::<InteractionDisabled>());
+
+        app.insert_resource(Ceiling(1));
+        app.update();
+        assert!(!app.world().entity(low).contains::<InteractionDisabled>());
+        assert!(!app.world().entity(high).contains::<InteractionDisabled>());
+
+        app.insert_resource(Ceiling(10));
+        app.update();
+        for widget in [low, high, high_again] {
+            assert!(app.world().entity(widget).contains::<InteractionDisabled>());
+        }
+    }
+
+    #[test]
+    fn widget_with_rejected_args_is_disabled() {
+        let mut app = test_app();
+        let widget = app
+            .world_mut()
+            .spawn(RunAction::new::<Greet>().with_args(ActionArgs::new().with("unknown", 1)))
+            .id();
+        app.update();
+        assert!(app.world().entity(widget).contains::<InteractionDisabled>());
+    }
+
+    #[test]
     fn widget_bound_to_unknown_id_is_disabled() {
         let mut app = test_app();
         let widget = app.world_mut().spawn(RunAction::by_id("test.missing")).id();
@@ -679,5 +784,193 @@ mod ui {
         app.world_mut().entity_mut(widget).remove::<RunAction>();
         app.world_mut().flush();
         assert!(!app.world().entity(widget).contains::<InteractionDisabled>());
+    }
+
+    mod context_menus {
+        use bevy_math::Vec2;
+        use bevy_ui_widgets::ContextMenuRequest;
+
+        use super::*;
+        use crate::{ActionMenuItem, ShowActionContextMenu};
+
+        const CONTEXT: &str = "test.context";
+
+        #[derive(Resource, Default)]
+        struct Shown(Vec<Vec<ActionMenuItem>>);
+
+        fn context_app() -> App {
+            let mut app = test_app();
+            app.register_editor_action::<Scale>()
+                .init_resource::<Shown>()
+                .add_observer(
+                    |show: On<ShowActionContextMenu>, mut shown: ResMut<Shown>| {
+                        shown.0.push(show.items.clone());
+                    },
+                );
+            app
+        }
+
+        fn open(app: &mut App, args: ActionArgs) -> Option<Vec<ActionMenuItem>> {
+            let target = app
+                .world_mut()
+                .spawn(ActionContextMenu::new(CONTEXT).with_args(args))
+                .id();
+            app.world_mut().trigger(ContextMenuRequest {
+                entity: target,
+                position: Vec2::ZERO,
+                camera: None,
+            });
+            app.world_mut().flush();
+            app.world_mut().resource_mut::<Shown>().0.pop()
+        }
+
+        fn runs(items: &[ActionMenuItem]) -> Vec<RunAction> {
+            items
+                .iter()
+                .filter_map(|item| match item {
+                    ActionMenuItem::Action { run, .. } => Some(run.clone()),
+                    _ => None,
+                })
+                .collect()
+        }
+
+        fn activate_all(app: &mut App, items: &[ActionMenuItem]) {
+            for run in runs(items) {
+                let item = app.world_mut().spawn(run).id();
+                app.world_mut().trigger(Activate { entity: item });
+            }
+            app.world_mut().flush();
+        }
+
+        #[test]
+        fn items_run_their_actions_with_target_args_filling_unset_parameters() {
+            let mut app = context_app();
+            app.add_context_menu_entry(CONTEXT, ActionMenuEntry::action::<Greet>())
+                .add_context_menu_entry(CONTEXT, ActionMenuEntry::Separator)
+                .add_context_menu_entry(
+                    CONTEXT,
+                    ActionMenuEntry::action::<Scale>()
+                        .with_args(ActionArgs::new().with("factor", 2.0))
+                        .with_label("Double"),
+                );
+
+            let items = open(
+                &mut app,
+                ActionArgs::new().with("name", "target").with("factor", 9.0),
+            )
+            .unwrap();
+
+            assert_eq!(items.len(), 3);
+            assert!(matches!(&items[0], ActionMenuItem::Action { label, .. } if label == "Greet"));
+            assert_eq!(items[1], ActionMenuItem::Separator);
+            assert!(matches!(&items[2], ActionMenuItem::Action { label, .. } if label == "Double"));
+            activate_all(&mut app, &items);
+            assert_eq!(log(&app), ["hello target", "Some(2.0)"]);
+        }
+
+        #[test]
+        fn target_arg_the_action_does_not_declare_is_not_passed() {
+            let mut app = context_app();
+            app.add_context_menu_entry(CONTEXT, ActionMenuEntry::action::<Decline>());
+            let failed = count_failures(&mut app);
+
+            let items = open(&mut app, ActionArgs::new().with("name", "target")).unwrap();
+
+            assert_eq!(runs(&items), [RunAction::new::<Decline>()]);
+            activate_all(&mut app, &items);
+            assert!(!failed.load(Ordering::Relaxed));
+        }
+
+        #[test]
+        fn items_of_unavailable_actions_are_disabled() {
+            let mut app = context_app();
+            app.add_context_menu_entry(CONTEXT, ActionMenuEntry::action::<Greet>())
+                .add_context_menu_entry(CONTEXT, ActionMenuEntry::action::<Decline>())
+                .insert_resource(Enabled(false));
+            let items = open(&mut app, ActionArgs::new()).unwrap();
+
+            let widgets: Vec<Entity> = runs(&items)
+                .into_iter()
+                .map(|run| app.world_mut().spawn(run).id())
+                .collect();
+            app.update();
+
+            assert!(app
+                .world()
+                .entity(widgets[0])
+                .contains::<InteractionDisabled>());
+            assert!(!app
+                .world()
+                .entity(widgets[1])
+                .contains::<InteractionDisabled>());
+        }
+
+        #[test]
+        fn target_arg_of_another_kind_is_not_passed() {
+            let mut app = context_app();
+            app.add_context_menu_entry(CONTEXT, ActionMenuEntry::action::<Greet>());
+
+            let items = open(&mut app, ActionArgs::new().with("name", 3)).unwrap();
+
+            assert_eq!(runs(&items), [RunAction::new::<Greet>()]);
+        }
+
+        #[test]
+        fn item_missing_a_required_argument_is_left_out() {
+            let mut app = context_app();
+            app.add_context_menu_entry(CONTEXT, ActionMenuEntry::action::<Scale>())
+                .add_context_menu_entry(CONTEXT, ActionMenuEntry::action::<Decline>());
+
+            let items = open(&mut app, ActionArgs::new()).unwrap();
+            assert_eq!(runs(&items), [RunAction::new::<Decline>()]);
+
+            let items = open(&mut app, ActionArgs::new().with("factor", 3)).unwrap();
+            assert_eq!(
+                runs(&items),
+                [
+                    RunAction::new::<Scale>().with_args(ActionArgs::new().with("factor", 3)),
+                    RunAction::new::<Decline>()
+                ]
+            );
+        }
+
+        #[test]
+        fn context_without_entries_opens_nothing() {
+            let mut app = context_app();
+            app.add_context_menu_entry("test.other", ActionMenuEntry::action::<Greet>());
+
+            assert_eq!(open(&mut app, ActionArgs::new()), None);
+        }
+
+        #[test]
+        fn entry_added_later_shows_in_the_next_menu() {
+            let mut app = context_app();
+            app.add_context_menu_entry(CONTEXT, ActionMenuEntry::action::<Greet>());
+            assert_eq!(open(&mut app, ActionArgs::new()).unwrap().len(), 1);
+
+            app.add_context_menu_entry(CONTEXT, ActionMenuEntry::action::<Decline>());
+
+            assert_eq!(open(&mut app, ActionArgs::new()).unwrap().len(), 2);
+        }
+
+        #[test]
+        fn submenu_items_get_target_args_and_empty_submenus_are_left_out() {
+            let mut app = context_app();
+            app.add_context_menu_entry(
+                CONTEXT,
+                ActionMenuEntry::submenu("Say", [ActionMenuEntry::action::<Greet>()]),
+            )
+            .add_context_menu_entry(CONTEXT, ActionMenuEntry::submenu("Empty", []));
+
+            let items = open(&mut app, ActionArgs::new().with("name", "nested")).unwrap();
+
+            assert_eq!(items.len(), 1);
+            let ActionMenuItem::Submenu { title, items } = &items[0] else {
+                panic!("expected a submenu, got {:?}", items[0]);
+            };
+            assert_eq!(title, "Say");
+            activate_all(&mut app, items);
+            assert_eq!(log(&app), ["hello nested"]);
+        }
     }
 }

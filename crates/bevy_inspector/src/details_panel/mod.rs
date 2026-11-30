@@ -41,6 +41,7 @@ use bevy_ecs::{
     system::{Query, ResMut},
     world::World,
 };
+use bevy_editor_actions::{ActionArgs, ActionResult};
 use bevy_feathers::{
     containers::{subpane, subpane_body, subpane_header},
     controls::{FeathersScrollbar, ScrollbarGutter},
@@ -434,6 +435,79 @@ impl DetailsCollapsed {
 
     fn starts_collapsed(&self, key: &ComponentKey) -> bool {
         self.by_default || entity_section::is_entity_section(key)
+    }
+
+    /// Collapses or expands the field list of the component, returning whether it changed.
+    pub fn set_collapsed(&mut self, key: &ComponentKey, collapsed: bool) -> bool {
+        if self.is_collapsed(key) == collapsed {
+            return false;
+        }
+        if collapsed == self.starts_collapsed(key) {
+            self.toggled.remove(key);
+        } else {
+            self.toggled.insert(key.clone());
+        }
+        true
+    }
+}
+
+/// Collapses or expands the component of the `component` argument, a type path. Canceled when it
+/// is already in that state.
+pub(crate) fn set_component_collapsed(
+    args: &ActionArgs,
+    collapsed: bool,
+    details: &mut DetailsCollapsed,
+    sync: &mut DetailsPanelSync,
+) -> ActionResult {
+    let Some(component) = args.get_str("component") else {
+        return ActionResult::Canceled;
+    };
+    if details.set_collapsed(&ComponentKey::from(component), collapsed) {
+        sync.set_dirty();
+        ActionResult::Finished
+    } else {
+        ActionResult::Canceled
+    }
+}
+
+/// Whether the component of the `component` argument is in the other state than `collapsed`.
+pub(crate) fn component_collapse_available(
+    args: &ActionArgs,
+    collapsed: bool,
+    details: &DetailsCollapsed,
+) -> bool {
+    args.get_str("component")
+        .is_some_and(|component| details.is_collapsed(&ComponentKey::from(component)) != collapsed)
+}
+
+/// Whether a component the details panel shows is in the other state than `collapsed`.
+pub(crate) fn all_collapse_available(
+    collapsed: bool,
+    index: &DetailsIndex,
+    details: &DetailsCollapsed,
+) -> bool {
+    index
+        .groups
+        .keys()
+        .any(|key| details.is_collapsed(key) != collapsed)
+}
+
+/// Collapses or expands every component the details panel shows. Canceled when none changed.
+pub(crate) fn set_all_collapsed(
+    collapsed: bool,
+    index: &DetailsIndex,
+    details: &mut DetailsCollapsed,
+    sync: &mut DetailsPanelSync,
+) -> ActionResult {
+    let mut changed = false;
+    for key in index.groups.keys() {
+        changed |= details.set_collapsed(key, collapsed);
+    }
+    if changed {
+        sync.set_dirty();
+        ActionResult::Finished
+    } else {
+        ActionResult::Canceled
     }
 }
 

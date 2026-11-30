@@ -1,24 +1,45 @@
-//! Editor actions for the inspector's time controls, mode, panels and presentations.
+//! Editor actions for the inspector's time controls, mode, entities, components, panels and
+//! presentations, and the context menus that run them.
 //!
-//! [`InspectorPlugin`](crate::InspectorPlugin) registers the time and mode actions, and
+//! [`InspectorPlugin`](crate::InspectorPlugin) registers the time, mode, entity and component
+//! actions and the context menus [`ENTITY_CONTEXT`] and [`COMPONENT_CONTEXT`], and
 //! [`InspectorPresentationPlugin`](crate::presentation::InspectorPresentationPlugin) registers the
-//! panel and presentation actions. The toolbar's buttons and the Panel and View menus run them
-//! through `RunAction`.
+//! panel and presentation actions and the context menu [`PANEL_CONTEXT`]. The toolbar's buttons,
+//! the Panel and View menus and the context menus run them through `RunAction`.
+//!
+//! The entity actions take an `entity` of the world the inspector runs in. Rows of entities read
+//! from a remote app have no context menu.
 
 use alloc::string::String;
 
+use bevy_app::App;
 use bevy_ecs::{
     change_detection::DetectChangesMut,
     entity::Entity,
-    system::{In, ResMut},
+    system::{In, Res, ResMut},
 };
 use bevy_editor_actions::{
-    action_system, availability_system, ActionArgs, ActionParam, ActionResult, ActionSystem,
-    ActionValueKind, AvailabilitySystem, EditorAction,
+    action_system, availability_system, ActionArgs, ActionContextMenuAppExt, ActionMenuEntry,
+    ActionParam, ActionResult, ActionSystem, ActionValueKind, AvailabilitySystem, EditorAction,
+    EditorActionsAppExt,
 };
 use bevy_log::warn;
 
-use crate::{dock, presentation, time_controls, InspectorMode};
+use crate::{
+    details_panel::{
+        all_collapse_available, component_collapse_available, set_all_collapsed,
+        set_component_collapsed, DetailsCollapsed, DetailsIndex, DetailsPanelSync,
+    },
+    dock, entity_tree, presentation, time_controls, InspectorMode, InspectorPanelPlacement,
+};
+
+/// The context menu of a row of the entity tree. Its target argument is `entity`.
+pub const ENTITY_CONTEXT: &str = "inspector.entity";
+/// The context menu of a panel's tab. Its target argument is `key`, the panel's key.
+pub const PANEL_CONTEXT: &str = "inspector.panel";
+/// The context menu of a component in the details panel. Its target argument is `component`,
+/// the component's type path.
+pub const COMPONENT_CONTEXT: &str = "inspector.component";
 
 /// Resumes paused virtual time. Does nothing while it runs.
 pub struct PlayTime;
@@ -237,4 +258,314 @@ impl EditorAction for SetPresentation {
     fn run() -> impl ActionSystem {
         action_system(presentation::set_presentation)
     }
+}
+
+const ENTITY_PARAM: &[ActionParam] = &[ActionParam::new(
+    "entity",
+    ActionValueKind::Entity,
+    "An entity of the world the inspector runs in",
+)
+.required()];
+
+/// Selects the entity of the `entity` argument and scrolls its row into view. Unavailable when it
+/// does not exist or is already selected.
+pub struct SelectEntity;
+
+impl EditorAction for SelectEntity {
+    const ID: &'static str = "inspector.entity.select";
+    const LABEL: &'static str = "Select";
+    const DESCRIPTION: &'static str = "Selects an entity in the inspector";
+    const PARAMETERS: &'static [ActionParam] = ENTITY_PARAM;
+
+    fn run() -> impl ActionSystem {
+        action_system(entity_tree::select_entity)
+    }
+
+    fn availability() -> impl AvailabilitySystem {
+        availability_system(entity_tree::select_available)
+    }
+}
+
+/// Hides the entity of the `entity` argument, or shows it when it is hidden, as its eye in the
+/// entity tree does. Unavailable when it has no `Visibility`.
+pub struct ToggleEntityVisibility;
+
+impl EditorAction for ToggleEntityVisibility {
+    const ID: &'static str = "inspector.entity.visibility.toggle";
+    const LABEL: &'static str = "Toggle Visibility";
+    const DESCRIPTION: &'static str = "Hides a visible entity or shows a hidden one";
+    const PARAMETERS: &'static [ActionParam] = ENTITY_PARAM;
+
+    fn run() -> impl ActionSystem {
+        action_system(entity_tree::toggle_entity_visibility)
+    }
+
+    fn availability() -> impl AvailabilitySystem {
+        availability_system(entity_tree::toggle_visibility_available)
+    }
+}
+
+/// Expands the entity tree row of the entity of the `entity` argument and every row below it.
+/// Unavailable when the row has no rows below it.
+pub struct ExpandEntityRows;
+
+impl EditorAction for ExpandEntityRows {
+    const ID: &'static str = "inspector.tree.expand_all";
+    const LABEL: &'static str = "Expand All";
+    const DESCRIPTION: &'static str = "Expands an entity's row and every row below it";
+    const PARAMETERS: &'static [ActionParam] = ENTITY_PARAM;
+
+    fn run() -> impl ActionSystem {
+        action_system(entity_tree::expand_subtree)
+    }
+
+    fn availability() -> impl AvailabilitySystem {
+        availability_system(entity_tree::expand_subtree_available)
+    }
+}
+
+/// Collapses the entity tree row of the entity of the `entity` argument and every row below it.
+/// Unavailable when the row has no rows below it or none of them is expanded.
+pub struct CollapseEntityRows;
+
+impl EditorAction for CollapseEntityRows {
+    const ID: &'static str = "inspector.tree.collapse_all";
+    const LABEL: &'static str = "Collapse All";
+    const DESCRIPTION: &'static str = "Collapses an entity's row and every row below it";
+    const PARAMETERS: &'static [ActionParam] = ENTITY_PARAM;
+
+    fn run() -> impl ActionSystem {
+        action_system(entity_tree::collapse_subtree)
+    }
+
+    fn availability() -> impl AvailabilitySystem {
+        availability_system(entity_tree::collapse_subtree_available)
+    }
+}
+
+const COMPONENT_PARAM: &[ActionParam] = &[ActionParam::new(
+    "component",
+    ActionValueKind::String,
+    "The type path of a component the details panel shows",
+)
+.required()];
+
+/// Collapses the fields of the component of the `component` argument in the details panel.
+/// Unavailable when they are collapsed.
+pub struct CollapseComponent;
+
+impl EditorAction for CollapseComponent {
+    const ID: &'static str = "inspector.details.collapse";
+    const LABEL: &'static str = "Collapse";
+    const DESCRIPTION: &'static str = "Hides the fields of a component in the details panel";
+    const PARAMETERS: &'static [ActionParam] = COMPONENT_PARAM;
+
+    fn run() -> impl ActionSystem {
+        action_system(
+            |In(args): In<ActionArgs>,
+             mut collapsed: ResMut<DetailsCollapsed>,
+             mut sync: ResMut<DetailsPanelSync>| {
+                set_component_collapsed(&args, true, &mut collapsed, &mut sync)
+            },
+        )
+    }
+
+    fn availability() -> impl AvailabilitySystem {
+        availability_system(
+            |In(args): In<ActionArgs>, collapsed: Res<DetailsCollapsed>| {
+                component_collapse_available(&args, true, &collapsed)
+            },
+        )
+    }
+}
+
+/// Expands the fields of the component of the `component` argument in the details panel.
+/// Unavailable when they are expanded.
+pub struct ExpandComponent;
+
+impl EditorAction for ExpandComponent {
+    const ID: &'static str = "inspector.details.expand";
+    const LABEL: &'static str = "Expand";
+    const DESCRIPTION: &'static str = "Shows the fields of a component in the details panel";
+    const PARAMETERS: &'static [ActionParam] = COMPONENT_PARAM;
+
+    fn run() -> impl ActionSystem {
+        action_system(
+            |In(args): In<ActionArgs>,
+             mut collapsed: ResMut<DetailsCollapsed>,
+             mut sync: ResMut<DetailsPanelSync>| {
+                set_component_collapsed(&args, false, &mut collapsed, &mut sync)
+            },
+        )
+    }
+
+    fn availability() -> impl AvailabilitySystem {
+        availability_system(
+            |In(args): In<ActionArgs>, collapsed: Res<DetailsCollapsed>| {
+                component_collapse_available(&args, false, &collapsed)
+            },
+        )
+    }
+}
+
+/// Collapses the fields of every component the details panel shows. Unavailable when they are
+/// all collapsed.
+pub struct CollapseAllComponents;
+
+impl EditorAction for CollapseAllComponents {
+    const ID: &'static str = "inspector.details.collapse_all";
+    const LABEL: &'static str = "Collapse All";
+    const DESCRIPTION: &'static str = "Hides the fields of every component in the details panel";
+
+    fn run() -> impl ActionSystem {
+        action_system(
+            |In(_): In<ActionArgs>,
+             index: Res<DetailsIndex>,
+             mut collapsed: ResMut<DetailsCollapsed>,
+             mut sync: ResMut<DetailsPanelSync>| {
+                set_all_collapsed(true, &index, &mut collapsed, &mut sync)
+            },
+        )
+    }
+
+    fn availability() -> impl AvailabilitySystem {
+        availability_system(
+            |_: In<ActionArgs>, index: Res<DetailsIndex>, collapsed: Res<DetailsCollapsed>| {
+                all_collapse_available(true, &index, &collapsed)
+            },
+        )
+    }
+}
+
+/// Expands the fields of every component the details panel shows. Unavailable when they are all
+/// expanded.
+pub struct ExpandAllComponents;
+
+impl EditorAction for ExpandAllComponents {
+    const ID: &'static str = "inspector.details.expand_all";
+    const LABEL: &'static str = "Expand All";
+    const DESCRIPTION: &'static str = "Shows the fields of every component in the details panel";
+
+    fn run() -> impl ActionSystem {
+        action_system(
+            |In(_): In<ActionArgs>,
+             index: Res<DetailsIndex>,
+             mut collapsed: ResMut<DetailsCollapsed>,
+             mut sync: ResMut<DetailsPanelSync>| {
+                set_all_collapsed(false, &index, &mut collapsed, &mut sync)
+            },
+        )
+    }
+
+    fn availability() -> impl AvailabilitySystem {
+        availability_system(
+            |_: In<ActionArgs>, index: Res<DetailsIndex>, collapsed: Res<DetailsCollapsed>| {
+                all_collapse_available(false, &index, &collapsed)
+            },
+        )
+    }
+}
+
+/// Moves the open panel under the `key` argument to the group of the `placement` argument, as
+/// for a panel registered with that [`InspectorPanelPlacement`]. Unavailable when it is closed
+/// or already there.
+pub struct MovePanel;
+
+impl MovePanel {
+    /// The arguments that move the panel under `key` to `placement`.
+    pub fn args(key: impl Into<String>, placement: InspectorPanelPlacement) -> ActionArgs {
+        panel_args(key).with("placement", placement.name())
+    }
+}
+
+impl EditorAction for MovePanel {
+    const ID: &'static str = "inspector.panel.move";
+    const LABEL: &'static str = "Move Panel";
+    const DESCRIPTION: &'static str = "Moves an inspector panel to the left, right or bottom group";
+    const PARAMETERS: &'static [ActionParam] = &[
+        PANEL_KEY_PARAM,
+        ActionParam::new(
+            "placement",
+            ActionValueKind::String,
+            "\"left\", \"right\" or \"bottom\"",
+        )
+        .required(),
+    ];
+
+    fn run() -> impl ActionSystem {
+        action_system(dock::move_panel)
+    }
+
+    fn availability() -> impl AvailabilitySystem {
+        availability_system(dock::move_panel_available)
+    }
+}
+
+/// Registers the entity and component actions and their context menus.
+pub(crate) fn register_inspector_actions(app: &mut App) {
+    app.register_editor_action::<SelectEntity>()
+        .register_editor_action::<ToggleEntityVisibility>()
+        .register_editor_action::<ExpandEntityRows>()
+        .register_editor_action::<CollapseEntityRows>()
+        .register_editor_action::<CollapseComponent>()
+        .register_editor_action::<ExpandComponent>()
+        .register_editor_action::<CollapseAllComponents>()
+        .register_editor_action::<ExpandAllComponents>()
+        .add_context_menu_entry(ENTITY_CONTEXT, ActionMenuEntry::action::<SelectEntity>())
+        .add_context_menu_entry(
+            ENTITY_CONTEXT,
+            ActionMenuEntry::action::<ToggleEntityVisibility>(),
+        )
+        .add_context_menu_entry(ENTITY_CONTEXT, ActionMenuEntry::Separator)
+        .add_context_menu_entry(
+            ENTITY_CONTEXT,
+            ActionMenuEntry::action::<ExpandEntityRows>(),
+        )
+        .add_context_menu_entry(
+            ENTITY_CONTEXT,
+            ActionMenuEntry::action::<CollapseEntityRows>(),
+        )
+        .add_context_menu_entry(
+            COMPONENT_CONTEXT,
+            ActionMenuEntry::action::<CollapseComponent>(),
+        )
+        .add_context_menu_entry(
+            COMPONENT_CONTEXT,
+            ActionMenuEntry::action::<ExpandComponent>(),
+        )
+        .add_context_menu_entry(COMPONENT_CONTEXT, ActionMenuEntry::Separator)
+        .add_context_menu_entry(
+            COMPONENT_CONTEXT,
+            ActionMenuEntry::action::<CollapseAllComponents>(),
+        )
+        .add_context_menu_entry(
+            COMPONENT_CONTEXT,
+            ActionMenuEntry::action::<ExpandAllComponents>(),
+        );
+}
+
+/// Adds the entries of the context menu of a panel's tab.
+pub(crate) fn add_panel_context_menu(app: &mut App) {
+    let move_to = |label: &str, placement| {
+        ActionMenuEntry::action::<MovePanel>()
+            .with_args(
+                ActionArgs::new().with("placement", InspectorPanelPlacement::name(placement)),
+            )
+            .with_label(label)
+    };
+    app.add_context_menu_entry(
+        PANEL_CONTEXT,
+        ActionMenuEntry::action::<ClosePanel>().with_label("Close"),
+    )
+    .add_context_menu_entry(
+        PANEL_CONTEXT,
+        ActionMenuEntry::submenu(
+            "Move To",
+            [
+                move_to("Left", InspectorPanelPlacement::Left),
+                move_to("Right", InspectorPanelPlacement::Right),
+                move_to("Bottom", InspectorPanelPlacement::Bottom),
+            ],
+        ),
+    );
 }
