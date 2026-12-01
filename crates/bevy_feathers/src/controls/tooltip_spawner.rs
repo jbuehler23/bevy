@@ -2,22 +2,32 @@ use alloc::sync::Arc;
 
 use bevy_app::{App, Plugin, PostUpdate};
 use bevy_ecs::{
+    change_detection::{DetectChanges, Ref, Tick},
     component::Component,
     entity::Entity,
+    hierarchy::Children,
     lifecycle::RemovedComponents,
     observer::On,
-    query::{Changed, With},
+    query::With,
     schedule::IntoScheduleConfigs,
-    system::{Commands, Query},
+    system::{Commands, Query, SystemChangeTick},
+    world::World,
 };
-use bevy_scene::{prelude::*, CommandsSceneExt};
+use bevy_log::warn;
+use bevy_scene::{prelude::*, CommandsSceneExt, WorldSceneExt};
 use bevy_ui::{ComputedUiTargetCamera, UiSystems, UiTargetCamera};
-use bevy_ui_widgets::{popover::PopoverAnchor, HideTooltip, ShowTooltip, Tooltip};
+use bevy_ui_widgets::{
+    popover::{PopoverAnchor, PopoverArrow},
+    HideTooltip, ShowTooltip, Tooltip, TooltipPopup,
+};
 
 use crate::{controls::FeathersTooltip, display::caption};
 
 /// Rich content for the tooltip of an entity with a [`Tooltip`]. Feathers shows this scene list in
 /// place of the [`Tooltip`] text, which stays as the plain text version.
+///
+/// A shown tooltip follows changes to its content, or to its text while it has no rich content,
+/// by replacing what the popup shows without respawning it.
 #[derive(Component, Clone)]
 pub struct FeathersTooltipContent(pub Arc<dyn Fn() -> Box<dyn SceneList> + Send + Sync>);
 
@@ -28,9 +38,13 @@ impl FeathersTooltipContent {
     }
 }
 
-/// The entity whose [`Tooltip`] a spawned [`FeathersTooltip`] shows.
+/// The entity whose [`Tooltip`] a spawned [`FeathersTooltip`] shows, and when its content was
+/// last built.
 #[derive(Component, Clone, Copy, Debug)]
-struct FeathersTooltipOwner(Entity);
+struct FeathersTooltipOwner {
+    owner: Entity,
+    built: Tick,
+}
 
 type OwnerQuery<'w, 's> = Query<
     'w,
@@ -42,22 +56,27 @@ type OwnerQuery<'w, 's> = Query<
     ),
 >;
 
-fn spawn_popup(
-    commands: &mut Commands,
-    q_owner: &OwnerQuery,
-    owner: Entity,
-    anchor: PopoverAnchor,
-) {
-    let Ok((tooltip, content, camera)) = q_owner.get(owner) else {
-        return;
-    };
-    let caption: Box<dyn SceneList> = match content {
+fn caption_of(tooltip: &Tooltip, content: Option<&FeathersTooltipContent>) -> Box<dyn SceneList> {
+    match content {
         Some(content) => (content.0)(),
         None => {
             let text = tooltip.text.clone();
             Box::new(bsn_list! { @caption(text) })
         }
+    }
+}
+
+fn spawn_popup(
+    commands: &mut Commands,
+    q_owner: &OwnerQuery,
+    owner: Entity,
+    anchor: PopoverAnchor,
+    built: Tick,
+) {
+    let Ok((tooltip, content, camera)) = q_owner.get(owner) else {
+        return;
     };
+    let caption = caption_of(tooltip, content);
     let side = tooltip.side;
     let mut popup = commands.spawn_scene(bsn! {
         @FeathersTooltip {
@@ -65,7 +84,7 @@ fn spawn_popup(
             @side: {side},
         }
     });
-    popup.insert((anchor, FeathersTooltipOwner(owner)));
+    popup.insert((anchor, FeathersTooltipOwner { owner, built }));
     if let Some(camera) = camera.and_then(ComputedUiTargetCamera::get) {
         popup.insert(UiTargetCamera(camera));
     }
@@ -75,12 +94,19 @@ fn spawn_feathers_tooltip(
     show: On<ShowTooltip>,
     q_owner: OwnerQuery,
     q_spawned: Query<Entity, With<FeathersTooltipOwner>>,
+    ticks: SystemChangeTick,
     mut commands: Commands,
 ) {
     for spawned in q_spawned.iter() {
         commands.entity(spawned).despawn();
     }
-    spawn_popup(&mut commands, &q_owner, show.entity, show.anchor);
+    spawn_popup(
+        &mut commands,
+        &q_owner,
+        show.entity,
+        show.anchor,
+        ticks.this_run(),
+    );
 }
 
 fn despawn_feathers_tooltip(
@@ -89,25 +115,58 @@ fn despawn_feathers_tooltip(
     mut commands: Commands,
 ) {
     for (spawned, owner) in q_spawned.iter() {
-        if owner.0 == hide.entity {
+        if owner.owner == hide.entity {
             commands.entity(spawned).despawn();
         }
     }
 }
 
+/// Updates each shown popup in place when what it shows changes: the rich content, or the text
+/// while there is no rich content. The arrow and the popup entity are kept.
 fn refresh_changed_content(
-    q_spawned: Query<(Entity, &FeathersTooltipOwner, &PopoverAnchor)>,
-    q_changed: Query<(), Changed<FeathersTooltipContent>>,
+    mut q_spawned: Query<(Entity, &mut FeathersTooltipOwner, &TooltipPopup, &Children)>,
+    q_owner: Query<(Ref<Tooltip>, Option<Ref<FeathersTooltipContent>>)>,
+    q_arrow: Query<(), With<PopoverArrow>>,
     mut removed: RemovedComponents<FeathersTooltipContent>,
-    q_owner: OwnerQuery,
+    ticks: SystemChangeTick,
     mut commands: Commands,
 ) {
     let removed: Vec<Entity> = removed.read().collect();
-    for (spawned, owner, anchor) in q_spawned.iter() {
-        if q_changed.contains(owner.0) || removed.contains(&owner.0) {
-            commands.entity(spawned).despawn();
-            spawn_popup(&mut commands, &q_owner, owner.0, *anchor);
+    for (popup, mut owner, tooltip_popup, children) in q_spawned.iter_mut() {
+        let Ok((tooltip, content)) = q_owner.get(owner.owner) else {
+            continue;
+        };
+        if tooltip_popup.side != tooltip.side {
+            commands.entity(popup).insert(TooltipPopup {
+                side: tooltip.side,
+                ..*tooltip_popup
+            });
         }
+        let since_built = |changed: Tick| changed.is_newer_than(owner.built, ticks.this_run());
+        let refresh = match &content {
+            Some(content) => since_built(content.last_changed()),
+            None => since_built(tooltip.last_changed()) || removed.contains(&owner.owner),
+        };
+        if !refresh {
+            continue;
+        }
+        owner.built = ticks.this_run();
+        for child in children.iter() {
+            if !q_arrow.contains(*child) {
+                commands.entity(*child).despawn();
+            }
+        }
+        let caption = caption_of(&tooltip, content.as_deref());
+        commands.queue(
+            move |world: &mut World| match world.spawn_scene_list(caption) {
+                Ok(spawned) => {
+                    if let Ok(mut popup) = world.get_entity_mut(popup) {
+                        popup.add_children(&spawned);
+                    }
+                }
+                Err(error) => warn!("Could not update a tooltip: {error}"),
+            },
+        );
     }
 }
 
@@ -236,13 +295,21 @@ mod tests {
         );
     }
 
+    fn popup(app: &mut App) -> Entity {
+        let shown = popups(app);
+        assert_eq!(shown.len(), 1);
+        shown[0].0
+    }
+
     #[test]
-    fn show_sent_again_after_a_text_change_replaces_the_popup() {
+    fn text_change_updates_the_shown_popup_in_place() {
         let mut app = app();
         let owner = app.world_mut().spawn(Tooltip::new("Save")).id();
         show(&mut app, owner);
+        let first = popup(&mut app);
         app.world_mut().get_mut::<Tooltip>(owner).unwrap().text = "Saved".into();
-        show(&mut app, owner);
+        app.update();
+        assert_eq!(popup(&mut app), first);
         assert_eq!(shown_texts(&mut app), vec!["Saved".to_string()]);
     }
 
@@ -251,6 +318,7 @@ mod tests {
         let mut app = app();
         let owner = app.world_mut().spawn(Tooltip::new("Plain")).id();
         show(&mut app, owner);
+        let first = popup(&mut app);
         assert_eq!(shown_texts(&mut app), vec!["Plain".to_string()]);
 
         app.world_mut()
@@ -264,6 +332,40 @@ mod tests {
             .remove::<FeathersTooltipContent>();
         app.update();
         assert_eq!(shown_texts(&mut app), vec!["Plain".to_string()]);
+        assert_eq!(popup(&mut app), first);
+    }
+
+    #[test]
+    fn a_change_to_text_and_content_together_builds_the_content_once() {
+        use core::sync::atomic::{AtomicUsize, Ordering};
+
+        let builds = Arc::new(AtomicUsize::new(0));
+        let content = |builds: &Arc<AtomicUsize>, text: &'static str| {
+            let builds = builds.clone();
+            FeathersTooltipContent::new(move || {
+                builds.fetch_add(1, Ordering::Relaxed);
+                bsn_list! { Text(text) }
+            })
+        };
+        let mut app = app();
+        let owner = app
+            .world_mut()
+            .spawn((Tooltip::new("One"), content(&builds, "One")))
+            .id();
+        app.update();
+        show(&mut app, owner);
+        let first = popup(&mut app);
+        assert_eq!(builds.load(Ordering::Relaxed), 1);
+
+        app.world_mut().get_mut::<Tooltip>(owner).unwrap().text = "Two".into();
+        app.world_mut()
+            .entity_mut(owner)
+            .insert(content(&builds, "Two"));
+        app.update();
+        app.update();
+        assert_eq!(builds.load(Ordering::Relaxed), 2);
+        assert_eq!(popup(&mut app), first);
+        assert_eq!(shown_texts(&mut app), vec!["Two".to_string()]);
     }
 
     #[test]
