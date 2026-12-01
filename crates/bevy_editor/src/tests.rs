@@ -56,7 +56,7 @@ use crate::{
     menu::{EditorMenuBar, EditorMenuItem, EditorPanelMenu, ScenePaneMenuBar},
     status::{StatusFrameRate, StatusMode},
     EditorLogo, EditorMenu, EditorMenuAppExt, EditorMenuBarRow, EditorMenuEntry, EditorMenus,
-    EditorPlugin, EditorRoot, EditorShellAppExt, Quit, ScenePaneMenus,
+    EditorPlugin, EditorRoot, EditorShellAppExt, Quit, ScenePaneMenus, ScenePaneSelector,
 };
 
 fn test_app() -> App {
@@ -929,6 +929,26 @@ fn the_scene_pane_header_shows_the_scene_menus_disabled_while_empty() {
         ScenePaneMenus::STANDARD,
         ["View", "Select", "Add", "Entity"]
     );
+}
+
+#[test]
+fn the_scene_pane_header_starts_with_a_disabled_scene_view_selector() {
+    let mut app = test_app();
+    show_editor(&mut app);
+    let row = single::<With<CenterHeaderRow>>(&mut app);
+    let selector = single::<With<ScenePaneSelector>>(&mut app);
+    let world = app.world();
+    assert!(descendants(world, row).contains(&selector));
+    assert!(world.get::<FeathersMenuButton>(selector).is_some());
+    assert!(world.get::<InteractionDisabled>(selector).is_some());
+    let icons: Vec<String> = descendants(world, selector)
+        .into_iter()
+        .filter_map(|entity| world.get::<ImageNode>(entity)?.image.path())
+        .map(ToString::to_string)
+        .collect();
+    assert_eq!(icons[0], bevy_inspector::icons::SCENE_VIEW);
+    let bar = single::<With<ScenePaneMenuBar>>(&mut app);
+    assert!(!descendants(app.world(), bar).contains(&selector));
 }
 
 #[test]

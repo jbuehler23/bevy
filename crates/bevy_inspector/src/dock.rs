@@ -41,7 +41,7 @@ use bevy_feathers::{
         ButtonVariant, FeathersDock, FeathersMenu, FeathersMenuButton, FeathersMenuItem,
         FeathersMenuPopup,
     },
-    display::caption,
+    display::{caption, ThemedIcon},
     font_styles::InheritableFont,
     theme::{InheritableThemeTextColor, ThemeBackgroundColor, ThemeBorderColor},
     tokens,
@@ -52,7 +52,8 @@ use bevy_picking::Pickable;
 use bevy_scene::prelude::*;
 use bevy_text::FontSize;
 use bevy_ui::{
-    px, BackgroundColor, Checkable, Checked, Display, Node, PositionType, UiRect, UiTransform,
+    px, widget::ImageNode, BackgroundColor, Checkable, Checked, Display, Node, PositionType,
+    UiRect, UiTransform,
 };
 use bevy_ui_widgets::{
     dock_self_update, DockEdge, DockError, DockLeaf, DockNode, DockNodeBinding, DockNodeId,
@@ -64,6 +65,7 @@ use crate::{
     actions::{ResetLayout, TogglePanel, PANEL_CONTEXT},
     details_panel::details_body,
     entity_tree::entity_tree_body,
+    icons,
     pane_header::CenterHeaderRow,
     resource_list::resource_list_body,
 };
@@ -122,6 +124,7 @@ pub struct InspectorPanel {
     placement: InspectorPanelPlacement,
     scene: SceneFn,
     header: Option<SceneFn>,
+    icon: Option<String>,
 }
 
 impl InspectorPanel {
@@ -136,6 +139,7 @@ impl InspectorPanel {
             placement,
             scene: Box::new(move || -> Box<dyn Scene> { Box::new(scene()) }),
             header: None,
+            icon: None,
         }
     }
 
@@ -144,6 +148,17 @@ impl InspectorPanel {
     pub fn with_header<S: Scene>(mut self, header: impl Fn() -> S + Send + Sync + 'static) -> Self {
         self.header = Some(Box::new(move || -> Box<dyn Scene> { Box::new(header()) }));
         self
+    }
+
+    /// Sets the asset path of the icon the pane selector and the panel lists show for the panel.
+    pub fn with_icon(mut self, icon: impl Into<String>) -> Self {
+        self.icon = Some(icon.into());
+        self
+    }
+
+    /// The asset path of the panel's icon, if it has one.
+    pub fn icon(&self) -> Option<&str> {
+        self.icon.as_deref()
     }
 
     /// The title shown on the panel's tab.
@@ -181,6 +196,7 @@ impl InspectorPanel {
     /// The inspector's entity tree, placed on the left.
     pub fn entities() -> Self {
         Self::new("Entities", InspectorPanelPlacement::Left, entity_tree_body)
+            .with_icon(icons::ENTITIES_PANEL)
     }
 
     /// The inspector's list of the world's resources, placed on the left.
@@ -190,11 +206,13 @@ impl InspectorPanel {
             InspectorPanelPlacement::Left,
             resource_list_body,
         )
+        .with_icon(icons::RESOURCES_PANEL)
     }
 
     /// The inspector's details of the selected entity, placed on the right.
     pub fn details() -> Self {
         Self::new("Details", InspectorPanelPlacement::Right, details_body)
+            .with_icon(icons::DETAILS_PANEL)
     }
 }
 
@@ -362,7 +380,7 @@ impl CloseInspectorPanel {
 
 #[derive(Component, Clone, Default)]
 pub(crate) struct PanelMenu {
-    entries: Vec<(String, String)>,
+    entries: Vec<PanelEntry>,
 }
 
 #[derive(Component, Clone, Default)]
@@ -555,10 +573,18 @@ pub(crate) fn toggle_panel(
     ActionResult::Finished
 }
 
+/// A panel as a menu lists it: its key, title and icon.
+pub(crate) type PanelEntry = (String, String, Option<String>);
+
+/// Whether a menu listing `entries` shows an icon slot before every title.
+pub(crate) fn any_icon(entries: &[PanelEntry]) -> bool {
+    entries.iter().any(|(.., icon)| icon.is_some())
+}
+
 fn panel_menu_entries<'a>(
     panels: &InspectorPanels,
     trees: impl Iterator<Item = &'a DockTree>,
-) -> Vec<(String, String)> {
+) -> Vec<PanelEntry> {
     let mut unregistered: Vec<String> = trees
         .flat_map(|tree| tree.tabs().map(|(_, tab)| tab.panel.as_str().to_owned()))
         .chain(panels.closed.iter().cloned())
@@ -568,8 +594,14 @@ fn panel_menu_entries<'a>(
     unregistered.dedup();
     panels
         .iter()
-        .map(|(key, panel)| (key.to_owned(), panel.title().to_owned()))
-        .chain(unregistered.into_iter().map(|key| (key.clone(), key)))
+        .map(|(key, panel)| {
+            (
+                key.to_owned(),
+                panel.title().to_owned(),
+                panel.icon().map(String::from),
+            )
+        })
+        .chain(unregistered.into_iter().map(|key| (key.clone(), key, None)))
         .collect()
 }
 
@@ -588,10 +620,15 @@ pub(crate) fn build_panel_menu(
         if built.entries == entries {
             continue;
         }
+        let reserve = any_icon(&entries);
         let mut items: Vec<Box<dyn Scene>> = entries
             .iter()
-            .map(|(key, title)| -> Box<dyn Scene> {
-                Box::new(panel_menu_item(key.clone(), title.clone()))
+            .map(|(key, title, icon)| -> Box<dyn Scene> {
+                Box::new(panel_menu_item(
+                    key.clone(),
+                    title.clone(),
+                    menu_icon(icon.clone(), reserve),
+                ))
             })
             .collect();
         if !entries.is_empty() {
@@ -649,21 +686,66 @@ pub(crate) fn set_checked(commands: &mut Commands, item: Entity, checked: bool, 
     }
 }
 
-fn panel_menu_item(key: String, title: String) -> impl Scene {
+fn panel_menu_item(key: String, title: String, icon: impl Scene) -> impl Scene {
     let toggle = RunAction::new::<TogglePanel>().with_args(TogglePanel::args(key.clone()));
     check_menu_item(
         title,
+        icon,
         PanelMenuItem(key.clone()),
         PanelMenuCheck(key),
         toggle,
     )
 }
 
-/// A menu item with a check mark, which `item` and `check` mark and `run` runs.
-pub(crate) fn check_menu_item<I, C>(title: String, item: I, check: C, run: RunAction) -> impl Scene
+/// The size of a panel icon in a menu, in logical pixels.
+const MENU_ICON_SIZE: f32 = 16.0;
+
+/// Marker for the slot before the title of a menu entry that names a panel, which shows the
+/// panel's icon.
+#[derive(Component, Clone, Copy, Debug, Default)]
+pub struct PanelMenuIcon;
+
+/// The slot before the title of a menu entry, showing `icon`. Without `reserve` it takes no space,
+/// for menus where no entry has an icon.
+pub(crate) fn menu_icon(icon: Option<String>, reserve: bool) -> impl Scene {
+    let display = if reserve {
+        Display::Flex
+    } else {
+        Display::None
+    };
+    let image = icon.map(|icon| {
+        bsn! {
+            ImageNode { image: {icon.clone()} }
+            ThemedIcon
+        }
+    });
+    bsn! {
+        PanelMenuIcon
+        Node {
+            display: {display},
+            width: px(MENU_ICON_SIZE),
+            height: px(MENU_ICON_SIZE),
+            flex_shrink: 0.0,
+            margin: UiRect::right(px(6)),
+        }
+        Pickable::IGNORE
+        @{image}
+    }
+}
+
+/// A menu item with a check mark, which `item` and `check` mark and `run` runs. The `icon` scene
+/// goes between the check mark and the title.
+pub(crate) fn check_menu_item<I, C, S>(
+    title: String,
+    icon: S,
+    item: I,
+    check: C,
+    run: RunAction,
+) -> impl Scene
 where
     I: Component + Clone + Unpin,
     C: Component + Clone + Unpin,
+    S: Scene,
 {
     bsn! {
         @FeathersMenuItem {
@@ -691,6 +773,8 @@ where
                     check
                     Visibility::Hidden
                 ]
+                --
+                @{icon}
                 --
                 @caption(title)
             }

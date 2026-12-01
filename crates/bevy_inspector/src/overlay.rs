@@ -1324,6 +1324,63 @@ pub(crate) mod tests {
             .unwrap()
     }
 
+    /// Whether the icon slot of the menu entry `item` takes space, and the icon it shows.
+    pub(crate) fn entry_icon(world: &World, item: Entity) -> (bool, Option<String>) {
+        let mut pending = alloc::vec![item];
+        while let Some(entity) = pending.pop() {
+            if world.get::<PanelMenuIcon>(entity).is_some() {
+                let shown = world.get::<Node>(entity).unwrap().display != Display::None;
+                let image = world
+                    .get::<bevy_ui::widget::ImageNode>(entity)
+                    .and_then(|image| image.image.path())
+                    .map(ToString::to_string);
+                return (shown, image);
+            }
+            pending.extend(world.get::<Children>(entity).into_iter().flatten());
+        }
+        panic!("menu entry {item} has no icon slot");
+    }
+
+    #[test]
+    fn panel_menu_entries_show_their_panel_icon_with_titles_aligned() {
+        let mut app = test_app_with(|app| {
+            app.register_inspector_panel(
+                "app.plain",
+                InspectorPanel::new("Plain", InspectorPanelPlacement::Left, app_panel),
+            );
+        });
+        press(&mut app);
+        let icon_of = |app: &mut App, key: &str| {
+            let item = menu_item(app, key);
+            entry_icon(app.world(), item)
+        };
+        assert_eq!(
+            icon_of(&mut app, ENTITIES),
+            (true, Some(crate::icons::ENTITIES_PANEL.into()))
+        );
+        assert_eq!(
+            icon_of(&mut app, RESOURCES),
+            (true, Some(crate::icons::RESOURCES_PANEL.into()))
+        );
+        assert_eq!(
+            icon_of(&mut app, DETAILS),
+            (true, Some(crate::icons::DETAILS_PANEL.into()))
+        );
+        assert_eq!(icon_of(&mut app, "app.plain"), (true, None));
+    }
+
+    #[test]
+    fn a_panel_menu_without_icons_leaves_no_icon_space() {
+        let mut app = bare_test_app();
+        app.register_inspector_panel(
+            "app.plain",
+            InspectorPanel::new("Plain", InspectorPanelPlacement::Left, app_panel),
+        );
+        press(&mut app);
+        let item = menu_item(&mut app, "app.plain");
+        assert_eq!(entry_icon(app.world(), item), (false, None));
+    }
+
     fn entry(key: &str, title: &str, checked: bool) -> MenuEntry {
         MenuEntry {
             key: key.into(),
@@ -1600,7 +1657,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn an_open_menu_keeps_its_entries_until_a_title_or_key_changes() {
+    fn an_open_menu_keeps_its_entries_until_a_title_key_or_icon_changes() {
         let mut app = test_app();
         press(&mut app);
         let items = menu_items(&mut app);
@@ -1609,7 +1666,8 @@ pub(crate) mod tests {
         close_panel(&mut app, RESOURCES);
         app.register_inspector_panel(
             DETAILS,
-            InspectorPanel::new("Details", InspectorPanelPlacement::Right, app_panel),
+            InspectorPanel::new("Details", InspectorPanelPlacement::Right, app_panel)
+                .with_icon(crate::icons::DETAILS_PANEL),
         );
         app.update();
         assert_eq!(menu_items(&mut app), items);

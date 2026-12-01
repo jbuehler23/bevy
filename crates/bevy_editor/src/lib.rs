@@ -64,23 +64,28 @@ use bevy_editor_actions::{
 use bevy_feathers::{
     constants::{fonts, size},
     containers::flex_spacer,
-    display::caption,
+    controls::{FeathersMenu, FeathersMenuButton, FeathersMenuPopup},
+    display::{caption, ThemedIcon},
     font_styles::InheritableFont,
     theme::{InheritableThemeTextColor, ThemeBackgroundColor, ThemeBorderColor},
     tokens,
 };
 use bevy_inspector::{
-    entity_tree::InspectorUi, inspector_dock, mode_toggle, presentation_dropdown,
-    time_controls::time_controls, InspectorCenterHeader, InspectorMode, InspectorPresentation,
-    InspectorPresentationAppExt, InspectorPresentationPlugin, InspectorPresentationRoot, PauseTime,
-    PlayTime, SetInspectorMode, StepTime, ToggleCommandPalette,
+    entity_tree::InspectorUi,
+    icons, inspector_dock, mode_toggle,
+    pane_header::{PANE_ICON_SIZE, PANE_SELECTOR_HEIGHT},
+    presentation_dropdown,
+    time_controls::time_controls,
+    InspectorCenterHeader, InspectorMode, InspectorPresentation, InspectorPresentationAppExt,
+    InspectorPresentationPlugin, InspectorPresentationRoot, PauseTime, PlayTime, SetInspectorMode,
+    StepTime, ToggleCommandPalette,
 };
 use bevy_picking::Pickable;
 use bevy_scene::prelude::*;
 use bevy_text::{FontSourceTemplate, FontWeight};
 use bevy_ui::{
-    percent, px, widget::ImageNode, AlignItems, FlexDirection, GlobalZIndex, Node, PositionType,
-    UiRect, UiSystems,
+    percent, px, widget::ImageNode, AlignItems, FlexDirection, GlobalZIndex, InteractionDisabled,
+    JustifyContent, Node, PositionType, UiRect, UiSystems,
 };
 use bevy_ui_widgets::DragOverlayRoot;
 
@@ -248,6 +253,11 @@ pub struct EditorRoot;
 #[derive(Component, Clone, Copy, Debug, Default)]
 pub struct EditorMenuBarRow;
 
+/// Marker for the button at the start of the scene pane header that shows the scene view icon.
+/// It is disabled, since the scene pane has no other view to choose yet.
+#[derive(Component, Clone, Copy, Debug, Default)]
+pub struct ScenePaneSelector;
+
 /// Marker for the Bevy logo at the start of the menu bar.
 #[derive(Component, Clone, Copy, Debug, Default)]
 pub struct EditorLogo;
@@ -363,11 +373,11 @@ fn menu_bar() -> impl Scene {
 
 fn scene_pane_header() -> impl Scene {
     bsn! {
-        ScenePaneMenuBar
         Node {
+            flex_grow: 1.0,
             flex_direction: FlexDirection::Row,
             align_items: AlignItems::Center,
-            column_gap: px(2),
+            justify_content: JustifyContent::Center,
         }
         InheritableThemeTextColor(tokens::PANE_HEADER_TEXT)
         InheritableFont {
@@ -375,5 +385,43 @@ fn scene_pane_header() -> impl Scene {
             font_size: size::COMPACT_FONT,
             weight: FontWeight::NORMAL,
         }
+        Children [
+            @FeathersMenu
+            Node {
+                position_type: PositionType::Absolute,
+                left: px(0),
+                height: px(PANE_SELECTOR_HEIGHT),
+            }
+            Children [
+                @FeathersMenuButton {
+                    @caption: bsn! {
+                        Node {
+                            width: px(PANE_ICON_SIZE),
+                            height: px(PANE_ICON_SIZE),
+                            flex_shrink: 0.0,
+                            margin: UiRect::right(px(2)),
+                        }
+                        ImageNode { image: icons::SCENE_VIEW }
+                        ThemedIcon
+                        Pickable::IGNORE
+                    },
+                }
+                ScenePaneSelector
+                InteractionDisabled
+                Node {
+                    height: px(PANE_SELECTOR_HEIGHT),
+                    padding: UiRect::horizontal(px(5)),
+                }
+                --
+                @FeathersMenuPopup
+            ]
+            --
+            ScenePaneMenuBar
+            Node {
+                flex_direction: FlexDirection::Row,
+                align_items: AlignItems::Center,
+                column_gap: px(2),
+            }
+        ]
     }
 }

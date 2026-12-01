@@ -63,7 +63,7 @@ use crate::{
     dock::{
         build_inspector_panels, build_panel_menu, check_menu_item, check_visibility,
         close_inspector_panel, follow_inspector_panels, follow_panels, inspector_dock_tree,
-        open_inspector_panel, see_through_empty_groups, set_checked, sync_panel_menu,
+        menu_icon, open_inspector_panel, see_through_empty_groups, set_checked, sync_panel_menu,
         sync_tab_context_menus, InspectorDock, InspectorPanels,
     },
     entity_tree::InspectorUi,
@@ -71,7 +71,7 @@ use crate::{
     palette::{self, CommandPalette},
     pane_header::{
         attach_center_headers, attach_pane_headers, build_pane_menus, sync_pane_header_slots,
-        sync_pane_selector_checks,
+        sync_pane_selector_checks, sync_pane_selector_icons,
     },
     InspectorPlugin,
 };
@@ -173,6 +173,7 @@ impl Plugin for InspectorPresentationPlugin {
                         attach_center_headers,
                         build_pane_menus,
                         sync_pane_selector_checks,
+                        sync_pane_selector_icons,
                         sync_pane_header_slots,
                     )
                         .chain(),
@@ -735,6 +736,7 @@ pub(crate) fn build_presentation_menu(
             .map(|(key, label)| {
                 check_menu_item(
                     label.clone(),
+                    menu_icon(None, false),
                     PresentationMenuItem(key.clone()),
                     PresentationMenuCheck(key.clone()),
                     RunAction::new::<SetPresentation>().with_args(SetPresentation::args(key)),

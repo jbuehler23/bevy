@@ -2,16 +2,17 @@
 //!
 //! Every pane that holds tabs shows, in its tab strip, a [`PaneSelector`] before the tabs, then a
 //! [`PaneAddButton`], a [`PaneHeaderSlot`] with the header controls of the active panel, and a
-//! [`PaneGrip`] at the far end. The selector lists the registered panels and makes the chosen one
-//! the active tab of the pane, moving it from another pane or opening it there. The add button
-//! lists the closed panels and opens the chosen one in the pane. Dragging the grip drags the active
-//! tab.
+//! [`PaneGrip`] at the far end. The selector shows the icon of the active panel, lists the
+//! registered panels and makes the chosen one the active tab of the pane, moving it from another
+//! pane or opening it there. The add button lists the closed panels and opens the chosen one in the
+//! pane. Dragging the grip drags the active tab.
 //!
 //! A dock with an [`InspectorCenterHeader`] also shows a header row at the top of its center group
 //! while that group holds no tabs.
 
 use alloc::{boxed::Box, string::String, sync::Arc, vec::Vec};
 
+use bevy_asset::AssetServer;
 use bevy_camera::visibility::Visibility;
 use bevy_ecs::{
     change_detection::{DetectChanges, DetectChangesMut, Ref},
@@ -29,7 +30,7 @@ use bevy_feathers::{
         ButtonVariant, FeathersMenu, FeathersMenuButton, FeathersMenuItem, FeathersMenuPopup,
         FeathersTabListEndAdornment, FeathersTabListStartAdornment,
     },
-    display::{caption, icon},
+    display::{caption, icon, ThemedIcon},
     font_styles::InheritableFont,
     theme::{InheritableThemeTextColor, ThemeBackgroundColor},
     tokens,
@@ -42,8 +43,8 @@ use bevy_picking::{
 use bevy_scene::prelude::*;
 use bevy_text::{FontSourceTemplate, FontWeight};
 use bevy_ui::{
-    px, AlignItems, AlignSelf, Checked, Display, FlexDirection, InteractionDisabled,
-    JustifyContent, Node, Overflow, UiRect,
+    px, widget::ImageNode, AlignItems, AlignSelf, Checked, Display, FlexDirection,
+    InteractionDisabled, JustifyContent, Node, Overflow, UiRect,
 };
 use bevy_ui_widgets::{
     DockNodeBinding, DockTabBinding, DockTree, DragForwardedFrom, SelectedTab, SplitPane, TabList,
@@ -52,8 +53,11 @@ use bevy_window::SystemCursorIcon;
 
 use crate::{
     actions::OpenPanel,
-    dock::{center_group, check_menu_item, check_visibility, set_checked, InspectorDock},
-    InspectorPanels,
+    dock::{
+        any_icon, center_group, check_menu_item, check_visibility, menu_icon, set_checked,
+        InspectorDock, PanelEntry,
+    },
+    InspectorPanel, InspectorPanels,
 };
 
 /// One of the two parts an [`InspectorDock`] adds to the tab strip of a pane that holds tabs: the
@@ -69,6 +73,22 @@ pub struct PaneHeader {
 pub struct PaneSelector {
     /// The group entity of the pane.
     pub group: Entity,
+}
+
+/// The icon on a [`PaneSelector`]'s button, showing the icon of the pane's active panel. It takes
+/// no space while that panel has no icon.
+#[derive(Component, Clone, Debug)]
+pub struct PaneSelectorIcon {
+    /// The group entity of the pane.
+    pub group: Entity,
+    shown: Option<String>,
+}
+
+impl PaneSelectorIcon {
+    /// The asset path of the icon shown, if any.
+    pub fn shown(&self) -> Option<&str> {
+        self.shown.as_deref()
+    }
 }
 
 /// The menu button after a pane's tabs that lists the closed panels. It is disabled while every
@@ -119,7 +139,7 @@ pub struct CenterHeaderRow;
 #[derive(Component, Clone)]
 pub(crate) struct PaneSelectorMenu {
     group: Entity,
-    entries: Option<Vec<(String, String)>>,
+    entries: Option<Vec<PanelEntry>>,
 }
 
 #[derive(Component, Clone)]
@@ -137,13 +157,19 @@ pub(crate) struct PaneSelectorCheck {
 #[derive(Component, Clone)]
 pub(crate) struct PaneAddMenu {
     group: Entity,
-    entries: Option<Vec<(String, String)>>,
+    entries: Option<Vec<PanelEntry>>,
 }
 
 #[derive(Component, Clone, Default)]
 pub(crate) struct PaneAddItem;
 
 const HEADER_GAP: f32 = 2.0;
+
+/// The size of the icon on a pane selector, in logical pixels.
+pub const PANE_ICON_SIZE: f32 = 18.0;
+
+/// The height of a pane selector's button, in logical pixels.
+pub const PANE_SELECTOR_HEIGHT: f32 = 22.0;
 
 fn pane_header_start(group: Entity) -> impl Scene {
     let header = PaneHeader { group };
@@ -152,6 +178,7 @@ fn pane_header_start(group: Entity) -> impl Scene {
         group,
         entries: None,
     };
+    let icon = PaneSelectorIcon { group, shown: None };
     bsn! {
         @FeathersTabListStartAdornment
         header
@@ -160,12 +187,26 @@ fn pane_header_start(group: Entity) -> impl Scene {
             selector
             Node {
                 align_self: AlignSelf::Center,
-                height: px(20),
+                height: px(PANE_SELECTOR_HEIGHT),
             }
             Children [
-                @FeathersMenuButton
+                @FeathersMenuButton {
+                    @caption: bsn! {
+                        icon
+                        Node {
+                            display: Display::None,
+                            width: px(PANE_ICON_SIZE),
+                            height: px(PANE_ICON_SIZE),
+                            flex_shrink: 0.0,
+                            margin: UiRect::right(px(2)),
+                        }
+                        ImageNode
+                        ThemedIcon
+                        Pickable::IGNORE
+                    },
+                }
                 Node {
-                    height: px(20),
+                    height: px(PANE_SELECTOR_HEIGHT),
                     padding: UiRect::horizontal(px(5)),
                 }
                 --
@@ -408,10 +449,17 @@ pub(crate) fn build_pane_menus(
     if !(panels.is_changed() || added) {
         return;
     }
-    let all: Vec<(String, String)> = panels
+    let all: Vec<PanelEntry> = panels
         .iter()
-        .map(|(key, panel)| (key.into(), panel.title().into()))
+        .map(|(key, panel)| {
+            (
+                key.into(),
+                panel.title().into(),
+                panel.icon().map(String::from),
+            )
+        })
         .collect();
+    let reserve = any_icon(&all);
     for (popup, mut menu) in &mut selectors {
         if menu.entries.as_ref() == Some(&all) {
             continue;
@@ -419,11 +467,12 @@ pub(crate) fn build_pane_menus(
         let group = menu.group;
         let items: Vec<_> = all
             .iter()
-            .map(|(key, title)| {
+            .map(|(key, title, icon)| {
                 let run =
                     RunAction::new::<OpenPanel>().with_args(OpenPanel::args_in_group(key, group));
                 check_menu_item(
                     title.clone(),
+                    menu_icon(icon.clone(), reserve),
                     PaneSelectorItem {
                         group,
                         key: key.clone(),
@@ -443,11 +492,12 @@ pub(crate) fn build_pane_menus(
             .apply_scene(bsn! { Children [ {items} ] });
     }
 
-    let closed: Vec<(String, String)> = all
+    let closed: Vec<PanelEntry> = all
         .iter()
-        .filter(|(key, _)| !panels.is_open(key))
+        .filter(|(key, ..)| !panels.is_open(key))
         .cloned()
         .collect();
+    let reserve = any_icon(&closed);
     for (popup, mut menu) in &mut adds {
         if menu.entries.as_ref() == Some(&closed) {
             continue;
@@ -455,13 +505,18 @@ pub(crate) fn build_pane_menus(
         let group = menu.group;
         let items: Vec<_> = closed
             .iter()
-            .map(|(key, title)| {
+            .map(|(key, title, icon)| {
                 let run =
                     RunAction::new::<OpenPanel>().with_args(OpenPanel::args_in_group(key, group));
                 let title = title.clone();
+                let icon = menu_icon(icon.clone(), reserve);
                 bsn! {
                     @FeathersMenuItem {
-                        @caption: bsn_list! { @caption(title) },
+                        @caption: bsn_list! {
+                            @{icon}
+                            --
+                            @caption(title)
+                        },
                     }
                     PaneAddItem
                     run
@@ -506,6 +561,37 @@ pub(crate) fn sync_pane_selector_checks(
     for (PaneSelectorCheck { group, key }, mut visibility) in &mut checks {
         let active = active_panel(*group, &groups, &docks) == Some(key.as_str());
         visibility.set_if_neq(check_visibility(active));
+    }
+}
+
+/// Shows the icon of each pane's active panel on its [`PaneSelectorIcon`].
+pub(crate) fn sync_pane_selector_icons(
+    panels: Res<InspectorPanels>,
+    docks: Query<Ref<DockTree>, With<InspectorDock>>,
+    groups: Query<&DockNodeBinding>,
+    mut icons: Query<(&mut PaneSelectorIcon, &mut ImageNode, &mut Node)>,
+    asset_server: Res<AssetServer>,
+) {
+    let changed = panels.is_changed() || docks.iter().any(|tree| tree.is_changed());
+    for (mut icon, mut image, mut node) in &mut icons {
+        if !(changed || icon.is_added()) {
+            continue;
+        }
+        let wanted = active_panel(icon.group, &groups, &docks)
+            .and_then(|key| panels.get(key))
+            .and_then(InspectorPanel::icon);
+        if icon.shown.as_deref() == wanted && !icon.is_added() {
+            continue;
+        }
+        icon.shown = wanted.map(String::from);
+        image.image = match wanted {
+            Some(path) => asset_server.load(String::from(path)),
+            None => Default::default(),
+        };
+        node.display = match wanted {
+            Some(_) => Display::Flex,
+            None => Display::None,
+        };
     }
 }
 
@@ -903,6 +989,82 @@ mod tests {
         assert_eq!(group_tabs(&mut app, DETAILS).1, Some(DETAILS.into()));
         assert!(add_entries(&mut app, left).is_empty());
         assert!(add_button_disabled(&mut app, left));
+    }
+
+    fn selector_icon(app: &mut App, group: Entity) -> (Option<String>, Option<String>, Display) {
+        let world = app.world_mut();
+        let (icon, image, node) = world
+            .query::<(&PaneSelectorIcon, &ImageNode, &Node)>()
+            .iter(world)
+            .find(|(icon, ..)| icon.group == group)
+            .unwrap();
+        (
+            icon.shown().map(String::from),
+            image.image.path().map(ToString::to_string),
+            node.display,
+        )
+    }
+
+    fn shows(path: &str) -> (Option<String>, Option<String>, Display) {
+        (Some(path.into()), Some(path.into()), Display::Flex)
+    }
+
+    #[test]
+    fn the_selector_shows_the_icon_of_the_active_panel() {
+        let mut app = test_app();
+        app.register_inspector_panel(
+            "app.plain",
+            InspectorPanel::new("Plain", InspectorPanelPlacement::Left, panel_body),
+        );
+        press(&mut app);
+        let left = group_with(&mut app, ENTITIES);
+        assert_eq!(
+            selector_icon(&mut app, left),
+            shows(crate::icons::ENTITIES_PANEL)
+        );
+        let right = group_with(&mut app, DETAILS);
+        assert_eq!(
+            selector_icon(&mut app, right),
+            shows(crate::icons::DETAILS_PANEL)
+        );
+
+        activate(&mut app, RESOURCES);
+        assert_eq!(
+            selector_icon(&mut app, left),
+            shows(crate::icons::RESOURCES_PANEL)
+        );
+
+        activate(&mut app, "app.plain");
+        let (shown, _, display) = selector_icon(&mut app, left);
+        assert_eq!((shown, display), (None, Display::None));
+    }
+
+    #[test]
+    fn selector_and_add_menu_entries_show_the_panel_icon() {
+        let mut app = test_app();
+        press(&mut app);
+        let left = group_with(&mut app, ENTITIES);
+        for (key, icon) in [
+            (ENTITIES, crate::icons::ENTITIES_PANEL),
+            (RESOURCES, crate::icons::RESOURCES_PANEL),
+            (DETAILS, crate::icons::DETAILS_PANEL),
+        ] {
+            let item = selector_item(&mut app, left, key);
+            assert_eq!(entry_icon(app.world(), item), (true, Some(icon.into())));
+        }
+
+        app.world_mut().trigger(CloseInspectorPanel::new(DETAILS));
+        app.update();
+        let world = app.world_mut();
+        let item = world
+            .query_filtered::<Entity, With<PaneAddItem>>()
+            .iter(world)
+            .next()
+            .unwrap();
+        assert_eq!(
+            entry_icon(app.world(), item),
+            (true, Some(crate::icons::DETAILS_PANEL.into()))
+        );
     }
 
     #[derive(Component, Clone, Default)]

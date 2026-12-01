@@ -40,7 +40,9 @@ pub mod column_split;
 pub mod connection_panel;
 pub mod details_panel;
 pub mod dock;
+pub mod entity_icons;
 pub mod entity_tree;
+pub mod icons;
 pub mod mode_toggle;
 mod outline;
 pub mod overlay;
@@ -93,11 +95,12 @@ pub use crate::dock::{
     InspectorDefaultPanelsPlugin, InspectorDock, InspectorPanel, InspectorPanelAppExt,
     InspectorPanelPlacement, InspectorPanels, OpenInspectorPanel,
 };
+pub use crate::entity_icons::{EntityIcon, EntityIconAppExt, EntityIcons};
 pub use crate::mode_toggle::mode_toggle;
 pub use crate::overlay::{InspectorOverlay, InspectorOverlayPlugin};
 pub use crate::pane_header::{
     CenterHeaderRow, InspectorCenterHeader, PaneAddButton, PaneGrip, PaneHeader, PaneHeaderSlot,
-    PaneSelector,
+    PaneSelector, PaneSelectorIcon,
 };
 pub use crate::presentation::{
     presentation_dropdown, presentation_menu, CurrentPresentation, InspectorOverlayKey,
@@ -523,6 +526,17 @@ impl Plugin for InspectorPlugin {
         embedded_asset!(app, "assets/icons/eye.png");
         embedded_asset!(app, "assets/icons/eye-closed.png");
         embedded_asset!(app, "assets/icons/filter.png");
+        embedded_asset!(app, "assets/icons/pane-relation-view.png");
+        embedded_asset!(app, "assets/icons/pane-components-view.png");
+        embedded_asset!(app, "assets/icons/pane-components-view-alt.png");
+        embedded_asset!(app, "assets/icons/pane-3d-scene-view.png");
+        embedded_asset!(app, "assets/icons/primitive-camera.png");
+        embedded_asset!(app, "assets/icons/primitive-light.png");
+        embedded_asset!(app, "assets/icons/primitive-mesh.png");
+        embedded_asset!(app, "assets/icons/primitive-audio-source.png");
+        embedded_asset!(app, "assets/icons/primitive-empty.png");
+        app.init_resource::<EntityIcons>();
+        entity_icons::register_builtin_entity_icons(app);
 
         time_controls::add_time_controls(app);
         app.init_resource::<InspectorSources>()

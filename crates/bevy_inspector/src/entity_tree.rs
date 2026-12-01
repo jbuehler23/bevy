@@ -9,6 +9,7 @@ use alloc::{
 use core::cmp::Ordering;
 
 use bevy_app::Propagate;
+use bevy_asset::AssetServer;
 use bevy_camera::visibility::Visibility;
 use bevy_dev_tools::inspection::label_resolution::{
     resolve_label, ComponentLabelData, LabelDefinitionPriority, LabelResolutionRegistry,
@@ -36,7 +37,7 @@ use bevy_feathers::{
         FeathersTextInput, FeathersTextInputContainer, FeathersTreeItem, FeathersTreeItemChildren,
         FeathersTreeItemHeader, FeathersTreeItemToggle, FeathersTreeView,
     },
-    display::{caption, icon},
+    display::{caption, icon, ThemedIcon},
     font_styles::InheritableFont,
     theme::{
         SurfaceLevel, ThemeBackgroundColor, ThemeContext, ThemeTextColor, ThemeToken, ThemedText,
@@ -50,11 +51,14 @@ use bevy_platform::collections::{HashMap, HashSet};
 use bevy_reflect::{prelude::ReflectDefault, Reflect};
 use bevy_scene::{bsn, bsn_list, on, Scene, WorldSceneExt};
 use bevy_text::{
-    EditableText, FontSource, FontWeight, Placeholder, TextEdit, TextEditChange, TextFont, TextSpan,
+    EditableText, FontSource, FontWeight, Placeholder, TextColor, TextEdit, TextEditChange,
+    TextFont, TextSpan,
 };
 use bevy_ui::{
-    percent, px, widget::Text, BorderRadius, ComputedNode, Display, Expanded, Node, Overflow,
-    PositionType, ScrollIntoView, Selected, UiRect, Val,
+    percent, px,
+    widget::{ImageNode, Text},
+    BorderRadius, ComputedNode, Display, Expanded, Node, Overflow, PositionType, ScrollIntoView,
+    Selected, UiRect, Val,
 };
 use bevy_ui_widgets::{
     tree_view_expand_self_update, tree_view_self_update, SelectedTreeItem, TreeItem,
@@ -63,14 +67,17 @@ use bevy_ui_widgets::{
 use bevy_utils::DebugName;
 
 use crate::{
-    actions::ENTITY_CONTEXT, InspectableEntity, InspectorSelection, InspectorSource,
-    InspectorSources, PanelSync,
+    actions::ENTITY_CONTEXT,
+    entity_icons::{EntityIcons, ResolvedEntityIcons},
+    InspectableEntity, InspectorSelection, InspectorSource, InspectorSources, PanelSync,
 };
 
 /// The minimum height of a row's header line, in logical pixels.
 const ROW_HEIGHT: f32 = 21.0;
 /// The width of an [`InspectorTreeGuide`], in logical pixels.
 const GUIDE_WIDTH: f32 = 3.0;
+/// The size of the icon before an entity row's label, in logical pixels.
+const ROW_ICON_SIZE: f32 = 18.0;
 
 const EYE: &str = "embedded://bevy_inspector/assets/icons/eye.png";
 const EYE_CLOSED: &str = "embedded://bevy_inspector/assets/icons/eye-closed.png";
@@ -147,10 +154,13 @@ pub struct InspectorRowLabel {
 #[reflect(Component, Debug, Default, Clone)]
 pub struct InspectorTreeGuide;
 
-/// The dot shown in place of the disclosure chevron of a row without children.
-#[derive(Component, Debug, Default, Clone, Copy, Reflect)]
-#[reflect(Component, Debug, Default, Clone)]
-pub struct InspectorLeafDot;
+/// The icon before the label of an entity row, chosen by [`EntityIcons`].
+#[derive(Component, Debug, Default, Clone, PartialEq, Eq, Reflect)]
+#[reflect(Component, Debug, Default, Clone, PartialEq)]
+pub struct InspectorRowIcon {
+    /// The asset path of the icon shown, if any.
+    pub icon: Option<String>,
+}
 
 /// The eye at the end of a row whose entity has a [`Visibility`]. Clicking it hides or shows that
 /// entity.
@@ -550,6 +560,7 @@ struct RowSpawn {
     expanded: bool,
     hidden: bool,
     eye: Option<bool>,
+    icon: Option<String>,
 }
 
 struct EyeUpdate {
@@ -583,6 +594,7 @@ struct SyncPlan {
     dim: Vec<(Entity, bool)>,
     expandable: Vec<(Entity, bool)>,
     eyes: Vec<EyeUpdate>,
+    icons: Vec<(Entity, Option<String>)>,
     expand: Vec<Entity>,
     collapse: Vec<Entity>,
     reorder: Vec<(Entity, Vec<InspectableEntity>)>,
@@ -735,23 +747,44 @@ fn plan_sync(
     plan
 }
 
-/// The inspected worlds in tree order, and the label priorities of the world the inspector runs
-/// in.
+/// The inspected worlds in tree order with their resolved [`EntityIcons`], and the label
+/// priorities of the world the inspector runs in.
 struct Sources<'w> {
     inspectable_worlds: Vec<(InspectorSource, &'w World)>,
+    icons: Vec<ResolvedEntityIcons<'w>>,
     priorities: Option<&'w LabelResolutionRegistry>,
 }
 
 impl<'w> Sources<'w> {
     fn new(world: &'w World) -> Self {
         let ordered = determine_sources_order(&world.resource::<InspectorSources>().sources);
+        let inspectable_worlds: Vec<(InspectorSource, &'w World)> = ordered
+            .into_iter()
+            .map(|source| (source, crate::world_to_inspect(world, &source)))
+            .collect();
+        let registry = world.get_resource::<AppTypeRegistry>();
+        let icons = world.get_resource::<EntityIcons>();
         Self {
-            inspectable_worlds: ordered
-                .into_iter()
-                .map(|source| (source, crate::world_to_inspect(world, &source)))
+            icons: inspectable_worlds
+                .iter()
+                .map(|(_, inspected)| {
+                    icons
+                        .map(|icons| icons.resolve(inspected, registry))
+                        .unwrap_or_default()
+                })
                 .collect(),
+            inspectable_worlds,
             priorities: world.get_resource::<LabelResolutionRegistry>(),
         }
+    }
+
+    /// The icon of the row of `entity`.
+    fn icon(&self, entity: &InspectableEntity) -> Option<&'w str> {
+        let index = self
+            .inspectable_worlds
+            .iter()
+            .position(|(source, _)| *source == entity.source)?;
+        self.icons[index].icon(self.inspectable_worlds[index].1, entity.entity)
     }
 
     fn ordered(&self) -> Vec<InspectorSource> {
@@ -1006,6 +1039,7 @@ fn diff_container(
             .then(|| inspected_world.get::<Visibility>(inspected.entity))
             .flatten()
             .map(|visibility| *visibility == Visibility::Hidden);
+        let icon = shown.sources.icon(inspected);
         let Some(row) = existing.get(inspected).copied() else {
             plan.spawn.push(RowSpawn {
                 container,
@@ -1016,9 +1050,18 @@ fn diff_container(
                 expanded: expandable && shown.expands(inspected),
                 hidden,
                 eye,
+                icon: icon.map(String::from),
             });
             continue;
         };
+
+        if let Some(icon_entity) = row_icon_entity(world, row)
+            && world
+                .get::<InspectorRowIcon>(icon_entity)
+                .is_some_and(|shown| shown.icon.as_deref() != icon)
+        {
+            plan.icons.push((icon_entity, icon.map(String::from)));
+        }
 
         if eye_state(world, row) != eye {
             plan.eyes.push(EyeUpdate {
@@ -1091,6 +1134,14 @@ fn apply_sync(world: &mut World, plan: SyncPlan) -> bool {
     }
 
     for (label_entity, hidden) in plan.dim {
+        if let Some(icon) = world
+            .get::<ChildOf>(label_entity)
+            .and_then(|header| child_with::<InspectorRowIcon>(world, header.parent()))
+        {
+            world
+                .entity_mut(icon)
+                .insert(ThemeTextColor(row_label_color(hidden)));
+        }
         let Ok(mut entity) = world.get_entity_mut(label_entity) else {
             continue;
         };
@@ -1113,11 +1164,14 @@ fn apply_sync(world: &mut World, plan: SyncPlan) -> bool {
         }
     }
 
+    for (icon_entity, icon) in plan.icons {
+        show_row_icon(world, icon_entity, icon);
+    }
+
     for (row, expandable) in plan.expandable {
         if let Some(mut item) = world.get_mut::<TreeItem>(row) {
             item.expandable = expandable;
         }
-        show_leaf_dot(world, row, !expandable);
     }
 
     for row in plan.collapse {
@@ -1157,7 +1211,7 @@ fn apply_sync(world: &mut World, plan: SyncPlan) -> bool {
                 continue;
             }
         };
-        style_row(world, row, true);
+        style_row(world, row);
         if let Some(label_entity) = row_label_entity(world, row) {
             let label = InspectorRowLabel {
                 text: spawn.label,
@@ -1171,7 +1225,7 @@ fn apply_sync(world: &mut World, plan: SyncPlan) -> bool {
         if world.get_entity(spawn.container).is_err() {
             continue;
         }
-        let row = match world.spawn_scene(entity_row(spawn.expandable, spawn.hidden)) {
+        let row = match world.spawn_scene(entity_row(spawn.expandable, spawn.hidden, spawn.icon)) {
             Ok(mut row) => {
                 row.insert((
                     InspectorEntityRow {
@@ -1191,7 +1245,7 @@ fn apply_sync(world: &mut World, plan: SyncPlan) -> bool {
                 continue;
             }
         };
-        style_row(world, row, spawn.expandable);
+        style_row(world, row);
         if spawn.source == InspectorSource::Local
             && let Some(header) = child_with::<FeathersTreeItemHeader>(world, row)
         {
@@ -1401,16 +1455,70 @@ fn header_row() -> impl Scene {
     }
 }
 
-fn entity_row(expandable: bool, hidden: bool) -> impl Scene {
+fn entity_row(expandable: bool, hidden: bool, icon: Option<String>) -> impl Scene {
     bsn! {
         @FeathersTreeItem {
             @expandable: {expandable},
             @label: bsn_list! {
+                @row_icon(icon.clone())
+                ThemeTextColor({row_label_color(hidden)})
+                --
                 @row_label(String::new())
                 ThemeTextColor({row_label_color(hidden)})
             },
         }
     }
+}
+
+fn row_icon(icon: Option<String>) -> impl Scene {
+    let image = icon.clone().map(|icon| {
+        bsn! {
+            ImageNode { image: {icon.clone()} }
+            ThemedIcon
+        }
+    });
+    bsn! {
+        InspectorRowIcon { icon: {icon.clone()} }
+        Node {
+            width: px(ROW_ICON_SIZE),
+            height: px(ROW_ICON_SIZE),
+            flex_shrink: 0.0,
+        }
+        Pickable::IGNORE
+        @{image}
+    }
+}
+
+/// Shows `icon` on the [`InspectorRowIcon`] entity `icon_entity`, tinted like the label.
+fn show_row_icon(world: &mut World, icon_entity: Entity, icon: Option<String>) {
+    let handle = icon
+        .as_ref()
+        .map(|icon| world.resource::<AssetServer>().load(icon.clone()));
+    let Ok(mut entity) = world.get_entity_mut(icon_entity) else {
+        return;
+    };
+    match handle {
+        Some(handle) => match entity.get_mut::<ImageNode>() {
+            Some(mut image) => image.image = handle,
+            None => {
+                let color = entity.get::<TextColor>().map(|color| color.0);
+                let mut image = ImageNode::new(handle);
+                if let Some(color) = color {
+                    image.color = color;
+                }
+                entity.insert((image, ThemedIcon));
+            }
+        },
+        None => {
+            entity.remove::<ImageNode>();
+        }
+    }
+    entity.insert(InspectorRowIcon { icon });
+}
+
+fn row_icon_entity(world: &World, row: Entity) -> Option<Entity> {
+    let header = child_with::<FeathersTreeItemHeader>(world, row)?;
+    child_with::<InspectorRowIcon>(world, header)
 }
 
 pub(crate) fn row_label(text: String) -> impl Scene {
@@ -1434,8 +1542,8 @@ fn row_label_color(hidden: bool) -> ThemeToken {
 }
 
 /// Fits the header line of `row` to the compact tree layout, and adds the line drawn alongside its
-/// child rows and the dot shown while it has none.
-fn style_row(world: &mut World, row: Entity, expandable: bool) {
+/// child rows.
+fn style_row(world: &mut World, row: Entity) {
     if let Some(header) = child_with::<FeathersTreeItemHeader>(world, row) {
         if let Some(mut node) = world.get_mut::<Node>(header) {
             node.min_height = px(ROW_HEIGHT);
@@ -1449,25 +1557,6 @@ fn style_row(world: &mut World, row: Entity, expandable: bool) {
             font_size: size::SMALL_FONT,
             weight: FontWeight::NORMAL,
         });
-        if let Some(toggle) = child_with::<FeathersTreeItemToggle>(world, header) {
-            world.spawn((
-                InspectorLeafDot,
-                Node {
-                    display: if expandable {
-                        Display::None
-                    } else {
-                        Display::Flex
-                    },
-                    width: px(4),
-                    height: px(4),
-                    border_radius: BorderRadius::all(px(2)),
-                    ..Default::default()
-                },
-                ThemeBackgroundColor(tokens::TEXT_DIM),
-                Pickable::IGNORE,
-                ChildOf(toggle),
-            ));
-        }
     }
     if let Some(children) = child_with::<FeathersTreeItemChildren>(world, row) {
         if let Some(mut node) = world.get_mut::<Node>(children) {
@@ -1487,22 +1576,6 @@ fn style_row(world: &mut World, row: Entity, expandable: bool) {
             Pickable::IGNORE,
             ChildOf(children),
         ));
-    }
-}
-
-/// Shows or hides the [`InspectorLeafDot`] of `row`.
-fn show_leaf_dot(world: &mut World, row: Entity, show: bool) {
-    let Some(dot) = child_with::<FeathersTreeItemHeader>(world, row)
-        .and_then(|header| child_with::<FeathersTreeItemToggle>(world, header))
-        .and_then(|toggle| child_with::<InspectorLeafDot>(world, toggle))
-    else {
-        return;
-    };
-    let display = if show { Display::Flex } else { Display::None };
-    if let Some(mut node) = world.get_mut::<Node>(dot)
-        && node.display != display
-    {
-        node.display = display;
     }
 }
 
@@ -2004,7 +2077,7 @@ fn child_with<C: Component>(world: &World, entity: Entity) -> Option<Entity> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::InspectorPlugin;
+    use crate::{icons, EntityIconAppExt, InspectorPlugin};
     use bevy_app::{App, TaskPoolPlugin};
     use bevy_asset::{AssetApp, AssetPlugin};
 
@@ -3139,29 +3212,226 @@ mod tests {
         assert_eq!(label_color(&app, shown), tokens::LISTROW_TEXT_DISABLED);
     }
 
-    fn leaf_dot_shown(app: &App, entity: Entity) -> bool {
+    #[derive(Component, Reflect, Default)]
+    #[reflect(Component, Default)]
+    #[type_path = "bevy_audio::audio"]
+    #[type_name = "PlaybackSettings"]
+    struct PlaybackSettings;
+
+    #[derive(Component, Reflect, Default)]
+    #[reflect(Component, Default)]
+    struct Lamp;
+
+    fn icon_app() -> App {
+        let (mut app, _) = tree_app();
+        app.register_type::<bevy_light::PointLight>()
+            .register_type::<bevy_light::DirectionalLight>()
+            .register_type::<bevy_mesh::Mesh3d>()
+            .register_type::<PlaybackSettings>();
+        app
+    }
+
+    fn row_icon_path(app: &App, entity: Entity) -> Option<String> {
         let world = app.world();
-        let header = child_with::<FeathersTreeItemHeader>(world, row_of(app, entity)).unwrap();
-        let toggle = child_with::<FeathersTreeItemToggle>(world, header).unwrap();
-        let dot = child_with::<InspectorLeafDot>(world, toggle).unwrap();
-        world.get::<Node>(dot).unwrap().display != Display::None
+        let icon = row_icon_entity(world, row_of(app, entity)).unwrap();
+        let shown = world.get::<InspectorRowIcon>(icon).unwrap().icon.clone();
+        let image = world
+            .get::<ImageNode>(icon)
+            .and_then(|image| image.image.path())
+            .map(ToString::to_string);
+        assert_eq!(shown, image);
+        shown
+    }
+
+    fn icon(path: &str) -> Option<String> {
+        Some(path.into())
     }
 
     #[test]
-    fn rows_without_children_show_a_dot() {
-        let (mut app, _) = tree_app();
-        let parent = app.world_mut().spawn(Name::new("Parent")).id();
-        let leaf = app.world_mut().spawn(Name::new("Leaf")).id();
-        app.world_mut().spawn(ChildOf(parent));
+    fn entity_rows_show_the_icon_of_their_kind() {
+        let mut app = icon_app();
+        let camera = app.world_mut().spawn(bevy_camera::Camera::default()).id();
+        let light = app
+            .world_mut()
+            .spawn(bevy_light::DirectionalLight::default())
+            .id();
+        let mesh = app.world_mut().spawn(bevy_mesh::Mesh3d::default()).id();
+        let audio = app.world_mut().spawn(PlaybackSettings).id();
+        let plain = app.world_mut().spawn(Name::new("Plain")).id();
         app.update();
         sync(&mut app);
 
-        assert!(!leaf_dot_shown(&app, parent));
-        assert!(leaf_dot_shown(&app, leaf));
+        assert_eq!(row_icon_path(&app, camera), icon(icons::CAMERA_ENTITY));
+        assert_eq!(row_icon_path(&app, light), icon(icons::LIGHT_ENTITY));
+        assert_eq!(row_icon_path(&app, mesh), icon(icons::MESH_ENTITY));
+        assert_eq!(row_icon_path(&app, audio), icon(icons::AUDIO_SOURCE_ENTITY));
+        assert_eq!(row_icon_path(&app, plain), icon(icons::EMPTY_ENTITY));
+    }
 
-        app.world_mut().spawn(ChildOf(leaf));
+    #[test]
+    fn a_light_icon_wins_over_a_mesh_icon() {
+        let mut app = icon_app();
+        let lit_mesh = app
+            .world_mut()
+            .spawn((
+                bevy_mesh::Mesh3d::default(),
+                bevy_light::PointLight::default(),
+            ))
+            .id();
+        app.update();
         sync(&mut app);
-        assert!(!leaf_dot_shown(&app, leaf));
+        assert_eq!(row_icon_path(&app, lit_mesh), icon(icons::LIGHT_ENTITY));
+    }
+
+    #[test]
+    fn row_icons_follow_added_and_removed_components() {
+        let mut app = icon_app();
+        let entity = app.world_mut().spawn(Name::new("Shape")).id();
+        app.update();
+        sync(&mut app);
+        assert_eq!(row_icon_path(&app, entity), icon(icons::EMPTY_ENTITY));
+
+        app.world_mut()
+            .entity_mut(entity)
+            .insert(bevy_mesh::Mesh3d::default());
+        sync(&mut app);
+        assert_eq!(row_icon_path(&app, entity), icon(icons::MESH_ENTITY));
+
+        app.world_mut()
+            .entity_mut(entity)
+            .remove::<bevy_mesh::Mesh3d>();
+        sync(&mut app);
+        assert_eq!(row_icon_path(&app, entity), icon(icons::EMPTY_ENTITY));
+    }
+
+    #[test]
+    fn an_app_registered_icon_ranks_by_its_priority() {
+        let mut app = icon_app();
+        app.register_entity_icon::<Lamp>("app/lamp.png", 25);
+        let lamp = app.world_mut().spawn(Lamp).id();
+        let lamp_mesh = app
+            .world_mut()
+            .spawn((Lamp, bevy_mesh::Mesh3d::default()))
+            .id();
+        let lamp_light = app
+            .world_mut()
+            .spawn((Lamp, bevy_light::PointLight::default()))
+            .id();
+        app.update();
+        sync(&mut app);
+        assert_eq!(row_icon_path(&app, lamp), icon("app/lamp.png"));
+        assert_eq!(row_icon_path(&app, lamp_mesh), icon("app/lamp.png"));
+        assert_eq!(row_icon_path(&app, lamp_light), icon(icons::LIGHT_ENTITY));
+    }
+
+    #[test]
+    fn entities_matching_no_icon_show_none_without_a_fallback() {
+        let mut app = icon_app();
+        app.world_mut()
+            .resource_mut::<EntityIcons>()
+            .set_fallback(None);
+        let plain = app.world_mut().spawn(Name::new("Plain")).id();
+        app.update();
+        sync(&mut app);
+        assert_eq!(row_icon_path(&app, plain), None);
+    }
+
+    #[test]
+    fn source_rows_have_no_icon() {
+        let (mut app, tree) = tree_app();
+        app.update();
+        sync(&mut app);
+        let headers = header_rows(app.world(), tree);
+        let header = local_header(&headers).unwrap();
+        let line = child_with::<FeathersTreeItemHeader>(app.world(), header).unwrap();
+        assert!(child_with::<InspectorRowIcon>(app.world(), line).is_none());
+    }
+
+    #[test]
+    fn builtin_icon_type_paths_name_the_engine_types() {
+        use bevy_reflect::TypePath;
+        assert_eq!(
+            crate::entity_icons::LIGHT_TYPES,
+            [
+                bevy_light::DirectionalLight::type_path(),
+                bevy_light::PointLight::type_path(),
+                bevy_light::SpotLight::type_path(),
+                bevy_light::RectLight::type_path(),
+            ]
+        );
+        assert_eq!(
+            crate::entity_icons::MESH_TYPES,
+            [
+                bevy_mesh::Mesh2d::type_path(),
+                bevy_mesh::Mesh3d::type_path()
+            ]
+        );
+        assert_eq!(
+            crate::entity_icons::AUDIO_SOURCE_TYPE,
+            PlaybackSettings::type_path()
+        );
+    }
+
+    #[cfg(feature = "remote")]
+    #[test]
+    fn remote_rows_show_icons_of_mirrored_components_only() {
+        use crate::{
+            remote::{
+                tests::{apply, row},
+                RemoteSource,
+            },
+            WorldKind,
+        };
+        use bevy_dev_tools::inspection::label_resolution::LabelDefinitionPriority;
+        use bevy_reflect::TypePath;
+        use serde_json::json;
+
+        let mut app = test_app();
+        app.register_type::<ChildOf>()
+            .register_type::<Name>()
+            .register_entity_icon::<Lamp>("app/lamp.png", 25)
+            .register_type::<PlaybackSettings>();
+        app.world_mut()
+            .resource_mut::<LabelResolutionRegistry>()
+            .register_label_defining_type::<Lamp>(LabelDefinitionPriority::LIBRARY);
+        app.insert_resource(InspectorSources::remote_main("localhost", 1));
+        app.update();
+
+        let panel = app.world_mut().spawn(InspectorUi).id();
+        app.world_mut().spawn((InspectorTreeView, ChildOf(panel)));
+        let lamp = Entity::from_raw_u32(40).unwrap();
+        let audio = Entity::from_raw_u32(41).unwrap();
+        apply(
+            app.world_mut(),
+            alloc::vec![
+                row(lamp, json!({ Lamp::type_path(): {} })),
+                row(
+                    audio,
+                    json!({
+                        "bevy_ecs::name::Name": "Audio",
+                        PlaybackSettings::type_path(): {},
+                    })
+                ),
+            ],
+        );
+        app.update();
+
+        let remote = InspectorSource::Remote(RemoteSource::new("localhost", 1, WorldKind::Main));
+        let icon_of = |app: &App, entity| {
+            let row = app
+                .world()
+                .resource::<TreeRowIndex>()
+                .row(entity, remote)
+                .unwrap();
+            let icon = row_icon_entity(app.world(), row).unwrap();
+            app.world()
+                .get::<InspectorRowIcon>(icon)
+                .unwrap()
+                .icon
+                .clone()
+        };
+        assert_eq!(icon_of(&app, lamp), icon("app/lamp.png"));
+        assert_eq!(icon_of(&app, audio), icon(icons::EMPTY_ENTITY));
     }
 
     #[test]
