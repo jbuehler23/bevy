@@ -138,18 +138,21 @@ mod tests {
         let mut app = App::new();
         app.add_plugins(EditorActionsPlugin)
             .insert_resource(Count(1))
-            .register_editor_action_with(ActionInfo::new("test.plain", "Plain"), noop)
-            .register_editor_action_with(
+            .register_editor_action_with(ActionRegistration::new(
+                ActionInfo::new("test.plain", "Plain"),
+                noop,
+            ))
+            .register_editor_action_with(ActionRegistration::new(
                 ActionInfo::new("test.optional", "Optional")
                     .with_parameters(vec![ActionParam::new("n", ActionValueKind::Int, "")]),
                 noop,
-            )
-            .register_editor_action_with(
+            ))
+            .register_editor_action_with(ActionRegistration::new(
                 ActionInfo::new("test.required", "Required").with_parameters(vec![
                     ActionParam::new("n", ActionValueKind::Int, "").required(),
                 ]),
                 noop,
-            )
+            ))
             .add_palette_entry(
                 PaletteEntry::new("Required: Two", "test.required")
                     .with_args(ActionArgs::new().with("n", 2)),

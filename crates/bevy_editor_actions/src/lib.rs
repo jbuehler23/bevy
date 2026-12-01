@@ -118,9 +118,10 @@ pub use ui::{ActionTooltip, ActionTooltipOptions, NoActionTooltip, RunAction, Ru
 /// The types and functions needed to declare, register and run actions.
 pub mod prelude {
     pub use crate::{
-        action_system, availability_system, reason_system, ActionArgs, ActionParam, ActionResult,
-        ActionSystem, ActionValueKind, AvailabilitySystem, EditorAction, EditorActionsAppExt,
-        EditorActionsCommandsExt, EditorActionsPlugin, EditorActionsWorldExt, ReasonSystem,
+        action_system, availability_system, reason_system, ActionArgs, ActionParam,
+        ActionRegistration, ActionResult, ActionSystem, ActionValueKind, AvailabilitySystem,
+        EditorAction, EditorActionsAppExt, EditorActionsCommandsExt, EditorActionsPlugin,
+        EditorActionsWorldExt, ReasonSystem,
     };
     #[cfg(feature = "ui")]
     pub use crate::{ActionContextMenu, ActionContextMenuAppExt, ActionMenuEntry, RunAction};

@@ -583,35 +583,44 @@ pub(crate) fn open_panel(In(args): In<ActionArgs>, mut commands: Commands) -> Ac
     ActionResult::Finished
 }
 
-/// Whether [`open_panel`] can show the panel: always without a `group` argument, and with one
-/// only when it is a group of an [`InspectorDock`].
+const NO_DOCK: &str = "Not available without a dock";
+const PANE_GONE: &str = "The pane no longer exists";
+
+/// Why [`open_panel`] cannot show the panel in the group of the `group` argument, or `None` when
+/// it can: always without a `group` argument, and with one only when it is a group of an
+/// [`InspectorDock`].
+fn open_panel_blocker(
+    args: &ActionArgs,
+    docks: &Query<&DockTree, With<InspectorDock>>,
+    groups: &Query<&DockNodeBinding>,
+) -> Option<&'static str> {
+    let group = args.get_entity("group")?;
+    let Ok(binding) = groups.get(group) else {
+        return Some(if docks.is_empty() { NO_DOCK } else { PANE_GONE });
+    };
+    match docks.get(binding.dock) {
+        Ok(tree) if tree.leaf(binding.node).is_some() => None,
+        Ok(_) => Some(PANE_GONE),
+        Err(_) => Some("Not a pane of the inspector"),
+    }
+}
+
+/// Whether [`open_panel`] can show the panel, see [`open_panel_blocker`].
 pub(crate) fn open_panel_available(
     In(args): In<ActionArgs>,
     docks: Query<&DockTree, With<InspectorDock>>,
     groups: Query<&DockNodeBinding>,
 ) -> bool {
-    let Some(group) = args.get_entity("group") else {
-        return true;
-    };
-    groups.get(group).is_ok_and(|binding| {
-        docks
-            .get(binding.dock)
-            .is_ok_and(|tree| tree.leaf(binding.node).is_some())
-    })
+    open_panel_blocker(&args, &docks, &groups).is_none()
 }
-
-const NO_DOCK: &str = "Not available without a dock";
 
 /// Why [`open_panel`] cannot show the panel in the group of the `group` argument.
 pub(crate) fn open_panel_unavailable_reason(
-    _: In<ActionArgs>,
-    docks: Query<(), With<InspectorDock>>,
+    In(args): In<ActionArgs>,
+    docks: Query<&DockTree, With<InspectorDock>>,
+    groups: Query<&DockNodeBinding>,
 ) -> Option<String> {
-    let reason = match docks.is_empty() {
-        true => NO_DOCK,
-        false => "The pane no longer exists",
-    };
-    Some(reason.into())
+    open_panel_blocker(&args, &docks, &groups).map(Into::into)
 }
 
 pub(crate) fn close_panel(In(args): In<ActionArgs>, mut commands: Commands) -> ActionResult {
@@ -1081,37 +1090,59 @@ pub(crate) fn move_panel(
 }
 
 /// Whether [`move_panel`] would move the open panel under the `key` argument.
+/// Why [`move_panel`] cannot move the panel of the `key` argument to the `placement` argument,
+/// or `None` when it can.
+fn move_panel_blocker(
+    args: &ActionArgs,
+    panels: &InspectorPanels,
+    docks: &Query<&DockTree, With<InspectorDock>>,
+) -> Option<&'static str> {
+    let Some(key) = args.get_str("key") else {
+        return Some("No panel given");
+    };
+    let Some(placement) = args
+        .get_str("placement")
+        .and_then(InspectorPanelPlacement::from_name)
+    else {
+        return Some("Unknown placement");
+    };
+    if docks.is_empty() {
+        return Some(NO_DOCK);
+    }
+    let mut blocker = "The panel is closed";
+    for tree in docks {
+        if tree.find_panel(key).is_none() {
+            continue;
+        }
+        if center_group(tree).is_none() {
+            blocker = "The dock has no center pane";
+            continue;
+        }
+        match move_panel_tab(&mut tree.clone(), panels, key, placement) {
+            Ok(true) => return None,
+            Ok(false) => blocker = "Already there",
+            Err(_) => blocker = "Cannot move it there",
+        }
+    }
+    Some(blocker)
+}
+
+/// Whether [`move_panel`] can move the panel, see [`move_panel_blocker`].
 pub(crate) fn move_panel_available(
     In(args): In<ActionArgs>,
     panels: Res<InspectorPanels>,
     docks: Query<&DockTree, With<InspectorDock>>,
 ) -> bool {
-    let (Some(key), Some(placement)) = (
-        args.get_str("key"),
-        args.get_str("placement")
-            .and_then(InspectorPanelPlacement::from_name),
-    ) else {
-        return false;
-    };
-    docks
-        .iter()
-        .any(|tree| move_panel_tab(&mut tree.clone(), &panels, key, placement).unwrap_or(false))
+    move_panel_blocker(&args, &panels, &docks).is_none()
 }
 
 /// Why [`move_panel`] cannot move the panel of the `key` argument.
 pub(crate) fn move_panel_unavailable_reason(
     In(args): In<ActionArgs>,
+    panels: Res<InspectorPanels>,
     docks: Query<&DockTree, With<InspectorDock>>,
 ) -> Option<String> {
-    let key = args.get_str("key")?;
-    let reason = if docks.is_empty() {
-        NO_DOCK
-    } else if docks.iter().all(|tree| tree.find_panel(key).is_none()) {
-        "The panel is closed"
-    } else {
-        "Already there"
-    };
-    Some(reason.into())
+    move_panel_blocker(&args, &panels, &docks).map(Into::into)
 }
 
 /// Keeps the context menu of each tab header of an [`InspectorDock`] pointing at its panel.

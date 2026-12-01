@@ -233,10 +233,12 @@ fn unavailable_action_does_not_run() {
 #[test]
 fn skipped_availability_means_unavailable() {
     let mut app = test_app();
-    app.register_editor_action_with_availability(
-        ActionInfo::new("test.marked", "Marked"),
-        |In(_): In<ActionArgs>| ActionResult::Finished,
-        |_: In<ActionArgs>, _marker: Single<&Marker>| true,
+    app.register_editor_action_with(
+        ActionRegistration::new(
+            ActionInfo::new("test.marked", "Marked"),
+            |In(_): In<ActionArgs>| ActionResult::Finished,
+        )
+        .with_availability(|_: In<ActionArgs>, _marker: Single<&Marker>| true),
     );
     let world = app.world_mut();
     assert!(!world.is_editor_action_available("test.marked").unwrap());
@@ -361,10 +363,13 @@ fn runtime_action_with_owned_id_runs_and_unregisters() {
             "",
         )
         .required()]);
-    app.register_editor_action_with(info, |In(args): In<ActionArgs>, mut log: ResMut<Log>| {
-        log.0.push(args.get_str("text").unwrap().into());
-        ActionResult::Finished
-    });
+    app.register_editor_action_with(ActionRegistration::new(
+        info,
+        |In(args): In<ActionArgs>, mut log: ResMut<Log>| {
+            log.0.push(args.get_str("text").unwrap().into());
+            ActionResult::Finished
+        },
+    ));
 
     let world = app.world_mut();
     let run = world
@@ -404,7 +409,7 @@ fn unregistering_keeps_order_of_the_rest() {
 #[test]
 fn action_runs_other_actions_directly_and_through_commands() {
     let mut app = test_app();
-    app.register_editor_action_with(
+    app.register_editor_action_with(ActionRegistration::new(
         ActionInfo::new("test.both", "Both"),
         |In(_): In<ActionArgs>, world: &mut World| {
             world.run_editor_action::<Greet>().unwrap();
@@ -414,7 +419,7 @@ fn action_runs_other_actions_directly_and_through_commands() {
             world.resource_mut::<Log>().0.push("both".into());
             ActionResult::Finished
         },
-    );
+    ));
     app.world_mut()
         .run_editor_action_by_id("test.both")
         .unwrap();
@@ -427,14 +432,14 @@ fn action_running_itself_directly_gets_an_error() {
     struct Nested(bool);
 
     let mut app = test_app();
-    app.register_editor_action_with(
+    app.register_editor_action_with(ActionRegistration::new(
         ActionInfo::new("test.again", "Again"),
         |In(_): In<ActionArgs>, world: &mut World| {
             let nested = world.run_editor_action_by_id("test.again");
             world.insert_resource(Nested(matches!(nested, Err(ActionError::Run { .. }))));
             ActionResult::Finished
         },
-    );
+    ));
     app.world_mut()
         .run_editor_action_by_id("test.again")
         .unwrap();
@@ -444,13 +449,13 @@ fn action_running_itself_directly_gets_an_error() {
 #[test]
 fn action_can_unregister_itself_while_running() {
     let mut app = test_app();
-    app.register_editor_action_with(
+    app.register_editor_action_with(ActionRegistration::new(
         ActionInfo::new("test.once", "Once"),
         |In(_): In<ActionArgs>, world: &mut World| {
             assert!(world.unregister_editor_action("test.once"));
             ActionResult::Finished
         },
-    );
+    ));
     let world = app.world_mut();
     let run = world
         .resource::<EditorActions>()
@@ -471,13 +476,13 @@ fn action_can_unregister_itself_while_running() {
 #[test]
 fn action_can_replace_itself_while_running() {
     let mut app = test_app();
-    app.register_editor_action_with(
+    app.register_editor_action_with(ActionRegistration::new(
         ActionInfo::new(Greet::ID, "Replace"),
         |In(_): In<ActionArgs>, world: &mut World| {
             world.register_editor_action::<GreetLoudly>();
             ActionResult::Finished
         },
-    );
+    ));
     let world = app.world_mut();
     world.run_editor_action_by_id(Greet::ID).unwrap();
     world.run_editor_action_by_id(Greet::ID).unwrap();
@@ -530,13 +535,13 @@ fn ran_event_sees_commands_of_the_action() {
 
     let mut app = test_app();
     app.init_resource::<MarkersSeen>()
-        .register_editor_action_with(
+        .register_editor_action_with(ActionRegistration::new(
             ActionInfo::new("test.spawn", "Spawn"),
             |In(_): In<ActionArgs>, mut commands: Commands| {
                 commands.spawn(Marker);
                 ActionResult::Finished
             },
-        )
+        ))
         .add_observer(
             |_ran: On<ActionRan>, markers: Query<&Marker>, mut seen: ResMut<MarkersSeen>| {
                 seen.0 = markers.iter().count();
@@ -778,11 +783,13 @@ fn reason_system_is_freed_on_replace_and_unregister() {
 #[test]
 fn runtime_action_with_a_reason_gives_it_while_unavailable() {
     let mut app = test_app();
-    app.register_editor_action_with_reason(
-        ActionInfo::new("runtime.gated", "Gated"),
-        |In(_): In<ActionArgs>| ActionResult::Finished,
-        |_: In<ActionArgs>, enabled: Res<Enabled>| enabled.0,
-        |_: In<ActionArgs>| Some(String::from("Switched off")),
+    app.register_editor_action_with(
+        ActionRegistration::new(
+            ActionInfo::new("runtime.gated", "Gated"),
+            |In(_): In<ActionArgs>| ActionResult::Finished,
+        )
+        .with_availability(|_: In<ActionArgs>, enabled: Res<Enabled>| enabled.0)
+        .with_reason(|_: In<ActionArgs>| Some(String::from("Switched off"))),
     );
     let world = app.world_mut();
     assert_eq!(
@@ -1039,18 +1046,42 @@ mod ui {
         }
 
         #[test]
-        fn reason_is_asked_once_per_unavailable_pair_and_not_while_available() {
+        fn reason_is_asked_once_a_frame_for_each_shown_unavailable_pair_and_never_while_available()
+        {
             let mut app = reason_app();
             for limit in [3, 3, 9] {
                 app.world_mut().spawn(up_to(limit));
             }
             app.update();
             assert_eq!(reasons_asked(&app), 1);
+            app.update();
+            app.update();
+            assert_eq!(reasons_asked(&app), 3);
 
             app.insert_resource(Ceiling(1));
             app.update();
             app.update();
+            assert_eq!(reasons_asked(&app), 3);
+        }
+
+        #[test]
+        fn reason_is_never_asked_for_a_pair_no_binding_shows() {
+            let mut app = reason_app();
+            app.world_mut().spawn((up_to(3), NoActionTooltip));
+            app.world_mut()
+                .spawn((up_to(3), Tooltip::new("The app's own")));
+            for _ in 0..4 {
+                app.update();
+            }
+            assert_eq!(reasons_asked(&app), 0);
+
+            let shown = app.world_mut().spawn(up_to(3)).id();
+            app.update();
             assert_eq!(reasons_asked(&app), 1);
+            assert_eq!(
+                parts(&app, shown).unwrap().reason.as_deref(),
+                Some("2 short")
+            );
         }
 
         #[test]
@@ -1130,6 +1161,62 @@ mod ui {
             assert_eq!(text(&app, later).as_deref(), Some("Replaced"));
         }
 
+        fn generated_greet_text() -> &'static str {
+            "Greet\nAdds a greeting to the log"
+        }
+
+        fn warmup(app: &App, widget: Entity) -> Option<core::time::Duration> {
+            app.world().get::<Tooltip>(widget).unwrap().warmup
+        }
+
+        #[test]
+        fn app_tooltip_with_the_generated_text_stays_the_apps() {
+            let slow = core::time::Duration::from_secs(2);
+            let mut app = test_app();
+            let widget = app
+                .world_mut()
+                .spawn((
+                    RunAction::new::<Greet>(),
+                    Tooltip::new(generated_greet_text()).with_warmup(slow),
+                ))
+                .id();
+            app.update();
+            app.update();
+            assert_eq!(parts(&app, widget), None);
+            assert_eq!(warmup(&app, widget), Some(slow));
+
+            app.world_mut().entity_mut(widget).remove::<RunAction>();
+            app.world_mut().flush();
+            assert_eq!(warmup(&app, widget), Some(slow));
+        }
+
+        #[test]
+        fn replacing_or_editing_the_bindings_tooltip_makes_it_the_apps() {
+            let slow = core::time::Duration::from_secs(2);
+            let mut app = test_app();
+            let replaced = app.world_mut().spawn(RunAction::new::<Greet>()).id();
+            let edited = app.world_mut().spawn(RunAction::new::<Greet>()).id();
+            app.update();
+            assert_eq!(
+                text(&app, replaced).as_deref(),
+                Some(generated_greet_text())
+            );
+
+            app.world_mut()
+                .entity_mut(replaced)
+                .insert(Tooltip::new(generated_greet_text()).with_warmup(slow));
+            app.world_mut().get_mut::<Tooltip>(edited).unwrap().warmup = Some(slow);
+            app.update();
+            app.update();
+            for widget in [replaced, edited] {
+                assert_eq!(parts(&app, widget), None);
+                assert_eq!(warmup(&app, widget), Some(slow));
+                app.world_mut().entity_mut(widget).remove::<RunAction>();
+                app.world_mut().flush();
+                assert_eq!(text(&app, widget).as_deref(), Some(generated_greet_text()));
+            }
+        }
+
         #[test]
         fn opting_out_removes_and_keeps_away_the_tooltip() {
             let mut app = test_app();
@@ -1181,10 +1268,9 @@ mod ui {
                 text(&app, greet).as_deref(),
                 Some("Adds a greeting to the log")
             );
-            assert_eq!(
-                app.world().get::<Tooltip>(greet).unwrap().side,
-                PopoverSide::Left
-            );
+            let tooltip = app.world().get::<Tooltip>(greet).unwrap();
+            assert_eq!(tooltip.side, PopoverSide::Left);
+            assert!(!tooltip.show_on_focus);
             assert_eq!(text(&app, decline), None);
             assert_eq!(
                 text(&app, short).as_deref(),

@@ -1727,16 +1727,18 @@ fn is_excluded(world: &World, entity: Entity) -> bool {
     {
         return true;
     }
-    let mut current = entity;
+    let Some(mut root) = inspector_ui_root(world, entity) else {
+        return true;
+    };
     for _ in 0..MAX_POPUP_ANCHORS {
-        let Some(root) = inspector_ui_root(world, current) else {
-            return true;
-        };
         if world.get::<InspectorUi>(root).is_some() {
             return true;
         }
-        match world.get::<PopoverAnchor>(root) {
-            Some(PopoverAnchor::Entity(anchor)) if *anchor != root => current = *anchor,
+        let Some(PopoverAnchor::Entity(anchor)) = world.get::<PopoverAnchor>(root) else {
+            return false;
+        };
+        match inspector_ui_root(world, *anchor) {
+            Some(anchor_root) if anchor_root != root => root = anchor_root,
             _ => return false,
         }
     }
@@ -1914,44 +1916,102 @@ pub(crate) fn select_entity(
     ActionResult::Finished
 }
 
+const ENTITY_GONE: &str = "The entity no longer exists";
+const NO_ENTITY: &str = "No entity given";
+
+/// Why [`select_entity`] cannot select the entity of the `entity` argument, or `None` when it can.
+fn select_blocker(
+    args: &ActionArgs,
+    entities: &Query<()>,
+    selection: &InspectorSelection,
+) -> Option<&'static str> {
+    let Some(entity) = args.get_entity("entity") else {
+        return Some(NO_ENTITY);
+    };
+    if !entities.contains(entity) {
+        Some(ENTITY_GONE)
+    } else if selection.0 == Some(InspectableEntity::new(entity, InspectorSource::Local)) {
+        Some("Already selected")
+    } else {
+        None
+    }
+}
+
 /// Whether [`select_entity`] would select the entity of the `entity` argument.
 pub(crate) fn select_available(
     In(args): In<ActionArgs>,
     entities: Query<()>,
     selection: Res<InspectorSelection>,
 ) -> bool {
-    args.get_entity("entity").is_some_and(|entity| {
-        entities.contains(entity)
-            && selection.0 != Some(InspectableEntity::new(entity, InspectorSource::Local))
-    })
+    select_blocker(&args, &entities, &selection).is_none()
 }
 
 /// Why [`select_entity`] cannot select the entity of the `entity` argument.
 pub(crate) fn select_unavailable_reason(
     In(args): In<ActionArgs>,
     entities: Query<()>,
+    selection: Res<InspectorSelection>,
 ) -> Option<String> {
-    let entity = args.get_entity("entity")?;
-    let reason = match entities.contains(entity) {
-        true => "Already selected",
-        false => ENTITY_GONE,
-    };
-    Some(reason.into())
+    select_blocker(&args, &entities, &selection).map(Into::into)
 }
 
-const ENTITY_GONE: &str = "The entity no longer exists";
+/// Why the visibility of the entity of the `entity` argument cannot be toggled, or `None` when
+/// it can.
+fn toggle_visibility_blocker(
+    args: &ActionArgs,
+    visibilities: &Query<Has<Visibility>>,
+) -> Option<&'static str> {
+    let Some(entity) = args.get_entity("entity") else {
+        return Some(NO_ENTITY);
+    };
+    match visibilities.get(entity) {
+        Ok(true) => None,
+        Ok(false) => Some("This entity has no Visibility"),
+        Err(_) => Some(ENTITY_GONE),
+    }
+}
+
+/// Whether the entity of the `entity` argument has a [`Visibility`] to toggle.
+pub(crate) fn toggle_visibility_available(
+    In(args): In<ActionArgs>,
+    visibilities: Query<Has<Visibility>>,
+) -> bool {
+    toggle_visibility_blocker(&args, &visibilities).is_none()
+}
 
 /// Why the visibility of the entity of the `entity` argument cannot be toggled.
 pub(crate) fn toggle_visibility_unavailable_reason(
     In(args): In<ActionArgs>,
-    entities: Query<()>,
+    visibilities: Query<Has<Visibility>>,
 ) -> Option<String> {
-    let entity = args.get_entity("entity")?;
-    let reason = match entities.contains(entity) {
-        true => "This entity has no Visibility",
-        false => ENTITY_GONE,
-    };
-    Some(reason.into())
+    toggle_visibility_blocker(&args, &visibilities).map(Into::into)
+}
+
+/// Why the row of `entity` has no rows below it to expand or collapse, or `None` when it has.
+fn child_rows_blocker(world: &World, entity: Entity) -> Option<&'static str> {
+    if world.get_entity(entity).is_err() {
+        Some(ENTITY_GONE)
+    } else if is_excluded(world, entity) {
+        Some("This entity is not in the tree")
+    } else if visible_children(world, entity).is_empty() {
+        Some("This row has no children")
+    } else {
+        None
+    }
+}
+
+/// Why the rows below the row of the entity of the `entity` argument cannot be expanded, or
+/// `None` when they can.
+fn expand_subtree_blocker(args: &ActionArgs, world: &World) -> Option<&'static str> {
+    match args.get_entity("entity") {
+        Some(entity) => child_rows_blocker(world, entity),
+        None => Some(NO_ENTITY),
+    }
+}
+
+/// Whether the row of the entity of the `entity` argument has rows below it.
+pub(crate) fn expand_subtree_available(In(args): In<ActionArgs>, world: &World) -> bool {
+    expand_subtree_blocker(&args, world).is_none()
 }
 
 /// Why the rows below the row of the entity of the `entity` argument cannot be expanded.
@@ -1959,59 +2019,23 @@ pub(crate) fn expand_subtree_unavailable_reason(
     In(args): In<ActionArgs>,
     world: &World,
 ) -> Option<String> {
-    let entity = args.get_entity("entity")?;
-    let reason = match world.get_entity(entity) {
-        Ok(_) => "This row has no children",
-        Err(_) => ENTITY_GONE,
-    };
-    Some(reason.into())
+    expand_subtree_blocker(&args, world).map(Into::into)
 }
 
-/// Why the rows below the row of the entity of the `entity` argument cannot be collapsed.
-pub(crate) fn collapse_subtree_unavailable_reason(
-    In(args): In<ActionArgs>,
-    world: &World,
-) -> Option<String> {
-    let entity = args.get_entity("entity")?;
-    let reason = if world.get_entity(entity).is_err() {
-        ENTITY_GONE
-    } else if has_child_rows(world, entity) {
-        "Nothing is expanded"
-    } else {
-        "This row has no children"
-    };
-    Some(reason.into())
-}
-
-/// Whether the entity of the `entity` argument has a [`Visibility`] to toggle.
-pub(crate) fn toggle_visibility_available(
-    In(args): In<ActionArgs>,
-    visibilities: Query<(), With<Visibility>>,
-) -> bool {
-    args.get_entity("entity")
-        .is_some_and(|entity| visibilities.contains(entity))
-}
-
-/// Whether the row of the entity of the `entity` argument has rows below it.
-pub(crate) fn expand_subtree_available(In(args): In<ActionArgs>, world: &World) -> bool {
-    args.get_entity("entity")
-        .is_some_and(|entity| has_child_rows(world, entity))
-}
-
-/// Whether the row of the entity of the `entity` argument has rows below it and it or one of
-/// them is expanded.
-pub(crate) fn collapse_subtree_available(In(args): In<ActionArgs>, world: &World) -> bool {
+/// Why the rows below the row of the entity of the `entity` argument cannot be collapsed, or
+/// `None` when they can.
+fn collapse_subtree_blocker(args: &ActionArgs, world: &World) -> Option<&'static str> {
     let Some(entity) = args.get_entity("entity") else {
-        return false;
+        return Some(NO_ENTITY);
     };
-    if !has_child_rows(world, entity) {
-        return false;
+    if let Some(blocker) = child_rows_blocker(world, entity) {
+        return Some(blocker);
     }
     let Some(row) = world
         .get_resource::<TreeRowIndex>()
         .and_then(|index| index.row(entity, InspectorSource::Local))
     else {
-        return false;
+        return Some("This entity has no row in the tree");
     };
     let mut stack = vec![row];
     while let Some(current) = stack.pop() {
@@ -2019,19 +2043,27 @@ pub(crate) fn collapse_subtree_available(In(args): In<ActionArgs>, world: &World
             continue;
         };
         if current.contains::<TreeItem>() && current.contains::<Expanded>() {
-            return true;
+            return None;
         }
         if let Some(children) = current.get::<Children>() {
             stack.extend(children.iter().copied());
         }
     }
-    false
+    Some("Nothing is expanded")
 }
 
-fn has_child_rows(world: &World, entity: Entity) -> bool {
-    world.get_entity(entity).is_ok()
-        && !is_excluded(world, entity)
-        && !visible_children(world, entity).is_empty()
+/// Whether the row of the entity of the `entity` argument has rows below it and it or one of
+/// them is expanded.
+pub(crate) fn collapse_subtree_available(In(args): In<ActionArgs>, world: &World) -> bool {
+    collapse_subtree_blocker(&args, world).is_none()
+}
+
+/// Why the rows below the row of the entity of the `entity` argument cannot be collapsed.
+pub(crate) fn collapse_subtree_unavailable_reason(
+    In(args): In<ActionArgs>,
+    world: &World,
+) -> Option<String> {
+    collapse_subtree_blocker(&args, world).map(Into::into)
 }
 
 /// Hides or shows the entity of the `entity` argument as its eye in the entity tree does.
@@ -2281,10 +2313,14 @@ mod tests {
         let popup_text = world.spawn(ChildOf(popup)).id();
         let subject = world.spawn_empty().id();
         let app_popup = world.spawn(PopoverAnchor::Entity(subject)).id();
+        let gone = world.spawn_empty().id();
+        world.despawn(gone);
+        let orphan_popup = world.spawn(PopoverAnchor::Entity(gone)).id();
 
         assert!(is_excluded(&world, popup));
         assert!(is_excluded(&world, popup_text));
         assert!(!is_excluded(&world, app_popup));
+        assert!(!is_excluded(&world, orphan_popup));
     }
 
     #[test]

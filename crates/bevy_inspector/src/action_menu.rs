@@ -10,8 +10,9 @@ use alloc::{borrow::Cow, boxed::Box, string::ToString, vec::Vec};
 use bevy_ecs::{
     change_detection::{DetectChanges, Ref},
     component::Component,
-    hierarchy::Children,
+    hierarchy::{ChildOf, Children},
     observer::On,
+    query::With,
     system::{Commands, Query, Res},
 };
 use bevy_editor_actions::{
@@ -24,7 +25,8 @@ use bevy_feathers::{
     tokens,
 };
 use bevy_scene::prelude::*;
-use bevy_ui::{px, widget::Text, Display, Node, UiRect, Val};
+use bevy_ui::{px, widget::Text, Display, Node, UiGlobalTransform, UiRect, Val};
+use bevy_ui_widgets::{popover::PopoverSide, MenuFocusState, MenuPopup, SubmenuItem};
 
 use crate::entity_tree::InspectorUi;
 
@@ -133,6 +135,35 @@ fn action_menu_scene(item: ActionMenuItem) -> Box<dyn Scene> {
     }
 }
 
+/// Puts the tooltip of each item of an open submenu on the side away from the menu the submenu
+/// opened from: on the right when the submenu opened to the right, on the left when it opened to
+/// the left. Items of other menus keep the side of [`ActionTooltipOptions::MENU_ITEM`].
+pub(crate) fn place_submenu_item_tooltips(
+    mut items: Query<(&ChildOf, &mut ActionTooltipOptions), With<ActionMenuItemNode>>,
+    popups: Query<(&ChildOf, &MenuFocusState, &UiGlobalTransform), With<MenuPopup>>,
+    submenus: Query<&UiGlobalTransform, With<SubmenuItem>>,
+) {
+    for (parent, mut options) in &mut items {
+        let Ok((popup_parent, state, popup)) = popups.get(parent.parent()) else {
+            continue;
+        };
+        if *state == MenuFocusState::Closed {
+            continue;
+        }
+        let Ok(submenu) = submenus.get(popup_parent.parent()) else {
+            continue;
+        };
+        let side = if popup.translation.x >= submenu.translation.x {
+            PopoverSide::Right
+        } else {
+            PopoverSide::Left
+        };
+        if options.side != side {
+            options.side = side;
+        }
+    }
+}
+
 pub(crate) fn show_action_context_menu(show: On<ShowActionContextMenu>, mut commands: Commands) {
     let menu = context_menu(&show.request, action_menu_scenes(show.items.clone()));
     commands.spawn_scene(bsn! {
@@ -156,7 +187,8 @@ mod tests {
     };
     use bevy_editor_actions::{
         ActionArgs, ActionContextMenu, ActionContextMenuAppExt, ActionInfo, ActionMenuEntry,
-        ActionResult, ActionTooltip, ActionValue, EditorActionsAppExt, RunAction,
+        ActionRegistration, ActionResult, ActionTooltip, ActionValue, EditorActionsAppExt,
+        RunAction,
     };
     use bevy_feathers::controls::FeathersTooltipContent;
     use bevy_input::{
@@ -164,17 +196,21 @@ mod tests {
         ButtonState,
     };
     use bevy_input_focus::FocusedInput;
-    use bevy_input_focus::InputFocus;
+    use bevy_input_focus::{InputFocus, InputFocusVisible};
+    use bevy_time::TimeUpdateStrategy;
+
+    use super::{place_submenu_item_tooltips, ActionMenuItemNode};
+    use bevy_editor_actions::ActionTooltipOptions;
     use bevy_math::Vec2;
     use bevy_picking::{
         backend::HitData,
         events::{Pointer, PointerClick},
         pointer::{Location, PointerButton, PointerId},
     };
-    use bevy_ui::{Expanded, InteractionDisabled};
+    use bevy_ui::{Expanded, InteractionDisabled, UiGlobalTransform};
     use bevy_ui_widgets::{
         popover::PopoverSide, ContextMenu, DockTabBinding, MenuFocusState, MenuPopup, SubmenuItem,
-        Tooltip,
+        Tooltip, TooltipPlugin, TooltipState,
     };
     use bevy_window::{PrimaryWindow, Window, WindowRef};
     use core::time::Duration;
@@ -612,10 +648,10 @@ mod tests {
     #[test]
     fn menu_entry_with_nothing_but_its_label_gets_no_tooltip() {
         let (mut app, window) = shown_app();
-        app.register_editor_action_with(
+        app.register_editor_action_with(ActionRegistration::new(
             ActionInfo::new("test.plain", "Plain"),
             |In(_): In<ActionArgs>| ActionResult::Finished,
-        )
+        ))
         .add_context_menu_entry(ENTITY_CONTEXT, ActionMenuEntry::action_by_id("test.plain"));
         let subject = spawn_shown(&mut app, Name::new("Subject"));
         let row = menu_target(&mut app, ENTITY_CONTEXT, "entity", subject.into());
@@ -629,6 +665,86 @@ mod tests {
         assert_eq!(
             tooltip_text(&app, select).as_deref(),
             Some("Selects an entity in the inspector")
+        );
+    }
+
+    fn press_key(app: &mut App, item: Entity, key_code: KeyCode, logical_key: Key) {
+        let input = KeyboardInput {
+            key_code,
+            logical_key,
+            state: ButtonState::Pressed,
+            text: None,
+            repeat: false,
+            window: item,
+        };
+        app.world_mut()
+            .trigger(FocusedInput::new(item, input, item));
+        app.update();
+    }
+
+    #[test]
+    fn moving_through_a_menu_with_the_keyboard_shows_no_tooltip() {
+        let (mut app, window) = shown_app();
+        app.add_plugins(TooltipPlugin)
+            .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_millis(
+                100,
+            )));
+        app.world_mut().resource_mut::<InputFocusVisible>().0 = true;
+        let subject = spawn_shown(&mut app, Name::new("Subject"));
+        let row = menu_target(&mut app, ENTITY_CONTEXT, "entity", subject.into());
+        right_click(&mut app, window, row);
+        for _ in 0..3 {
+            let focused = app.world().resource::<InputFocus>().get().unwrap();
+            assert!(app.world().get::<Tooltip>(focused).is_some());
+            for _ in 0..8 {
+                app.update();
+            }
+            assert_eq!(app.world().resource::<TooltipState>().shown(), None);
+            press_key(&mut app, focused, KeyCode::ArrowDown, Key::ArrowDown);
+        }
+    }
+
+    #[test]
+    fn submenu_item_tooltips_go_on_the_side_away_from_the_parent_menu() {
+        let mut world = bevy_ecs::world::World::new();
+        let mut system = bevy_ecs::system::IntoSystem::into_system(place_submenu_item_tooltips);
+        let mut placed = |world: &mut bevy_ecs::world::World, popup_x: f32| {
+            let submenu = world
+                .spawn((SubmenuItem, UiGlobalTransform::from_xy(100.0, 50.0)))
+                .id();
+            let popup = world
+                .spawn((
+                    MenuPopup::default(),
+                    MenuFocusState::Open,
+                    UiGlobalTransform::from_xy(popup_x, 60.0),
+                    ChildOf(submenu),
+                ))
+                .id();
+            let item = world
+                .spawn((
+                    ActionMenuItemNode,
+                    ActionTooltipOptions::MENU_ITEM,
+                    ChildOf(popup),
+                ))
+                .id();
+            let top_level = world
+                .spawn((ActionMenuItemNode, ActionTooltipOptions::MENU_ITEM))
+                .id();
+            bevy_ecs::system::System::initialize(&mut system, world);
+            bevy_ecs::system::System::run(&mut system, (), world).unwrap();
+            world.flush();
+            (
+                world.get::<ActionTooltipOptions>(item).unwrap().side,
+                world.get::<ActionTooltipOptions>(top_level).unwrap().side,
+            )
+        };
+        assert_eq!(
+            placed(&mut world, 220.0),
+            (PopoverSide::Right, PopoverSide::Left)
+        );
+        assert_eq!(
+            placed(&mut world, -20.0),
+            (PopoverSide::Left, PopoverSide::Left)
         );
     }
 }

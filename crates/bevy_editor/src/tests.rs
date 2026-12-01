@@ -14,8 +14,8 @@ use bevy_ecs::{
     prelude::*,
 };
 use bevy_editor_actions::{
-    ActionArgs, ActionInfo, ActionKeymap, ActionResult, ActiveActionContexts, EditorAction,
-    EditorActionsAppExt, EditorActionsWorldExt, KeyBinding, KeyChord,
+    ActionArgs, ActionInfo, ActionKeymap, ActionRegistration, ActionResult, ActiveActionContexts,
+    EditorAction, EditorActionsAppExt, EditorActionsWorldExt, KeyBinding, KeyChord,
 };
 use bevy_feathers::{
     controls::{
@@ -239,15 +239,16 @@ struct Resets {
 }
 
 fn register_reset(app: &mut App) {
-    app.init_resource::<Resets>()
-        .register_editor_action_with_availability(
+    app.init_resource::<Resets>().register_editor_action_with(
+        ActionRegistration::new(
             ActionInfo::new("test.reset", "Reset Scene"),
             |In(_): In<ActionArgs>, mut resets: ResMut<Resets>| {
                 resets.count += 1;
                 ActionResult::Finished
             },
-            |_: In<ActionArgs>, resets: Res<Resets>| resets.allowed,
-        );
+        )
+        .with_availability(|_: In<ActionArgs>, resets: Res<Resets>| resets.allowed),
+    );
 }
 
 #[test]

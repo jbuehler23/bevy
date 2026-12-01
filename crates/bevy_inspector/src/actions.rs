@@ -28,8 +28,8 @@ use bevy_log::warn;
 use crate::{
     details_panel::{
         all_collapse_available, all_collapse_unavailable_reason, component_collapse_available,
-        set_all_collapsed, set_component_collapsed, DetailsCollapsed, DetailsIndex,
-        DetailsPanelSync,
+        component_collapse_blocker, set_all_collapsed, set_component_collapsed, DetailsCollapsed,
+        DetailsIndex, DetailsPanelSync,
     },
     dock, entity_tree, palette, presentation, time_controls, InspectorMode,
     InspectorPanelPlacement,
@@ -464,7 +464,11 @@ impl EditorAction for CollapseComponent {
     }
 
     fn unavailable_reason() -> impl ReasonSystem {
-        reason_system(|_: In<ActionArgs>| Some("Already collapsed".into()))
+        reason_system(
+            |In(args): In<ActionArgs>, collapsed: Res<DetailsCollapsed>| {
+                component_collapse_blocker(&args, true, &collapsed).map(Into::into)
+            },
+        )
     }
 }
 
@@ -497,7 +501,11 @@ impl EditorAction for ExpandComponent {
     }
 
     fn unavailable_reason() -> impl ReasonSystem {
-        reason_system(|_: In<ActionArgs>| Some("Already expanded".into()))
+        reason_system(
+            |In(args): In<ActionArgs>, collapsed: Res<DetailsCollapsed>| {
+                component_collapse_blocker(&args, false, &collapsed).map(Into::into)
+            },
+        )
     }
 }
 

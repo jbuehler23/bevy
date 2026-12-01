@@ -32,9 +32,8 @@ use bevy_ecs::{
     world::World,
 };
 use bevy_editor_actions::{
-    ActionArgs, ActionPalette, ActionPaletteAppExt, ActionResult, ActionTooltip, EditorAction,
-    EditorActions, EditorActionsAppExt, EditorActionsCommandsExt, EditorActionsWorldExt,
-    PaletteEntry,
+    ActionArgs, ActionPalette, ActionPaletteAppExt, ActionResult, EditorAction, EditorActions,
+    EditorActionsAppExt, EditorActionsCommandsExt, EditorActionsWorldExt, PaletteEntry,
 };
 use bevy_feathers::{
     controls::{FeathersListRow, FeathersListView, FeathersTextInput, FeathersTextInputContainer},
@@ -54,12 +53,11 @@ use bevy_ui::{
     GlobalZIndex, InteractionDisabled, Node, Overflow, PositionType, ScrollIntoView,
     ScrollIntoViewContainer, Selected, UiRect, UiSystems,
 };
-use bevy_ui_widgets::{popover::PopoverSide, ReselectListRow, ScrollArea, ValueChange};
+use bevy_ui_widgets::{ReselectListRow, ScrollArea, ValueChange};
 use bevy_window::Window;
 
 use crate::{
     action_menu::{shortcut_label, ActionShortcut},
-    action_tooltip::described_tooltip,
     actions::{ClosePanel, OpenPanel, SetInspectorMode, SetPresentation, ToggleCommandPalette},
     dock::InspectorPanels,
     entity_tree::InspectorUi,
@@ -370,19 +368,12 @@ fn palette_scene() -> impl Scene {
 
 fn palette_row(row: usize, item: &PaletteItem, highlighted: bool) -> impl Scene {
     let label = item.label.clone();
-    let description = item.description.clone();
+    let (description, color) = match &item.reason {
+        Some(reason) if !item.available => (reason.clone(), tokens::TEXT_ACCENT),
+        _ => (item.description.clone(), tokens::TEXT_DIM),
+    };
     let shortcut = ActionShortcut::new(item.action.clone(), item.args.clone());
     let disabled = (!item.available).then_some(bsn! { InteractionDisabled });
-    let reason = item.reason.clone().map(|reason| {
-        let (tooltip, parts) = described_tooltip(
-            ActionTooltip {
-                reason: Some(reason),
-                ..Default::default()
-            },
-            PopoverSide::Right,
-        );
-        bsn! { tooltip parts }
-    });
     let selected = highlighted.then_some(bsn! { Selected });
     bsn! {
         @FeathersListRow
@@ -391,7 +382,6 @@ fn palette_row(row: usize, item: &PaletteItem, highlighted: bool) -> impl Scene 
             column_gap: px(12),
         }
         @{disabled}
-        @{reason}
         @{selected}
         Children [
             @caption(label)
@@ -400,7 +390,7 @@ fn palette_row(row: usize, item: &PaletteItem, highlighted: bool) -> impl Scene 
             }
             --
             Text(description)
-            ThemeTextColor(tokens::TEXT_DIM)
+            ThemeTextColor({color})
             TextLayout {
                 linebreak: LineBreak::NoWrap,
             }
@@ -617,6 +607,11 @@ mod tests {
     use bevy_time::{Time, Virtual};
     use bevy_ui::{widget::Text, InteractionDisabled, Node, Selected};
     use bevy_window::{PrimaryWindow, Window, WindowRef};
+
+    use bevy_feathers::{
+        theme::{ThemeTextColor, ThemeToken},
+        tokens,
+    };
 
     use super::{CommandPalette, PaletteInput, PaletteRow};
     use crate::{
@@ -1172,36 +1167,33 @@ mod tests {
     }
 
     #[test]
-    fn dimmed_rows_give_their_reason_and_others_have_no_tooltip() {
+    fn dimmed_rows_show_their_reason_in_place_of_the_description() {
         let mut app = shown_app();
         open_palette(&mut app);
         app.update();
         let world = app.world_mut();
-        let rows: Vec<(String, bool, Option<String>)> = world
+        let rows: Vec<(String, String, Option<ThemeToken>, bool)> = world
             .query::<(Entity, &PaletteRow)>()
             .iter(world)
             .map(|(row, _)| {
-                let label = world
-                    .get::<Children>(row)
-                    .and_then(|children| children.first())
-                    .and_then(|&caption| world.get::<Text>(caption))
-                    .map(|text| text.0.clone())
-                    .unwrap_or_default();
+                let children = world.get::<Children>(row).unwrap();
+                let text = |index: usize| world.get::<Text>(children[index]).unwrap().0.clone();
                 (
-                    label,
-                    world.get::<InteractionDisabled>(row).is_some(),
+                    text(0),
+                    text(1),
                     world
-                        .get::<bevy_ui_widgets::Tooltip>(row)
-                        .map(|tooltip| tooltip.text.clone()),
+                        .get::<ThemeTextColor>(children[1])
+                        .map(|color| color.0.clone()),
+                    world.get::<bevy_ui_widgets::Tooltip>(row).is_some(),
                 )
             })
             .collect();
         let step = rows.iter().find(|(label, ..)| label == "Step").unwrap();
-        assert!(step.1);
-        assert_eq!(step.2.as_deref(), Some("Time is not paused"));
-        assert!(rows
-            .iter()
-            .filter(|(_, disabled, _)| !disabled)
-            .all(|(.., tooltip)| tooltip.is_none()));
+        assert_eq!(step.1, "Time is not paused");
+        assert_eq!(step.2, Some(tokens::TEXT_ACCENT));
+        let play = rows.iter().find(|(label, ..)| label == "Play").unwrap();
+        assert_eq!(play.1, "Resumes paused virtual time");
+        assert_eq!(play.2, Some(tokens::TEXT_DIM));
+        assert!(rows.iter().all(|(.., tooltip)| !tooltip));
     }
 }

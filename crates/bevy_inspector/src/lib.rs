@@ -615,6 +615,10 @@ impl Plugin for InspectorPlugin {
             )
             .add_systems(
                 PostUpdate,
+                action_menu::place_submenu_item_tooltips.after(UiSystems::PostLayout),
+            )
+            .add_systems(
+                PostUpdate,
                 action_tooltip::sync_action_tooltip_content
                     .after(RunActionSystems)
                     .before(UiSystems::Prepare),

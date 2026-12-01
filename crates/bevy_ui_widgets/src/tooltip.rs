@@ -10,7 +10,7 @@ use bevy_ecs::{
     event::EntityEvent,
     hierarchy::ChildOf,
     message::MessageReader,
-    query::{Changed, Has, With},
+    query::{Has, With},
     reflect::{ReflectComponent, ReflectEvent, ReflectResource},
     resource::Resource,
     schedule::IntoScheduleConfigs,
@@ -38,7 +38,8 @@ use crate::popover::{PopoverAnchor, PopoverSide};
 /// [`HideTooltip`].
 ///
 /// The tooltip shows once the mouse pointer rests on the entity or a descendant for the warmup in
-/// [`TooltipDelays`], or once the entity has had visible keyboard focus for that long. The nearest
+/// [`TooltipDelays`], or, unless [`show_on_focus`](Self::show_on_focus) is false, once the entity
+/// has had visible keyboard focus for that long. The nearest
 /// ancestor with a [`Tooltip`] wins, and one tooltip shows at a time. Within the cooldown after a
 /// tooltip hides, the next one shows at once. It hides when the pointer or focus leaves, when the
 /// pointer leaves the window or the window loses focus, on a press, scroll or Escape, and when the
@@ -54,6 +55,8 @@ pub struct Tooltip {
     pub side: PopoverSide,
     /// Overrides [`TooltipDelays::warmup`] for this tooltip.
     pub warmup: Option<Duration>,
+    /// Whether visible keyboard focus shows the tooltip, as well as the mouse pointer.
+    pub show_on_focus: bool,
 }
 
 impl Default for Tooltip {
@@ -69,6 +72,7 @@ impl Tooltip {
             text: text.into(),
             side: PopoverSide::Top,
             warmup: None,
+            show_on_focus: true,
         }
     }
 
@@ -81,6 +85,13 @@ impl Tooltip {
     /// Uses `warmup` instead of [`TooltipDelays::warmup`] for this tooltip.
     pub fn with_warmup(mut self, warmup: Duration) -> Self {
         self.warmup = Some(warmup);
+        self
+    }
+
+    /// Sets whether visible keyboard focus shows the tooltip. With `false` only the mouse pointer
+    /// shows it.
+    pub fn with_show_on_focus(mut self, show_on_focus: bool) -> Self {
+        self.show_on_focus = show_on_focus;
         self
     }
 }
@@ -105,8 +116,8 @@ impl Default for TooltipDelays {
     }
 }
 
-/// Sent to an entity with a [`Tooltip`] when its tooltip should be shown, and again when the
-/// [`Tooltip`] changes while shown.
+/// Sent to an entity with a [`Tooltip`] when its tooltip should be shown. Changes to the
+/// [`Tooltip`] while it is shown are left to the styling layer to follow.
 #[derive(EntityEvent, Clone, Copy, Debug, PartialEq, Reflect)]
 #[reflect(Event)]
 pub struct ShowTooltip {
@@ -233,7 +244,6 @@ fn update_tooltips(
     mut inputs: TooltipInputs,
     pointer_space: PointerSpace,
     q_tooltip: Query<(&Tooltip, Has<InteractionDisabled>)>,
-    q_changed: Query<(), Changed<Tooltip>>,
     q_parent: Query<&ChildOf>,
     q_ui_node: Query<(), With<ComputedNode>>,
     mut commands: Commands,
@@ -300,7 +310,12 @@ fn update_tooltips(
         .as_ref()
         .and_then(|focus| focus.get())
         .filter(|_| app_focused && focus_visible.as_ref().is_some_and(|visible| visible.0))
-        .and_then(|entity| nearest_tooltip_owner(entity, &q_parent, &q_tooltip));
+        .and_then(|entity| nearest_tooltip_owner(entity, &q_parent, &q_tooltip))
+        .filter(|owner| {
+            q_tooltip
+                .get(*owner)
+                .is_ok_and(|(tooltip, _)| tooltip.show_on_focus)
+        });
     let from_hover = hover_owner.is_some();
     let candidate = hover_owner.or(focus_owner);
 
@@ -310,12 +325,6 @@ fn update_tooltips(
             Ok((_, disabled)) if disabled && !shown.disabled => {
                 state.hide(&mut commands, None);
                 state.dismissed = true;
-            }
-            Ok(_) if q_changed.contains(shown.owner) => {
-                commands.trigger(ShowTooltip {
-                    entity: shown.owner,
-                    anchor: shown.anchor,
-                });
             }
             Ok(_) => {}
         }
@@ -798,17 +807,31 @@ mod tests {
     }
 
     #[test]
-    fn changing_the_tooltip_while_shown_shows_it_again() {
+    fn changing_the_tooltip_while_shown_sends_nothing_more() {
         let mut app = app();
         let owner = app.world_mut().spawn(Tooltip::new("Save")).id();
         hover(&mut app, Some(owner));
         frames_until_shown(&mut app);
-        update(&mut app, 2);
         app.world_mut().get_mut::<Tooltip>(owner).unwrap().text = "Saved".into();
-        update(&mut app, 1);
-        assert_eq!(log(&app), vec![("show", owner), ("show", owner)]);
         update(&mut app, 3);
-        assert_eq!(log(&app).len(), 2);
+        assert_eq!(log(&app), vec![("show", owner)]);
+        assert_eq!(shown(&app), Some(owner));
+    }
+
+    #[test]
+    fn keyboard_focus_does_not_show_a_hover_only_tooltip() {
+        let mut app = app();
+        let owner = app
+            .world_mut()
+            .spawn(Tooltip::new("Save").with_show_on_focus(false))
+            .id();
+        focus(&mut app, Some(owner));
+        update(&mut app, 10);
+        assert_eq!(shown(&app), None);
+
+        hover(&mut app, Some(owner));
+        frames_until_shown(&mut app);
+        assert_eq!(shown(&app), Some(owner));
     }
 
     #[test]

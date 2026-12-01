@@ -1,10 +1,10 @@
-use alloc::{borrow::Cow, string::String};
+use alloc::{borrow::Cow, boxed::Box, string::String};
 
 use bevy_app::App;
 use bevy_ecs::{
     event::Event,
     system::{
-        Commands, In, IntoSystem, ReadOnlySystem, RegisteredSystemError, SystemId,
+        BoxedSystem, Commands, In, IntoSystem, ReadOnlySystem, RegisteredSystemError, SystemId,
         SystemParamValidationError,
     },
     world::World,
@@ -79,42 +79,66 @@ pub enum ActionError {
     },
 }
 
+/// An action described at runtime, for
+/// [`register_editor_action_with`](EditorActionsAppExt::register_editor_action_with): its
+/// [`ActionInfo`], its run system and, optionally, its availability and reason systems.
+pub struct ActionRegistration {
+    info: ActionInfo,
+    run: BoxedSystem<In<ActionArgs>, ActionResult>,
+    availability: Option<BoxedSystem<In<ActionArgs>, bool>>,
+    reason: Option<BoxedSystem<In<ActionArgs>, Option<String>>>,
+}
+
+impl ActionRegistration {
+    /// An action described by `info` that runs `run` and is always available.
+    pub fn new<M>(
+        info: ActionInfo,
+        run: impl IntoSystem<In<ActionArgs>, ActionResult, M> + 'static,
+    ) -> Self {
+        Self {
+            info,
+            run: Box::new(IntoSystem::into_system(run)),
+            availability: None,
+            reason: None,
+        }
+    }
+
+    /// The action declared by `A`, with its availability and reason systems.
+    pub fn of<A: EditorAction>() -> Self {
+        Self::new(ActionInfo::of::<A>(), A::run())
+            .with_availability(A::availability())
+            .with_reason(A::unavailable_reason())
+    }
+
+    /// Sets the read-only system that reports whether the action can run with the arguments it
+    /// receives.
+    pub fn with_availability<M, S>(mut self, availability: S) -> Self
+    where
+        S: IntoSystem<In<ActionArgs>, bool, M, System: ReadOnlySystem> + 'static,
+    {
+        self.availability = Some(Box::new(IntoSystem::into_system(availability)));
+        self
+    }
+
+    /// Sets the read-only system that says why the action cannot run, asked only while it is
+    /// unavailable.
+    pub fn with_reason<M, S>(mut self, reason: S) -> Self
+    where
+        S: IntoSystem<In<ActionArgs>, Option<String>, M, System: ReadOnlySystem> + 'static,
+    {
+        self.reason = Some(Box::new(IntoSystem::into_system(reason)));
+        self
+    }
+}
+
 /// Registers editor actions on an [`App`]. Works before or after
 /// [`EditorActionsPlugin`](crate::EditorActionsPlugin) is added.
 pub trait EditorActionsAppExt {
     /// Registers `A`, replacing any action with the same id.
     fn register_editor_action<A: EditorAction>(&mut self) -> &mut Self;
 
-    /// Registers an action described by `info` that is always available.
-    fn register_editor_action_with<M>(
-        &mut self,
-        info: ActionInfo,
-        run: impl IntoSystem<In<ActionArgs>, ActionResult, M> + 'static,
-    ) -> &mut Self;
-
-    /// Registers an action described by `info` whose `availability` system reports whether it
-    /// can run with the arguments it receives.
-    fn register_editor_action_with_availability<M, N, S>(
-        &mut self,
-        info: ActionInfo,
-        run: impl IntoSystem<In<ActionArgs>, ActionResult, M> + 'static,
-        availability: S,
-    ) -> &mut Self
-    where
-        S: IntoSystem<In<ActionArgs>, bool, N, System: ReadOnlySystem> + 'static;
-
-    /// Registers an action described by `info` whose `availability` system reports whether it
-    /// can run with the arguments it receives, and whose `reason` system says why it cannot.
-    fn register_editor_action_with_reason<M, N, O, S, R>(
-        &mut self,
-        info: ActionInfo,
-        run: impl IntoSystem<In<ActionArgs>, ActionResult, M> + 'static,
-        availability: S,
-        reason: R,
-    ) -> &mut Self
-    where
-        S: IntoSystem<In<ActionArgs>, bool, N, System: ReadOnlySystem> + 'static,
-        R: IntoSystem<In<ActionArgs>, Option<String>, O, System: ReadOnlySystem> + 'static;
+    /// Registers the action described by `registration`, replacing any action with the same id.
+    fn register_editor_action_with(&mut self, registration: ActionRegistration) -> &mut Self;
 }
 
 impl EditorActionsAppExt for App {
@@ -123,42 +147,8 @@ impl EditorActionsAppExt for App {
         self
     }
 
-    fn register_editor_action_with<M>(
-        &mut self,
-        info: ActionInfo,
-        run: impl IntoSystem<In<ActionArgs>, ActionResult, M> + 'static,
-    ) -> &mut Self {
-        self.world_mut().register_editor_action_with(info, run);
-        self
-    }
-
-    fn register_editor_action_with_availability<M, N, S>(
-        &mut self,
-        info: ActionInfo,
-        run: impl IntoSystem<In<ActionArgs>, ActionResult, M> + 'static,
-        availability: S,
-    ) -> &mut Self
-    where
-        S: IntoSystem<In<ActionArgs>, bool, N, System: ReadOnlySystem> + 'static,
-    {
-        self.world_mut()
-            .register_editor_action_with_availability(info, run, availability);
-        self
-    }
-
-    fn register_editor_action_with_reason<M, N, O, S, R>(
-        &mut self,
-        info: ActionInfo,
-        run: impl IntoSystem<In<ActionArgs>, ActionResult, M> + 'static,
-        availability: S,
-        reason: R,
-    ) -> &mut Self
-    where
-        S: IntoSystem<In<ActionArgs>, bool, N, System: ReadOnlySystem> + 'static,
-        R: IntoSystem<In<ActionArgs>, Option<String>, O, System: ReadOnlySystem> + 'static,
-    {
-        self.world_mut()
-            .register_editor_action_with_reason(info, run, availability, reason);
+    fn register_editor_action_with(&mut self, registration: ActionRegistration) -> &mut Self {
+        self.world_mut().register_editor_action_with(registration);
         self
     }
 }
@@ -172,34 +162,8 @@ pub trait EditorActionsWorldExt {
     /// Registers `A`.
     fn register_editor_action<A: EditorAction>(&mut self);
 
-    /// Registers an action described by `info` that is always available.
-    fn register_editor_action_with<M>(
-        &mut self,
-        info: ActionInfo,
-        run: impl IntoSystem<In<ActionArgs>, ActionResult, M> + 'static,
-    );
-
-    /// Registers an action described by `info` whose `availability` system reports whether it
-    /// can run with the arguments it receives.
-    fn register_editor_action_with_availability<M, N, S>(
-        &mut self,
-        info: ActionInfo,
-        run: impl IntoSystem<In<ActionArgs>, ActionResult, M> + 'static,
-        availability: S,
-    ) where
-        S: IntoSystem<In<ActionArgs>, bool, N, System: ReadOnlySystem> + 'static;
-
-    /// Registers an action described by `info` whose `availability` system reports whether it
-    /// can run with the arguments it receives, and whose `reason` system says why it cannot.
-    fn register_editor_action_with_reason<M, N, O, S, R>(
-        &mut self,
-        info: ActionInfo,
-        run: impl IntoSystem<In<ActionArgs>, ActionResult, M> + 'static,
-        availability: S,
-        reason: R,
-    ) where
-        S: IntoSystem<In<ActionArgs>, bool, N, System: ReadOnlySystem> + 'static,
-        R: IntoSystem<In<ActionArgs>, Option<String>, O, System: ReadOnlySystem> + 'static;
+    /// Registers the action described by `registration`.
+    fn register_editor_action_with(&mut self, registration: ActionRegistration);
 
     /// Removes the action registered under `id` and unregisters its systems. Returns whether
     /// it was registered.
@@ -257,65 +221,19 @@ pub trait EditorActionsWorldExt {
 
 impl EditorActionsWorldExt for World {
     fn register_editor_action<A: EditorAction>(&mut self) {
-        self.register_editor_action_with_reason(
-            ActionInfo::of::<A>(),
-            A::run(),
-            A::availability(),
-            A::unavailable_reason(),
-        );
+        self.register_editor_action_with(ActionRegistration::of::<A>());
     }
 
-    fn register_editor_action_with<M>(
-        &mut self,
-        info: ActionInfo,
-        run: impl IntoSystem<In<ActionArgs>, ActionResult, M> + 'static,
-    ) {
-        let run = self.register_system(run);
-        insert_entry(
-            self,
-            ActionEntry {
-                info,
-                run,
-                available: None,
-                reason: None,
-            },
-        );
-    }
-
-    fn register_editor_action_with_availability<M, N, S>(
-        &mut self,
-        info: ActionInfo,
-        run: impl IntoSystem<In<ActionArgs>, ActionResult, M> + 'static,
-        availability: S,
-    ) where
-        S: IntoSystem<In<ActionArgs>, bool, N, System: ReadOnlySystem> + 'static,
-    {
-        let run = self.register_system(run);
-        let available = Some(self.register_system(availability));
-        insert_entry(
-            self,
-            ActionEntry {
-                info,
-                run,
-                available,
-                reason: None,
-            },
-        );
-    }
-
-    fn register_editor_action_with_reason<M, N, O, S, R>(
-        &mut self,
-        info: ActionInfo,
-        run: impl IntoSystem<In<ActionArgs>, ActionResult, M> + 'static,
-        availability: S,
-        reason: R,
-    ) where
-        S: IntoSystem<In<ActionArgs>, bool, N, System: ReadOnlySystem> + 'static,
-        R: IntoSystem<In<ActionArgs>, Option<String>, O, System: ReadOnlySystem> + 'static,
-    {
-        let run = self.register_system(run);
-        let available = Some(self.register_system(availability));
-        let reason = Some(self.register_system(reason));
+    fn register_editor_action_with(&mut self, registration: ActionRegistration) {
+        let ActionRegistration {
+            info,
+            run,
+            availability,
+            reason,
+        } = registration;
+        let run = self.register_boxed_system(run);
+        let available = availability.map(|system| self.register_boxed_system(system));
+        let reason = reason.map(|system| self.register_boxed_system(system));
         insert_entry(
             self,
             ActionEntry {
@@ -406,15 +324,31 @@ impl EditorActionsWorldExt for World {
     }
 }
 
-/// Returns why the action under `id` cannot run with `args`, without checking its availability.
+/// Checks `args` against the parameters of the action under `id`, converting them in place.
 #[cfg(feature = "ui")]
-pub(crate) fn reason_for_unavailable(
+pub(crate) fn check_args(world: &World, id: &str, args: &mut ActionArgs) -> bool {
+    checked(world, id, args).is_ok()
+}
+
+/// Whether the action under `id` can run with `args`, which were already checked.
+#[cfg(feature = "ui")]
+pub(crate) fn available_with_checked(world: &mut World, id: &str, args: &ActionArgs) -> bool {
+    let Ok(available) = lookup(world, id).map(|entry| entry.available) else {
+        return false;
+    };
+    check_available(world, || Cow::Owned(id.into()), available, args).unwrap_or(false)
+}
+
+/// Why the action under `id` cannot run with `args`, which were already checked, without
+/// checking its availability.
+#[cfg(feature = "ui")]
+pub(crate) fn reason_with_checked(
     world: &mut World,
     id: &str,
-    mut args: ActionArgs,
-) -> Result<Option<String>, ActionError> {
-    let checked = checked(world, id, &mut args)?;
-    ask_reason(world, checked, args)
+    args: &ActionArgs,
+) -> Option<String> {
+    let reason = lookup(world, id).ok()?.reason?;
+    world.run_system_with(reason, args.clone()).ok().flatten()
 }
 
 fn ask_reason(

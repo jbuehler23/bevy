@@ -476,8 +476,26 @@ pub(crate) fn component_collapse_available(
     collapsed: bool,
     details: &DetailsCollapsed,
 ) -> bool {
-    args.get_str("component")
-        .is_some_and(|component| details.is_collapsed(&ComponentKey::from(component)) != collapsed)
+    component_collapse_blocker(args, collapsed, details).is_none()
+}
+
+/// Why the component of the `component` argument cannot be set to `collapsed`, or `None` when it
+/// can.
+pub(crate) fn component_collapse_blocker(
+    args: &ActionArgs,
+    collapsed: bool,
+    details: &DetailsCollapsed,
+) -> Option<&'static str> {
+    let Some(component) = args.get_str("component") else {
+        return Some("No component given");
+    };
+    if details.is_collapsed(&ComponentKey::from(component)) != collapsed {
+        None
+    } else if collapsed {
+        Some("Already collapsed")
+    } else {
+        Some("Already expanded")
+    }
 }
 
 /// Whether a component the details panel shows is in the other state than `collapsed`.
