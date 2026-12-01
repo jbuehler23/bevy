@@ -67,6 +67,7 @@ use crate::{
     details_panel::details_body,
     entity_tree::entity_tree_body,
     icons,
+    observer_list::observer_list_body,
     pane_header::CenterHeaderRow,
     resource_list::resource_list_body,
 };
@@ -224,6 +225,15 @@ impl InspectorPanel {
         .with_icon(icons::RESOURCES_PANEL)
     }
 
+    /// The inspector's list of the world's observers, placed on the left. It has no icon.
+    pub fn observers() -> Self {
+        Self::new(
+            "Observers",
+            InspectorPanelPlacement::Left,
+            observer_list_body,
+        )
+    }
+
     /// The inspector's details of the selected entity, placed on the right.
     pub fn details() -> Self {
         Self::new("Details", InspectorPanelPlacement::Right, details_body)
@@ -267,6 +277,9 @@ impl InspectorPanels {
     pub const RESOURCES: &'static str = "inspector.resources";
     /// The key of the details panel.
     pub const DETAILS: &'static str = "inspector.details";
+    /// The key of the observer list panel, which
+    /// [`InspectorObserversPlugin`](crate::observer_list::InspectorObserversPlugin) registers.
+    pub const OBSERVERS: &'static str = "inspector.observers";
 
     /// Registers a panel under `key`. A panel registered again replaces its title and content in
     /// open tabs, which stay where they are when the placement changes.

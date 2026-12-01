@@ -6,6 +6,10 @@
 //! the app's own that resets the cube's rotation, and an item at the right of the status bar that
 //! shows the cube's angle.
 //!
+//! The Observers tab next to Entities lists the app's observers: one on the event the reset
+//! triggers, one on the cube for the removal of its `Spinner`, and one watching both the camera
+//! and the light for their despawn. Add the `debug` feature to see their system and event names.
+//!
 //! The editor remembers the presentation, the dock layout, the closed panels and changed key
 //! bindings between runs, in the settings file of the app name it is given. The Panel menu's
 //! "Reset Layout" restores the default layout.
@@ -51,6 +55,7 @@ fn main() {
         .add_editor_menu_entry(EditorMenus::DEBUG, EditorMenuEntry::Separator)
         .add_editor_menu_entry(EditorMenus::DEBUG, EditorMenuEntry::action::<ResetCube>())
         .add_editor_status_item("example.angle", EditorStatusItem::right(0, angle_status))
+        .add_observer(log_cube_reset)
         .add_systems(Startup, setup)
         .add_systems(Update, (spin, show_angle))
         .run();
@@ -58,6 +63,10 @@ fn main() {
 
 #[derive(Component)]
 struct Spinner;
+
+/// Triggered when [`ResetCube`] turns the cube back.
+#[derive(Event)]
+struct CubeReset;
 
 #[derive(Component, Default, Clone)]
 struct AngleText;
@@ -72,10 +81,13 @@ impl EditorAction for ResetCube {
 
     fn run() -> impl ActionSystem {
         action_system(
-            |In(_): In<ActionArgs>, mut cubes: Query<&mut Transform, With<Spinner>>| {
+            |In(_): In<ActionArgs>,
+             mut cubes: Query<&mut Transform, With<Spinner>>,
+             mut commands: Commands| {
                 for mut transform in &mut cubes {
                     transform.rotation = Quat::IDENTITY;
                 }
+                commands.trigger(CubeReset);
                 ActionResult::Finished
             },
         )
@@ -106,20 +118,39 @@ fn setup(
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
-    commands.spawn((
-        Camera3d::default(),
-        Transform::from_xyz(0.0, 2.0, 5.0).looking_at(Vec3::ZERO, Vec3::Y),
-    ));
-    commands.spawn((
-        DirectionalLight::default(),
-        Transform::from_xyz(3.0, 6.0, 4.0).looking_at(Vec3::ZERO, Vec3::Y),
-    ));
-    commands.spawn((
-        Name::new("Cube"),
-        Spinner,
-        Mesh3d(meshes.add(Cuboid::new(1.0, 1.0, 1.0))),
-        MeshMaterial3d(materials.add(Color::srgb(0.8, 0.5, 0.3))),
-    ));
+    let camera = commands
+        .spawn((
+            Camera3d::default(),
+            Transform::from_xyz(0.0, 2.0, 5.0).looking_at(Vec3::ZERO, Vec3::Y),
+        ))
+        .id();
+    let light = commands
+        .spawn((
+            DirectionalLight::default(),
+            Transform::from_xyz(3.0, 6.0, 4.0).looking_at(Vec3::ZERO, Vec3::Y),
+        ))
+        .id();
+    commands
+        .spawn((
+            Name::new("Cube"),
+            Spinner,
+            Mesh3d(meshes.add(Cuboid::new(1.0, 1.0, 1.0))),
+            MeshMaterial3d(materials.add(Color::srgb(0.8, 0.5, 0.3))),
+        ))
+        .observe(log_spinner_removed);
+    commands.spawn(Observer::new(warn_fixture_despawned).with_entities([camera, light]));
+}
+
+fn log_cube_reset(_: On<CubeReset>) {
+    info!("The cube was turned back");
+}
+
+fn log_spinner_removed(remove: On<Remove<Spinner>>) {
+    info!("{} stopped spinning", remove.entity);
+}
+
+fn warn_fixture_despawned(despawn: On<Despawn<Transform>>) {
+    warn!("{} was despawned", despawn.entity);
 }
 
 fn spin(time: Res<Time>, mut cubes: Query<&mut Transform, With<Spinner>>) {

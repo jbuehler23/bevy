@@ -32,12 +32,17 @@ use bevy_input::{
 };
 use bevy_input_focus::{tab_navigation::NavAction, FocusedInput, InputFocus, InputFocusVisible};
 use bevy_inspector::{
-    action_menu::ActionShortcut, entity_tree::InspectorUi, time_controls::TimeControls,
+    action_menu::ActionShortcut,
+    entity_tree::InspectorUi,
+    observer_list::{
+        InspectorObserverList, InspectorObserverRow, ObserverListFilter, ObserverListSync,
+    },
+    time_controls::TimeControls,
     CenterHeaderRow, CurrentPresentation, InspectorDefaultPanelsPlugin, InspectorDock,
-    InspectorMode, InspectorPanel, InspectorPanelAppExt, InspectorPanelPlacement, InspectorPanels,
-    InspectorPresentation, InspectorPresentationAppExt, InspectorPresentationRoot,
-    InspectorPresentations, PauseTime, PlayTime, SetInspectorMode, SetPresentation, StepTime,
-    ToggleInspector,
+    InspectorMode, InspectorObserversPlugin, InspectorPanel, InspectorPanelAppExt,
+    InspectorPanelPlacement, InspectorPanels, InspectorPresentation, InspectorPresentationAppExt,
+    InspectorPresentationRoot, InspectorPresentations, OpenInspectorPanel, PauseTime, PlayTime,
+    SetInspectorMode, SetPresentation, StepTime, ToggleInspector,
 };
 use bevy_picking::Pickable;
 use bevy_scene::prelude::*;
@@ -546,6 +551,55 @@ struct AppPanel;
 
 fn app_panel() -> impl Scene {
     bsn! { AppPanel }
+}
+
+fn on_ping(_: On<Pong>) {}
+
+#[derive(Event)]
+struct Pong;
+
+#[test]
+fn the_observer_list_joins_the_left_group_of_the_editor_and_lists_observers() {
+    let mut app = test_app_with(|app| {
+        app.add_plugins(InspectorObserversPlugin);
+    });
+    app.world_mut()
+        .resource_mut::<ObserverListFilter>()
+        .hide_engine = false;
+    let observer = app.world_mut().add_observer(on_ping).id();
+    show_editor(&mut app);
+    let dock = single::<With<InspectorDock>>(&mut app);
+    let tree = app.world().get::<DockTree>(dock).unwrap().clone();
+    let (left, _) = tree.find_panel(InspectorPanels::ENTITIES).unwrap();
+    let tabs: Vec<String> = tree
+        .leaf(left)
+        .unwrap()
+        .tabs()
+        .iter()
+        .map(|tab| tab.panel.as_str().into())
+        .collect();
+    assert_eq!(
+        tabs,
+        [
+            InspectorPanels::ENTITIES,
+            InspectorPanels::RESOURCES,
+            InspectorPanels::OBSERVERS
+        ]
+    );
+
+    app.world_mut()
+        .trigger(OpenInspectorPanel::new(InspectorPanels::OBSERVERS));
+    app.update();
+    app.world_mut()
+        .resource_mut::<ObserverListSync>()
+        .set_dirty();
+    app.update();
+    let list = single::<With<InspectorObserverList>>(&mut app);
+    let rows: Vec<Entity> = descendants(app.world(), list)
+        .into_iter()
+        .filter_map(|row| Some(app.world().get::<InspectorObserverRow>(row)?.observer))
+        .collect();
+    assert!(rows.contains(&observer));
 }
 
 #[test]

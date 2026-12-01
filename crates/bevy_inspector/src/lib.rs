@@ -2,8 +2,8 @@
 //!
 //! The inspector presents the data gathered by [`bevy_dev_tools::inspection`] as interactive
 //! widgets. This crate provides an entity tree panel, see [`entity_tree`], a list of the local
-//! world's resources, see [`resource_list`], and a details panel for the selected entity, see
-//! [`details_panel`].
+//! world's resources, see [`resource_list`], a list of the local world's observers, see
+//! [`observer_list`], and a details panel for the selected entity, see [`details_panel`].
 //!
 //! With the `remote` feature the same panels can inspect a separate running app over the Bevy
 //! Remote Protocol, see the `remote` module.
@@ -47,6 +47,8 @@ pub mod entity_tree;
 pub mod floating;
 pub mod icons;
 pub mod mode_toggle;
+pub mod observer_list;
+pub mod observers;
 mod outline;
 pub mod overlay;
 mod palette;
@@ -104,6 +106,7 @@ pub use crate::floating::{
     FloatingLayout, FloatingPanelBox, InspectorFloating, InspectorFloatingPlugin,
 };
 pub use crate::mode_toggle::mode_toggle;
+pub use crate::observer_list::InspectorObserversPlugin;
 pub use crate::overlay::{InspectorOverlay, InspectorOverlayPlugin};
 pub use crate::pane_header::{
     CenterHeaderRow, InspectorCenterHeader, PaneAddButton, PaneGrip, PaneHeader, PaneHeaderSlot,
@@ -349,7 +352,7 @@ impl<M: Component> PanelSync<M> {
     }
 }
 
-fn sync_when_shown<M: Component>(
+pub(crate) fn sync_when_shown<M: Component>(
     In(visible): In<bool>,
     mut was_visible: Local<bool>,
     added: Query<(), Added<M>>,
@@ -364,7 +367,7 @@ fn sync_when_shown<M: Component>(
 
 /// Returns `true` if an entity with the marker `M` exists with no [`Visibility::Hidden`] or
 /// [`Display::None`](NodeDisplay::None) on itself or its ancestors.
-fn panel_visible<M: Component>(
+pub(crate) fn panel_visible<M: Component>(
     panels: Query<Entity, With<M>>,
     visibilities: Query<&Visibility>,
     nodes: Query<&Node>,
@@ -389,6 +392,23 @@ pub(crate) fn shown(
                     .get(entity)
                     .is_ok_and(|node| node.display == NodeDisplay::None)
         })
+}
+
+/// Whether `entity` is shown in `world`: neither it nor an ancestor has [`Visibility::Hidden`] or
+/// [`Display::None`](NodeDisplay::None).
+pub(crate) fn shown_in_world(world: &World, entity: Entity) -> bool {
+    let mut current = Some(entity);
+    while let Some(entity) = current {
+        if world.get::<Visibility>(entity) == Some(&Visibility::Hidden)
+            || world
+                .get::<Node>(entity)
+                .is_some_and(|node| node.display == NodeDisplay::None)
+        {
+            return false;
+        }
+        current = world.get::<ChildOf>(entity).map(ChildOf::parent);
+    }
+    true
 }
 
 pub(crate) fn inspector_shown(

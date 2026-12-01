@@ -98,6 +98,8 @@ plugin_group! {
         #[cfg(feature = "inspector")]
         bevy_inspector::dock:::InspectorDefaultPanelsPlugin,
         #[cfg(feature = "inspector")]
+        bevy_inspector::observer_list:::InspectorObserversPlugin,
+        #[cfg(feature = "inspector")]
         bevy_inspector::presentation:::InspectorPresentationPlugin,
         #[cfg(feature = "inspector")]
         bevy_inspector::overlay:::InspectorOverlayPlugin,

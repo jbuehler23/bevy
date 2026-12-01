@@ -1,5 +1,5 @@
-//! Builds an editor from parts: the inspector's entity tree and details without its resource list,
-//! a panel of the app's own, a toolbar row under the menu bar with two buttons that run the app's
+//! Builds an editor from parts: the inspector's entity tree and details without its resource and
+//! observer lists, a panel of the app's own, a toolbar row under the menu bar with two buttons that run the app's
 //! actions, a menu bar without the Project menu, and a status bar item that shows whether the cube
 //! spins.
 //!
@@ -20,8 +20,9 @@ use bevy::{
         tokens,
     },
     inspector::{
-        InspectorDefaultPanelsPlugin, InspectorPanel, InspectorPanelAppExt,
-        InspectorPanelPlacement, InspectorPanels, InspectorPresentationPlugin,
+        InspectorDefaultPanelsPlugin, InspectorObserversPlugin, InspectorPanel,
+        InspectorPanelAppExt, InspectorPanelPlacement, InspectorPanels,
+        InspectorPresentationPlugin,
     },
     prelude::*,
 };
@@ -35,7 +36,8 @@ fn main() {
                     show_at_startup: true,
                     ..default()
                 })
-                .disable::<InspectorDefaultPanelsPlugin>(),
+                .disable::<InspectorDefaultPanelsPlugin>()
+                .disable::<InspectorObserversPlugin>(),
         )
         .init_resource::<Spinning>()
         .register_inspector_panel(InspectorPanels::ENTITIES, InspectorPanel::entities())

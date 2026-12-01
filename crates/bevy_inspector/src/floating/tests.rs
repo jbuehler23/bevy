@@ -263,6 +263,22 @@ fn each_open_panel_has_a_box_with_its_title_and_body() {
 }
 
 #[test]
+fn the_observer_list_shows_in_its_own_box() {
+    let mut app = floating_app();
+    app.add_plugins(crate::InspectorObserversPlugin);
+    press(&mut app);
+    app.update();
+    let list = crate::observer_list::tests::opened_list(&mut app);
+    assert_eq!(
+        in_box::<With<crate::observer_list::InspectorObserverList>>(
+            &mut app,
+            InspectorPanels::OBSERVERS
+        ),
+        list
+    );
+}
+
+#[test]
 fn the_boxes_start_at_their_placement_without_overlapping() {
     let mut app = shown_app();
     let entities = rect_of(&mut app, ENTITIES);

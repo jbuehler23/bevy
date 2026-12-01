@@ -1727,9 +1727,16 @@ fn is_excluded(world: &World, entity: Entity) -> bool {
     {
         return true;
     }
-    let Some(mut root) = inspector_ui_root(world, entity) else {
-        return true;
-    };
+    inspector_ui_root(world, entity).is_none_or(|root| root_in_inspector_ui(world, root))
+}
+
+/// Whether `entity` is part of the inspector's own UI: it or an ancestor has [`InspectorUi`], or
+/// it is a popup anchored to such an entity, such as the tooltip of one of its buttons.
+pub(crate) fn is_inspector_ui(world: &World, entity: Entity) -> bool {
+    inspector_ui_root(world, entity).is_some_and(|root| root_in_inspector_ui(world, root))
+}
+
+fn root_in_inspector_ui(world: &World, mut root: Entity) -> bool {
     for _ in 0..MAX_POPUP_ANCHORS {
         if world.get::<InspectorUi>(root).is_some() {
             return true;
