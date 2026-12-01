@@ -1,0 +1,1242 @@
+use alloc::{borrow::Cow, string::String, vec::Vec};
+use core::{fmt, str::FromStr};
+
+use bevy_app::{App, PreUpdate};
+use bevy_ecs::message::MessageReader;
+use bevy_ecs::{
+    resource::Resource,
+    schedule::{IntoScheduleConfigs, SystemSet},
+    system::{Commands, Res},
+    world::World,
+};
+use bevy_input::{
+    keyboard::{Key, KeyCode, KeyboardInput},
+    ButtonInput, ButtonState, InputSystems,
+};
+use bevy_log::debug;
+use thiserror::Error;
+
+use crate::{run::run_queued, ActionArgs, ActionError, EditorAction, EditorActionsWorldExt};
+
+/// The modifier keys of a [`KeyChord`]. A left and a right key count as the same modifier.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub struct KeyModifiers {
+    /// Either Control key.
+    pub ctrl: bool,
+    /// Either Shift key.
+    pub shift: bool,
+    /// Either Alt key, which is Option on macOS.
+    pub alt: bool,
+    /// Either Super key, which is Command on macOS and the Windows key on Windows.
+    pub super_key: bool,
+}
+
+impl KeyModifiers {
+    /// No modifier keys.
+    pub const NONE: Self = Self {
+        ctrl: false,
+        shift: false,
+        alt: false,
+        super_key: false,
+    };
+
+    /// The modifier keys held in `keys`.
+    pub fn held(keys: &ButtonInput<KeyCode>) -> Self {
+        Self {
+            ctrl: keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight]),
+            shift: keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]),
+            alt: keys.any_pressed([KeyCode::AltLeft, KeyCode::AltRight]),
+            super_key: keys.any_pressed([KeyCode::SuperLeft, KeyCode::SuperRight]),
+        }
+    }
+}
+
+/// The key of a [`KeyChord`]: the character a key produces in the current keyboard layout, or a
+/// physical key.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub enum ChordKey {
+    /// The key that produces this character in the current layout, compared without case against
+    /// [`KeyboardInput::logical_key`]. Letters, digits and punctuation use this form.
+    Character(char),
+    /// The physical key, compared against [`KeyboardInput::key_code`]. Function keys, arrows,
+    /// Escape, Enter, Space and the other keys that produce no character use this form.
+    Code(KeyCode),
+}
+
+/// A key pressed while an exact set of modifier keys is held, such as `Ctrl+Shift+P`.
+///
+/// A [`ChordKey::Character`] follows the keyboard layout: `Ctrl+Q` fires for the key that
+/// produces `q`, wherever it is. A character without case, such as `+` or `1`, already reflects
+/// whether Shift was held, so Shift is not compared for it. A [`ChordKey::Code`] is the physical
+/// key, and all four modifiers are compared.
+///
+/// It parses from and formats to the readable form. A single character is a character key, and
+/// `Plus` names `+`. The names `F1` to `F24`, `Up`, `Down`, `Left`, `Right`, `Enter`, `Escape`,
+/// `Tab`, `Space`, `Backspace`, `Delete`, `Insert`, `Home`, `End`, `PageUp`, `PageDown`, and
+/// `Numpad0` to `Numpad9` and the other numpad keys by their [`KeyCode`] name are physical keys.
+/// Other physical keys format with their [`KeyCode`] name and do not parse.
+///
+/// ```
+/// # use bevy_editor_actions::KeyChord;
+/// # use bevy_input::keyboard::KeyCode;
+/// let chord: KeyChord = "ctrl+shift+p".parse().unwrap();
+/// assert_eq!(chord, KeyChord::character('p').with_ctrl().with_shift());
+/// assert_eq!(chord.to_string(), "Ctrl+Shift+P");
+/// assert_eq!("F10".parse(), Ok(KeyChord::code(KeyCode::F10)));
+/// ```
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub struct KeyChord {
+    /// The key whose press fires the chord.
+    pub key: ChordKey,
+    /// The modifier keys that must be held, and no others.
+    pub modifiers: KeyModifiers,
+}
+
+impl KeyChord {
+    /// The chord of `key` with no modifier keys.
+    pub const fn new(key: ChordKey) -> Self {
+        Self {
+            key,
+            modifiers: KeyModifiers::NONE,
+        }
+    }
+
+    /// The chord of the key that produces `character`, with no modifier keys.
+    pub const fn character(character: char) -> Self {
+        Self::new(ChordKey::Character(character.to_ascii_lowercase()))
+    }
+
+    /// The chord of the physical key `code`, with no modifier keys.
+    pub const fn code(code: KeyCode) -> Self {
+        Self::new(ChordKey::Code(code))
+    }
+
+    /// Adds Ctrl to the chord.
+    pub const fn with_ctrl(mut self) -> Self {
+        self.modifiers.ctrl = true;
+        self
+    }
+
+    /// Adds Shift to the chord.
+    pub const fn with_shift(mut self) -> Self {
+        self.modifiers.shift = true;
+        self
+    }
+
+    /// Adds Alt to the chord.
+    pub const fn with_alt(mut self) -> Self {
+        self.modifiers.alt = true;
+        self
+    }
+
+    /// Adds Super to the chord.
+    pub const fn with_super(mut self) -> Self {
+        self.modifiers.super_key = true;
+        self
+    }
+
+    /// Whether a focused text input uses the chord: it has no Ctrl, Alt or Super, and its key
+    /// enters or edits text or moves the caret.
+    pub fn edits_text(&self) -> bool {
+        !self.modifiers.has_command()
+            && match self.key {
+                ChordKey::Character(_) => true,
+                ChordKey::Code(code) => TEXT_KEYS.contains(&code),
+            }
+    }
+
+    fn matches(&self, code: KeyCode, character: Option<char>, modifiers: KeyModifiers) -> bool {
+        match self.key {
+            ChordKey::Code(key) => key == code && self.modifiers == modifiers,
+            ChordKey::Character(key) => {
+                let mut wanted = self.modifiers;
+                let mut held = modifiers;
+                if !has_case(key) {
+                    wanted.shift = false;
+                    held.shift = false;
+                }
+                character == Some(fold(key)) && wanted == held
+            }
+        }
+    }
+}
+
+impl KeyModifiers {
+    const fn has_command(&self) -> bool {
+        self.ctrl || self.alt || self.super_key
+    }
+}
+
+fn fold(character: char) -> char {
+    character.to_lowercase().next().unwrap_or(character)
+}
+
+fn has_case(character: char) -> bool {
+    character.to_lowercase().ne(character.to_uppercase())
+}
+
+fn pressed_character(key: &Key) -> Option<char> {
+    let Key::Character(text) = key else {
+        return None;
+    };
+    let mut chars = text.chars();
+    match (chars.next(), chars.next()) {
+        (Some(character), None) => Some(fold(character)),
+        _ => None,
+    }
+}
+
+const MODIFIER_KEYS: [KeyCode; 8] = [
+    KeyCode::ControlLeft,
+    KeyCode::ControlRight,
+    KeyCode::ShiftLeft,
+    KeyCode::ShiftRight,
+    KeyCode::AltLeft,
+    KeyCode::AltRight,
+    KeyCode::SuperLeft,
+    KeyCode::SuperRight,
+];
+
+const TEXT_KEYS: [KeyCode; 15] = [
+    KeyCode::Space,
+    KeyCode::Backspace,
+    KeyCode::Delete,
+    KeyCode::Enter,
+    KeyCode::NumpadEnter,
+    KeyCode::Tab,
+    KeyCode::ArrowUp,
+    KeyCode::ArrowDown,
+    KeyCode::ArrowLeft,
+    KeyCode::ArrowRight,
+    KeyCode::Home,
+    KeyCode::End,
+    KeyCode::PageUp,
+    KeyCode::PageDown,
+    KeyCode::Escape,
+];
+
+const CODE_NAMES: &[(KeyCode, &str)] = &[
+    (KeyCode::F1, "F1"),
+    (KeyCode::F2, "F2"),
+    (KeyCode::F3, "F3"),
+    (KeyCode::F4, "F4"),
+    (KeyCode::F5, "F5"),
+    (KeyCode::F6, "F6"),
+    (KeyCode::F7, "F7"),
+    (KeyCode::F8, "F8"),
+    (KeyCode::F9, "F9"),
+    (KeyCode::F10, "F10"),
+    (KeyCode::F11, "F11"),
+    (KeyCode::F12, "F12"),
+    (KeyCode::F13, "F13"),
+    (KeyCode::F14, "F14"),
+    (KeyCode::F15, "F15"),
+    (KeyCode::F16, "F16"),
+    (KeyCode::F17, "F17"),
+    (KeyCode::F18, "F18"),
+    (KeyCode::F19, "F19"),
+    (KeyCode::F20, "F20"),
+    (KeyCode::F21, "F21"),
+    (KeyCode::F22, "F22"),
+    (KeyCode::F23, "F23"),
+    (KeyCode::F24, "F24"),
+    (KeyCode::ArrowUp, "Up"),
+    (KeyCode::ArrowDown, "Down"),
+    (KeyCode::ArrowLeft, "Left"),
+    (KeyCode::ArrowRight, "Right"),
+    (KeyCode::Enter, "Enter"),
+    (KeyCode::Escape, "Escape"),
+    (KeyCode::Tab, "Tab"),
+    (KeyCode::Space, "Space"),
+    (KeyCode::Backspace, "Backspace"),
+    (KeyCode::Delete, "Delete"),
+    (KeyCode::Insert, "Insert"),
+    (KeyCode::Home, "Home"),
+    (KeyCode::End, "End"),
+    (KeyCode::PageUp, "PageUp"),
+    (KeyCode::PageDown, "PageDown"),
+    (KeyCode::Numpad0, "Numpad0"),
+    (KeyCode::Numpad1, "Numpad1"),
+    (KeyCode::Numpad2, "Numpad2"),
+    (KeyCode::Numpad3, "Numpad3"),
+    (KeyCode::Numpad4, "Numpad4"),
+    (KeyCode::Numpad5, "Numpad5"),
+    (KeyCode::Numpad6, "Numpad6"),
+    (KeyCode::Numpad7, "Numpad7"),
+    (KeyCode::Numpad8, "Numpad8"),
+    (KeyCode::Numpad9, "Numpad9"),
+    (KeyCode::NumpadAdd, "NumpadAdd"),
+    (KeyCode::NumpadSubtract, "NumpadSubtract"),
+    (KeyCode::NumpadMultiply, "NumpadMultiply"),
+    (KeyCode::NumpadDivide, "NumpadDivide"),
+    (KeyCode::NumpadDecimal, "NumpadDecimal"),
+    (KeyCode::NumpadEnter, "NumpadEnter"),
+];
+
+const CHARACTER_NAMES: &[(char, &str)] = &[('+', "Plus")];
+
+/// Why a [`KeyChord`] did not parse.
+#[derive(Error, Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum KeyChordParseError {
+    /// The text names no key after its modifiers.
+    #[error("the chord names no key")]
+    MissingKey,
+    /// A part before the key is not a modifier name.
+    #[error("`{0}` is not a modifier key")]
+    UnknownModifier(String),
+    /// A modifier is named twice.
+    #[error("the modifier `{0}` is named twice")]
+    DuplicateModifier(String),
+    /// The last part is not a key name.
+    #[error("`{0}` is not a key name")]
+    UnknownKey(String),
+}
+
+impl FromStr for KeyChord {
+    type Err = KeyChordParseError;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        let mut parts: Vec<&str> = text.split('+').map(str::trim).collect();
+        let key = parts.pop().filter(|key| !key.is_empty());
+        let Some(key) = key else {
+            return Err(KeyChordParseError::MissingKey);
+        };
+        let mut modifiers = KeyModifiers::NONE;
+        for part in parts {
+            let flag = match part.to_ascii_lowercase().as_str() {
+                "ctrl" | "control" => &mut modifiers.ctrl,
+                "shift" => &mut modifiers.shift,
+                "alt" | "option" => &mut modifiers.alt,
+                "super" | "cmd" | "command" | "meta" | "win" => &mut modifiers.super_key,
+                _ => return Err(KeyChordParseError::UnknownModifier(part.into())),
+            };
+            if *flag {
+                return Err(KeyChordParseError::DuplicateModifier(part.into()));
+            }
+            *flag = true;
+        }
+        let code = CODE_NAMES
+            .iter()
+            .find(|(_, name)| name.eq_ignore_ascii_case(key))
+            .map(|(code, _)| ChordKey::Code(*code));
+        let named = CHARACTER_NAMES
+            .iter()
+            .find(|(_, name)| name.eq_ignore_ascii_case(key))
+            .map(|(character, _)| ChordKey::Character(*character));
+        let mut chars = key.chars();
+        let single = match (chars.next(), chars.next()) {
+            (Some(character), None) => Some(ChordKey::Character(fold(character))),
+            _ => None,
+        };
+        let key = code
+            .or(named)
+            .or(single)
+            .ok_or_else(|| KeyChordParseError::UnknownKey(key.into()))?;
+        Ok(Self { key, modifiers })
+    }
+}
+
+impl fmt::Display for KeyChord {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let KeyModifiers {
+            ctrl,
+            shift,
+            alt,
+            super_key,
+        } = self.modifiers;
+        for (held, name) in [
+            (ctrl, "Ctrl+"),
+            (shift, "Shift+"),
+            (alt, "Alt+"),
+            (super_key, "Super+"),
+        ] {
+            if held {
+                f.write_str(name)?;
+            }
+        }
+        match self.key {
+            ChordKey::Code(code) => match CODE_NAMES.iter().find(|(known, _)| *known == code) {
+                Some((_, name)) => f.write_str(name),
+                None => write!(f, "{code:?}"),
+            },
+            ChordKey::Character(character) => {
+                if let Some((_, name)) = CHARACTER_NAMES.iter().find(|(c, _)| *c == character) {
+                    return f.write_str(name);
+                }
+                let mut upper = character.to_uppercase();
+                match (upper.next(), upper.next()) {
+                    (Some(upper), None) => write!(f, "{upper}"),
+                    _ => write!(f, "{character}"),
+                }
+            }
+        }
+    }
+}
+
+/// One binding of an [`ActionKeymap`]: a chord that runs an action with fixed arguments while
+/// its context is active.
+#[derive(Clone, Debug, PartialEq)]
+pub struct KeyBinding {
+    /// The chord that runs the action.
+    pub chord: KeyChord,
+    /// The id of the action.
+    pub action: Cow<'static, str>,
+    /// The arguments to run it with.
+    pub args: ActionArgs,
+    /// The context the binding belongs to, see [`ActiveActionContexts`].
+    pub context: Cow<'static, str>,
+}
+
+impl KeyBinding {
+    /// Binds `chord` to the action registered under `action`, with no arguments, in the
+    /// [`GLOBAL`](ActiveActionContexts::GLOBAL) context.
+    pub fn new(chord: KeyChord, action: impl Into<Cow<'static, str>>) -> Self {
+        Self {
+            chord,
+            action: action.into(),
+            args: ActionArgs::new(),
+            context: Cow::Borrowed(ActiveActionContexts::GLOBAL),
+        }
+    }
+
+    /// Binds `chord` to `A`, with no arguments, in the global context.
+    pub fn of<A: EditorAction>(chord: KeyChord) -> Self {
+        Self::new(chord, A::ID)
+    }
+
+    /// Sets the arguments the action runs with.
+    pub fn with_args(mut self, args: ActionArgs) -> Self {
+        self.args = args;
+        self
+    }
+
+    /// Puts the binding in `context`.
+    pub fn in_context(mut self, context: impl Into<Cow<'static, str>>) -> Self {
+        self.context = context.into();
+        self
+    }
+
+    fn runs(&self, action: &str, args: &ActionArgs) -> bool {
+        self.action == action && self.args == *args
+    }
+}
+
+/// The key bindings that run editor actions, in registration order.
+///
+/// Presses are read from [`KeyboardInput`] messages, without repeats, and the modifier keys from
+/// [`ButtonInput<KeyCode>`]. For each press, the bindings whose chord matches and whose context is
+/// active are tried from the last registered to the first, and the first whose action is available
+/// with its arguments runs. The press is then taken from [`ButtonInput<KeyCode>`], so systems from
+/// `Update` on do not see it. While [`TextInputFocus`] is set, presses that a text input uses, see
+/// [`KeyChord::edits_text`], do not fire.
+///
+/// Bindings added with [`add_default`](Self::add_default) are the defaults that
+/// [`reset`](Self::reset) restores.
+#[derive(Resource, Clone, Debug, Default)]
+pub struct ActionKeymap {
+    bindings: Vec<KeyBinding>,
+    defaults: Vec<KeyBinding>,
+}
+
+impl ActionKeymap {
+    /// Adds `binding` as the last binding, and as a default binding.
+    pub fn add_default(&mut self, binding: KeyBinding) -> &mut Self {
+        self.defaults.push(binding.clone());
+        self.bindings.push(binding);
+        self
+    }
+
+    /// Adds `binding` as the last binding. [`reset`](Self::reset) removes it.
+    pub fn insert(&mut self, binding: KeyBinding) -> &mut Self {
+        self.bindings.push(binding);
+        self
+    }
+
+    /// Binds every binding of `action` with `args` to `chord` instead. Returns whether there was
+    /// one.
+    pub fn replace(&mut self, action: &str, args: &ActionArgs, chord: KeyChord) -> bool {
+        let mut found = false;
+        for binding in self.bindings.iter_mut().filter(|b| b.runs(action, args)) {
+            binding.chord = chord;
+            found = true;
+        }
+        found
+    }
+
+    /// Removes every binding of `action` with `args`. Returns whether there was one.
+    pub fn remove(&mut self, action: &str, args: &ActionArgs) -> bool {
+        let before = self.bindings.len();
+        self.bindings.retain(|binding| !binding.runs(action, args));
+        self.bindings.len() != before
+    }
+
+    /// Restores the default bindings.
+    pub fn reset(&mut self) {
+        self.bindings.clone_from(&self.defaults);
+    }
+
+    /// Changes the chord of the default bindings of `action` with `args`, and of the current
+    /// bindings that still use their old chord. Returns whether anything changed.
+    pub fn set_default_chord(&mut self, action: &str, args: &ActionArgs, chord: KeyChord) -> bool {
+        let mut changed = false;
+        for default in self.defaults.iter_mut().filter(|b| b.runs(action, args)) {
+            let old = default.chord;
+            if old == chord {
+                continue;
+            }
+            default.chord = chord;
+            changed = true;
+            for binding in self
+                .bindings
+                .iter_mut()
+                .filter(|b| b.runs(action, args) && b.chord == old && b.context == default.context)
+            {
+                binding.chord = chord;
+            }
+        }
+        changed
+    }
+
+    /// The bindings, in registration order.
+    pub fn iter(&self) -> impl Iterator<Item = &KeyBinding> {
+        self.bindings.iter()
+    }
+
+    /// The chord that runs `action` with `args`, for display. When several bindings do, it is
+    /// the chord of the last registered one.
+    pub fn chord_for(&self, action: &str, args: &ActionArgs) -> Option<KeyChord> {
+        self.bindings
+            .iter()
+            .rev()
+            .find(|binding| binding.runs(action, args))
+            .map(|binding| binding.chord)
+    }
+}
+
+/// The contexts whose key bindings can fire.
+///
+/// [`GLOBAL`](Self::GLOBAL) is always active. Other crates activate and deactivate contexts of
+/// their own, such as one that is active while a tool is shown.
+#[derive(Resource, Clone, Debug, Default)]
+pub struct ActiveActionContexts {
+    active: Vec<Cow<'static, str>>,
+}
+
+impl ActiveActionContexts {
+    /// The context of bindings that fire everywhere.
+    pub const GLOBAL: &'static str = "global";
+
+    /// Whether the bindings of `context` can fire.
+    pub fn is_active(&self, context: &str) -> bool {
+        context == Self::GLOBAL || self.active.iter().any(|active| active == context)
+    }
+
+    /// Activates or deactivates `context`. The global context stays active.
+    pub fn set(&mut self, context: impl Into<Cow<'static, str>>, active: bool) {
+        let context = context.into();
+        let position = self.active.iter().position(|c| *c == context);
+        match (active, position) {
+            (true, None) => self.active.push(context),
+            (false, Some(position)) => {
+                self.active.remove(position);
+            }
+            _ => {}
+        }
+    }
+
+    /// The contexts activated with [`set`](Self::set), without the global one.
+    pub fn iter(&self) -> impl Iterator<Item = &str> {
+        self.active.iter().map(AsRef::as_ref)
+    }
+}
+
+/// Whether a text input has keyboard focus. While it does, presses that a text input uses, see
+/// [`KeyChord::edits_text`], do not fire.
+///
+/// With the `ui` feature it follows the focused `TextInput` widget. Without it, the app sets it.
+#[derive(Resource, Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TextInputFocus(pub bool);
+
+/// The system set in [`PreUpdate`], after [`InputSystems`], that runs the actions of pressed
+/// chords. Systems that change [`TextInputFocus`] for this frame run before it.
+#[derive(SystemSet, Clone, Debug, PartialEq, Eq, Hash)]
+pub struct ActionKeymapSystems;
+
+/// The system set in [`PreUpdate`], before [`ActionKeymapSystems`], for systems that activate and
+/// deactivate their own contexts in [`ActiveActionContexts`].
+///
+/// The systems in it run in any order relative to each other, so each changes only the contexts
+/// it owns.
+#[derive(SystemSet, Clone, Debug, PartialEq, Eq, Hash)]
+pub struct ActionContextSystems;
+
+/// Binds key chords to editor actions on an [`App`]. The bindings are defaults of the
+/// [`ActionKeymap`].
+pub trait ActionKeymapAppExt {
+    /// Binds `chord` to `A`, with no arguments, in the global context.
+    fn bind_editor_action<A: EditorAction>(&mut self, chord: KeyChord) -> &mut Self;
+
+    /// Binds `chord` to the action registered under `id`, with `args`, in the global context.
+    fn bind_editor_action_by_id(
+        &mut self,
+        id: impl Into<Cow<'static, str>>,
+        args: ActionArgs,
+        chord: KeyChord,
+    ) -> &mut Self;
+
+    /// Adds `binding`, which also sets its context.
+    fn add_key_binding(&mut self, binding: KeyBinding) -> &mut Self;
+}
+
+impl ActionKeymapAppExt for App {
+    fn bind_editor_action<A: EditorAction>(&mut self, chord: KeyChord) -> &mut Self {
+        self.add_key_binding(KeyBinding::of::<A>(chord))
+    }
+
+    fn bind_editor_action_by_id(
+        &mut self,
+        id: impl Into<Cow<'static, str>>,
+        args: ActionArgs,
+        chord: KeyChord,
+    ) -> &mut Self {
+        self.add_key_binding(KeyBinding::new(chord, id).with_args(args))
+    }
+
+    fn add_key_binding(&mut self, binding: KeyBinding) -> &mut Self {
+        self.world_mut()
+            .get_resource_or_init::<ActionKeymap>()
+            .add_default(binding);
+        self
+    }
+}
+
+pub(crate) fn build(app: &mut App) {
+    app.init_resource::<ActionKeymap>()
+        .init_resource::<ActiveActionContexts>()
+        .init_resource::<TextInputFocus>()
+        .add_message::<KeyboardInput>()
+        .configure_sets(
+            PreUpdate,
+            (
+                ActionContextSystems.ambiguous_with(ActionContextSystems),
+                ActionKeymapSystems.after(InputSystems),
+                ActionContextSystems.before(ActionKeymapSystems),
+            ),
+        )
+        .add_systems(PreUpdate, run_pressed_chords.in_set(ActionKeymapSystems));
+}
+
+fn run_pressed_chords(
+    mut presses: MessageReader<KeyboardInput>,
+    keys: Option<Res<ButtonInput<KeyCode>>>,
+    keymap: Res<ActionKeymap>,
+    contexts: Res<ActiveActionContexts>,
+    text_focus: Res<TextInputFocus>,
+    mut commands: Commands,
+) {
+    let modifiers = keys
+        .as_deref()
+        .map_or(KeyModifiers::NONE, KeyModifiers::held);
+    for press in presses.read() {
+        if press.state != ButtonState::Pressed
+            || press.repeat
+            || MODIFIER_KEYS.contains(&press.key_code)
+        {
+            continue;
+        }
+        let character = pressed_character(&press.logical_key);
+        let edits_text = character.is_some() || TEXT_KEYS.contains(&press.key_code);
+        if text_focus.0 && edits_text && !modifiers.has_command() {
+            continue;
+        }
+        let candidates: Vec<(Cow<'static, str>, ActionArgs)> = keymap
+            .bindings
+            .iter()
+            .rev()
+            .filter(|binding| {
+                binding.chord.matches(press.key_code, character, modifiers)
+                    && contexts.is_active(&binding.context)
+            })
+            .map(|binding| (binding.action.clone(), binding.args.clone()))
+            .collect();
+        if !candidates.is_empty() {
+            let key = press.key_code;
+            commands.queue(move |world: &mut World| run_first_available(world, key, candidates));
+        }
+    }
+}
+
+fn run_first_available(
+    world: &mut World,
+    key: KeyCode,
+    candidates: Vec<(Cow<'static, str>, ActionArgs)>,
+) -> Result<(), ActionError> {
+    for (id, args) in candidates {
+        match world.is_editor_action_available_with(&id, args.clone()) {
+            Ok(true) => {
+                if let Some(mut keys) = world.get_resource_mut::<ButtonInput<KeyCode>>() {
+                    keys.clear_just_pressed(key);
+                }
+                return run_queued(world, &id, args);
+            }
+            Ok(false) => {}
+            Err(error) => debug!("skipped a key binding: {error}"),
+        }
+    }
+    Ok(())
+}
+
+#[cfg(feature = "ui")]
+pub(crate) fn build_text_focus(app: &mut App) {
+    app.add_systems(
+        PreUpdate,
+        follow_text_input_focus
+            .after(InputSystems)
+            .before(bevy_input_focus::InputFocusSystems::Dispatch)
+            .before(ActionKeymapSystems),
+    );
+}
+
+#[cfg(feature = "ui")]
+fn follow_text_input_focus(
+    focus: Option<Res<bevy_input_focus::InputFocus>>,
+    inputs: bevy_ecs::system::Query<(), bevy_ecs::query::With<bevy_ui_widgets::TextInput>>,
+    mut text_focus: bevy_ecs::system::ResMut<TextInputFocus>,
+) {
+    let focused = focus
+        .and_then(|focus| focus.get())
+        .is_some_and(|entity| inputs.contains(entity));
+    if text_focus.0 != focused {
+        text_focus.0 = focused;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use alloc::string::ToString;
+
+    use bevy_ecs::prelude::*;
+
+    use super::*;
+    use crate::{prelude::*, ActionParam, ActionValueKind};
+
+    #[derive(Resource, Default)]
+    struct Log(Vec<String>);
+
+    #[derive(Resource)]
+    struct Allowed(bool);
+
+    struct Say;
+
+    impl EditorAction for Say {
+        const ID: &'static str = "test.say";
+        const LABEL: &'static str = "Say";
+        const PARAMETERS: &'static [ActionParam] =
+            &[ActionParam::new("word", ActionValueKind::String, "")];
+
+        fn run() -> impl ActionSystem {
+            action_system(|In(args): In<ActionArgs>, mut log: ResMut<Log>| {
+                log.0.push(args.get_str("word").unwrap_or("say").into());
+                ActionResult::Finished
+            })
+        }
+    }
+
+    struct Gated;
+
+    impl EditorAction for Gated {
+        const ID: &'static str = "test.gated";
+        const LABEL: &'static str = "Gated";
+
+        fn run() -> impl ActionSystem {
+            action_system(|In(_): In<ActionArgs>, mut log: ResMut<Log>| {
+                log.0.push("gated".into());
+                ActionResult::Finished
+            })
+        }
+
+        fn availability() -> impl AvailabilitySystem {
+            availability_system(|_: In<ActionArgs>, allowed: Res<Allowed>| allowed.0)
+        }
+    }
+
+    fn test_app() -> App {
+        let mut app = App::new();
+        app.add_plugins(EditorActionsPlugin)
+            .init_resource::<Log>()
+            .insert_resource(Allowed(true))
+            .init_resource::<ButtonInput<KeyCode>>()
+            .register_editor_action::<Say>()
+            .register_editor_action::<Gated>();
+        app
+    }
+
+    fn say(word: &str) -> ActionArgs {
+        ActionArgs::new().with("word", word.to_string())
+    }
+
+    /// The logical key of `code` on a US layout.
+    fn us_key(code: KeyCode) -> Key {
+        let letter = CODE_LETTERS
+            .iter()
+            .find(|(known, _)| *known == code)
+            .map(|(_, letter)| *letter);
+        match letter {
+            Some(letter) => Key::Character(letter.into()),
+            None => match code {
+                KeyCode::Escape => Key::Escape,
+                KeyCode::Enter => Key::Enter,
+                KeyCode::ArrowUp => Key::ArrowUp,
+                _ => Key::Unidentified(bevy_input::keyboard::NativeKey::Unidentified),
+            },
+        }
+    }
+
+    const CODE_LETTERS: &[(KeyCode, &str)] = &[
+        (KeyCode::KeyA, "a"),
+        (KeyCode::KeyP, "p"),
+        (KeyCode::KeyQ, "q"),
+        (KeyCode::Digit1, "1"),
+        (KeyCode::Equal, "="),
+    ];
+
+    fn press_key(app: &mut App, modifiers: &[KeyCode], code: KeyCode, logical_key: Key) {
+        let mut input = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+        for &modifier in modifiers {
+            input.press(modifier);
+        }
+        input.press(code);
+        app.world_mut().write_message(KeyboardInput {
+            key_code: code,
+            logical_key,
+            state: ButtonState::Pressed,
+            text: None,
+            repeat: false,
+            window: Entity::PLACEHOLDER,
+        });
+        app.update();
+        let mut input = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+        input.release_all();
+        input.clear();
+    }
+
+    fn press(app: &mut App, keys: &[KeyCode]) {
+        let (&key, modifiers) = keys.split_last().unwrap();
+        press_key(app, modifiers, key, us_key(key));
+    }
+
+    fn log(app: &App) -> Vec<String> {
+        app.world().resource::<Log>().0.clone()
+    }
+
+    const CTRL_P: KeyChord = KeyChord::character('p').with_ctrl();
+
+    #[cfg(not(feature = "ui"))]
+    fn focus_text_input(app: &mut App, focused: bool) {
+        app.insert_resource(TextInputFocus(focused));
+    }
+
+    #[cfg(feature = "ui")]
+    fn focus_text_input(app: &mut App, focused: bool) {
+        use bevy_input_focus::{FocusCause, InputFocus};
+        use bevy_ui_widgets::TextInput;
+
+        let world = app.world_mut();
+        let target = if focused {
+            world.spawn(TextInput).id()
+        } else {
+            world.spawn_empty().id()
+        };
+        world
+            .get_resource_or_init::<InputFocus>()
+            .set(target, FocusCause::Navigated);
+    }
+
+    #[test]
+    fn chords_round_trip_through_their_text() {
+        let keys = CODE_NAMES
+            .iter()
+            .map(|(code, _)| ChordKey::Code(*code))
+            .chain("aq1=-[];',./`\\+".chars().map(ChordKey::Character));
+        for key in keys {
+            for chord in [
+                KeyChord::new(key),
+                KeyChord::new(key).with_ctrl().with_shift(),
+                KeyChord::new(key).with_alt().with_super(),
+            ] {
+                let text = chord.to_string();
+                assert_eq!(text.parse::<KeyChord>(), Ok(chord), "{text}");
+            }
+        }
+        assert_eq!(CTRL_P.with_shift().to_string(), "Ctrl+Shift+P");
+        assert_eq!(
+            "control + SHIFT + p".parse::<KeyChord>(),
+            Ok(CTRL_P.with_shift())
+        );
+        assert_eq!(
+            "Cmd+F12".parse(),
+            Ok(KeyChord::code(KeyCode::F12).with_super())
+        );
+        assert_eq!(
+            "Ctrl+Plus".parse(),
+            Ok(KeyChord::character('+').with_ctrl())
+        );
+        assert_eq!(
+            KeyChord::character('+').with_ctrl().to_string(),
+            "Ctrl+Plus"
+        );
+        assert_eq!("Ctrl+-".parse(), Ok(KeyChord::character('-').with_ctrl()));
+        assert_eq!("F".parse(), Ok(KeyChord::character('f')));
+    }
+
+    #[test]
+    fn malformed_chords_do_not_parse() {
+        assert_eq!(
+            "Ctrl+".parse::<KeyChord>(),
+            Err(KeyChordParseError::MissingKey)
+        );
+        assert_eq!(
+            "Hyper+P".parse::<KeyChord>(),
+            Err(KeyChordParseError::UnknownModifier("Hyper".into()))
+        );
+        assert_eq!(
+            "Ctrl+Nope".parse::<KeyChord>(),
+            Err(KeyChordParseError::UnknownKey("Nope".into()))
+        );
+        assert_eq!(
+            "Ctrl+Control+P".parse::<KeyChord>(),
+            Err(KeyChordParseError::DuplicateModifier("Control".into()))
+        );
+    }
+
+    #[test]
+    fn a_binding_runs_its_action_with_its_arguments() {
+        let mut app = test_app();
+        app.bind_editor_action_by_id(Say::ID, say("hello"), CTRL_P);
+        press(&mut app, &[KeyCode::ControlLeft, KeyCode::KeyP]);
+        assert_eq!(log(&app), ["hello"]);
+    }
+
+    #[test]
+    fn a_character_chord_follows_the_logical_key() {
+        let mut app = test_app();
+        app.bind_editor_action::<Say>(KeyChord::character('q').with_ctrl());
+        press_key(
+            &mut app,
+            &[KeyCode::ControlLeft],
+            KeyCode::KeyQ,
+            Key::Character("a".into()),
+        );
+        assert!(log(&app).is_empty());
+        press_key(
+            &mut app,
+            &[KeyCode::ControlLeft],
+            KeyCode::KeyA,
+            Key::Character("q".into()),
+        );
+        assert_eq!(log(&app), ["say"]);
+        press_key(
+            &mut app,
+            &[KeyCode::ControlLeft, KeyCode::ShiftLeft],
+            KeyCode::KeyA,
+            Key::Character("Q".into()),
+        );
+        assert_eq!(log(&app), ["say"]);
+    }
+
+    #[test]
+    fn a_character_without_case_ignores_shift() {
+        let mut app = test_app();
+        app.bind_editor_action::<Say>(KeyChord::character('+').with_ctrl());
+        press_key(
+            &mut app,
+            &[KeyCode::ControlLeft, KeyCode::ShiftLeft],
+            KeyCode::Equal,
+            Key::Character("+".into()),
+        );
+        press_key(
+            &mut app,
+            &[KeyCode::ControlLeft],
+            KeyCode::NumpadAdd,
+            Key::Character("+".into()),
+        );
+        press(&mut app, &[KeyCode::ControlLeft, KeyCode::Equal]);
+        assert_eq!(log(&app), ["say", "say"]);
+    }
+
+    #[test]
+    fn a_code_chord_follows_the_physical_key() {
+        let mut app = test_app();
+        app.bind_editor_action::<Say>(KeyChord::code(KeyCode::KeyQ));
+        press_key(&mut app, &[], KeyCode::KeyQ, Key::Character("a".into()));
+        assert_eq!(log(&app), ["say"]);
+    }
+
+    #[test]
+    fn a_chord_fires_only_when_the_held_modifiers_match() {
+        let mut app = test_app();
+        app.bind_editor_action::<Say>(CTRL_P);
+        press(&mut app, &[KeyCode::KeyP]);
+        press(
+            &mut app,
+            &[KeyCode::ControlLeft, KeyCode::ShiftLeft, KeyCode::KeyP],
+        );
+        press(
+            &mut app,
+            &[KeyCode::ControlLeft, KeyCode::AltLeft, KeyCode::KeyP],
+        );
+        assert!(log(&app).is_empty());
+        press(&mut app, &[KeyCode::ControlLeft, KeyCode::KeyP]);
+        assert_eq!(log(&app), ["say"]);
+    }
+
+    #[test]
+    fn left_and_right_modifiers_are_the_same() {
+        let mut app = test_app();
+        app.bind_editor_action::<Say>(CTRL_P.with_shift());
+        press(
+            &mut app,
+            &[KeyCode::ControlRight, KeyCode::ShiftLeft, KeyCode::KeyP],
+        );
+        press(
+            &mut app,
+            &[KeyCode::ControlLeft, KeyCode::ShiftRight, KeyCode::KeyP],
+        );
+        assert_eq!(log(&app), ["say", "say"]);
+    }
+
+    #[test]
+    fn repeats_of_a_held_key_do_not_fire() {
+        let mut app = test_app();
+        app.bind_editor_action::<Say>(KeyChord::code(KeyCode::F5));
+        press(&mut app, &[KeyCode::F5]);
+        for _ in 0..3 {
+            app.world_mut().write_message(KeyboardInput {
+                key_code: KeyCode::F5,
+                logical_key: us_key(KeyCode::F5),
+                state: ButtonState::Pressed,
+                text: None,
+                repeat: true,
+                window: Entity::PLACEHOLDER,
+            });
+            app.update();
+        }
+        assert_eq!(log(&app), ["say"]);
+        press(&mut app, &[KeyCode::F5]);
+        assert_eq!(log(&app), ["say", "say"]);
+    }
+
+    #[test]
+    fn a_fired_chord_is_taken_from_the_key_input() {
+        let mut app = test_app();
+        app.bind_editor_action::<Say>(KeyChord::code(KeyCode::F5));
+        let mut input = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+        input.press(KeyCode::F5);
+        input.press(KeyCode::F6);
+        for key_code in [KeyCode::F5, KeyCode::F6] {
+            app.world_mut().write_message(KeyboardInput {
+                key_code,
+                logical_key: us_key(key_code),
+                state: ButtonState::Pressed,
+                text: None,
+                repeat: false,
+                window: Entity::PLACEHOLDER,
+            });
+        }
+        app.update();
+        let input = app.world().resource::<ButtonInput<KeyCode>>();
+        assert!(!input.just_pressed(KeyCode::F5));
+        assert!(input.pressed(KeyCode::F5));
+        assert!(input.just_pressed(KeyCode::F6));
+    }
+
+    #[test]
+    fn an_unavailable_binding_lets_an_earlier_one_take_the_chord() {
+        let mut app = test_app();
+        app.bind_editor_action::<Say>(CTRL_P)
+            .bind_editor_action::<Gated>(CTRL_P);
+        press(&mut app, &[KeyCode::ControlLeft, KeyCode::KeyP]);
+        app.world_mut().resource_mut::<Allowed>().0 = false;
+        press(&mut app, &[KeyCode::ControlLeft, KeyCode::KeyP]);
+        assert_eq!(log(&app), ["gated", "say"]);
+    }
+
+    #[test]
+    fn a_binding_that_cannot_be_checked_lets_an_earlier_one_take_the_chord() {
+        let mut app = test_app();
+        app.bind_editor_action::<Say>(CTRL_P)
+            .bind_editor_action_by_id("test.missing", ActionArgs::new(), CTRL_P)
+            .bind_editor_action_by_id(Say::ID, ActionArgs::new().with("word", 5), CTRL_P);
+        press(&mut app, &[KeyCode::ControlLeft, KeyCode::KeyP]);
+        assert_eq!(log(&app), ["say"]);
+    }
+
+    #[test]
+    fn an_unavailable_binding_alone_leaves_the_key_input() {
+        let mut app = test_app();
+        app.insert_resource(Allowed(false))
+            .bind_editor_action::<Gated>(KeyChord::code(KeyCode::F5));
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .press(KeyCode::F5);
+        app.world_mut().write_message(KeyboardInput {
+            key_code: KeyCode::F5,
+            logical_key: us_key(KeyCode::F5),
+            state: ButtonState::Pressed,
+            text: None,
+            repeat: false,
+            window: Entity::PLACEHOLDER,
+        });
+        app.update();
+        assert!(log(&app).is_empty());
+        assert!(app
+            .world()
+            .resource::<ButtonInput<KeyCode>>()
+            .just_pressed(KeyCode::F5));
+    }
+
+    #[test]
+    fn the_last_registered_binding_wins() {
+        let mut app = test_app();
+        app.bind_editor_action_by_id(Say::ID, say("first"), CTRL_P)
+            .add_key_binding(
+                KeyBinding::of::<Say>(CTRL_P)
+                    .with_args(say("second"))
+                    .in_context("tool"),
+            );
+        app.world_mut()
+            .resource_mut::<ActiveActionContexts>()
+            .set("tool", true);
+        press(&mut app, &[KeyCode::ControlLeft, KeyCode::KeyP]);
+        assert_eq!(log(&app), ["second"]);
+    }
+
+    #[test]
+    fn a_binding_of_an_inactive_context_does_not_fire() {
+        let mut app = test_app();
+        app.add_key_binding(KeyBinding::of::<Say>(CTRL_P).in_context("tool"));
+        press(&mut app, &[KeyCode::ControlLeft, KeyCode::KeyP]);
+        assert!(log(&app).is_empty());
+
+        app.world_mut()
+            .resource_mut::<ActiveActionContexts>()
+            .set("tool", true);
+        press(&mut app, &[KeyCode::ControlLeft, KeyCode::KeyP]);
+        assert_eq!(log(&app), ["say"]);
+
+        let mut contexts = app.world_mut().resource_mut::<ActiveActionContexts>();
+        contexts.set("tool", false);
+        contexts.set(ActiveActionContexts::GLOBAL, false);
+        assert!(contexts.is_active(ActiveActionContexts::GLOBAL));
+        press(&mut app, &[KeyCode::ControlLeft, KeyCode::KeyP]);
+        assert_eq!(log(&app), ["say"]);
+    }
+
+    #[test]
+    fn bindings_can_be_replaced_removed_and_reset() {
+        let mut app = test_app();
+        app.bind_editor_action::<Say>(CTRL_P);
+        let f5 = KeyChord::code(KeyCode::F5);
+        let mut keymap = app.world_mut().resource_mut::<ActionKeymap>();
+        assert!(keymap.replace(Say::ID, &ActionArgs::new(), f5));
+        assert!(!keymap.replace(Gated::ID, &ActionArgs::new(), f5));
+        assert_eq!(keymap.chord_for(Say::ID, &ActionArgs::new()), Some(f5));
+        press(&mut app, &[KeyCode::ControlLeft, KeyCode::KeyP]);
+        press(&mut app, &[KeyCode::F5]);
+        assert_eq!(log(&app), ["say"]);
+
+        let mut keymap = app.world_mut().resource_mut::<ActionKeymap>();
+        assert!(keymap.remove(Say::ID, &ActionArgs::new()));
+        assert_eq!(keymap.chord_for(Say::ID, &ActionArgs::new()), None);
+        keymap.insert(KeyBinding::of::<Gated>(f5));
+        press(&mut app, &[KeyCode::F5]);
+        assert_eq!(log(&app), ["say", "gated"]);
+
+        app.world_mut().resource_mut::<ActionKeymap>().reset();
+        press(&mut app, &[KeyCode::F5]);
+        press(&mut app, &[KeyCode::ControlLeft, KeyCode::KeyP]);
+        assert_eq!(log(&app), ["say", "gated", "say"]);
+        assert_eq!(
+            app.world()
+                .resource::<ActionKeymap>()
+                .chord_for(Gated::ID, &ActionArgs::new()),
+            None
+        );
+    }
+
+    #[test]
+    fn changing_a_default_chord_moves_bindings_that_still_use_it() {
+        let mut app = test_app();
+        app.bind_editor_action::<Say>(KeyChord::code(KeyCode::F5))
+            .bind_editor_action::<Gated>(KeyChord::code(KeyCode::F6));
+        let mut keymap = app.world_mut().resource_mut::<ActionKeymap>();
+        keymap.replace(Gated::ID, &ActionArgs::new(), KeyChord::code(KeyCode::F7));
+        let none = ActionArgs::new();
+        assert!(keymap.set_default_chord(Say::ID, &none, KeyChord::code(KeyCode::F8)));
+        assert!(keymap.set_default_chord(Gated::ID, &none, KeyChord::code(KeyCode::F9)));
+        assert!(!keymap.set_default_chord(Gated::ID, &none, KeyChord::code(KeyCode::F9)));
+        assert_eq!(
+            keymap.chord_for(Say::ID, &none),
+            Some(KeyChord::code(KeyCode::F8))
+        );
+        assert_eq!(
+            keymap.chord_for(Gated::ID, &none),
+            Some(KeyChord::code(KeyCode::F7))
+        );
+        keymap.reset();
+        assert_eq!(
+            keymap.chord_for(Gated::ID, &none),
+            Some(KeyChord::code(KeyCode::F9))
+        );
+    }
+
+    #[test]
+    fn only_text_keys_are_held_back_while_a_text_input_has_focus() {
+        let mut app = test_app();
+        app.bind_editor_action_by_id(Say::ID, say("plain"), KeyChord::character('p'))
+            .bind_editor_action_by_id(
+                Say::ID,
+                say("shifted"),
+                KeyChord::character('p').with_shift(),
+            )
+            .bind_editor_action_by_id(Say::ID, say("escape"), KeyChord::code(KeyCode::Escape))
+            .bind_editor_action_by_id(Say::ID, say("up"), KeyChord::code(KeyCode::ArrowUp))
+            .bind_editor_action_by_id(Say::ID, say("f5"), KeyChord::code(KeyCode::F5))
+            .bind_editor_action_by_id(Say::ID, say("ctrl"), CTRL_P)
+            .bind_editor_action_by_id(Say::ID, say("alt"), KeyChord::character('p').with_alt());
+        focus_text_input(&mut app, true);
+        for keys in [
+            &[KeyCode::KeyP][..],
+            &[KeyCode::ShiftLeft, KeyCode::KeyP],
+            &[KeyCode::Escape],
+            &[KeyCode::ArrowUp],
+            &[KeyCode::F5],
+            &[KeyCode::ControlLeft, KeyCode::KeyP],
+            &[KeyCode::AltLeft, KeyCode::KeyP],
+        ] {
+            press(&mut app, keys);
+        }
+        assert_eq!(log(&app), ["f5", "ctrl", "alt"]);
+        assert!(KeyChord::character('p').edits_text());
+        assert!(KeyChord::code(KeyCode::Escape).with_shift().edits_text());
+        assert!(!KeyChord::code(KeyCode::F5).edits_text());
+        assert!(!CTRL_P.edits_text());
+
+        focus_text_input(&mut app, false);
+        press(&mut app, &[KeyCode::KeyP]);
+        assert_eq!(log(&app), ["f5", "ctrl", "alt", "plain"]);
+    }
+
+    #[cfg(feature = "ui")]
+    #[test]
+    fn the_text_input_focus_follows_the_focused_widget() {
+        let mut app = test_app();
+        focus_text_input(&mut app, true);
+        app.update();
+        assert!(app.world().resource::<TextInputFocus>().0);
+        focus_text_input(&mut app, false);
+        app.update();
+        assert!(!app.world().resource::<TextInputFocus>().0);
+    }
+}

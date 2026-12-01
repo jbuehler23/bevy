@@ -396,23 +396,26 @@ impl EditorActionsCommandsExt for Commands<'_, '_> {
 
     fn run_editor_action_by_id_with(&mut self, id: impl Into<Cow<'static, str>>, args: ActionArgs) {
         let id = id.into();
-        self.queue(
-            move |world: &mut World| match world.run_editor_action_by_id_with(&id, args) {
-                Ok(_) => Ok(()),
-                Err(ActionError::Unavailable(id)) => {
-                    debug!("editor action `{id}` is not available");
-                    Ok(())
-                }
-                Err(
-                    error @ (ActionError::Skipped { .. }
-                    | ActionError::Unknown(_)
-                    | ActionError::Argument { .. }),
-                ) => {
-                    warn!("{error}");
-                    Ok(())
-                }
-                Err(error) => Err(error),
-            },
-        );
+        self.queue(move |world: &mut World| run_queued(world, &id, args));
+    }
+}
+
+/// Runs an action queued through [`Commands`], logging the errors that are not failures.
+pub(crate) fn run_queued(world: &mut World, id: &str, args: ActionArgs) -> Result<(), ActionError> {
+    match world.run_editor_action_by_id_with(id, args) {
+        Ok(_) => Ok(()),
+        Err(ActionError::Unavailable(id)) => {
+            debug!("editor action `{id}` is not available");
+            Ok(())
+        }
+        Err(
+            error @ (ActionError::Skipped { .. }
+            | ActionError::Unknown(_)
+            | ActionError::Argument { .. }),
+        ) => {
+            warn!("{error}");
+            Ok(())
+        }
+        Err(error) => Err(error),
     }
 }

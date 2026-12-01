@@ -39,6 +39,7 @@ pub mod entity_tree;
 pub mod mode_toggle;
 mod outline;
 pub mod overlay;
+mod palette;
 pub mod pane_header;
 mod picking;
 pub mod presentation;
@@ -92,9 +93,9 @@ pub use crate::pane_header::{
     PaneSelector,
 };
 pub use crate::presentation::{
-    presentation_dropdown, presentation_menu, CurrentPresentation, InspectorPresentation,
-    InspectorPresentationAppExt, InspectorPresentationPlugin, InspectorPresentationRoot,
-    InspectorPresentations,
+    presentation_dropdown, presentation_menu, CurrentPresentation, InspectorOverlayKey,
+    InspectorPresentation, InspectorPresentationAppExt, InspectorPresentationPlugin,
+    InspectorPresentationRoot, InspectorPresentations,
 };
 
 use crate::column_split::ColumnSplitPlugin;
@@ -582,6 +583,12 @@ impl Plugin for InspectorPlugin {
                     .chain()
                     .before(EditableTextSystems)
                     .before(UiSystems::Prepare),
+            )
+            .add_systems(
+                PostUpdate,
+                action_menu::sync_action_shortcuts
+                    .in_set(FeathersSystems)
+                    .before(bevy_text::detect_text_needs_rerender),
             )
             .add_systems(
                 PostUpdate,

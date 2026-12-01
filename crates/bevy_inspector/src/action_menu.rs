@@ -1,18 +1,28 @@
 //! Menus whose items run editor actions, drawn with `bevy_feathers`.
 //!
 //! [`action_menu_scenes`] builds the items of a menu from [`ActionMenuItem`]s, for the editor's
-//! menu bar and for context menus. [`InspectorPlugin`](crate::InspectorPlugin) opens the menu of a
-//! [`ShowActionContextMenu`] at the point it asks for.
+//! menu bar and for context menus. An item shows the chord bound to its action in the
+//! [`ActionKeymap`] at its trailing edge. [`InspectorPlugin`](crate::InspectorPlugin) opens the
+//! menu of a [`ShowActionContextMenu`] at the point it asks for.
 
-use alloc::{boxed::Box, vec::Vec};
+use alloc::{borrow::Cow, boxed::Box, string::ToString, vec::Vec};
 
-use bevy_ecs::{component::Component, observer::On, system::Commands};
-use bevy_editor_actions::{ActionMenuItem, ShowActionContextMenu};
+use bevy_ecs::{
+    change_detection::{DetectChanges, Ref},
+    component::Component,
+    hierarchy::Children,
+    observer::On,
+    system::{Commands, Query, Res},
+};
+use bevy_editor_actions::{ActionArgs, ActionKeymap, ActionMenuItem, ShowActionContextMenu};
 use bevy_feathers::{
     controls::{context_menu, FeathersMenuDivider, FeathersMenuItem, FeathersSubmenuItem},
     display::caption,
+    theme::ThemeTextColor,
+    tokens,
 };
 use bevy_scene::prelude::*;
+use bevy_ui::{px, widget::Text, Display, Node, UiRect, Val};
 
 use crate::entity_tree::InspectorUi;
 
@@ -20,20 +30,91 @@ use crate::entity_tree::InspectorUi;
 #[derive(Component, Clone, Copy, Debug, Default)]
 pub struct ActionMenuItemNode;
 
+/// Shows the chord bound to an action with its arguments in the [`ActionKeymap`], in the `Text`
+/// it is on. The text is hidden while nothing is bound, and follows changes to the keymap.
+#[derive(Component, Clone, Debug, PartialEq)]
+pub struct ActionShortcut {
+    /// The id of the action.
+    pub id: Cow<'static, str>,
+    /// The arguments it runs with.
+    pub args: ActionArgs,
+}
+
+impl ActionShortcut {
+    /// The shortcut of the action registered under `id`, run with `args`.
+    pub fn new(id: impl Into<Cow<'static, str>>, args: ActionArgs) -> Self {
+        Self {
+            id: id.into(),
+            args,
+        }
+    }
+}
+
+/// A dimmed text at the trailing edge of a row that shows the chord of `shortcut`.
+pub fn shortcut_label(shortcut: ActionShortcut) -> impl Scene {
+    bsn! {
+        Text("")
+        ThemeTextColor(tokens::TEXT_DIM)
+        Node {
+            margin: UiRect::left(Val::Auto),
+            padding: UiRect::left(px(24)),
+            flex_shrink: 0.0,
+            display: Display::None,
+        }
+        shortcut
+    }
+}
+
+pub(crate) fn sync_action_shortcuts(
+    keymap: Res<ActionKeymap>,
+    mut labels: Query<(Ref<ActionShortcut>, &mut Text, &mut Node)>,
+) {
+    let refresh = keymap.is_changed();
+    for (shortcut, mut text, mut node) in &mut labels {
+        if !(refresh || shortcut.is_added()) {
+            continue;
+        }
+        let chord = keymap
+            .chord_for(&shortcut.id, &shortcut.args)
+            .map(|chord| chord.to_string())
+            .unwrap_or_default();
+        let display = if chord.is_empty() {
+            Display::None
+        } else {
+            Display::Flex
+        };
+        if text.0 != chord {
+            text.0 = chord;
+        }
+        if node.display != display {
+            node.display = display;
+        }
+    }
+}
+
 /// The scenes of the items of a menu built from `items`, in order.
+///
+/// An item that runs an action shows the chord bound to it at its trailing edge, see
+/// [`ActionShortcut`].
 pub fn action_menu_scenes(items: Vec<ActionMenuItem>) -> Vec<Box<dyn Scene>> {
     items.into_iter().map(action_menu_scene).collect()
 }
 
 fn action_menu_scene(item: ActionMenuItem) -> Box<dyn Scene> {
     match item {
-        ActionMenuItem::Action { label, run } => Box::new(bsn! {
-            @FeathersMenuItem {
-                @caption: bsn_list! { @caption(label) },
-            }
-            ActionMenuItemNode
-            run
-        }),
+        ActionMenuItem::Action { label, run } => {
+            let shortcut = ActionShortcut::new(run.id.clone(), run.args.clone());
+            Box::new(bsn! {
+                @FeathersMenuItem {
+                    @caption: bsn_list! { @caption(label) },
+                }
+                ActionMenuItemNode
+                run
+                Children [
+                    @shortcut_label(shortcut)
+                ]
+            })
+        }
         ActionMenuItem::Separator => Box::new(bsn! { @FeathersMenuDivider }),
         ActionMenuItem::Submenu { title, items } => {
             let items = action_menu_scenes(items);
@@ -424,6 +505,7 @@ mod tests {
     #[test]
     fn component_card_menu_collapses_and_expands_cards() {
         let (mut app, window) = shown_app();
+        app.register_type::<Name>();
         let subject = app.world_mut().spawn(Name::new("Card")).id();
         app.world_mut().resource_mut::<InspectorSelection>().0 =
             Some(InspectableEntity::new(subject, InspectorSource::Local));

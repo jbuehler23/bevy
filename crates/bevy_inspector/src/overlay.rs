@@ -270,11 +270,57 @@ pub(crate) mod tests {
     }
 
     pub(crate) fn press(app: &mut App) {
-        let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
-        keys.press(KeyCode::F12);
+        send_key(app, &[], KeyCode::F12, Key::F12);
+    }
+
+    /// Presses `key_code`, which produces `logical_key`, while `modifiers` are held, runs a frame
+    /// and releases every key.
+    pub(crate) fn send_key(
+        app: &mut App,
+        modifiers: &[KeyCode],
+        key_code: KeyCode,
+        logical_key: Key,
+    ) {
+        write_key(app, modifiers, key_code, logical_key);
         app.update();
+        release_keys(app);
+    }
+
+    /// Holds `modifiers` and `key_code` and writes the press, without running a frame.
+    pub(crate) fn write_key(
+        app: &mut App,
+        modifiers: &[KeyCode],
+        key_code: KeyCode,
+        logical_key: Key,
+    ) {
         let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
-        keys.release(KeyCode::F12);
+        for &modifier in modifiers {
+            keys.press(modifier);
+        }
+        keys.press(key_code);
+        let text = match &logical_key {
+            Key::Character(text) => Some(text.clone()),
+            _ => None,
+        };
+        let window = app
+            .world_mut()
+            .query_filtered::<Entity, With<bevy_window::PrimaryWindow>>()
+            .iter(app.world())
+            .next()
+            .unwrap_or(Entity::PLACEHOLDER);
+        app.world_mut().write_message(KeyboardInput {
+            key_code,
+            logical_key,
+            state: ButtonState::Pressed,
+            text,
+            repeat: false,
+            window,
+        });
+    }
+
+    pub(crate) fn release_keys(app: &mut App) {
+        let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+        keys.release_all();
         keys.clear();
     }
 

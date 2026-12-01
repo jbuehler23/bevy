@@ -15,9 +15,10 @@
 //!
 //! The menu bar holds, from left to right, the Bevy logo, the menus of [`EditorMenus`] with the
 //! inspector's Panel menu after Edit, the Edit and Preview toggle, a dropdown with the current
-//! presentation, and the time controls. Each menu entry runs an editor action and is disabled
-//! while the action is unavailable. The status bar shows the [`InspectorMode`], and the frame rate
-//! and frame time when `FrameTimeDiagnosticsPlugin` is added.
+//! presentation, and the time controls. Each menu entry runs an editor action, is disabled while
+//! the action is unavailable and shows the chord bound to it. While the editor is shown, the key
+//! bindings of [`EditorPlugin::KEY_CONTEXT`] are active. The status bar shows the
+//! [`InspectorMode`], and the frame rate and frame time when `FrameTimeDiagnosticsPlugin` is added.
 //!
 //! [`InspectorMode`]: bevy_inspector::InspectorMode
 
@@ -33,14 +34,21 @@ pub use menu::*;
 
 use menu::{build_menu_row, EditorMenuBar, EditorPanelMenu, ScenePaneMenuBar};
 
-use bevy_app::{App, AppExit, Plugin, PostUpdate, Update};
+use bevy_app::{App, AppExit, Plugin, PostUpdate, PreUpdate, Update};
 use bevy_asset::embedded_asset;
+use bevy_camera::visibility::Visibility;
 use bevy_ecs::{
-    component::Component, hierarchy::Children, message::MessageWriter, name::Name,
-    schedule::IntoScheduleConfigs, system::In, template::template,
+    component::Component,
+    hierarchy::Children,
+    message::MessageWriter,
+    name::Name,
+    schedule::IntoScheduleConfigs,
+    system::{In, Query, ResMut},
+    template::template,
 };
 use bevy_editor_actions::{
-    action_system, ActionArgs, ActionResult, ActionSystem, EditorAction, EditorActionsAppExt,
+    action_system, ActionArgs, ActionContextSystems, ActionKeymapAppExt, ActionResult,
+    ActionSystem, ActiveActionContexts, EditorAction, EditorActionsAppExt, KeyBinding, KeyChord,
 };
 use bevy_feathers::{
     constants::{fonts, size},
@@ -54,8 +62,8 @@ use bevy_feathers::{
 use bevy_inspector::{
     entity_tree::InspectorUi, inspector_dock, mode_toggle, panel_menu, presentation_dropdown,
     time_controls::time_controls, InspectorCenterHeader, InspectorMode, InspectorPresentation,
-    InspectorPresentationAppExt, InspectorPresentationPlugin, PauseTime, PlayTime,
-    SetInspectorMode, StepTime,
+    InspectorPresentationAppExt, InspectorPresentationPlugin, InspectorPresentationRoot, PauseTime,
+    PlayTime, SetInspectorMode, StepTime, ToggleCommandPalette,
 };
 use bevy_picking::Pickable;
 use bevy_scene::prelude::*;
@@ -68,9 +76,10 @@ use bevy_ui_widgets::DragOverlayRoot;
 
 /// Registers the editor presentation with the inspector.
 ///
-/// It adds [`InspectorPresentationPlugin`] if needed, registers [`Quit`], and fills the standard
-/// menus: File with Quit, and Debug with the inspector's play, pause and step actions and the Edit
-/// and Preview modes. The presentation renders with `bevy_feathers`, so the app also needs
+/// It adds [`InspectorPresentationPlugin`] if needed, registers [`Quit`] and binds it to `Ctrl+Q`
+/// in [`KEY_CONTEXT`](Self::KEY_CONTEXT), and fills the standard menus: File with Quit, Debug with
+/// the inspector's play, pause and step actions and the Edit and Preview modes, and Help with the
+/// command palette. The presentation renders with `bevy_feathers`, so the app also needs
 /// `FeathersPlugins`, which the inspector overlay in `DefaultPlugins` adds.
 #[derive(Default)]
 pub struct EditorPlugin;
@@ -78,6 +87,9 @@ pub struct EditorPlugin;
 impl EditorPlugin {
     /// The key the editor presentation is registered under.
     pub const KEY: &'static str = "editor";
+
+    /// The key binding context that is active while the editor presentation is shown.
+    pub const KEY_CONTEXT: &'static str = "editor";
 }
 
 impl Plugin for EditorPlugin {
@@ -93,6 +105,10 @@ impl Plugin for EditorPlugin {
                 InspectorPresentation::new("Editor", editor_scene),
             )
             .register_editor_action::<Quit>()
+            .add_key_binding(
+                KeyBinding::of::<Quit>(KeyChord::character('q').with_ctrl())
+                    .in_context(Self::KEY_CONTEXT),
+            )
             .add_editor_menu_entry(EditorMenus::FILE, EditorMenuEntry::action::<Quit>())
             .add_editor_menu_entry(EditorMenus::DEBUG, EditorMenuEntry::action::<PlayTime>())
             .add_editor_menu_entry(EditorMenus::DEBUG, EditorMenuEntry::action::<PauseTime>())
@@ -110,6 +126,11 @@ impl Plugin for EditorPlugin {
                     .with_args(SetInspectorMode::args(InspectorMode::Preview))
                     .with_label("Preview Mode"),
             )
+            .add_editor_menu_entry(
+                EditorMenus::HELP,
+                EditorMenuEntry::action::<ToggleCommandPalette>(),
+            )
+            .add_systems(PreUpdate, activate_key_context.in_set(ActionContextSystems))
             .add_systems(
                 PostUpdate,
                 (
@@ -123,6 +144,18 @@ impl Plugin for EditorPlugin {
                 Update,
                 (status::show_mode, status::show_frame_rate).ambiguous_with_all(),
             );
+    }
+}
+
+fn activate_key_context(
+    roots: Query<(&InspectorPresentationRoot, &Visibility)>,
+    mut contexts: ResMut<ActiveActionContexts>,
+) {
+    let shown = roots.iter().any(|(root, visibility)| {
+        root.key() == EditorPlugin::KEY && *visibility != Visibility::Hidden
+    });
+    if contexts.is_active(EditorPlugin::KEY_CONTEXT) != shown {
+        contexts.set(EditorPlugin::KEY_CONTEXT, shown);
     }
 }
 

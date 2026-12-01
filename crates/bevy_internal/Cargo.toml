@@ -295,7 +295,7 @@ bevy_inspector = [
   "bevy_gizmos",
   "bevy_editor_actions",
 ]
-bevy_editor_actions = ["dep:bevy_editor_actions"]
+bevy_editor_actions = ["dep:bevy_editor_actions", "bevy_editor_actions/keys"]
 bevy_editor = ["dep:bevy_editor", "bevy_inspector"]
 bevy_ui_widgets = ["dep:bevy_ui_widgets", "bevy_editor_actions?/ui"]
 inspector = ["bevy_inspector"]

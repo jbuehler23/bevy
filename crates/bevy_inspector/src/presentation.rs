@@ -5,7 +5,8 @@
 //! [`InspectorPresentations::OVERLAY`], and another crate adds one with
 //! [`register_inspector_presentation`](InspectorPresentationAppExt::register_inspector_presentation).
 //! [`InspectorPresentationPlugin`] chooses the presentation the inspector starts with, whether it
-//! is shown at startup and the key that toggles it.
+//! is shown at startup and the key that toggles it. While a presentation is shown, the key
+//! bindings of [`InspectorPresentationPlugin::KEY_CONTEXT`] are active.
 //!
 //! At most one presentation is spawned at a time. [`SetPresentation`] despawns the current one
 //! and, if it was shown, spawns the new one in the same frame. While the inspector is hidden, only
@@ -35,7 +36,9 @@ use bevy_ecs::{
     system::{Commands, In, Query, Res, ResMut, SystemParam},
 };
 use bevy_editor_actions::{
-    ActionArgs, ActionResult, EditorActionsAppExt, EditorActionsCommandsExt, RunAction,
+    ActionArgs, ActionContextSystems, ActionKeymap, ActionKeymapAppExt, ActionKeymapSystems,
+    ActionResult, ActiveActionContexts, EditorAction, EditorActionsAppExt, KeyBinding, KeyChord,
+    RunAction,
 };
 use bevy_feathers::{
     controls::{ButtonVariant, FeathersMenu, FeathersMenuButton, FeathersMenuPopup},
@@ -43,7 +46,7 @@ use bevy_feathers::{
     display::caption,
     theme::UiTheme,
 };
-use bevy_input::{keyboard::KeyCode, ButtonInput, InputSystems};
+use bevy_input::keyboard::KeyCode;
 use bevy_input_focus::InputFocus;
 use bevy_log::warn;
 use bevy_platform::collections::HashMap;
@@ -53,8 +56,8 @@ use bevy_ui_widgets::{ContextMenu, DockSystems, DockTree, MenuAction, MenuEvent,
 
 use crate::{
     actions::{
-        add_panel_context_menu, ClosePanel, MovePanel, OpenPanel, SetPresentation, ToggleInspector,
-        TogglePanel,
+        add_panel_context_menu, ClosePanel, MovePanel, OpenPanel, SetPresentation, StepTime,
+        ToggleCommandPalette, ToggleInspector, TogglePanel,
     },
     details_panel::DetailsCollapsed,
     dock::{
@@ -65,6 +68,7 @@ use crate::{
     },
     entity_tree::InspectorUi,
     mode_toggle::sync_mode_toggles,
+    palette::{self, CommandPalette},
     pane_header::{
         attach_center_headers, attach_pane_headers, build_pane_menus, sync_pane_header_slots,
         sync_pane_selector_checks,
@@ -75,10 +79,13 @@ use crate::{
 /// Adds what every inspector presentation needs, without the widget plugins they render with.
 ///
 /// It adds [`InspectorPlugin`], keeps every [`InspectorDock`] in step with [`InspectorPanels`],
-/// fills the Panel and View menus, the presentation dropdown and the mode toggles, shows and hides
-/// the current presentation when [`toggle_key`](Self::toggle_key) is pressed, and registers the
-/// [`ToggleInspector`], [`SetPresentation`], [`OpenPanel`], [`ClosePanel`] and [`TogglePanel`]
-/// actions.
+/// fills the Panel and View menus, the presentation dropdown and the mode toggles, and registers
+/// the [`ToggleInspector`], [`SetPresentation`], [`OpenPanel`], [`ClosePanel`], [`TogglePanel`]
+/// and [`ToggleCommandPalette`] actions with the entries of the command palette.
+///
+/// It binds [`toggle_key`](Self::toggle_key) to [`ToggleInspector`] in the global context of the
+/// [`ActionKeymap`], following [`InspectorOverlayKey`]. In [`KEY_CONTEXT`](Self::KEY_CONTEXT) it
+/// binds `Ctrl+Shift+P` to [`ToggleCommandPalette`] and `F10` to [`StepTime`].
 ///
 /// It is part of `DefaultPlugins` with the `inspector` cargo feature, so an app configures it with
 /// `DefaultPlugins.set(InspectorPresentationPlugin { .. })`.
@@ -101,6 +108,11 @@ impl Default for InspectorPresentationPlugin {
     }
 }
 
+impl InspectorPresentationPlugin {
+    /// The key binding context that is active while a presentation is shown.
+    pub const KEY_CONTEXT: &'static str = "inspector";
+}
+
 impl Plugin for InspectorPresentationPlugin {
     fn build(&self, app: &mut App) {
         app.add_plugins(InspectorPlugin)
@@ -108,11 +120,31 @@ impl Plugin for InspectorPresentationPlugin {
             .insert_resource(CurrentPresentation::new(self.presentation.clone()))
             .init_resource::<PresentationLayouts>()
             .insert_resource(InspectorOverlayKey(self.toggle_key))
+            .add_key_binding(KeyBinding::of::<ToggleInspector>(KeyChord::code(
+                self.toggle_key,
+            )))
+            .add_key_binding(
+                KeyBinding::of::<ToggleCommandPalette>(
+                    KeyChord::character('p').with_ctrl().with_shift(),
+                )
+                .in_context(Self::KEY_CONTEXT),
+            )
+            .add_key_binding(
+                KeyBinding::of::<StepTime>(KeyChord::code(KeyCode::F10))
+                    .in_context(Self::KEY_CONTEXT),
+            )
+            .configure_sets(
+                PreUpdate,
+                ActionKeymapSystems.before(bevy_picking::hover::generate_hovermap),
+            )
             .add_systems(
                 PreUpdate,
-                toggle_on_key
-                    .after(InputSystems)
-                    .before(bevy_picking::hover::generate_hovermap),
+                (
+                    follow_overlay_key
+                        .run_if(resource_changed::<InspectorOverlayKey>)
+                        .before(ActionKeymapSystems),
+                    activate_key_context.in_set(ActionContextSystems),
+                ),
             )
             .add_systems(Update, sync_mode_toggles)
             .add_observer(open_inspector_panel)
@@ -180,18 +212,35 @@ pub(crate) fn register_presentation_actions(app: &mut App) {
         .register_editor_action::<TogglePanel>()
         .register_editor_action::<MovePanel>();
     add_panel_context_menu(app);
+    palette::build(app);
 }
 
-#[derive(Resource)]
-pub(crate) struct InspectorOverlayKey(pub(crate) KeyCode);
+/// The key that shows and hides the current presentation, bound to [`ToggleInspector`] in the
+/// global context. Changing it changes that binding.
+#[derive(Resource, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct InspectorOverlayKey(pub KeyCode);
 
-pub(crate) fn toggle_on_key(
-    key: Res<InspectorOverlayKey>,
-    keys: Option<Res<ButtonInput<KeyCode>>>,
-    mut commands: Commands,
+fn follow_overlay_key(key: Res<InspectorOverlayKey>, mut keymap: ResMut<ActionKeymap>) {
+    let chord = KeyChord::code(key.0);
+    if keymap.bypass_change_detection().set_default_chord(
+        ToggleInspector::ID,
+        &ActionArgs::new(),
+        chord,
+    ) {
+        keymap.set_changed();
+    }
+}
+
+fn activate_key_context(
+    roots: Query<&Visibility, With<InspectorPresentationRoot>>,
+    mut contexts: ResMut<ActiveActionContexts>,
 ) {
-    if keys.is_some_and(|keys| keys.just_pressed(key.0)) {
-        commands.run_editor_action::<ToggleInspector>();
+    let context = InspectorPresentationPlugin::KEY_CONTEXT;
+    let shown = roots
+        .iter()
+        .any(|visibility| *visibility != Visibility::Hidden);
+    if contexts.is_active(context) != shown {
+        contexts.set(context, shown);
     }
 }
 
@@ -349,6 +398,7 @@ pub(crate) struct PresentationRoots<'w, 's> {
     >,
     docks: Query<'w, 's, (Entity, &'static DockTree), With<InspectorDock>>,
     context_menus: Query<'w, 's, Entity, (With<ContextMenu>, With<InspectorUi>)>,
+    palettes: Query<'w, 's, Entity, With<CommandPalette>>,
     parents: Query<'w, 's, &'static ChildOf>,
     layouts: ResMut<'w, PresentationLayouts>,
     focus: Option<ResMut<'w, InputFocus>>,
@@ -378,14 +428,19 @@ impl PresentationRoots<'_, '_> {
             .any(|(.., visibility)| *visibility != Visibility::Hidden)
     }
 
-    fn close_context_menus(&mut self) {
+    fn close_popups(&mut self) {
         for menu in &self.context_menus {
             self.commands.entity(menu).try_despawn();
+        }
+        let palettes: Vec<Entity> = self.palettes.iter().collect();
+        for palette in palettes {
+            self.clear_focus_under(palette);
+            self.commands.entity(palette).try_despawn();
         }
     }
 
     pub(crate) fn hide(&mut self) {
-        self.close_context_menus();
+        self.close_popups();
         let shown: Vec<Entity> = self
             .roots
             .iter()
@@ -415,7 +470,7 @@ impl PresentationRoots<'_, '_> {
     }
 
     fn despawn_all(&mut self) {
-        self.close_context_menus();
+        self.close_popups();
         let roots: Vec<(Entity, String)> = self
             .roots
             .iter()

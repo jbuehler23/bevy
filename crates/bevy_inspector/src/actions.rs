@@ -30,7 +30,8 @@ use crate::{
         all_collapse_available, component_collapse_available, set_all_collapsed,
         set_component_collapsed, DetailsCollapsed, DetailsIndex, DetailsPanelSync,
     },
-    dock, entity_tree, presentation, time_controls, InspectorMode, InspectorPanelPlacement,
+    dock, entity_tree, palette, presentation, time_controls, InspectorMode,
+    InspectorPanelPlacement,
 };
 
 /// The context menu of a row of the entity tree. Its target argument is `entity`.
@@ -228,6 +229,24 @@ impl EditorAction for ToggleInspector {
 
     fn run() -> impl ActionSystem {
         action_system(presentation::toggle_presentation)
+    }
+}
+
+/// Opens the command palette, a search box that lists the editor actions and runs the chosen one,
+/// or closes it when it is open. Available while an inspector presentation is shown.
+pub struct ToggleCommandPalette;
+
+impl EditorAction for ToggleCommandPalette {
+    const ID: &'static str = "inspector.palette.toggle";
+    const LABEL: &'static str = "Command Palette";
+    const DESCRIPTION: &'static str = "Searches the editor actions and runs one";
+
+    fn run() -> impl ActionSystem {
+        action_system(palette::toggle_palette)
+    }
+
+    fn availability() -> impl AvailabilitySystem {
+        availability_system(palette::palette_available)
     }
 }
 

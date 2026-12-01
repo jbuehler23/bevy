@@ -14,7 +14,8 @@ use bevy_ecs::{
     prelude::*,
 };
 use bevy_editor_actions::{
-    ActionArgs, ActionInfo, ActionResult, EditorAction, EditorActionsAppExt, EditorActionsWorldExt,
+    ActionArgs, ActionInfo, ActionKeymap, ActionResult, ActiveActionContexts, EditorAction,
+    EditorActionsAppExt, EditorActionsWorldExt, KeyBinding, KeyChord,
 };
 use bevy_feathers::{
     controls::{
@@ -25,22 +26,25 @@ use bevy_feathers::{
     theme::{ThemeBackgroundColor, UiTheme},
     FeathersSystems,
 };
-use bevy_input::{keyboard::KeyCode, ButtonInput};
-use bevy_input_focus::{tab_navigation::NavAction, InputFocus, InputFocusVisible};
+use bevy_input::{
+    keyboard::{Key, KeyCode, KeyboardInput},
+    ButtonInput, ButtonState,
+};
+use bevy_input_focus::{tab_navigation::NavAction, FocusedInput, InputFocus, InputFocusVisible};
 use bevy_inspector::{
-    entity_tree::InspectorUi, time_controls::TimeControls, CenterHeaderRow, CurrentPresentation,
-    InspectorDock, InspectorMode, InspectorPanel, InspectorPanelAppExt, InspectorPanelPlacement,
-    InspectorPanels, InspectorPresentation, InspectorPresentationAppExt, InspectorPresentationRoot,
-    InspectorPresentations, PauseTime, PlayTime, SetInspectorMode, SetPresentation, StepTime,
-    ToggleInspector,
+    action_menu::ActionShortcut, entity_tree::InspectorUi, time_controls::TimeControls,
+    CenterHeaderRow, CurrentPresentation, InspectorDock, InspectorMode, InspectorPanel,
+    InspectorPanelAppExt, InspectorPanelPlacement, InspectorPanels, InspectorPresentation,
+    InspectorPresentationAppExt, InspectorPresentationRoot, InspectorPresentations, PauseTime,
+    PlayTime, SetInspectorMode, SetPresentation, StepTime, ToggleInspector,
 };
 use bevy_picking::Pickable;
 use bevy_scene::prelude::*;
-use bevy_text::FontSize;
+use bevy_text::{EditableText, FontSize};
 use bevy_time::TimeUpdateStrategy;
 use bevy_ui::{
     widget::{ImageNode, Text},
-    BackgroundColor, InteractionDisabled, Node, UiSystems,
+    BackgroundColor, Display, InteractionDisabled, Node, UiSystems,
 };
 use bevy_ui_widgets::{
     Activate, DockNodeBinding, DockPlugin, DockTree, MenuAction, MenuEvent, MenuFocusState,
@@ -267,7 +271,7 @@ fn the_menu_bar_lists_the_standard_menus_with_labels_from_the_actions() {
                 "Project".to_string(),
                 vec![item("Reset Scene"), Shown::Separator, item("Reset Again")]
             ),
-            ("Help".to_string(), vec![]),
+            ("Help".to_string(), vec![item("Command Palette")]),
         ]
     );
 }
@@ -426,7 +430,7 @@ fn an_empty_standard_menu_is_disabled_until_it_gains_an_entry() {
         ("Panel", false),
         ("Debug", false),
         ("Project", true),
-        ("Help", true),
+        ("Help", false),
     ] {
         let button = button(&mut app, title);
         assert_eq!(
@@ -436,10 +440,10 @@ fn an_empty_standard_menu_is_disabled_until_it_gains_an_entry() {
         );
     }
 
-    let help = button(&mut app, "Help");
-    app.world_mut().trigger(Activate { entity: help });
+    let edit = button(&mut app, "Edit");
+    app.world_mut().trigger(Activate { entity: edit });
     app.update();
-    let menu = menu_titled(&mut app, "Help");
+    let menu = menu_titled(&mut app, "Edit");
     let popup = popup_of(&app, menu);
     assert_ne!(
         app.world().get::<Visibility>(popup),
@@ -447,12 +451,12 @@ fn an_empty_standard_menu_is_disabled_until_it_gains_an_entry() {
     );
 
     app.add_editor_menu_entry(
-        EditorMenus::HELP,
+        EditorMenus::EDIT,
         EditorMenuEntry::action_by_id("test.reset"),
     );
     app.update();
-    let help = button(&mut app, "Help");
-    assert!(app.world().get::<InteractionDisabled>(help).is_none());
+    let edit = button(&mut app, "Edit");
+    assert!(app.world().get::<InteractionDisabled>(edit).is_none());
 }
 
 #[test]
@@ -506,7 +510,7 @@ fn the_frame_rate_is_left_out_without_frame_time_diagnostics() {
     let rate = single::<With<StatusFrameRate>>(&mut app);
     assert_eq!(
         app.world().get::<Node>(rate).unwrap().display,
-        bevy_ui::Display::None
+        Display::None
     );
 }
 
@@ -529,7 +533,7 @@ fn the_frame_rate_is_shown_with_frame_time_diagnostics() {
     let rate = single::<With<StatusFrameRate>>(&mut app);
     assert_ne!(
         app.world().get::<Node>(rate).unwrap().display,
-        bevy_ui::Display::None
+        Display::None
     );
     assert_eq!(app.world().get::<Text>(rate).unwrap().0, "50 FPS  20.0 ms");
 }
@@ -910,10 +914,7 @@ fn the_scene_pane_header_shows_the_scene_menus_disabled_while_empty() {
     let world = app.world();
     assert_eq!(world.get::<ChildOf>(row).map(ChildOf::parent), Some(center));
     assert_eq!(world.get::<Children>(center).unwrap()[0], row);
-    assert_eq!(
-        world.get::<Node>(row).unwrap().display,
-        bevy_ui::Display::Flex
-    );
+    assert_eq!(world.get::<Node>(row).unwrap().display, Display::Flex);
     let bar = single::<With<ScenePaneMenuBar>>(&mut app);
     assert!(descendants(app.world(), row).contains(&bar));
     assert_eq!(
@@ -969,4 +970,142 @@ fn a_scene_pane_menu_enables_when_it_gains_an_entry_that_runs_its_action() {
     app.world_mut().trigger(Activate { entity: reset });
     app.update();
     assert_eq!(app.world().resource::<Resets>().count, 1);
+}
+
+fn shortcut_of(app: &mut App, label: &str) -> Option<String> {
+    let item = menu_item(app, label);
+    let world = app.world();
+    descendants(world, item).into_iter().find_map(|entity| {
+        world.get::<ActionShortcut>(entity)?;
+        let shown = world.get::<Node>(entity)?.display != Display::None;
+        shown.then(|| world.get::<Text>(entity).unwrap().0.clone())
+    })
+}
+
+#[test]
+fn menu_items_show_their_bound_chord_and_follow_a_rebind() {
+    let mut app = test_app();
+    show_editor(&mut app);
+    assert_eq!(shortcut_of(&mut app, "Step").as_deref(), Some("F10"));
+    assert_eq!(shortcut_of(&mut app, "Quit").as_deref(), Some("Ctrl+Q"));
+    assert_eq!(
+        shortcut_of(&mut app, "Command Palette").as_deref(),
+        Some("Ctrl+Shift+P")
+    );
+    assert_eq!(shortcut_of(&mut app, "Play"), None);
+
+    let mut keymap = app.world_mut().resource_mut::<ActionKeymap>();
+    keymap.replace(
+        StepTime::ID,
+        &ActionArgs::new(),
+        KeyChord::code(KeyCode::F8).with_shift(),
+    );
+    keymap.insert(KeyBinding::of::<PlayTime>(KeyChord::code(KeyCode::F7)));
+    app.update();
+    assert_eq!(shortcut_of(&mut app, "Step").as_deref(), Some("Shift+F8"));
+    assert_eq!(shortcut_of(&mut app, "Play").as_deref(), Some("F7"));
+
+    app.world_mut()
+        .resource_mut::<ActionKeymap>()
+        .remove(StepTime::ID, &ActionArgs::new());
+    app.update();
+    assert_eq!(shortcut_of(&mut app, "Step"), None);
+}
+
+fn press_ctrl_q(app: &mut App) {
+    let mut input = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+    input.press(KeyCode::ControlLeft);
+    input.press(KeyCode::KeyQ);
+    app.world_mut().write_message(KeyboardInput {
+        key_code: KeyCode::KeyQ,
+        logical_key: Key::Character("q".into()),
+        state: ButtonState::Pressed,
+        text: None,
+        repeat: false,
+        window: Entity::PLACEHOLDER,
+    });
+    app.update();
+    let mut input = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+    input.release_all();
+    input.clear();
+}
+
+#[test]
+fn ctrl_q_quits_only_while_the_editor_is_shown() {
+    let mut app = test_app();
+    app.update();
+    press_ctrl_q(&mut app);
+    assert_eq!(app.should_exit(), None);
+    assert!(!app
+        .world()
+        .resource::<ActiveActionContexts>()
+        .is_active(EditorPlugin::KEY_CONTEXT));
+
+    show_editor(&mut app);
+    assert!(app
+        .world()
+        .resource::<ActiveActionContexts>()
+        .is_active(EditorPlugin::KEY_CONTEXT));
+    press_ctrl_q(&mut app);
+    assert_eq!(app.should_exit(), Some(AppExit::Success));
+}
+
+fn key_on_focus(app: &mut App, key_code: KeyCode, logical_key: Key) {
+    let focused = app.world().resource::<InputFocus>().get().unwrap();
+    let input = KeyboardInput {
+        key_code,
+        logical_key,
+        state: ButtonState::Pressed,
+        text: None,
+        repeat: false,
+        window: focused,
+    };
+    app.world_mut()
+        .trigger(FocusedInput::new(focused, input, focused));
+    app.update();
+}
+
+fn palettes(app: &mut App) -> usize {
+    let world = app.world_mut();
+    world
+        .query::<&Name>()
+        .iter(world)
+        .filter(|name| name.as_str() == "Command Palette")
+        .count()
+}
+
+fn open_palette_from_help(app: &mut App) -> Entity {
+    let help = open_menu(app, "Help");
+    let item = app.world().resource::<InputFocus>().get().unwrap();
+    assert_eq!(text_under(app.world(), item), "Command Palette");
+    key_on_focus(app, KeyCode::Enter, Key::Enter);
+    app.update();
+    assert_eq!(palettes(app), 1);
+    help
+}
+
+#[test]
+fn the_help_menu_opens_the_command_palette_with_the_focus() {
+    let mut app = test_app();
+    show_editor(&mut app);
+    let help = open_palette_from_help(&mut app);
+    let input = app.world().resource::<InputFocus>().get().unwrap();
+    assert!(app.world().get::<EditableText>(input).is_some());
+    assert!(!menu_is_open(&app, help));
+
+    key_on_focus(&mut app, KeyCode::Escape, Key::Escape);
+    assert_eq!(palettes(&mut app), 0);
+    let restored = app.world().resource::<InputFocus>().get().unwrap();
+    assert!(app.world().get_entity(restored).is_ok());
+    assert!(app.world().get::<FeathersMenuButton>(restored).is_some());
+
+    open_palette_from_help(&mut app);
+    let input = app.world().resource::<InputFocus>().get().unwrap();
+    app.world_mut()
+        .entity_mut(input)
+        .insert(EditableText::new("quit"));
+    app.update();
+    key_on_focus(&mut app, KeyCode::Enter, Key::Enter);
+    assert_eq!(palettes(&mut app), 0);
+    assert_eq!(app.should_exit(), Some(AppExit::Success));
 }

@@ -17,6 +17,12 @@
 //! `ActionContextMenu` gives a widget a context menu whose items run actions. The entries of each
 //! context menu live in `ActionContextMenus` under a context name, so any crate can add to them.
 //!
+//! With the `keys` feature, an `ActionKeymap` binds key chords to actions, and the bindings of the
+//! contexts in `ActiveActionContexts` run their actions when their chord is pressed.
+//!
+//! [`ActionPalette`] holds the entries a command palette lists besides the actions that need no
+//! arguments.
+//!
 //! ```
 //! use bevy_app::App;
 //! use bevy_ecs::prelude::*;
@@ -65,8 +71,11 @@ extern crate alloc;
 
 mod action;
 mod args;
+#[cfg(feature = "keys")]
+mod keys;
 #[cfg(feature = "ui")]
 mod menu;
+mod palette;
 mod registry;
 mod run;
 #[cfg(feature = "ui")]
@@ -77,11 +86,18 @@ mod tests;
 
 pub use action::*;
 pub use args::*;
+#[cfg(feature = "keys")]
+pub use keys::{
+    ActionContextSystems, ActionKeymap, ActionKeymapAppExt, ActionKeymapSystems,
+    ActiveActionContexts, ChordKey, KeyBinding, KeyChord, KeyChordParseError, KeyModifiers,
+    TextInputFocus,
+};
 #[cfg(feature = "ui")]
 pub use menu::{
     action_menu_items, ActionContextMenu, ActionContextMenuAppExt, ActionContextMenus,
     ActionMenuEntry, ActionMenuItem, ShowActionContextMenu,
 };
+pub use palette::{ActionPalette, ActionPaletteAppExt, PaletteEntry};
 pub use registry::{ActionInfo, EditorActions};
 pub use run::*;
 #[cfg(feature = "ui")]
@@ -96,23 +112,31 @@ pub mod prelude {
     };
     #[cfg(feature = "ui")]
     pub use crate::{ActionContextMenu, ActionContextMenuAppExt, ActionMenuEntry, RunAction};
+    #[cfg(feature = "keys")]
+    pub use crate::{ActionKeymapAppExt, KeyBinding, KeyChord};
 }
 
 use bevy_app::{App, Plugin};
 use registry::ActionEntry;
 
-/// Adds the [`EditorActions`] registry, and with the `ui` feature the `RunAction` binding and
-/// the context menus of `ActionContextMenus`.
+/// Adds the [`EditorActions`] registry and the [`ActionPalette`], with the `keys` feature the
+/// `ActionKeymap`, and with the `ui` feature the `RunAction` binding and the context menus of
+/// `ActionContextMenus`.
 #[derive(Default)]
 pub struct EditorActionsPlugin;
 
 impl Plugin for EditorActionsPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<EditorActions>();
+        app.init_resource::<EditorActions>()
+            .init_resource::<ActionPalette>();
+        #[cfg(feature = "keys")]
+        keys::build(app);
         #[cfg(feature = "ui")]
         {
             ui::build(app);
             menu::build(app);
         }
+        #[cfg(all(feature = "ui", feature = "keys"))]
+        keys::build_text_focus(app);
     }
 }
