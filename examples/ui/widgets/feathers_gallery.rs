@@ -12,7 +12,9 @@ use bevy::{
         font_styles::InheritableFont,
         palette,
         rounded_corners::RoundedCorners,
-        theme::{ThemeBackgroundColor, ThemeBorderColor, ThemeProps, UiTheme},
+        theme::{
+            ThemeBackgroundColor, ThemeBorderColor, ThemeProps, ThemeTextColor, ThemedText, UiTheme,
+        },
         tokens, FeathersPlugins,
     },
     input_focus::{tab_navigation::TabGroup, AutoFocus, InputFocus},
@@ -22,12 +24,12 @@ use bevy::{
     ui::{Checked, Expanded, InteractionDisabled, Selected},
     ui_widgets::{
         checkbox_self_update, listbox_update_selection,
-        popover::{Popover, PopoverAlign, PopoverPlacement, PopoverSide},
+        popover::{Popover, PopoverAlign, PopoverAnchor, PopoverPlacement, PopoverSide},
         radio_self_update, slider_self_update, split_pane_self_update, tablist_self_update,
         tree_view_expand_self_update, tree_view_self_update, Activate, ActivateOnPress,
         ControlOrientation, DragOverlayRoot, NumericRange, NumericValue, RadioGroup, RequestClose,
         SelectedTab, SliderPrecision, SliderStep, SliderValue, Tab, TabDragMode, TabLocked,
-        TabMoved, TreeItemExpandChange, ValueChange,
+        TabMoved, Tooltip, TreeItemExpandChange, ValueChange,
     },
     window::SystemCursorIcon,
 };
@@ -228,6 +230,14 @@ fn demo_column_1() -> impl Scene {
         })
     });
 
+    let normal_tooltip = Tooltip::new("Runs the normal action");
+    let disabled_tooltip = Tooltip::new("Disabled while the checkbox below is checked");
+    let primary_tooltip = Tooltip::new("Primary action, for the action a dialog expects");
+    let primary_content = FeathersTooltipContent::new(demo_rich_tooltip);
+    let left_tooltip = Tooltip::new("Align left");
+    let center_tooltip = Tooltip::new("Align center");
+    let right_tooltip = Tooltip::new("Align right");
+
     bsn! {
         Node {
             display: Display::Flex,
@@ -255,6 +265,7 @@ fn demo_column_1() -> impl Scene {
                     flex_grow: 1.0,
                 }
                 AccessibleLabel("Normal")
+                normal_tooltip
                 on(|_activate: On<Activate>| {
                     info!("Normal button clicked!");
                 })
@@ -267,6 +278,7 @@ fn demo_column_1() -> impl Scene {
                     flex_grow: 1.0,
                 }
                 AccessibleLabel("Disabled")
+                disabled_tooltip
                 InteractionDisabled
                 DemoDisabledButton
                 on(|_activate: On<Activate>| {
@@ -278,6 +290,8 @@ fn demo_column_1() -> impl Scene {
                     @variant: ButtonVariant::Primary,
                 }
                 AccessibleLabel("Primary")
+                primary_tooltip
+                primary_content
                 Node {
                     flex_grow: 1.0,
                 }
@@ -396,6 +410,7 @@ fn demo_column_1() -> impl Scene {
                     flex_grow: 1.0,
                 }
                 AccessibleLabel("Left")
+                left_tooltip
                 on(|_activate: On<Activate>| {
                     info!("Left button clicked!");
                 })
@@ -408,6 +423,7 @@ fn demo_column_1() -> impl Scene {
                     flex_grow: 1.0,
                 }
                 AccessibleLabel("Center")
+                center_tooltip
                 on(|_activate: On<Activate>| {
                     info!("Center button clicked!");
                 })
@@ -421,6 +437,7 @@ fn demo_column_1() -> impl Scene {
                     flex_grow: 1.0,
                 }
                 AccessibleLabel("Right")
+                right_tooltip
                 on(|_activate: On<Activate>| {
                     info!("Right button clicked!");
                 })
@@ -780,6 +797,29 @@ fn demo_column_1() -> impl Scene {
     }
 }
 
+fn demo_rich_tooltip() -> impl SceneList {
+    bsn_list! {
+        Node
+        InheritableFont {
+            font: FontSourceTemplate::Families(fonts::SANS),
+            font_size: FontSize::Px(13.0),
+            weight: FontWeight::BOLD,
+        }
+        Children [
+            Text("Primary action") ThemedText
+        ]
+        --
+        @caption("Use it for the action a dialog expects, such as Save or OK.")
+        --
+        Text("Shortcut: Enter")
+        TextFont {
+            font: FontSourceTemplate::Families(fonts::SANS),
+            font_size: FontSize::Px(12.0),
+        }
+        ThemeTextColor(tokens::TEXT_DIM)
+    }
+}
+
 fn demo_column_2() -> impl Scene {
     bsn! {
         Node {
@@ -1004,7 +1044,13 @@ fn demo_column_2() -> impl Scene {
                 @subpane_body() Children [
                     @FeathersListView {
                         @rows: bsn_list! {
-                            @FeathersListRow Children [ @caption("First World") ]
+                            @FeathersListRow Children [
+                                @caption("First World")
+                                --
+                                @FeathersTooltip {
+                                    @caption: bsn! { @caption("Not clipped by the list") },
+                                }
+                            ]
                             --
                             @FeathersListRow Selected Children [ @caption("Second Nature") ]
                             --
@@ -1265,6 +1311,48 @@ fn demo_column_3() -> impl Scene {
             --
             ImageNode {
                 image: "branding/bevy_logo_dark.svg"
+            }
+            --
+            Node {
+                display: Display::Flex,
+                flex_direction: FlexDirection::Column,
+                align_items: AlignItems::Center,
+                row_gap: px(48),
+                padding: UiRect::vertical(px(40)),
+            }
+            Children [
+                @demo_pinned_tooltip("Above", PopoverSide::Top, "Tooltip above")
+                --
+                @demo_pinned_tooltip("Left", PopoverSide::Left, "On the left")
+                --
+                @demo_pinned_tooltip("Right", PopoverSide::Right, "On the right")
+                --
+                #below_button
+                @FeathersButton {
+                    @caption: bsn! { @caption("Below") }
+                }
+                --
+                @FeathersTooltip {
+                    @caption: bsn! {
+                        @caption("A longer tooltip wraps when it reaches its maximum width")
+                    },
+                    @side: PopoverSide::Bottom,
+                }
+                PopoverAnchor::Entity(#below_button)
+            ]
+        ]
+    }
+}
+
+fn demo_pinned_tooltip(label: &'static str, side: PopoverSide, tip: &'static str) -> impl Scene {
+    bsn! {
+        @FeathersButton {
+            @caption: bsn! { @caption(label) }
+        }
+        Children [
+            @FeathersTooltip {
+                @caption: bsn! { @caption(tip) },
+                @side: {side},
             }
         ]
     }
