@@ -20,6 +20,9 @@
 //! With the `keys` feature, an `ActionKeymap` binds key chords to actions, and the bindings of the
 //! contexts in `ActiveActionContexts` run their actions when their chord is pressed.
 //!
+//! With the `settings` feature, `KeyBindingSettingsPlugin` saves the bindings that differ from the
+//! defaults with `bevy_settings`. An app that does not add it saves nothing.
+//!
 //! [`ActionPalette`] holds the entries a command palette lists besides the actions that need no
 //! arguments.
 //!
@@ -78,6 +81,8 @@ mod menu;
 mod palette;
 mod registry;
 mod run;
+#[cfg(feature = "settings")]
+mod settings;
 #[cfg(feature = "ui")]
 mod ui;
 
@@ -89,8 +94,8 @@ pub use args::*;
 #[cfg(feature = "keys")]
 pub use keys::{
     ActionContextSystems, ActionKeymap, ActionKeymapAppExt, ActionKeymapSystems,
-    ActiveActionContexts, ChordKey, KeyBinding, KeyChord, KeyChordParseError, KeyModifiers,
-    TextInputFocus,
+    ActiveActionContexts, ChordKey, KeyBinding, KeyBindingOverride, KeyChord, KeyChordParseError,
+    KeyModifiers, TextInputFocus,
 };
 #[cfg(feature = "ui")]
 pub use menu::{
@@ -100,6 +105,11 @@ pub use menu::{
 pub use palette::{ActionPalette, ActionPaletteAppExt, PaletteEntry};
 pub use registry::{ActionInfo, EditorActions};
 pub use run::*;
+#[cfg(feature = "settings")]
+pub use settings::{
+    KeyBindingSettingsPlugin, RemovedKeyBinding, ReplacedKeyBinding, SavedActionArg,
+    SavedActionValue, SavedKeyBindings,
+};
 #[cfg(feature = "ui")]
 pub use ui::RunAction;
 
@@ -122,6 +132,7 @@ use registry::ActionEntry;
 /// Adds the [`EditorActions`] registry and the [`ActionPalette`], with the `keys` feature the
 /// `ActionKeymap`, and with the `ui` feature the `RunAction` binding and the context menus of
 /// `ActionContextMenus`.
+
 #[derive(Default)]
 pub struct EditorActionsPlugin;
 

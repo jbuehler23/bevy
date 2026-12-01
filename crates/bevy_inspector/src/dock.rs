@@ -1,13 +1,15 @@
 //! The registry of inspector panels and the docks that show them.
 //!
 //! Every [presentation](crate::presentation) shows the panels in [`InspectorPanels`] in an
-//! [`InspectorDock`]. The inspector registers its own panels there, and an app or another crate
-//! adds one with [`register_inspector_panel`](InspectorPanelAppExt::register_inspector_panel). A
+//! [`InspectorDock`]. [`InspectorDefaultPanelsPlugin`] registers the inspector's own panels there,
+//! and an app or another crate adds one with
+//! [`register_inspector_panel`](InspectorPanelAppExt::register_inspector_panel). A
 //! panel registered while a dock exists is added as the last tab of the group that holds the
 //! panels with the same [`InspectorPanelPlacement`], or in a new group if there is none. A panel
 //! registered again has its open tab rebuilt with the new title and content.
 //!
-//! The Panel menu of [`panel_menu`] lists the registered panels and runs [`TogglePanel`] on them.
+//! The Panel menu of [`panel_menu`] lists the registered panels and runs [`TogglePanel`] on them,
+//! and after them [`ResetLayout`].
 //! The [`OpenPanel`](crate::OpenPanel), [`ClosePanel`](crate::ClosePanel) and [`TogglePanel`] actions trigger [`OpenInspectorPanel`] and
 //! [`CloseInspectorPanel`], which open and close panels in every dock. [`InspectorPanels`] keeps
 //! which panels are closed, and a closed panel stays closed until it is opened again, even when it
@@ -17,7 +19,7 @@ use alloc::{boxed::Box, string::String, vec::Vec};
 
 use accesskit::Role;
 use bevy_a11y::AccessibilityNode;
-use bevy_app::App;
+use bevy_app::{App, Plugin};
 use bevy_camera::visibility::Visibility;
 use bevy_ecs::{
     change_detection::{DetectChanges, DetectChangesMut, Ref},
@@ -31,7 +33,9 @@ use bevy_ecs::{
     system::{Commands, In, Query, Res, ResMut},
     template::template,
 };
-use bevy_editor_actions::{ActionArgs, ActionContextMenu, ActionResult, RunAction};
+use bevy_editor_actions::{
+    ActionArgs, ActionContextMenu, ActionMenuItem, ActionResult, EditorAction, RunAction,
+};
 use bevy_feathers::{
     controls::{
         ButtonVariant, FeathersDock, FeathersMenu, FeathersMenuButton, FeathersMenuItem,
@@ -56,7 +60,8 @@ use bevy_ui_widgets::{
 };
 
 use crate::{
-    actions::{TogglePanel, PANEL_CONTEXT},
+    action_menu::action_menu_scenes,
+    actions::{ResetLayout, TogglePanel, PANEL_CONTEXT},
     details_panel::details_body,
     entity_tree::entity_tree_body,
     pane_header::CenterHeaderRow,
@@ -172,43 +177,54 @@ pub(crate) struct RegisteredPanel {
     pub(crate) revision: u64,
 }
 
+impl InspectorPanel {
+    /// The inspector's entity tree, placed on the left.
+    pub fn entities() -> Self {
+        Self::new("Entities", InspectorPanelPlacement::Left, entity_tree_body)
+    }
+
+    /// The inspector's list of the world's resources, placed on the left.
+    pub fn resources() -> Self {
+        Self::new(
+            "Resources",
+            InspectorPanelPlacement::Left,
+            resource_list_body,
+        )
+    }
+
+    /// The inspector's details of the selected entity, placed on the right.
+    pub fn details() -> Self {
+        Self::new("Details", InspectorPanelPlacement::Right, details_body)
+    }
+}
+
+/// Registers the inspector's own panels: [`InspectorPanel::entities`],
+/// [`InspectorPanel::resources`] and [`InspectorPanel::details`] under
+/// [`InspectorPanels::ENTITIES`], [`InspectorPanels::RESOURCES`] and [`InspectorPanels::DETAILS`].
+///
+/// It is part of `DefaultPlugins` with the `inspector` cargo feature. An app that wants other
+/// panels disables it and registers its own, or some of these, with
+/// [`register_inspector_panel`](InspectorPanelAppExt::register_inspector_panel).
+#[derive(Default)]
+pub struct InspectorDefaultPanelsPlugin;
+
+impl Plugin for InspectorDefaultPanelsPlugin {
+    fn build(&self, app: &mut App) {
+        app.register_inspector_panel(InspectorPanels::ENTITIES, InspectorPanel::entities())
+            .register_inspector_panel(InspectorPanels::RESOURCES, InspectorPanel::resources())
+            .register_inspector_panel(InspectorPanels::DETAILS, InspectorPanel::details());
+    }
+}
+
 /// The panels of the inspector by dock panel key, in registration order.
 ///
-/// The inspector's own panels come first, and registration order is the order of tabs in a group.
-/// It also keeps the keys of closed panels, which every dock leaves out.
-#[derive(Resource)]
+/// It starts empty. Registration order is the order of tabs in a group. It also keeps the keys of
+/// closed panels, which every dock leaves out.
+#[derive(Resource, Default)]
 pub struct InspectorPanels {
     panels: Vec<RegisteredPanel>,
     next_revision: u64,
-    closed: Vec<String>,
-}
-
-impl Default for InspectorPanels {
-    fn default() -> Self {
-        let mut panels = Self {
-            panels: Vec::new(),
-            next_revision: 0,
-            closed: Vec::new(),
-        };
-        panels
-            .register(
-                Self::ENTITIES,
-                InspectorPanel::new("Entities", InspectorPanelPlacement::Left, entity_tree_body),
-            )
-            .register(
-                Self::RESOURCES,
-                InspectorPanel::new(
-                    "Resources",
-                    InspectorPanelPlacement::Left,
-                    resource_list_body,
-                ),
-            )
-            .register(
-                Self::DETAILS,
-                InspectorPanel::new("Details", InspectorPanelPlacement::Right, details_body),
-            );
-        panels
-    }
+    pub(crate) closed: Vec<String>,
 }
 
 impl InspectorPanels {
@@ -572,10 +588,21 @@ pub(crate) fn build_panel_menu(
         if built.entries == entries {
             continue;
         }
-        let items: Vec<_> = entries
+        let mut items: Vec<Box<dyn Scene>> = entries
             .iter()
-            .map(|(key, title)| panel_menu_item(key.clone(), title.clone()))
+            .map(|(key, title)| -> Box<dyn Scene> {
+                Box::new(panel_menu_item(key.clone(), title.clone()))
+            })
             .collect();
+        if !entries.is_empty() {
+            items.extend(action_menu_scenes(alloc::vec![
+                ActionMenuItem::Separator,
+                ActionMenuItem::Action {
+                    label: ResetLayout::LABEL.into(),
+                    run: RunAction::new::<ResetLayout>(),
+                },
+            ]));
+        }
         built.entries = entries;
         commands
             .entity(menu)
@@ -1011,8 +1038,9 @@ pub fn inspector_dock() -> impl Scene {
 
 /// A "Panel" menu listing the registered panels, with a check mark on the open ones.
 ///
-/// Each entry runs [`TogglePanel`]. The menu button takes `variant` and `font_size`, and shows a
-/// chevron after its caption when `arrow` is true.
+/// Each entry runs [`TogglePanel`]. After a separator, an entry runs [`ResetLayout`]. The menu
+/// is empty while no panel is registered. The menu button takes `variant` and `font_size`, and
+/// shows a chevron after its caption when `arrow` is true.
 pub fn panel_menu(variant: ButtonVariant, arrow: bool, font_size: FontSize) -> impl Scene {
     bsn! {
         @FeathersMenu

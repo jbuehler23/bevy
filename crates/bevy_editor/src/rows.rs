@@ -1,0 +1,446 @@
+use alloc::{boxed::Box, string::String, vec::Vec};
+
+use bevy_app::App;
+use bevy_ecs::{
+    change_detection::{DetectChanges, Ref},
+    component::Component,
+    entity::Entity,
+    hierarchy::ChildOf,
+    resource::Resource,
+    system::{Commands, Query, Res, ResMut},
+};
+use bevy_input_focus::InputFocus;
+use bevy_scene::prelude::*;
+
+type SceneFn = Box<dyn Fn() -> Box<dyn Scene> + Send + Sync>;
+
+fn boxed_scene<S: Scene>(scene: impl Fn() -> S + Send + Sync + 'static) -> SceneFn {
+    Box::new(move || -> Box<dyn Scene> { Box::new(scene()) })
+}
+
+struct Slot<P> {
+    key: String,
+    place: P,
+    order: i32,
+    scene: SceneFn,
+    revision: u64,
+}
+
+/// Keyed scenes placed in one of a few places and sorted by order within each.
+pub(crate) struct Slots<P> {
+    slots: Vec<Slot<P>>,
+    next_revision: u64,
+}
+
+impl<P> Default for Slots<P> {
+    fn default() -> Self {
+        Self {
+            slots: Vec::new(),
+            next_revision: 0,
+        }
+    }
+}
+
+impl<P: Copy + PartialEq> Slots<P> {
+    fn insert(&mut self, key: String, place: P, order: i32, scene: SceneFn) {
+        let revision = self.next_revision;
+        self.next_revision += 1;
+        let slot = Slot {
+            key,
+            place,
+            order,
+            scene,
+            revision,
+        };
+        match self.slots.iter_mut().find(|old| old.key == slot.key) {
+            Some(old) => *old = slot,
+            None => self.slots.push(slot),
+        }
+    }
+
+    fn remove(&mut self, key: &str) -> bool {
+        let before = self.slots.len();
+        self.slots.retain(|slot| slot.key != key);
+        self.slots.len() != before
+    }
+
+    fn place(&mut self, key: &str, place: P, order: i32) -> bool {
+        let Some(slot) = self.slots.iter_mut().find(|slot| slot.key == key) else {
+            return false;
+        };
+        slot.place = place;
+        slot.order = order;
+        true
+    }
+
+    fn get(&self, key: &str) -> Option<(P, i32)> {
+        self.slots
+            .iter()
+            .find(|slot| slot.key == key)
+            .map(|slot| (slot.place, slot.order))
+    }
+
+    fn keys(&self, place: P) -> Vec<&str> {
+        self.sorted(place).map(|slot| slot.key.as_str()).collect()
+    }
+
+    fn sorted(&self, place: P) -> impl Iterator<Item = &Slot<P>> {
+        let mut slots: Vec<&Slot<P>> = self.slots.iter().filter(|s| s.place == place).collect();
+        slots.sort_by_key(|slot| slot.order);
+        slots.into_iter()
+    }
+}
+
+/// The scenes a slot container has spawned, by key and revision, in display order.
+#[derive(Component, Clone, Debug, Default)]
+pub(crate) struct BuiltSlots(Vec<(String, u64, Entity)>);
+
+/// Spawns the scenes of `slots` in `place` as the children of `container`, keeping the entities
+/// whose key and revision did not change, and clears the input focus held under a despawned one.
+fn rebuild<P: Copy + PartialEq>(
+    slots: &Slots<P>,
+    place: P,
+    container: Entity,
+    built: &mut BuiltSlots,
+    focus: &mut Option<ResMut<InputFocus>>,
+    parents: &Query<&ChildOf>,
+    commands: &mut Commands,
+) {
+    let wanted: Vec<&Slot<P>> = slots.sorted(place).collect();
+    if built
+        .0
+        .iter()
+        .map(|(key, revision, _)| (key.as_str(), *revision))
+        .eq(wanted.iter().map(|slot| (slot.key.as_str(), slot.revision)))
+    {
+        return;
+    }
+    let mut stale = core::mem::take(&mut built.0);
+    for slot in wanted {
+        let kept = stale
+            .iter()
+            .position(|(key, revision, _)| *key == slot.key && *revision == slot.revision);
+        let entity = match kept {
+            Some(index) => stale.remove(index).2,
+            None => commands.spawn_scene((slot.scene)()).id(),
+        };
+        built.0.push((slot.key.clone(), slot.revision, entity));
+    }
+    for (.., entity) in stale {
+        if let Some(focus) = focus.as_mut()
+            && focus.get().is_some_and(|focused| {
+                focused == entity || parents.iter_ancestors(focused).any(|e| e == entity)
+            })
+        {
+            focus.clear();
+        }
+        commands.entity(entity).despawn();
+    }
+    let order: Vec<Entity> = built.0.iter().map(|(.., entity)| *entity).collect();
+    commands.entity(container).replace_children(&order);
+}
+
+/// Where an [`EditorRow`] sits in the editor presentation.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum EditorRowPosition {
+    /// Above the dock.
+    #[default]
+    Above,
+    /// Below the dock.
+    Below,
+}
+
+/// A row of the editor presentation, such as the menu bar, built by a scene function.
+pub struct EditorRow {
+    position: EditorRowPosition,
+    order: i32,
+    scene: SceneFn,
+}
+
+impl EditorRow {
+    /// A row at `position`, placed by `order` among the rows there, lowest first.
+    pub fn new<S: Scene>(
+        position: EditorRowPosition,
+        order: i32,
+        scene: impl Fn() -> S + Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            position,
+            order,
+            scene: boxed_scene(scene),
+        }
+    }
+
+    /// A row above the dock.
+    pub fn above<S: Scene>(order: i32, scene: impl Fn() -> S + Send + Sync + 'static) -> Self {
+        Self::new(EditorRowPosition::Above, order, scene)
+    }
+
+    /// A row below the dock.
+    pub fn below<S: Scene>(order: i32, scene: impl Fn() -> S + Send + Sync + 'static) -> Self {
+        Self::new(EditorRowPosition::Below, order, scene)
+    }
+}
+
+/// The rows of the editor presentation by key, above and below its dock.
+///
+/// The rows at each position are shown top to bottom by ascending order, and rows of equal order
+/// in registration order. [`EditorPlugin`](crate::EditorPlugin) registers the menu bar under
+/// [`MENU_BAR`](Self::MENU_BAR) above the dock and the status bar under
+/// [`STATUS_BAR`](Self::STATUS_BAR) below it, both with order 0. A row whose registration did not
+/// change keeps its entities when this changes.
+#[derive(Resource, Default)]
+pub struct EditorRows {
+    slots: Slots<EditorRowPosition>,
+}
+
+impl EditorRows {
+    /// The key of the menu bar.
+    pub const MENU_BAR: &'static str = "editor.menu_bar";
+    /// The key of the status bar.
+    pub const STATUS_BAR: &'static str = "editor.status_bar";
+
+    /// Registers `row` under `key`, replacing the row registered there.
+    pub fn insert(&mut self, key: impl Into<String>, row: EditorRow) -> &mut Self {
+        self.slots
+            .insert(key.into(), row.position, row.order, row.scene);
+        self
+    }
+
+    /// Removes the row under `key`. Returns whether there was one.
+    pub fn remove(&mut self, key: &str) -> bool {
+        self.slots.remove(key)
+    }
+
+    /// Moves the row under `key` to `position` with `order`. A row that stays at its position keeps
+    /// its entities, and one moved to the other position is spawned again there. Returns whether
+    /// there was one.
+    pub fn move_row(&mut self, key: &str, position: EditorRowPosition, order: i32) -> bool {
+        self.slots.place(key, position, order)
+    }
+
+    /// The position and order of the row under `key`.
+    pub fn get(&self, key: &str) -> Option<(EditorRowPosition, i32)> {
+        self.slots.get(key)
+    }
+
+    /// The keys of the rows at `position`, top to bottom.
+    pub fn keys(&self, position: EditorRowPosition) -> Vec<&str> {
+        self.slots.keys(position)
+    }
+}
+
+/// The side of the status bar an [`EditorStatusItem`] sits on.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum EditorStatusSide {
+    /// The left end.
+    #[default]
+    Left,
+    /// The right end.
+    Right,
+}
+
+/// An item of the editor's status bar, built by a scene function.
+pub struct EditorStatusItem {
+    side: EditorStatusSide,
+    order: i32,
+    scene: SceneFn,
+}
+
+impl EditorStatusItem {
+    /// An item on `side`, placed by `order` among the items there, lowest first from the left.
+    pub fn new<S: Scene>(
+        side: EditorStatusSide,
+        order: i32,
+        scene: impl Fn() -> S + Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            side,
+            order,
+            scene: boxed_scene(scene),
+        }
+    }
+
+    /// An item on the left side.
+    pub fn left<S: Scene>(order: i32, scene: impl Fn() -> S + Send + Sync + 'static) -> Self {
+        Self::new(EditorStatusSide::Left, order, scene)
+    }
+
+    /// An item on the right side.
+    pub fn right<S: Scene>(order: i32, scene: impl Fn() -> S + Send + Sync + 'static) -> Self {
+        Self::new(EditorStatusSide::Right, order, scene)
+    }
+}
+
+/// The items of the editor's status bar by key.
+///
+/// The items on each side are shown left to right by ascending order, and items of equal order in
+/// registration order. [`EditorPlugin`](crate::EditorPlugin) registers the inspector mode under
+/// [`MODE`](Self::MODE) with order 0 and the frame rate under [`FRAME_TIME`](Self::FRAME_TIME)
+/// with order 10, both on the left. An item whose registration did not change keeps its entities
+/// when this changes.
+#[derive(Resource, Default)]
+pub struct EditorStatusItems {
+    slots: Slots<EditorStatusSide>,
+}
+
+impl EditorStatusItems {
+    /// The key of the item showing the inspector mode.
+    pub const MODE: &'static str = "editor.status.mode";
+    /// The key of the item showing the frame rate and frame time.
+    pub const FRAME_TIME: &'static str = "editor.status.frame_time";
+
+    /// Registers `item` under `key`, replacing the item registered there.
+    pub fn insert(&mut self, key: impl Into<String>, item: EditorStatusItem) -> &mut Self {
+        self.slots
+            .insert(key.into(), item.side, item.order, item.scene);
+        self
+    }
+
+    /// Removes the item under `key`. Returns whether there was one.
+    pub fn remove(&mut self, key: &str) -> bool {
+        self.slots.remove(key)
+    }
+
+    /// Moves the item under `key` to `side` with `order`. An item that stays on its side keeps its
+    /// entities, and one moved to the other side is spawned again there. Returns whether there
+    /// was one.
+    pub fn move_item(&mut self, key: &str, side: EditorStatusSide, order: i32) -> bool {
+        self.slots.place(key, side, order)
+    }
+
+    /// The side and order of the item under `key`.
+    pub fn get(&self, key: &str) -> Option<(EditorStatusSide, i32)> {
+        self.slots.get(key)
+    }
+
+    /// The keys of the items on `side`, left to right.
+    pub fn keys(&self, side: EditorStatusSide) -> Vec<&str> {
+        self.slots.keys(side)
+    }
+}
+
+/// Adds and removes rows of the editor presentation and items of its status bar on an [`App`].
+pub trait EditorShellAppExt {
+    /// Registers `row` in [`EditorRows`] under `key`.
+    fn add_editor_row(&mut self, key: impl Into<String>, row: EditorRow) -> &mut Self;
+
+    /// Removes the row under `key` from [`EditorRows`].
+    fn remove_editor_row(&mut self, key: &str) -> &mut Self;
+
+    /// Registers `item` in [`EditorStatusItems`] under `key`.
+    fn add_editor_status_item(
+        &mut self,
+        key: impl Into<String>,
+        item: EditorStatusItem,
+    ) -> &mut Self;
+
+    /// Removes the item under `key` from [`EditorStatusItems`].
+    fn remove_editor_status_item(&mut self, key: &str) -> &mut Self;
+}
+
+impl EditorShellAppExt for App {
+    fn add_editor_row(&mut self, key: impl Into<String>, row: EditorRow) -> &mut Self {
+        self.world_mut()
+            .get_resource_or_init::<EditorRows>()
+            .insert(key, row);
+        self
+    }
+
+    fn remove_editor_row(&mut self, key: &str) -> &mut Self {
+        self.world_mut()
+            .get_resource_or_init::<EditorRows>()
+            .remove(key);
+        self
+    }
+
+    fn add_editor_status_item(
+        &mut self,
+        key: impl Into<String>,
+        item: EditorStatusItem,
+    ) -> &mut Self {
+        self.world_mut()
+            .get_resource_or_init::<EditorStatusItems>()
+            .insert(key, item);
+        self
+    }
+
+    fn remove_editor_status_item(&mut self, key: &str) -> &mut Self {
+        self.world_mut()
+            .get_resource_or_init::<EditorStatusItems>()
+            .remove(key);
+        self
+    }
+}
+
+/// The container of the rows at one position of the editor presentation.
+#[derive(Component, Clone, Copy, Debug, Default)]
+pub(crate) struct EditorRowSlot(pub(crate) EditorRowPosition);
+
+/// The container of the items on one side of the status bar.
+#[derive(Component, Clone, Copy, Debug, Default)]
+pub(crate) struct EditorStatusSlot(pub(crate) EditorStatusSide);
+
+pub(crate) fn build_rows(
+    rows: Res<EditorRows>,
+    mut containers: Query<(Entity, Ref<EditorRowSlot>, &mut BuiltSlots)>,
+    mut focus: Option<ResMut<InputFocus>>,
+    parents: Query<&ChildOf>,
+    mut commands: Commands,
+) {
+    for (container, slot, mut built) in &mut containers {
+        if rows.is_changed() || slot.is_added() {
+            let built = &mut *built;
+            rebuild(
+                &rows.slots,
+                slot.0,
+                container,
+                built,
+                &mut focus,
+                &parents,
+                &mut commands,
+            );
+        }
+    }
+}
+
+pub(crate) fn build_status_items(
+    items: Res<EditorStatusItems>,
+    mut containers: Query<(Entity, Ref<EditorStatusSlot>, &mut BuiltSlots)>,
+    mut focus: Option<ResMut<InputFocus>>,
+    parents: Query<&ChildOf>,
+    mut commands: Commands,
+) {
+    for (container, slot, mut built) in &mut containers {
+        if items.is_changed() || slot.is_added() {
+            let built = &mut *built;
+            rebuild(
+                &items.slots,
+                slot.0,
+                container,
+                built,
+                &mut focus,
+                &parents,
+                &mut commands,
+            );
+        }
+    }
+}
+
+impl core::fmt::Debug for EditorRows {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("EditorRows")
+            .field("above", &self.keys(EditorRowPosition::Above))
+            .field("below", &self.keys(EditorRowPosition::Below))
+            .finish()
+    }
+}
+
+impl core::fmt::Debug for EditorStatusItems {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("EditorStatusItems")
+            .field("left", &self.keys(EditorStatusSide::Left))
+            .field("right", &self.keys(EditorStatusSide::Right))
+            .finish()
+    }
+}

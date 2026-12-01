@@ -11,7 +11,7 @@ use bevy_feathers::{
     constants::{fonts, size},
     display::caption,
     font_styles::InheritableFont,
-    theme::{InheritableThemeTextColor, ThemeBackgroundColor, ThemeBorderColor},
+    theme::{InheritableThemeTextColor, ThemeBackgroundColor, ThemeBorderColor, ThemedText},
     tokens,
 };
 use bevy_inspector::InspectorMode;
@@ -19,6 +19,8 @@ use bevy_scene::prelude::*;
 use bevy_text::{FontSourceTemplate, FontWeight};
 use bevy_time::{Real, Time};
 use bevy_ui::{px, widget::Text, AlignItems, Display, FlexDirection, Node, UiRect};
+
+use crate::rows::{BuiltSlots, EditorStatusSide, EditorStatusSlot};
 
 /// The status bar item showing the [`InspectorMode`].
 #[derive(Component, Clone, Copy, Debug, Default)]
@@ -30,8 +32,15 @@ pub(crate) struct StatusFrameRate;
 
 const FRAME_RATE_INTERVAL: f32 = 0.5;
 
+/// Marker for the editor's status bar row.
+#[derive(Component, Clone, Copy, Debug, Default)]
+pub struct EditorStatusBar;
+
+/// The status bar row: the items of [`EditorStatusItems`](crate::EditorStatusItems) on its left
+/// and right.
 pub(crate) fn status_bar() -> impl Scene {
     bsn! {
+        EditorStatusBar
         Node {
             flex_direction: FlexDirection::Row,
             align_items: AlignItems::Center,
@@ -50,13 +59,40 @@ pub(crate) fn status_bar() -> impl Scene {
             weight: FontWeight::NORMAL,
         }
         Children [
-            @caption("")
-            StatusMode
+            EditorStatusSlot(EditorStatusSide::Left)
+            BuiltSlots
+            ThemedText
+            Node {
+                flex_direction: FlexDirection::Row,
+                align_items: AlignItems::Center,
+                flex_grow: 1.0,
+                column_gap: px(16),
+            }
             --
-            @caption("")
-            StatusFrameRate
-            Node { display: Display::None }
+            EditorStatusSlot(EditorStatusSide::Right)
+            BuiltSlots
+            ThemedText
+            Node {
+                flex_direction: FlexDirection::Row,
+                align_items: AlignItems::Center,
+                column_gap: px(16),
+            }
         ]
+    }
+}
+
+pub(crate) fn mode_item() -> impl Scene {
+    bsn! {
+        @caption("")
+        StatusMode
+    }
+}
+
+pub(crate) fn frame_time_item() -> impl Scene {
+    bsn! {
+        @caption("")
+        StatusFrameRate
+        Node { display: Display::None }
     }
 }
 

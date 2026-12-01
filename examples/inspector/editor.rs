@@ -2,19 +2,27 @@
 //! dock around the app, and a status bar along the bottom. F12 hides and shows it, and the
 //! dropdown at the right of the menu bar switches between the editor and the overlay.
 //!
-//! The app adds a "Spin" panel below the app, and an entry to the Debug menu that runs an action of
-//! the app's own that resets the cube's rotation.
+//! The app adds a "Spin" panel below the app, an entry to the Debug menu that runs an action of
+//! the app's own that resets the cube's rotation, and an item at the right of the status bar that
+//! shows the cube's angle.
 //!
-//! Run with the `inspector` and `bevy_editor` features enabled:
+//! The editor remembers the presentation, the dock layout, the closed panels and changed key
+//! bindings between runs, in the settings file of the app name it is given. The Panel menu's
+//! "Reset Layout" restores the default layout.
+//!
+//! Run with the `inspector`, `bevy_editor` and `bevy_settings` features enabled:
 //! ```bash
-//! cargo run --example editor --features="inspector bevy_editor"
+//! cargo run --example editor --features="inspector bevy_editor bevy_settings"
 //! ```
 
 use bevy::{
     diagnostic::FrameTimeDiagnosticsPlugin,
-    editor::{EditorMenuAppExt, EditorMenuEntry, EditorMenus, EditorPlugin},
+    editor::{
+        EditorMenuAppExt, EditorMenuEntry, EditorMenus, EditorPlugin, EditorShellAppExt,
+        EditorStatusItem,
+    },
     editor_actions::prelude::*,
-    feathers::display::label,
+    feathers::display::{caption, label},
     inspector::{
         InspectorPanel, InspectorPanelAppExt, InspectorPanelPlacement, InspectorPresentationPlugin,
     },
@@ -24,11 +32,15 @@ use bevy::{
 fn main() {
     App::new()
         .add_plugins((
-            DefaultPlugins.set(InspectorPresentationPlugin {
-                presentation: EditorPlugin::KEY.into(),
-                show_at_startup: true,
-                ..default()
-            }),
+            DefaultPlugins
+                .set(InspectorPresentationPlugin {
+                    presentation: EditorPlugin::KEY.into(),
+                    show_at_startup: true,
+                    ..default()
+                })
+                .set(EditorPlugin {
+                    settings_app_name: Some("org.bevy.examples.editor".into()),
+                }),
             FrameTimeDiagnosticsPlugin::default(),
         ))
         .register_inspector_panel(
@@ -38,6 +50,7 @@ fn main() {
         .register_editor_action::<ResetCube>()
         .add_editor_menu_entry(EditorMenus::DEBUG, EditorMenuEntry::Separator)
         .add_editor_menu_entry(EditorMenus::DEBUG, EditorMenuEntry::action::<ResetCube>())
+        .add_editor_status_item("example.angle", EditorStatusItem::right(0, angle_status))
         .add_systems(Startup, setup)
         .add_systems(Update, (spin, show_angle))
         .run();
@@ -78,6 +91,13 @@ fn spin_panel() -> impl Scene {
             @label("")
             AngleText
         ]
+    }
+}
+
+fn angle_status() -> impl Scene {
+    bsn! {
+        @caption("")
+        AngleText
     }
 }
 

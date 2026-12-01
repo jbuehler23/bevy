@@ -13,7 +13,9 @@ default = []
 # Run actions from widgets and disable widgets whose action is unavailable
 ui = ["dep:bevy_ui", "dep:bevy_ui_widgets", "dep:bevy_input_focus"]
 # Run actions from key chords bound in a keymap
-keys = ["dep:bevy_input"]
+keys = ["dep:bevy_input", "dep:bevy_reflect"]
+# Save the key bindings that differ from the defaults when the app adds SettingsPlugin
+settings = ["keys", "dep:bevy-settings"]
 
 [dependencies]
 # bevy
@@ -25,6 +27,8 @@ bevy_input = { path = "../bevy_input", version = "0.20.0-dev", features = [
 bevy_input_focus = { path = "../bevy_input_focus", version = "0.20.0-dev", optional = true }
 bevy_log = { path = "../bevy_log", version = "0.20.0-dev" }
 bevy_platform = { path = "../bevy_platform", version = "0.20.0-dev" }
+bevy_reflect = { path = "../bevy_reflect", version = "0.20.0-dev", optional = true }
+bevy-settings = { path = "../bevy_settings", version = "0.20.0-dev", optional = true }
 bevy_ui = { path = "../bevy_ui", version = "0.20.0-dev", optional = true }
 bevy_ui_widgets = { path = "../bevy_ui_widgets", version = "0.20.0-dev", optional = true }
 
@@ -33,6 +37,7 @@ thiserror = { version = "2", default-features = false }
 
 [dev-dependencies]
 bevy_math = { path = "../bevy_math", version = "0.20.0-dev" }
+bevy_time = { path = "../bevy_time", version = "0.20.0-dev" }
 
 [lints]
 workspace = true

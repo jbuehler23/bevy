@@ -163,6 +163,7 @@ dev = [
   "file_watcher",
   "inspector",
   "bevy_editor",
+  "bevy_settings",
 ]
 
 # COLLECTION: Features used to build audio Bevy apps.
@@ -4944,14 +4945,26 @@ category = "Dev tools"
 wasm = false
 
 [[example]]
-name = "editor"
-path = "examples/inspector/editor.rs"
+name = "custom_editor"
+path = "examples/inspector/custom_editor.rs"
 doc-scrape-examples = true
 required-features = ["inspector", "bevy_editor"]
 
+[package.metadata.example.custom_editor]
+name = "Custom Editor"
+description = "Builds an editor from parts: chosen panels, a toolbar row, fewer menus and a status item"
+category = "Dev tools"
+wasm = false
+
+[[example]]
+name = "editor"
+path = "examples/inspector/editor.rs"
+doc-scrape-examples = true
+required-features = ["inspector", "bevy_editor", "bevy_settings"]
+
 [package.metadata.example.editor]
 name = "Editor"
-description = "Shows the inspector as an editor with a menu bar, a dock and a status bar"
+description = "Shows the inspector as an editor with a menu bar, a dock and a status bar, and remembers its layout"
 category = "Dev tools"
 wasm = false
 

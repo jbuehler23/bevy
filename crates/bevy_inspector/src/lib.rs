@@ -25,6 +25,11 @@
 //!
 //! The inspector's controls run editor actions, such as [`PlayTime`] and [`TogglePanel`], which
 //! other tools can run by id too.
+//!
+//! With the `settings` cargo feature, an app that adds `InspectorSettingsPlugin` and
+//! `bevy_settings::SettingsPlugin` keeps the current presentation, each presentation's dock layout,
+//! the closed panels and the changed key bindings between runs. An app that does not add it saves
+//! none of these.
 
 extern crate alloc;
 
@@ -46,6 +51,8 @@ pub mod presentation;
 #[cfg(feature = "remote")]
 pub mod remote;
 pub mod resource_list;
+#[cfg(feature = "settings")]
+pub mod settings;
 pub mod time_controls;
 pub mod world_tabs;
 
@@ -82,9 +89,9 @@ use bevy_ui_widgets::{DockSystems, SelectedTreeItem};
 
 pub use crate::actions::*;
 pub use crate::dock::{
-    inspector_dock, inspector_dock_tree, panel_menu, CloseInspectorPanel, InspectorDock,
-    InspectorPanel, InspectorPanelAppExt, InspectorPanelPlacement, InspectorPanels,
-    OpenInspectorPanel,
+    inspector_dock, inspector_dock_tree, panel_menu, CloseInspectorPanel,
+    InspectorDefaultPanelsPlugin, InspectorDock, InspectorPanel, InspectorPanelAppExt,
+    InspectorPanelPlacement, InspectorPanels, OpenInspectorPanel,
 };
 pub use crate::mode_toggle::mode_toggle;
 pub use crate::overlay::{InspectorOverlay, InspectorOverlayPlugin};
@@ -97,6 +104,8 @@ pub use crate::presentation::{
     InspectorPresentation, InspectorPresentationAppExt, InspectorPresentationPlugin,
     InspectorPresentationRoot, InspectorPresentations,
 };
+#[cfg(feature = "settings")]
+pub use crate::settings::InspectorSettingsPlugin;
 
 use crate::column_split::ColumnSplitPlugin;
 use crate::details_panel::{

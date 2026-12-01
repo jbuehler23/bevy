@@ -1,4 +1,4 @@
-use alloc::{string::String, vec::Vec};
+use alloc::{boxed::Box, string::String, vec::Vec};
 
 use bevy_app::App;
 use bevy_ecs::{
@@ -7,7 +7,6 @@ use bevy_ecs::{
     component::Mutable,
     entity::Entity,
     hierarchy::{ChildOf, Children},
-    query::With,
     resource::Resource,
     system::{Commands, Query, Res, ResMut},
 };
@@ -21,7 +20,7 @@ use bevy_feathers::{
     font_styles::InheritableFont,
 };
 use bevy_input_focus::InputFocus;
-use bevy_inspector::action_menu::action_menu_scenes;
+use bevy_inspector::{action_menu::action_menu_scenes, panel_menu};
 use bevy_scene::prelude::*;
 use bevy_ui::InteractionDisabled;
 
@@ -97,21 +96,47 @@ impl MenuList {
     fn get(&self, title: &str) -> Option<&EditorMenu> {
         self.menus.iter().find(|menu| menu.title == title)
     }
+
+    fn position(&self, title: &str) -> Option<usize> {
+        self.menus.iter().position(|menu| menu.title == title)
+    }
+
+    fn remove(&mut self, title: &str) -> bool {
+        let before = self.menus.len();
+        self.menus.retain(|menu| menu.title != title);
+        self.menus.len() != before
+    }
+
+    fn move_to(&mut self, title: &str, index: usize) -> bool {
+        let Some(from) = self.position(title) else {
+            return false;
+        };
+        let menu = self.menus.remove(from);
+        self.menus.insert(index.min(self.menus.len()), menu);
+        true
+    }
 }
 
 /// A set of menus shown in a row, such as the menu bar.
 pub(crate) trait MenuSet: Resource {
     fn list(&self) -> &MenuList;
     fn is_standard(title: &str) -> bool;
+    /// The scene of a menu that shows content of its own instead of entries.
+    fn special_menu(_title: &str) -> Option<Box<dyn Scene>> {
+        None
+    }
 }
 
 /// The menus of the editor's menu bar, in the order they are shown.
 ///
-/// It always holds the standard menus [`FILE`](Self::FILE), [`EDIT`](Self::EDIT),
-/// [`DEBUG`](Self::DEBUG), [`PROJECT`](Self::PROJECT) and [`HELP`](Self::HELP), in that order.
-/// Other menus go between Project and Help, in the order they are added. The menu bar shows a
-/// standard menu with no entries as disabled and leaves out any other menu with no entries. It is
-/// rebuilt when this or [`EditorActions`] changes.
+/// It starts with the standard menus [`FILE`](Self::FILE), [`EDIT`](Self::EDIT),
+/// [`DEBUG`](Self::DEBUG), [`PROJECT`](Self::PROJECT) and [`HELP`](Self::HELP), with the
+/// inspector's Panel menu, [`PANEL`](Self::PANEL), after Edit. Other menus go before Help, or at
+/// the end when there is no Help menu, in the order they are added. Any menu can be removed with
+/// [`remove`](Self::remove) and moved with [`move_to`](Self::move_to); adding an entry to a
+/// removed menu adds it again. The menu bar shows a standard menu with no entries as disabled and
+/// leaves out any other menu with no entries. The Panel menu lists the inspector's panels and
+/// shows no entries of its own. The menu bar is rebuilt when this or [`EditorActions`] changes.
 #[derive(Resource, Debug)]
 pub struct EditorMenus {
     list: MenuList,
@@ -120,12 +145,24 @@ pub struct EditorMenus {
 impl Default for EditorMenus {
     fn default() -> Self {
         Self {
-            list: MenuList::new(&Self::STANDARD, Some(Self::HELP)),
+            list: MenuList::new(
+                &[
+                    Self::FILE,
+                    Self::EDIT,
+                    Self::PANEL,
+                    Self::DEBUG,
+                    Self::PROJECT,
+                    Self::HELP,
+                ],
+                Some(Self::HELP),
+            ),
         }
     }
 }
 
 impl EditorMenus {
+    /// The title of the inspector's Panel menu.
+    pub const PANEL: &'static str = "Panel";
     /// The title of the standard File menu.
     pub const FILE: &'static str = "File";
     /// The title of the standard Edit menu.
@@ -164,6 +201,22 @@ impl EditorMenus {
     pub fn iter(&self) -> impl Iterator<Item = &EditorMenu> {
         self.list.menus.iter()
     }
+
+    /// The index of the menu titled `title` in the order they are shown.
+    pub fn position(&self, title: &str) -> Option<usize> {
+        self.list.position(title)
+    }
+
+    /// Removes the menu titled `title` with its entries. Returns whether there was one.
+    pub fn remove(&mut self, title: &str) -> bool {
+        self.list.remove(title)
+    }
+
+    /// Moves the menu titled `title` to `index` in the order they are shown, or to the end when
+    /// `index` is past it. Returns whether there was one.
+    pub fn move_to(&mut self, title: &str, index: usize) -> bool {
+        self.list.move_to(title, index)
+    }
 }
 
 impl MenuSet for EditorMenus {
@@ -173,6 +226,15 @@ impl MenuSet for EditorMenus {
 
     fn is_standard(title: &str) -> bool {
         Self::is_standard(title)
+    }
+
+    fn special_menu(title: &str) -> Option<Box<dyn Scene>> {
+        (title == Self::PANEL).then(|| -> Box<dyn Scene> {
+            Box::new(bsn! {
+                @panel_menu(ButtonVariant::Plain, false, size::COMPACT_FONT)
+                EditorPanelMenu
+            })
+        })
     }
 }
 
@@ -243,6 +305,9 @@ pub trait EditorMenuAppExt {
     /// Adds an empty menu titled `title` before the Help menu, if there is none with that title.
     fn add_editor_menu(&mut self, title: impl Into<String>) -> &mut Self;
 
+    /// Removes the menu titled `title` from [`EditorMenus`].
+    fn remove_editor_menu(&mut self, title: &str) -> &mut Self;
+
     /// Adds `entry` as the last entry of the menu titled `menu`, adding the menu if needed.
     fn add_editor_menu_entry(
         &mut self,
@@ -264,6 +329,13 @@ impl EditorMenuAppExt for App {
         self.world_mut()
             .get_resource_or_init::<EditorMenus>()
             .menu_mut(title);
+        self
+    }
+
+    fn remove_editor_menu(&mut self, title: &str) -> &mut Self {
+        self.world_mut()
+            .get_resource_or_init::<EditorMenus>()
+            .remove(title);
         self
     }
 
@@ -296,6 +368,7 @@ impl EditorMenuAppExt for App {
 pub(crate) struct BuiltMenu {
     title: String,
     entries: Vec<ActionMenuItem>,
+    special: bool,
 }
 
 /// The part of the menu bar that holds the menus of [`EditorMenus`] and the Panel menu.
@@ -330,7 +403,7 @@ impl MenuRow for ScenePaneMenuBar {
     }
 }
 
-/// Marker for the inspector's Panel menu, which the menu bar places after the Edit menu.
+/// Marker for the inspector's Panel menu in the menu bar.
 #[derive(Component, Clone, Copy, Debug, Default)]
 pub(crate) struct EditorPanelMenu;
 
@@ -342,10 +415,19 @@ fn built_menus<M: MenuSet>(menus: &M, actions: &EditorActions) -> Vec<BuiltMenu>
         .list()
         .menus
         .iter()
-        .filter(|menu| M::is_standard(&menu.title) || !menu.entries.is_empty())
-        .map(|menu| BuiltMenu {
-            title: menu.title.clone(),
-            entries: action_menu_items(&menu.entries, actions, &ActionArgs::new()),
+        .filter_map(|menu| {
+            if M::special_menu(&menu.title).is_some() {
+                return Some(BuiltMenu {
+                    title: menu.title.clone(),
+                    entries: Vec::new(),
+                    special: true,
+                });
+            }
+            (M::is_standard(&menu.title) || !menu.entries.is_empty()).then(|| BuiltMenu {
+                title: menu.title.clone(),
+                entries: action_menu_items(&menu.entries, actions, &ActionArgs::new()),
+                special: false,
+            })
         })
         .collect()
 }
@@ -353,14 +435,13 @@ fn built_menus<M: MenuSet>(menus: &M, actions: &EditorActions) -> Vec<BuiltMenu>
 pub(crate) fn build_menu_row<R: MenuRow>(
     menus: Res<R::Menus>,
     actions: Res<EditorActions>,
-    mut bars: Query<(Entity, &mut R, Option<&Children>)>,
-    panel_menus: Query<(), With<EditorPanelMenu>>,
+    mut bars: Query<(Entity, &mut R)>,
     parents: Query<&ChildOf>,
     mut focus: Option<ResMut<InputFocus>>,
     mut commands: Commands,
 ) {
     let changed = menus.is_changed() || actions.is_changed();
-    for (bar, mut bar_menus, children) in &mut bars {
+    for (bar, mut bar_menus) in &mut bars {
         if !(changed || bar_menus.is_added()) {
             continue;
         }
@@ -378,7 +459,10 @@ pub(crate) fn build_menu_row<R: MenuRow>(
         for menu in wanted {
             let entity = match stale.iter().position(|(old, _)| *old == menu) {
                 Some(index) => stale.remove(index).1,
-                None => commands.spawn_scene(editor_menu(menu.clone())).id(),
+                None => match R::Menus::special_menu(&menu.title) {
+                    Some(scene) => commands.spawn_scene(scene).id(),
+                    None => commands.spawn_scene(editor_menu(menu.clone())).id(),
+                },
             };
             built.push((menu, entity));
         }
@@ -392,19 +476,7 @@ pub(crate) fn build_menu_row<R: MenuRow>(
             }
             commands.entity(menu).despawn();
         }
-        let mut order: Vec<Entity> = built.iter().map(|(_, menu)| *menu).collect();
-        if let Some(panel) = children
-            .into_iter()
-            .flatten()
-            .copied()
-            .find(|&child| panel_menus.contains(child))
-        {
-            let after_edit = built
-                .iter()
-                .position(|(menu, _)| menu.title == EditorMenus::EDIT)
-                .map_or(0, |index| index + 1);
-            order.insert(after_edit, panel);
-        }
+        let order: Vec<Entity> = built.iter().map(|(_, menu)| *menu).collect();
         commands.entity(bar).replace_children(&order);
         *bar_menus.built_mut() = built;
     }

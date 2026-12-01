@@ -4,8 +4,8 @@
     html_favicon_url = "https://bevy.org/assets/icon.png"
 )]
 
-//! An editor presentation of the inspector: a menu bar, the inspector's panels in a dock, and a
-//! status bar.
+//! An editor presentation of the inspector: rows such as a menu bar above the inspector's panels
+//! in a dock, and rows such as a status bar below it.
 //!
 //! [`EditorPlugin`] registers the presentation [`EditorPlugin::KEY`] with the inspector. The
 //! inspector's presentation list or the `inspector.presentation.set` action switches to it, and the
@@ -13,26 +13,37 @@
 //! [`InspectorPresentationPlugin`] to [`EditorPlugin::KEY`]. Its dock shows the same panels as the
 //! overlay in a layout of its own, and the group in the middle shows the app.
 //!
-//! The menu bar holds, from left to right, the Bevy logo, the menus of [`EditorMenus`] with the
-//! inspector's Panel menu after Edit, the Edit and Preview toggle, a dropdown with the current
+//! The rows come from [`EditorRows`], where the plugin registers the menu bar and the status bar
+//! like an app registers a row of its own. The menu bar holds, from left to right, the Bevy logo,
+//! the menus of [`EditorMenus`], the Edit and Preview toggle, a dropdown with the current
 //! presentation, and the time controls. Each menu entry runs an editor action, is disabled while
 //! the action is unavailable and shows the chord bound to it. While the editor is shown, the key
-//! bindings of [`EditorPlugin::KEY_CONTEXT`] are active. The status bar shows the
-//! [`InspectorMode`], and the frame rate and frame time when `FrameTimeDiagnosticsPlugin` is added.
+//! bindings of [`EditorPlugin::KEY_CONTEXT`] are active. The status bar shows the items of
+//! [`EditorStatusItems`]: the [`InspectorMode`], and the frame rate and frame time when
+//! `FrameTimeDiagnosticsPlugin` is added.
 //!
 //! [`InspectorMode`]: bevy_inspector::InspectorMode
 
 extern crate alloc;
 
+use alloc::string::String;
+
 mod menu;
+mod rows;
 mod status;
 
 #[cfg(test)]
 mod tests;
 
 pub use menu::*;
+pub use rows::{
+    EditorRow, EditorRowPosition, EditorRows, EditorShellAppExt, EditorStatusItem,
+    EditorStatusItems, EditorStatusSide,
+};
+pub use status::EditorStatusBar;
 
-use menu::{build_menu_row, EditorMenuBar, EditorPanelMenu, ScenePaneMenuBar};
+use menu::{build_menu_row, EditorMenuBar, ScenePaneMenuBar};
+use rows::{build_rows, build_status_items, BuiltSlots, EditorRowSlot};
 
 use bevy_app::{App, AppExit, Plugin, PostUpdate, PreUpdate, Update};
 use bevy_asset::embedded_asset;
@@ -42,7 +53,7 @@ use bevy_ecs::{
     hierarchy::Children,
     message::MessageWriter,
     name::Name,
-    schedule::IntoScheduleConfigs,
+    schedule::{common_conditions::any_with_component, IntoScheduleConfigs},
     system::{In, Query, ResMut},
     template::template,
 };
@@ -53,14 +64,13 @@ use bevy_editor_actions::{
 use bevy_feathers::{
     constants::{fonts, size},
     containers::flex_spacer,
-    controls::ButtonVariant,
     display::caption,
     font_styles::InheritableFont,
     theme::{InheritableThemeTextColor, ThemeBackgroundColor, ThemeBorderColor},
     tokens,
 };
 use bevy_inspector::{
-    entity_tree::InspectorUi, inspector_dock, mode_toggle, panel_menu, presentation_dropdown,
+    entity_tree::InspectorUi, inspector_dock, mode_toggle, presentation_dropdown,
     time_controls::time_controls, InspectorCenterHeader, InspectorMode, InspectorPresentation,
     InspectorPresentationAppExt, InspectorPresentationPlugin, InspectorPresentationRoot, PauseTime,
     PlayTime, SetInspectorMode, StepTime, ToggleCommandPalette,
@@ -79,10 +89,18 @@ use bevy_ui_widgets::DragOverlayRoot;
 /// It adds [`InspectorPresentationPlugin`] if needed, registers [`Quit`] and binds it to `Ctrl+Q`
 /// in [`KEY_CONTEXT`](Self::KEY_CONTEXT), and fills the standard menus: File with Quit, Debug with
 /// the inspector's play, pause and step actions and the Edit and Preview modes, and Help with the
-/// command palette. The presentation renders with `bevy_feathers`, so the app also needs
-/// `FeathersPlugins`, which the inspector overlay in `DefaultPlugins` adds.
+/// command palette. It registers the menu bar and the status bar in [`EditorRows`] and the mode
+/// and frame time items in [`EditorStatusItems`]. The presentation renders with
+/// `bevy_feathers`, so the app also needs `FeathersPlugins`, which the inspector overlay in
+/// `DefaultPlugins` adds.
 #[derive(Default)]
-pub struct EditorPlugin;
+pub struct EditorPlugin {
+    /// When set, the plugin adds `InspectorSettingsPlugin` and `bevy_settings::SettingsPlugin`
+    /// with this app name, each unless it has been added, so the inspector's presentation and
+    /// layout and the changed key bindings are kept between runs. Saving needs the `settings`
+    /// cargo feature, and without it this only logs a warning.
+    pub settings_app_name: Option<String>,
+}
 
 impl EditorPlugin {
     /// The key the editor presentation is registered under.
@@ -100,6 +118,21 @@ impl Plugin for EditorPlugin {
         embedded_asset!(app, "assets/bevy_bird.png");
         app.init_resource::<EditorMenus>()
             .init_resource::<ScenePaneMenus>()
+            .init_resource::<EditorRows>()
+            .init_resource::<EditorStatusItems>()
+            .add_editor_row(EditorRows::MENU_BAR, EditorRow::above(0, menu_bar))
+            .add_editor_row(
+                EditorRows::STATUS_BAR,
+                EditorRow::below(0, status::status_bar),
+            )
+            .add_editor_status_item(
+                EditorStatusItems::MODE,
+                EditorStatusItem::left(0, status::mode_item),
+            )
+            .add_editor_status_item(
+                EditorStatusItems::FRAME_TIME,
+                EditorStatusItem::left(10, status::frame_time_item),
+            )
             .register_inspector_presentation(
                 Self::KEY,
                 InspectorPresentation::new("Editor", editor_scene),
@@ -134,6 +167,8 @@ impl Plugin for EditorPlugin {
             .add_systems(
                 PostUpdate,
                 (
+                    build_rows.run_if(any_with_component::<EditorRowSlot>),
+                    build_status_items.run_if(any_with_component::<rows::EditorStatusSlot>),
                     build_menu_row::<EditorMenuBar>,
                     build_menu_row::<ScenePaneMenuBar>,
                 )
@@ -142,8 +177,38 @@ impl Plugin for EditorPlugin {
             )
             .add_systems(
                 Update,
-                (status::show_mode, status::show_frame_rate).ambiguous_with_all(),
+                (
+                    status::show_mode.run_if(any_with_component::<status::StatusMode>),
+                    status::show_frame_rate.run_if(any_with_component::<status::StatusFrameRate>),
+                )
+                    .ambiguous_with_all(),
             );
+        self.add_settings(app);
+    }
+}
+
+impl EditorPlugin {
+    #[cfg(feature = "settings")]
+    fn add_settings(&self, app: &mut App) {
+        let Some(name) = &self.settings_app_name else {
+            return;
+        };
+        if !app.is_plugin_added::<bevy_inspector::InspectorSettingsPlugin>() {
+            app.add_plugins(bevy_inspector::InspectorSettingsPlugin);
+        }
+        if !app.is_plugin_added::<bevy_settings::SettingsPlugin>() {
+            app.add_plugins(bevy_settings::SettingsPlugin::new(name));
+        }
+    }
+
+    #[cfg(not(feature = "settings"))]
+    fn add_settings(&self, _app: &mut App) {
+        if self.settings_app_name.is_some() {
+            bevy_log::warn!(
+                "EditorPlugin::settings_app_name is set, but bevy_editor was built without its \
+                 settings feature, so nothing is saved"
+            );
+        }
     }
 }
 
@@ -179,6 +244,10 @@ impl EditorAction for Quit {
 #[derive(Component, Clone, Copy, Debug, Default)]
 pub struct EditorRoot;
 
+/// Marker for the menu bar row.
+#[derive(Component, Clone, Copy, Debug, Default)]
+pub struct EditorMenuBarRow;
+
 /// Marker for the Bevy logo at the start of the menu bar.
 #[derive(Component, Clone, Copy, Debug, Default)]
 pub struct EditorLogo;
@@ -202,18 +271,31 @@ fn editor_scene() -> impl Scene {
         DragOverlayRoot
         Pickable::IGNORE
         Children [
-            @menu_bar()
+            EditorRowSlot(EditorRowPosition::Above)
+            BuiltSlots
+            Node {
+                flex_direction: FlexDirection::Column,
+                flex_shrink: 0.0,
+            }
+            Pickable::IGNORE
             --
             @inspector_dock()
             template(|_| Ok(InspectorCenterHeader::new(scene_pane_header)))
             --
-            @status::status_bar()
+            EditorRowSlot(EditorRowPosition::Below)
+            BuiltSlots
+            Node {
+                flex_direction: FlexDirection::Column,
+                flex_shrink: 0.0,
+            }
+            Pickable::IGNORE
         ]
     }
 }
 
 fn menu_bar() -> impl Scene {
     bsn! {
+        EditorMenuBarRow
         Node {
             flex_direction: FlexDirection::Row,
             align_items: AlignItems::Center,
@@ -263,10 +345,6 @@ fn menu_bar() -> impl Scene {
                 align_items: AlignItems::Center,
                 column_gap: px(2),
             }
-            Children [
-                @panel_menu(ButtonVariant::Plain, false, size::COMPACT_FONT)
-                EditorPanelMenu
-            ]
             --
             @flex_spacer()
             --

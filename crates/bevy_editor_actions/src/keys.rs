@@ -10,10 +10,14 @@ use bevy_ecs::{
     world::World,
 };
 use bevy_input::{
-    keyboard::{Key, KeyCode, KeyboardInput},
+    keyboard::{Key, KeyCode, KeyboardInput, NativeKeyCode},
     ButtonInput, ButtonState, InputSystems,
 };
 use bevy_log::debug;
+use bevy_reflect::{
+    enums::{DynamicEnum, DynamicVariant, VariantInfo},
+    FromReflect, TypeInfo, Typed,
+};
 use thiserror::Error;
 
 use crate::{run::run_queued, ActionArgs, ActionError, EditorAction, EditorActionsWorldExt};
@@ -70,11 +74,14 @@ pub enum ChordKey {
 /// whether Shift was held, so Shift is not compared for it. A [`ChordKey::Code`] is the physical
 /// key, and all four modifiers are compared.
 ///
-/// It parses from and formats to the readable form. A single character is a character key, and
-/// `Plus` names `+`. The names `F1` to `F24`, `Up`, `Down`, `Left`, `Right`, `Enter`, `Escape`,
-/// `Tab`, `Space`, `Backspace`, `Delete`, `Insert`, `Home`, `End`, `PageUp`, `PageDown`, and
-/// `Numpad0` to `Numpad9` and the other numpad keys by their [`KeyCode`] name are physical keys.
-/// Other physical keys format with their [`KeyCode`] name and do not parse.
+/// It parses from and formats to the readable form, and parsing what it formats gives the same
+/// chord back. A single character is a character key, `Plus` names `+`, `SpaceChar` names the
+/// space character, and `U` followed by a hexadecimal code point, such as `U0041`, names any other
+/// character, which formats that way when its plain form would not parse back to it. The names
+/// `F1` to `F24`, `Up`, `Down`, `Left`, `Right`, `Enter`, `Escape`, `Tab`, `Space`, `Backspace`,
+/// `Delete`, `Insert`, `Home`, `End`, `PageUp`, `PageDown`, and every [`KeyCode`] variant name,
+/// such as `KeyW` or `Backquote`, are physical keys. A key the platform does not identify formats
+/// and parses as `Unidentified(Xkb(42))`, with its native code.
 ///
 /// ```
 /// # use bevy_editor_actions::KeyChord;
@@ -273,7 +280,68 @@ const CODE_NAMES: &[(KeyCode, &str)] = &[
     (KeyCode::NumpadEnter, "NumpadEnter"),
 ];
 
-const CHARACTER_NAMES: &[(char, &str)] = &[('+', "Plus")];
+const CHARACTER_NAMES: &[(char, &str)] = &[('+', "Plus"), (' ', "SpaceChar")];
+
+/// The physical key named by a [`KeyCode`] variant name, without case, or by
+/// `Unidentified(..)` with a native code in the form [`KeyCode`]'s `Debug` writes it.
+fn code_by_variant_name(name: &str) -> Option<KeyCode> {
+    let lower = name.to_ascii_lowercase();
+    if let Some(native) = lower
+        .strip_prefix("unidentified(")
+        .and_then(|rest| rest.strip_suffix(')'))
+    {
+        return native_code(native).map(KeyCode::Unidentified);
+    }
+    let TypeInfo::Enum(info) = KeyCode::type_info() else {
+        return None;
+    };
+    let variant = info.iter().find(|variant| {
+        matches!(variant, VariantInfo::Unit(_)) && variant.name().eq_ignore_ascii_case(name)
+    })?;
+    KeyCode::from_reflect(&DynamicEnum::new(variant.name(), DynamicVariant::Unit))
+}
+
+fn native_code(lower: &str) -> Option<NativeKeyCode> {
+    if lower == "unidentified" {
+        return Some(NativeKeyCode::Unidentified);
+    }
+    let (kind, number) = lower.split_once('(')?;
+    let number = number.strip_suffix(')')?;
+    match kind {
+        "android" => number.parse().ok().map(NativeKeyCode::Android),
+        "macos" => number.parse().ok().map(NativeKeyCode::MacOS),
+        "windows" => number.parse().ok().map(NativeKeyCode::Windows),
+        "xkb" => number.parse().ok().map(NativeKeyCode::Xkb),
+        _ => None,
+    }
+}
+
+/// The character named by `U` and a hexadecimal code point.
+fn character_by_code_point(name: &str) -> Option<char> {
+    let digits = name.strip_prefix(['U', 'u'])?;
+    if digits.is_empty() || !digits.chars().all(|c| c.is_ascii_hexdigit()) {
+        return None;
+    }
+    char::from_u32(u32::from_str_radix(digits, 16).ok()?)
+}
+
+/// The single character that formats `character` and parses back to it, if there is one.
+fn plain_form(character: char) -> Option<char> {
+    let mut upper = character.to_uppercase();
+    let upper = match (upper.next(), upper.next()) {
+        (Some(upper), None) => Some(upper),
+        _ => None,
+    };
+    [upper, Some(character)]
+        .into_iter()
+        .flatten()
+        .find(|&shown| {
+            !shown.is_whitespace()
+                && !shown.is_control()
+                && shown != '+'
+                && fold(shown) == character
+        })
+}
 
 /// Why a [`KeyChord`] did not parse.
 #[derive(Error, Clone, Debug, PartialEq, Eq)]
@@ -316,23 +384,23 @@ impl FromStr for KeyChord {
             }
             *flag = true;
         }
-        let code = CODE_NAMES
-            .iter()
-            .find(|(_, name)| name.eq_ignore_ascii_case(key))
-            .map(|(code, _)| ChordKey::Code(*code));
-        let named = CHARACTER_NAMES
-            .iter()
-            .find(|(_, name)| name.eq_ignore_ascii_case(key))
-            .map(|(character, _)| ChordKey::Character(*character));
         let mut chars = key.chars();
-        let single = match (chars.next(), chars.next()) {
+        let key = match (chars.next(), chars.next()) {
             (Some(character), None) => Some(ChordKey::Character(fold(character))),
-            _ => None,
-        };
-        let key = code
-            .or(named)
-            .or(single)
-            .ok_or_else(|| KeyChordParseError::UnknownKey(key.into()))?;
+            _ => CODE_NAMES
+                .iter()
+                .find(|(_, name)| name.eq_ignore_ascii_case(key))
+                .map(|(code, _)| ChordKey::Code(*code))
+                .or_else(|| code_by_variant_name(key).map(ChordKey::Code))
+                .or_else(|| {
+                    CHARACTER_NAMES
+                        .iter()
+                        .find(|(_, name)| name.eq_ignore_ascii_case(key))
+                        .map(|(character, _)| ChordKey::Character(*character))
+                })
+                .or_else(|| character_by_code_point(key).map(ChordKey::Character)),
+        }
+        .ok_or_else(|| KeyChordParseError::UnknownKey(key.into()))?;
         Ok(Self { key, modifiers })
     }
 }
@@ -364,10 +432,9 @@ impl fmt::Display for KeyChord {
                 if let Some((_, name)) = CHARACTER_NAMES.iter().find(|(c, _)| *c == character) {
                     return f.write_str(name);
                 }
-                let mut upper = character.to_uppercase();
-                match (upper.next(), upper.next()) {
-                    (Some(upper), None) => write!(f, "{upper}"),
-                    _ => write!(f, "{character}"),
+                match plain_form(character) {
+                    Some(shown) => write!(f, "{shown}"),
+                    None => write!(f, "U{:04X}", u32::from(character)),
                 }
             }
         }
@@ -420,6 +487,20 @@ impl KeyBinding {
     fn runs(&self, action: &str, args: &ActionArgs) -> bool {
         self.action == action && self.args == *args
     }
+
+    fn same_target(&self, other: &KeyBinding) -> bool {
+        self.runs(&other.action, &other.args) && self.context == other.context
+    }
+}
+
+/// A default binding of an [`ActionKeymap`] that is bound to another chord or removed, from
+/// [`ActionKeymap::overrides`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct KeyBindingOverride {
+    /// The default binding.
+    pub default: KeyBinding,
+    /// The chord its action is bound to instead, or `None` when the binding was removed.
+    pub chord: Option<KeyChord>,
 }
 
 /// The key bindings that run editor actions, in registration order.
@@ -501,6 +582,53 @@ impl ActionKeymap {
     /// The bindings, in registration order.
     pub fn iter(&self) -> impl Iterator<Item = &KeyBinding> {
         self.bindings.iter()
+    }
+
+    /// The default bindings, in registration order.
+    pub fn defaults(&self) -> impl Iterator<Item = &KeyBinding> {
+        self.defaults.iter()
+    }
+
+    /// The default bindings that are no longer bound as added: each with the chord a binding of
+    /// the same action, arguments and context uses instead, or with `None` when there is none.
+    /// Bindings added with [`insert`](Self::insert) that take no default's place are left out.
+    pub fn overrides(&self) -> Vec<KeyBindingOverride> {
+        let mut used = alloc::vec![false; self.bindings.len()];
+        let mut changed = Vec::new();
+        for default in &self.defaults {
+            match (0..self.bindings.len()).find(|&i| !used[i] && self.bindings[i] == *default) {
+                Some(index) => used[index] = true,
+                None => changed.push(default),
+            }
+        }
+        changed
+            .into_iter()
+            .map(|default| {
+                let replacement = (0..self.bindings.len())
+                    .find(|&i| !used[i] && self.bindings[i].same_target(default));
+                if let Some(index) = replacement {
+                    used[index] = true;
+                }
+                KeyBindingOverride {
+                    default: default.clone(),
+                    chord: replacement.map(|index| self.bindings[index].chord),
+                }
+            })
+            .collect()
+    }
+
+    /// Rebinds or removes the binding equal to `change.default`. Returns whether there was one.
+    pub fn apply_override(&mut self, change: &KeyBindingOverride) -> bool {
+        let Some(index) = self.bindings.iter().position(|b| *b == change.default) else {
+            return false;
+        };
+        match change.chord {
+            Some(chord) => self.bindings[index].chord = chord,
+            None => {
+                self.bindings.remove(index);
+            }
+        }
+        true
     }
 
     /// The chord that runs `action` with `args`, for display. When several bindings do, it is
@@ -1238,5 +1366,129 @@ mod tests {
         focus_text_input(&mut app, false);
         app.update();
         assert!(!app.world().resource::<TextInputFocus>().0);
+    }
+
+    #[test]
+    fn every_chord_parses_back_from_its_text() {
+        let TypeInfo::Enum(info) = KeyCode::type_info() else {
+            panic!("KeyCode is an enum");
+        };
+        let mut keys: Vec<ChordKey> = info
+            .iter()
+            .filter_map(|variant| code_by_variant_name(variant.name()))
+            .map(ChordKey::Code)
+            .collect();
+        assert!(keys.len() > 150, "{}", keys.len());
+        keys.extend(
+            [
+                NativeKeyCode::Unidentified,
+                NativeKeyCode::Android(7),
+                NativeKeyCode::MacOS(12),
+                NativeKeyCode::Windows(65535),
+                NativeKeyCode::Xkb(42),
+            ]
+            .map(|native| ChordKey::Code(KeyCode::Unidentified(native))),
+        );
+        keys.extend(
+            (0..0x3000)
+                .filter_map(char::from_u32)
+                .chain([
+                    '\u{3000}',
+                    '\u{feff}',
+                    '\u{1f600}',
+                    '\u{10ffff}',
+                    '\u{0130}',
+                    '\u{1e9e}',
+                ])
+                .map(ChordKey::Character),
+        );
+        let modifiers = [
+            KeyModifiers::NONE,
+            KeyModifiers {
+                ctrl: true,
+                shift: true,
+                alt: true,
+                super_key: true,
+            },
+        ];
+        for key in keys {
+            for modifiers in modifiers {
+                let chord = KeyChord { key, modifiers };
+                let text = chord.to_string();
+                assert_eq!(text.parse::<KeyChord>(), Ok(chord), "{text:?}");
+                assert!(
+                    text.is_ascii() || matches!(key, ChordKey::Character(_)),
+                    "{text}"
+                );
+            }
+        }
+        for (text, chord) in [
+            ("KeyW", KeyChord::code(KeyCode::KeyW)),
+            (
+                "ctrl+backquote",
+                KeyChord::code(KeyCode::Backquote).with_ctrl(),
+            ),
+            ("F25", KeyChord::code(KeyCode::F25)),
+            ("Pause", KeyChord::code(KeyCode::Pause)),
+            ("SpaceChar", KeyChord::character(' ')),
+            ("U0041", KeyChord::new(ChordKey::Character('A'))),
+        ] {
+            assert_eq!(text.parse(), Ok(chord), "{text}");
+        }
+        assert_eq!(KeyChord::code(KeyCode::KeyW).to_string(), "KeyW");
+        assert_eq!(KeyChord::character(' ').to_string(), "SpaceChar");
+    }
+
+    fn sample_keymap() -> ActionKeymap {
+        let mut keymap = ActionKeymap::default();
+        keymap
+            .add_default(KeyBinding::of::<Say>(KeyChord::character('a')))
+            .add_default(KeyBinding::of::<Say>(KeyChord::character('a')).in_context("panel"))
+            .add_default(KeyBinding::of::<Gated>(KeyChord::code(KeyCode::F5)))
+            .add_default(KeyBinding::of::<Say>(KeyChord::character('p')).with_args(say("p")));
+        keymap
+    }
+
+    #[test]
+    fn overrides_list_replaced_and_removed_defaults_only() {
+        let mut keymap = sample_keymap();
+        assert!(keymap.overrides().is_empty());
+        keymap.replace(Gated::ID, &ActionArgs::new(), KeyChord::code(KeyCode::F6));
+        keymap.remove(Say::ID, &say("p"));
+        keymap.insert(KeyBinding::of::<Say>(KeyChord::character('q')).in_context("other"));
+        assert_eq!(
+            keymap.overrides(),
+            [
+                KeyBindingOverride {
+                    default: KeyBinding::of::<Gated>(KeyChord::code(KeyCode::F5)),
+                    chord: Some(KeyChord::code(KeyCode::F6)),
+                },
+                KeyBindingOverride {
+                    default: KeyBinding::of::<Say>(KeyChord::character('p')).with_args(say("p")),
+                    chord: None,
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn applying_overrides_to_fresh_defaults_restores_the_changed_keymap() {
+        let mut keymap = sample_keymap();
+        keymap.replace(Say::ID, &ActionArgs::new(), KeyChord::character('b'));
+        keymap.remove(Gated::ID, &ActionArgs::new());
+        let overrides = keymap.overrides();
+        assert_eq!(overrides.len(), 3);
+
+        let mut fresh = sample_keymap();
+        fresh.add_default(KeyBinding::of::<Gated>(KeyChord::code(KeyCode::F7)));
+        for change in &overrides {
+            assert!(fresh.apply_override(change));
+        }
+        assert_eq!(fresh.overrides(), overrides);
+        assert_eq!(
+            fresh.chord_for(Gated::ID, &ActionArgs::new()),
+            Some(KeyChord::code(KeyCode::F7))
+        );
+        assert!(!fresh.apply_override(&overrides[0]));
     }
 }

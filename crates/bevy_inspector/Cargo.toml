@@ -50,11 +50,13 @@ bevy_remote = { path = "../bevy_remote", version = "0.20.0-dev", default-feature
   "http",
 ], optional = true }
 bevy_tasks = { path = "../bevy_tasks", version = "0.20.0-dev", optional = true }
+bevy-settings = { path = "../bevy_settings", version = "0.20.0-dev", optional = true }
 
 # other
 accesskit = "0.25"
 serde = { version = "1", optional = true }
 serde_json = { version = "1.0.140", optional = true }
+toml = { version = "1.1.0", optional = true }
 
 [dev-dependencies]
 bevy_clipboard = { path = "../bevy_clipboard", version = "0.20.0-dev", default-features = false }
@@ -70,6 +72,15 @@ remote = [
   "dep:serde",
   "dep:serde_json",
   "bevy_ecs/serialize",
+]
+# Save the presentation, the dock layouts, the closed panels and changed key bindings when the app
+# adds SettingsPlugin
+settings = [
+  "dep:bevy-settings",
+  "dep:serde",
+  "dep:toml",
+  "bevy_editor_actions/settings",
+  "bevy_ui_widgets/serialize",
 ]
 
 [lints]

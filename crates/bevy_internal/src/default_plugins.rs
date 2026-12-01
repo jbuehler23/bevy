@@ -96,6 +96,8 @@ plugin_group! {
         #[cfg(feature = "hotpatching")]
         bevy_app::hotpatch:::HotPatchPlugin,
         #[cfg(feature = "inspector")]
+        bevy_inspector::dock:::InspectorDefaultPanelsPlugin,
+        #[cfg(feature = "inspector")]
         bevy_inspector::presentation:::InspectorPresentationPlugin,
         #[cfg(feature = "inspector")]
         bevy_inspector::overlay:::InspectorOverlayPlugin,

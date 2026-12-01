@@ -529,7 +529,13 @@ screenrecording = ["bevy_dev_tools/screenrecording"]
 schedule_data = ["bevy_dev_tools/schedule_data"]
 
 # Keep feature for bevy-settings as bevy_settings
-bevy_settings = ["bevy-settings", "bevy_feathers?/bevy_settings"]
+bevy_settings = [
+  "bevy-settings",
+  "bevy_feathers?/bevy_settings",
+  "bevy_editor_actions?/settings",
+  "bevy_inspector?/settings",
+  "bevy_editor?/settings",
+]
 
 [dependencies]
 # bevy (no_std)

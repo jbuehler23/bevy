@@ -199,8 +199,20 @@ pub(crate) mod tests {
     }
 
     pub(crate) fn test_app_with(before_plugins: impl FnOnce(&mut App)) -> App {
+        app_with_panels(true, before_plugins)
+    }
+
+    /// A test app without [`InspectorDefaultPanelsPlugin`], so no panel is registered.
+    pub(crate) fn bare_test_app() -> App {
+        app_with_panels(false, |_| {})
+    }
+
+    fn app_with_panels(default_panels: bool, before_plugins: impl FnOnce(&mut App)) -> App {
         let mut app = App::new();
         before_plugins(&mut app);
+        if default_panels {
+            app.add_plugins(InspectorDefaultPanelsPlugin);
+        }
         app.add_plugins((
             TaskPoolPlugin::default(),
             bevy_time::TimePlugin,
@@ -1047,7 +1059,7 @@ pub(crate) mod tests {
         )
     }
 
-    fn panel_content(app: &mut App, panel: &str) -> Entity {
+    pub(crate) fn panel_content(app: &mut App, panel: &str) -> Entity {
         let world = app.world_mut();
         world
             .query::<(Entity, &DockPanelContent)>()
@@ -1057,7 +1069,7 @@ pub(crate) mod tests {
             .0
     }
 
-    fn title(app: &mut App, panel: &str) -> String {
+    pub(crate) fn title(app: &mut App, panel: &str) -> String {
         let content = panel_content(app, panel);
         app.world()
             .get::<DockPanelTitle>(content)
@@ -1147,15 +1159,15 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn panels_registered_before_and_after_the_plugin_follow_the_inspectors_own() {
+    fn panels_join_their_group_in_the_order_they_are_registered() {
         let mut app = test_app_with(|app| {
             register(app, "app.early", "Early", InspectorPanelPlacement::Left);
         });
         register(&mut app, "app.late", "Late", InspectorPanelPlacement::Left);
         press(&mut app);
         let (tabs, active) = group_tabs(&mut app, ENTITIES);
-        assert_eq!(tabs, [ENTITIES, RESOURCES, "app.early", "app.late"]);
-        assert_eq!(active.as_deref(), Some(ENTITIES));
+        assert_eq!(tabs, ["app.early", ENTITIES, RESOURCES, "app.late"]);
+        assert_eq!(active.as_deref(), Some("app.early"));
         assert_eq!(title(&mut app, "app.early"), "Early");
         assert_eq!(title(&mut app, "app.late"), "Late");
     }
@@ -1284,6 +1296,7 @@ pub(crate) mod tests {
                         .get(menu)
                         .unwrap()
                         .iter()
+                        .filter(|item| items.contains(*item))
                         .map(|item| {
                             let (PanelMenuItem(key), checked, checkable, node) =
                                 items.get(item).unwrap();
@@ -1754,5 +1767,109 @@ pub(crate) mod tests {
         let mut app = test_app();
         let result = app.world_mut().run_editor_action::<OpenPanel>();
         assert!(matches!(result, Err(ActionError::Argument { .. })));
+    }
+
+    fn panel_menu_children(app: &mut App) -> Vec<Entity> {
+        let menu = single::<With<PanelMenu>>(app);
+        app.world()
+            .get::<Children>(menu)
+            .map(|children| children.to_vec())
+            .unwrap_or_default()
+    }
+
+    #[test]
+    fn without_the_default_panels_the_dock_is_an_empty_see_through_center() {
+        let mut app = bare_test_app();
+        assert_eq!(app.world().resource::<InspectorPanels>().iter().count(), 0);
+        press(&mut app);
+        app.update();
+        let tree = dock_tree(&mut app);
+        assert_eq!(tree.tabs().count(), 0);
+        assert_eq!(tree.leaves().count(), 1);
+        let world = app.world_mut();
+        let groups: Vec<bool> = world
+            .query::<(&DockNodeBinding, Has<SeeThroughGroup>)>()
+            .iter(world)
+            .map(|(_, see_through)| see_through)
+            .collect();
+        assert_eq!(groups, [true]);
+        assert!(panel_menu_children(&mut app).is_empty());
+        assert!(!shows(&mut app, ENTITIES));
+    }
+
+    #[test]
+    fn registering_only_the_details_panel_shows_only_it() {
+        let mut app = bare_test_app();
+        app.register_inspector_panel(InspectorPanels::DETAILS, InspectorPanel::details());
+        press(&mut app);
+        app.update();
+        let tabs: Vec<String> = dock_tree(&mut app)
+            .tabs()
+            .map(|(_, tab)| tab.panel.as_str().into())
+            .collect();
+        assert_eq!(tabs, [DETAILS]);
+        assert!(shows(&mut app, DETAILS));
+        assert!(!shows(&mut app, ENTITIES));
+        assert_eq!(menu_entries(&mut app), [entry(DETAILS, "Details", true)]);
+    }
+
+    #[test]
+    fn reset_layout_restores_the_default_tree_and_reopens_closed_panels() {
+        let mut app = test_app();
+        press(&mut app);
+        let default = dock_tree(&mut app);
+        let (left, _) = default.find_panel(ENTITIES).unwrap();
+        move_tab(&mut app, DETAILS, left);
+        close_panel(&mut app, RESOURCES);
+        assert_ne!(dock_tree(&mut app), default);
+
+        let result = app.world_mut().run_editor_action::<ResetLayout>();
+        assert_eq!(result.unwrap(), ActionResult::Finished);
+        app.update();
+        assert!(is_open(&mut app, RESOURCES));
+        assert_eq!(dock_tree(&mut app), default);
+        assert!(shows(&mut app, ENTITIES));
+        assert!(shows(&mut app, DETAILS));
+    }
+
+    #[test]
+    fn the_panel_menu_ends_with_reset_layout_after_a_separator() {
+        let mut app = test_app();
+        press(&mut app);
+        let children = panel_menu_children(&mut app);
+        let world = app.world();
+        let [.., divider, reset] = children[..] else {
+            panic!("{children:?}");
+        };
+        assert!(world
+            .get::<bevy_feathers::controls::FeathersMenuDivider>(divider)
+            .is_some());
+        assert_eq!(
+            world.get::<RunAction>(reset),
+            Some(&RunAction::new::<ResetLayout>())
+        );
+        assert_eq!(menu_entries(&mut app).len(), 3);
+    }
+
+    #[test]
+    fn reset_key_bindings_restores_the_default_chords() {
+        let mut app = test_app();
+        let args = bevy_editor_actions::ActionArgs::new();
+        app.world_mut()
+            .resource_mut::<bevy_editor_actions::ActionKeymap>()
+            .replace(
+                ToggleInspector::ID,
+                &args,
+                bevy_editor_actions::KeyChord::code(KeyCode::F11),
+            );
+        app.world_mut()
+            .run_editor_action::<ResetKeyBindings>()
+            .unwrap();
+        let keymap = app.world().resource::<bevy_editor_actions::ActionKeymap>();
+        assert!(keymap.overrides().is_empty());
+        assert_eq!(
+            keymap.chord_for(ToggleInspector::ID, &args),
+            Some(bevy_editor_actions::KeyChord::code(KeyCode::F12))
+        );
     }
 }

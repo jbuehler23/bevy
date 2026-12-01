@@ -267,11 +267,20 @@ pub enum DockError {
 /// dock's UI is derived from it, and widgets propose changes that are applied to the tree.
 ///
 /// The tree always has a root node. A new tree's root is an empty leaf.
+///
+/// With the `serialize` feature, the nodes serialize as a list rather than a map, so formats whose
+/// map keys must be strings can hold a tree. Deserializing rejects a tree whose nodes are not
+/// each reached from the root once, whose node or tab ids repeat or are not below the next id,
+/// whose split sizes or their sum are not finite and positive, or whose groups' active tab is not
+/// one of their tabs. It repairs a split with fewer than two children and an empty group that is
+/// neither persistent nor the root, as [`DockTree::simplify`] does. Tabs that share a panel key
+/// and several persistent groups are kept, since a tree may hold them.
 #[derive(Component, Clone, Debug, PartialEq, Reflect)]
 #[reflect(Component, Clone, Debug, Default, PartialEq)]
 #[cfg_attr(
     feature = "serialize",
     derive(Serialize, Deserialize),
+    serde(try_from = "SerializedDockTree", into = "SerializedDockTree"),
     reflect(Serialize, Deserialize)
 )]
 pub struct DockTree {
@@ -617,6 +626,103 @@ impl DockTree {
         let id = DockTabId(self.next_tab);
         self.next_tab += 1;
         DockTab { id, panel }
+    }
+}
+
+#[cfg(feature = "serialize")]
+#[derive(Serialize, Deserialize)]
+struct SerializedDockNode {
+    id: DockNodeId,
+    node: DockNode,
+}
+
+#[cfg(feature = "serialize")]
+#[derive(Serialize, Deserialize)]
+struct SerializedDockTree {
+    root: DockNodeId,
+    next_node: u64,
+    next_tab: u64,
+    nodes: Vec<SerializedDockNode>,
+}
+
+#[cfg(feature = "serialize")]
+impl From<DockTree> for SerializedDockTree {
+    fn from(tree: DockTree) -> Self {
+        Self {
+            root: tree.root,
+            next_node: tree.next_node,
+            next_tab: tree.next_tab,
+            nodes: tree
+                .nodes
+                .into_iter()
+                .map(|(id, node)| SerializedDockNode { id, node })
+                .collect(),
+        }
+    }
+}
+
+#[cfg(feature = "serialize")]
+impl TryFrom<SerializedDockTree> for DockTree {
+    type Error = &'static str;
+
+    fn try_from(serialized: SerializedDockTree) -> Result<Self, Self::Error> {
+        let mut nodes = BTreeMap::new();
+        for SerializedDockNode { id, node } in serialized.nodes {
+            if id.0 >= serialized.next_node {
+                return Err("a dock node id is not below next_node");
+            }
+            if nodes.insert(id, node).is_some() {
+                return Err("two dock nodes share an id");
+            }
+        }
+        let mut seen_nodes = alloc::collections::BTreeSet::new();
+        let mut seen_tabs = alloc::collections::BTreeSet::new();
+        let mut stack = vec![serialized.root];
+        while let Some(id) = stack.pop() {
+            if !seen_nodes.insert(id) {
+                return Err("a dock node is reached twice");
+            }
+            match nodes.get(&id) {
+                None => return Err("a dock node refers to a missing node"),
+                Some(DockNode::Split(split)) => {
+                    for child in &split.children {
+                        if !child.size.is_finite() || child.size <= 0.0 {
+                            return Err("a dock split size is not finite and positive");
+                        }
+                        stack.push(child.node);
+                    }
+                    let total: f32 = split.children.iter().map(|child| child.size).sum();
+                    if !total.is_finite() {
+                        return Err("the sizes of a dock split do not add up to a finite size");
+                    }
+                }
+                Some(DockNode::Leaf(leaf)) => {
+                    for tab in &leaf.tabs {
+                        if tab.id.0 >= serialized.next_tab || !seen_tabs.insert(tab.id) {
+                            return Err("a dock tab id is repeated or not below next_tab");
+                        }
+                    }
+                    let active_is_tab = match leaf.active {
+                        Some(active) => leaf.tab_index(active).is_some(),
+                        None => leaf.tabs.is_empty(),
+                    };
+                    if !active_is_tab {
+                        return Err("a dock group's active tab is not one of its tabs");
+                    }
+                }
+            }
+        }
+        if seen_nodes.len() != nodes.len() {
+            return Err("a dock node is not reached from the root");
+        }
+        let mut tree = Self {
+            nodes,
+            root: serialized.root,
+            next_node: serialized.next_node,
+            next_tab: serialized.next_tab,
+        };
+        tree.simplify();
+        Ok(tree)
     }
 }
 
@@ -980,5 +1086,55 @@ mod tests {
 
         let c = restored.add_tab(root, "c").unwrap();
         assert!(tree.tabs().all(|(_, t)| t.id != c));
+    }
+
+    #[cfg(feature = "serialize")]
+    #[test]
+    fn deserializing_rejects_a_broken_tree() {
+        let (mut tree, root) = tree_with(&["a"]);
+        tree.split(root, DockEdge::Right, "b").unwrap();
+        let text = ron::to_string(&tree).unwrap();
+        for broken in [
+            text.replacen("root:(2)", "root:(99)", 1),
+            text.replacen("root:(2)", "root:(0)", 1),
+            text.replacen("size:1.0", "size:-1.0", 1),
+            text.replacen("next_tab:2", "next_tab:1", 1),
+            text.replacen("active:Some((0))", "active:Some((7))", 1),
+            text.replacen("(node:(0),", "(node:(1),", 1),
+            text.replacen("size:1.0", "size:3.0e38", 2),
+        ] {
+            assert_ne!(broken, text);
+            assert!(ron::from_str::<DockTree>(&broken).is_err(), "{broken}");
+        }
+    }
+
+    #[cfg(feature = "serialize")]
+    #[test]
+    fn deserializing_repairs_splits_with_fewer_than_two_children() {
+        let (mut tree, root) = tree_with(&["a"]);
+        tree.split(root, DockEdge::Right, "b").unwrap();
+        let text = ron::to_string(&tree).unwrap();
+        let one_child = text.replacen(",(node:(1),size:1.0)", "", 1);
+        assert_ne!(one_child, text);
+        let repaired: DockTree = ron::from_str(&one_child.replacen(
+            "(id:(1),node:Leaf((tabs:[(id:(1),panel:(\"b\"))],active:Some((1)),persistent:false))),",
+            "",
+            1,
+        ))
+        .unwrap();
+        assert_eq!(repaired.root(), root);
+        assert_eq!(repaired.tabs().count(), 1);
+        assert!(repaired.node(tree.root()).is_none());
+    }
+
+    #[cfg(feature = "serialize")]
+    #[test]
+    fn deserializing_keeps_shared_panel_keys_and_several_persistent_groups() {
+        let (mut tree, root) = tree_with(&["a", "a"]);
+        tree.set_persistent(root, true).unwrap();
+        let (other, _) = tree.split(root, DockEdge::Right, "b").unwrap();
+        tree.set_persistent(other, true).unwrap();
+        let restored: DockTree = ron::from_str(&ron::to_string(&tree).unwrap()).unwrap();
+        assert_eq!(restored, tree);
     }
 }

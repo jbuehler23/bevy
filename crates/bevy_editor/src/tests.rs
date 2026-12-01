@@ -33,10 +33,11 @@ use bevy_input::{
 use bevy_input_focus::{tab_navigation::NavAction, FocusedInput, InputFocus, InputFocusVisible};
 use bevy_inspector::{
     action_menu::ActionShortcut, entity_tree::InspectorUi, time_controls::TimeControls,
-    CenterHeaderRow, CurrentPresentation, InspectorDock, InspectorMode, InspectorPanel,
-    InspectorPanelAppExt, InspectorPanelPlacement, InspectorPanels, InspectorPresentation,
-    InspectorPresentationAppExt, InspectorPresentationRoot, InspectorPresentations, PauseTime,
-    PlayTime, SetInspectorMode, SetPresentation, StepTime, ToggleInspector,
+    CenterHeaderRow, CurrentPresentation, InspectorDefaultPanelsPlugin, InspectorDock,
+    InspectorMode, InspectorPanel, InspectorPanelAppExt, InspectorPanelPlacement, InspectorPanels,
+    InspectorPresentation, InspectorPresentationAppExt, InspectorPresentationRoot,
+    InspectorPresentations, PauseTime, PlayTime, SetInspectorMode, SetPresentation, StepTime,
+    ToggleInspector,
 };
 use bevy_picking::Pickable;
 use bevy_scene::prelude::*;
@@ -54,8 +55,8 @@ use bevy_ui_widgets::{
 use crate::{
     menu::{EditorMenuBar, EditorMenuItem, EditorPanelMenu, ScenePaneMenuBar},
     status::{StatusFrameRate, StatusMode},
-    EditorLogo, EditorMenu, EditorMenuAppExt, EditorMenuEntry, EditorMenus, EditorPlugin,
-    EditorRoot, Quit, ScenePaneMenus,
+    EditorLogo, EditorMenu, EditorMenuAppExt, EditorMenuBarRow, EditorMenuEntry, EditorMenus,
+    EditorPlugin, EditorRoot, EditorShellAppExt, Quit, ScenePaneMenus,
 };
 
 fn test_app() -> App {
@@ -75,9 +76,10 @@ fn test_app_with(before_editor: impl FnOnce(&mut App)) -> App {
         SplitPanePlugin,
         FeathersDockPlugin,
         MenuPlugin,
+        InspectorDefaultPanelsPlugin,
     ));
     before_editor(&mut app);
-    app.add_plugins(EditorPlugin);
+    app.add_plugins(EditorPlugin::default());
     app.init_asset::<bevy_image::Image>();
     app.init_asset::<bevy_text::Font>();
     app.init_resource::<UiTheme>();
@@ -633,7 +635,10 @@ fn the_editor_is_registered_as_a_presentation_with_the_standard_menus() {
     );
     let menus = app.world().resource::<EditorMenus>();
     let titles: Vec<&str> = menus.iter().map(EditorMenu::title).collect();
-    assert_eq!(titles, EditorMenus::STANDARD);
+    assert_eq!(
+        titles,
+        ["File", "Edit", "Panel", "Debug", "Project", "Help"]
+    );
     assert_eq!(
         menus.get(EditorMenus::FILE).unwrap().entries(),
         [EditorMenuEntry::action::<Quit>()]
@@ -761,8 +766,7 @@ fn rebuilding_the_focused_menu_clears_the_focus() {
 }
 
 fn menu_bar(app: &mut App) -> Entity {
-    let root = single::<With<EditorRoot>>(app);
-    app.world().get::<Children>(root).unwrap()[0]
+    single::<With<EditorMenuBarRow>>(app)
 }
 
 fn bar_menu_buttons(app: &mut App) -> Vec<(String, Entity)> {
@@ -1108,4 +1112,264 @@ fn the_help_menu_opens_the_command_palette_with_the_focus() {
     key_on_focus(&mut app, KeyCode::Enter, Key::Enter);
     assert_eq!(palettes(&mut app), 0);
     assert_eq!(app.should_exit(), Some(AppExit::Success));
+}
+
+#[derive(Component, Default, Clone)]
+struct CustomStatus;
+
+#[derive(Component, Default, Clone)]
+struct Toolbar;
+
+fn custom_status() -> impl Scene {
+    bsn! { Text("Custom") CustomStatus }
+}
+
+fn right_status() -> impl Scene {
+    bsn! { Text("Right") }
+}
+
+fn toolbar_row() -> impl Scene {
+    bsn! { Toolbar Node }
+}
+
+fn status_slot(app: &mut App, side: crate::EditorStatusSide) -> Option<Entity> {
+    let world = app.world_mut();
+    world
+        .query::<(Entity, &crate::rows::EditorStatusSlot)>()
+        .iter(world)
+        .find(|(_, slot)| slot.0 == side)
+        .map(|(entity, _)| entity)
+}
+
+fn status_texts(app: &mut App, side: crate::EditorStatusSide) -> Vec<String> {
+    let Some(slot) = status_slot(app, side) else {
+        return Vec::new();
+    };
+    let world = app.world();
+    world
+        .get::<Children>(slot)
+        .into_iter()
+        .flatten()
+        .map(|&item| text_under(world, item))
+        .collect()
+}
+
+#[test]
+fn status_items_take_their_side_and_order_and_built_ins_can_be_removed() {
+    let mut app = test_app_with(|app| {
+        app.add_editor_status_item(
+            "app.custom",
+            crate::EditorStatusItem::left(5, custom_status),
+        )
+        .add_editor_status_item("app.right", crate::EditorStatusItem::right(0, right_status));
+    });
+    show_editor(&mut app);
+    *app.world_mut().resource_mut::<InspectorMode>() = InspectorMode::Preview;
+    app.update();
+    assert_eq!(
+        status_texts(&mut app, crate::EditorStatusSide::Left),
+        ["Preview mode", "Custom", ""]
+    );
+    assert_eq!(
+        status_texts(&mut app, crate::EditorStatusSide::Right),
+        ["Right"]
+    );
+    let custom = single::<With<CustomStatus>>(&mut app);
+
+    app.remove_editor_status_item(crate::EditorStatusItems::MODE)
+        .remove_editor_status_item(crate::EditorStatusItems::FRAME_TIME);
+    app.update();
+    assert_eq!(
+        status_texts(&mut app, crate::EditorStatusSide::Left),
+        ["Custom"]
+    );
+    assert_eq!(single::<With<CustomStatus>>(&mut app), custom);
+    let world = app.world_mut();
+    assert_eq!(world.query::<&StatusMode>().iter(world).count(), 0);
+
+    app.world_mut()
+        .resource_mut::<crate::EditorStatusItems>()
+        .move_item("app.custom", crate::EditorStatusSide::Right, 10);
+    app.update();
+    assert_eq!(
+        status_texts(&mut app, crate::EditorStatusSide::Right),
+        ["Right", "Custom"]
+    );
+    assert!(status_texts(&mut app, crate::EditorStatusSide::Left).is_empty());
+}
+
+fn row_keys(app: &mut App) -> (Vec<Entity>, Vec<Entity>) {
+    let world = app.world_mut();
+    let mut above = Vec::new();
+    let mut below = Vec::new();
+    for (entity, slot) in world
+        .query::<(Entity, &crate::rows::EditorRowSlot)>()
+        .iter(world)
+    {
+        let rows = world
+            .get::<Children>(entity)
+            .map(|children| children.to_vec())
+            .unwrap_or_default();
+        match slot.0 {
+            crate::EditorRowPosition::Above => above = rows,
+            crate::EditorRowPosition::Below => below = rows,
+        }
+    }
+    (above, below)
+}
+
+#[test]
+fn a_toolbar_row_sits_between_the_menu_bar_and_the_dock_and_rows_reorder() {
+    let mut app = test_app_with(|app| {
+        app.add_editor_row("app.toolbar", crate::EditorRow::above(10, toolbar_row));
+    });
+    show_editor(&mut app);
+    let menu = menu_bar(&mut app);
+    let toolbar = single::<With<Toolbar>>(&mut app);
+    let (above, below) = row_keys(&mut app);
+    assert_eq!(above, [menu, toolbar]);
+    assert_eq!(below.len(), 1);
+    let root = single::<With<EditorRoot>>(&mut app);
+    let dock = single::<With<InspectorDock>>(&mut app);
+    let world = app.world();
+    let top = world.get::<ChildOf>(menu).unwrap().parent();
+    assert_eq!(world.get::<Children>(root).unwrap()[..2], [top, dock]);
+
+    app.world_mut()
+        .resource_mut::<crate::EditorRows>()
+        .move_row("app.toolbar", crate::EditorRowPosition::Above, -10);
+    app.update();
+    assert_eq!(row_keys(&mut app).0, [toolbar, menu]);
+    assert_eq!(
+        app.world()
+            .resource::<crate::EditorRows>()
+            .keys(crate::EditorRowPosition::Above),
+        ["app.toolbar", crate::EditorRows::MENU_BAR]
+    );
+}
+
+#[test]
+fn removing_the_status_bar_row_leaves_no_status_items() {
+    let mut app = test_app();
+    app.remove_editor_row(crate::EditorRows::STATUS_BAR);
+    show_editor(&mut app);
+    assert!(row_keys(&mut app).1.is_empty());
+    let world = app.world_mut();
+    assert_eq!(
+        world.query::<&crate::EditorStatusBar>().iter(world).count(),
+        0
+    );
+    assert_eq!(world.query::<&StatusMode>().iter(world).count(), 0);
+    assert_eq!(world.query::<&StatusFrameRate>().iter(world).count(), 0);
+    assert!(status_slot(&mut app, crate::EditorStatusSide::Left).is_none());
+}
+
+#[test]
+fn menus_can_be_removed_and_moved_and_keep_the_default_order_otherwise() {
+    let mut app = test_app();
+    show_editor(&mut app);
+    let titles = |app: &mut App| -> Vec<String> {
+        bar_menu_buttons(app)
+            .into_iter()
+            .map(|(title, _)| title)
+            .collect()
+    };
+    assert_eq!(
+        titles(&mut app),
+        ["File", "Edit", "Panel", "Debug", "Project", "Help", "Editor"]
+    );
+    app.remove_editor_menu(EditorMenus::PROJECT);
+    assert!(app
+        .world_mut()
+        .resource_mut::<EditorMenus>()
+        .move_to(EditorMenus::PANEL, 3));
+    app.update();
+    assert_eq!(
+        titles(&mut app),
+        ["File", "Edit", "Debug", "Panel", "Help", "Editor"]
+    );
+    let world = app.world_mut();
+    assert_eq!(world.query::<&EditorPanelMenu>().iter(world).count(), 1);
+
+    app.remove_editor_menu(EditorMenus::PANEL);
+    app.update();
+    assert_eq!(
+        titles(&mut app),
+        ["File", "Edit", "Debug", "Help", "Editor"]
+    );
+    let world = app.world_mut();
+    assert_eq!(world.query::<&EditorPanelMenu>().iter(world).count(), 0);
+}
+
+#[test]
+fn the_editor_panel_menu_ends_with_reset_layout_after_a_separator() {
+    let mut app = test_app();
+    show_editor(&mut app);
+    let panel = single::<With<EditorPanelMenu>>(&mut app);
+    let world = app.world();
+    let reset = descendants(world, panel)
+        .into_iter()
+        .find(|&entity| {
+            world.get::<bevy_editor_actions::RunAction>(entity)
+                == Some(&bevy_editor_actions::RunAction::new::<
+                    bevy_inspector::ResetLayout,
+                >())
+        })
+        .unwrap();
+    let popup = world.get::<ChildOf>(reset).unwrap().parent();
+    let items = world.get::<Children>(popup).unwrap();
+    let [.., divider, last] = items[..] else {
+        panic!("{items:?}");
+    };
+    assert_eq!(last, reset);
+    assert!(world.get::<FeathersMenuDivider>(divider).is_some());
+}
+
+#[cfg(feature = "settings")]
+#[test]
+fn a_settings_app_name_adds_the_settings_plugin_after_the_inspector() {
+    let dir = std::env::temp_dir().join(alloc::format!(
+        "bevy_editor_settings_{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut app = App::new();
+    app.add_plugins((
+        TaskPoolPlugin::default(),
+        bevy_time::TimePlugin,
+        AssetPlugin::default(),
+        bevy_scene::ScenePlugin,
+        InspectorDefaultPanelsPlugin,
+        EditorPlugin {
+            settings_app_name: Some(dir.to_str().unwrap().into()),
+        },
+    ));
+    assert!(app.is_plugin_added::<bevy_settings::SettingsPlugin>());
+    assert!(app
+        .world()
+        .contains_resource::<bevy_inspector::settings::SavedLayouts>());
+    assert!(app
+        .world()
+        .contains_resource::<bevy_editor_actions::SavedKeyBindings>());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn removing_a_row_that_holds_the_focus_clears_it() {
+    let mut app = test_app();
+    show_editor(&mut app);
+    let mode = single::<With<StatusMode>>(&mut app);
+    app.world_mut()
+        .resource_mut::<InputFocus>()
+        .set(mode, bevy_input_focus::FocusCause::Navigated);
+    let toolbar = app.world_mut().spawn(Toolbar).id();
+    app.remove_editor_row(crate::EditorRows::STATUS_BAR);
+    app.update();
+    assert_eq!(app.world().resource::<InputFocus>().get(), None);
+    app.world_mut()
+        .resource_mut::<InputFocus>()
+        .set(toolbar, bevy_input_focus::FocusCause::Navigated);
+    app.remove_editor_row(crate::EditorRows::MENU_BAR);
+    app.update();
+    assert_eq!(app.world().resource::<InputFocus>().get(), Some(toolbar));
 }

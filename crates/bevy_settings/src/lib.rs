@@ -101,7 +101,8 @@ use store_wasm::SettingsStore;
 /// same app directory (see [`SettingsGroup`] for details).
 ///
 /// Adding this plugin causes an immediate load of settings (from either the filesystem or
-/// browser local storage, depending on platform).
+/// browser local storage, depending on platform). Groups registered after the plugin is added, by
+/// the plugins added after it, are loaded when plugins finish.
 ///
 /// When using this plugin, care must be taken to ensure that plugins execute in the proper order.
 /// Loading settings causes registered settings to be inserted into the world as bevy resources.
@@ -170,6 +171,49 @@ impl Plugin for SettingsPlugin {
         world.insert_resource::<SettingsFileRegistry>(file_index);
 
         app.add_systems(PostUpdate, handle_delayed_save);
+    }
+
+    fn finish(&self, app: &mut App) {
+        let Some(app_types) = app.world().get_resource::<AppTypeRegistry>().cloned() else {
+            return;
+        };
+        let types = app_types.read();
+        let world = app.world_mut();
+        let now = world.read_change_tick();
+        let late = build_settings_registry(&self.app_name, &types, now);
+        let added: Vec<(&'static str, SettingsFileManifest)> = {
+            let Some(registry) = world.get_resource::<SettingsFileRegistry>() else {
+                return;
+            };
+            late.files
+                .into_iter()
+                .filter_map(|(filename, manifest)| {
+                    let known = registry.files.get(filename);
+                    let resource_types: Vec<TypeId> = manifest
+                        .resource_types
+                        .into_iter()
+                        .filter(|ty| known.is_none_or(|known| !known.resource_types.contains(ty)))
+                        .collect();
+                    (!resource_types.is_empty()).then_some((
+                        filename,
+                        SettingsFileManifest {
+                            last_save: now,
+                            resource_types,
+                        },
+                    ))
+                })
+                .collect()
+        };
+        for (filename, manifest) in &added {
+            load_settings_file(world, &self.app_name, filename, manifest, &types);
+        }
+        drop(types);
+        let mut registry = world.resource_mut::<SettingsFileRegistry>();
+        for (filename, manifest) in added {
+            let file = registry.files.entry(filename).or_default();
+            file.last_save = now;
+            file.resource_types.extend(manifest.resource_types);
+        }
     }
 }
 
@@ -665,10 +709,9 @@ fn load_properties(value: &toml::Value, resource: &mut dyn PartialReflect, types
                             field.apply(none.as_partial_reflect());
                         } else {
                             let deserializer = TypedReflectDeserializer::new(field_type, types);
-                            if let Ok(field_value) =
-                                deserializer.deserialize(toml_field_value.clone())
-                            {
-                                field.apply(&*field_value);
+                            match deserializer.deserialize(toml_field_value.clone()) {
+                                Ok(field_value) => field.apply(&*field_value),
+                                Err(error) => warn_unreadable(tinfo.type_path(), error),
                             }
                         }
                     }
@@ -686,11 +729,12 @@ fn load_properties(value: &toml::Value, resource: &mut dyn PartialReflect, types
                             && let Some(field_type) = types.get(field_info.type_id())
                         {
                             let deserializer = TypedReflectDeserializer::new(field_type, types);
-                            if let Ok(field_value) =
-                                deserializer.deserialize(toml_field_value.clone())
-                            {
+                            match deserializer.deserialize(toml_field_value.clone()) {
                                 // Should be safe to unwrap here since we know the field exists (above).
-                                tst_reflect.field_mut(idx).unwrap().apply(&*field_value);
+                                Ok(field_value) => {
+                                    tst_reflect.field_mut(idx).unwrap().apply(&*field_value);
+                                }
+                                Err(error) => warn_unreadable(tinfo.type_path(), error),
                             }
                         }
                     }
@@ -699,9 +743,10 @@ fn load_properties(value: &toml::Value, resource: &mut dyn PartialReflect, types
                     && let Some(field_type) = types.get(field_info.type_id())
                 {
                     let deserializer = TypedReflectDeserializer::new(field_type, types);
-                    if let Ok(field_value) = deserializer.deserialize(value.clone()) {
+                    match deserializer.deserialize(value.clone()) {
                         // Should be safe to unwrap here since we know the field exists (above).
-                        tst_reflect.field_mut(0).unwrap().apply(&*field_value);
+                        Ok(field_value) => tst_reflect.field_mut(0).unwrap().apply(&*field_value),
+                        Err(error) => warn_unreadable(tinfo.type_path(), error),
                     }
                 }
             }
@@ -712,13 +757,18 @@ fn load_properties(value: &toml::Value, resource: &mut dyn PartialReflect, types
             {
                 let deserializer = TypedReflectDeserializer::new(variant_type, types);
 
-                if let Ok(variant_value) = deserializer.deserialize(value.clone()) {
-                    en_reflect.apply(&*variant_value);
+                match deserializer.deserialize(value.clone()) {
+                    Ok(variant_value) => en_reflect.apply(&*variant_value),
+                    Err(error) => warn_unreadable(einfo.type_path(), error),
                 }
             }
         }
         _ => {}
     }
+}
+
+fn warn_unreadable(type_path: &str, error: toml::de::Error) {
+    warn!("Kept the current value of part of {type_path}, which could not be read: {error}");
 }
 
 fn handle_delayed_save(

@@ -56,15 +56,15 @@ use bevy_ui_widgets::{ContextMenu, DockSystems, DockTree, MenuAction, MenuEvent,
 
 use crate::{
     actions::{
-        add_panel_context_menu, ClosePanel, MovePanel, OpenPanel, SetPresentation, StepTime,
-        ToggleCommandPalette, ToggleInspector, TogglePanel,
+        add_panel_context_menu, ClosePanel, MovePanel, OpenPanel, ResetKeyBindings, ResetLayout,
+        SetPresentation, StepTime, ToggleCommandPalette, ToggleInspector, TogglePanel,
     },
     details_panel::DetailsCollapsed,
     dock::{
         build_inspector_panels, build_panel_menu, check_menu_item, check_visibility,
-        close_inspector_panel, follow_inspector_panels, follow_panels, open_inspector_panel,
-        see_through_empty_groups, set_checked, sync_panel_menu, sync_tab_context_menus,
-        InspectorDock, InspectorPanels,
+        close_inspector_panel, follow_inspector_panels, follow_panels, inspector_dock_tree,
+        open_inspector_panel, see_through_empty_groups, set_checked, sync_panel_menu,
+        sync_tab_context_menus, InspectorDock, InspectorPanels,
     },
     entity_tree::InspectorUi,
     mode_toggle::sync_mode_toggles,
@@ -86,6 +86,10 @@ use crate::{
 /// It binds [`toggle_key`](Self::toggle_key) to [`ToggleInspector`] in the global context of the
 /// [`ActionKeymap`], following [`InspectorOverlayKey`]. In [`KEY_CONTEXT`](Self::KEY_CONTEXT) it
 /// binds `Ctrl+Shift+P` to [`ToggleCommandPalette`] and `F10` to [`StepTime`].
+///
+/// It also registers [`ResetLayout`] and [`ResetKeyBindings`]. With the `settings` cargo feature,
+/// adding `InspectorSettingsPlugin` saves the current presentation, the dock layouts and the
+/// closed panels between runs.
 ///
 /// It is part of `DefaultPlugins` with the `inspector` cargo feature, so an app configures it with
 /// `DefaultPlugins.set(InspectorPresentationPlugin { .. })`.
@@ -210,7 +214,9 @@ pub(crate) fn register_presentation_actions(app: &mut App) {
         .register_editor_action::<OpenPanel>()
         .register_editor_action::<ClosePanel>()
         .register_editor_action::<TogglePanel>()
-        .register_editor_action::<MovePanel>();
+        .register_editor_action::<MovePanel>()
+        .register_editor_action::<ResetLayout>()
+        .register_editor_action::<ResetKeyBindings>();
     add_panel_context_menu(app);
     palette::build(app);
 }
@@ -377,7 +383,7 @@ impl InspectorPresentationAppExt for App {
 
 /// The dock layouts of despawned presentations, by presentation key.
 #[derive(Resource, Default)]
-pub(crate) struct PresentationLayouts(HashMap<String, DockTree>);
+pub(crate) struct PresentationLayouts(pub(crate) HashMap<String, DockTree>);
 
 #[derive(SystemParam)]
 pub(crate) struct PresentationRoots<'w, 's> {
@@ -482,13 +488,10 @@ impl PresentationRoots<'_, '_> {
                 .iter()
                 .find(|(dock, _)| self.under(root, *dock))
                 .map(|(_, tree)| tree.clone());
-            match layout {
-                Some(layout) => {
-                    self.layouts.0.insert(key, layout);
-                }
-                None => {
-                    self.layouts.0.remove(&key);
-                }
+            if let Some(layout) = layout
+                && !self.layouts.0.contains_key(&key)
+            {
+                self.layouts.0.insert(key, layout);
             }
             self.clear_focus_under(root);
             self.commands.entity(root).despawn();
@@ -574,6 +577,38 @@ pub(crate) fn show_current_presentation(
     if !roots.is_shown() {
         roots.show(current.key());
     }
+}
+
+pub(crate) fn reset_layout(
+    In(_): In<ActionArgs>,
+    current: Res<CurrentPresentation>,
+    mut panels: ResMut<InspectorPanels>,
+    mut layouts: ResMut<PresentationLayouts>,
+    mut docks: Query<(Entity, &mut DockTree), With<InspectorDock>>,
+    roots: Query<&InspectorPresentationRoot>,
+    parents: Query<&ChildOf>,
+) -> ActionResult {
+    if !panels.closed.is_empty() {
+        panels.closed.clear();
+    }
+    layouts.0.remove(current.key());
+    let default = match inspector_dock_tree(&panels) {
+        Ok(tree) => tree,
+        Err(error) => {
+            warn!("failed to build the default inspector layout: {error}");
+            return ActionResult::Canceled;
+        }
+    };
+    for (dock, mut tree) in &mut docks {
+        let in_current = parents
+            .iter_ancestors(dock)
+            .filter_map(|ancestor| roots.get(ancestor).ok())
+            .any(|root| root.key() == current.key());
+        if in_current {
+            *tree = default.clone();
+        }
+    }
+    ActionResult::Finished
 }
 
 pub(crate) fn restore_dock_layouts(

@@ -4,7 +4,7 @@
 //! [`InspectorPlugin`](crate::InspectorPlugin) registers the time, mode, entity and component
 //! actions and the context menus [`ENTITY_CONTEXT`] and [`COMPONENT_CONTEXT`], and
 //! [`InspectorPresentationPlugin`](crate::presentation::InspectorPresentationPlugin) registers the
-//! panel and presentation actions and the context menu [`PANEL_CONTEXT`]. The toolbar's buttons,
+//! panel, layout, key binding and presentation actions and the context menu [`PANEL_CONTEXT`]. The toolbar's buttons,
 //! the Panel and View menus and the context menus run them through `RunAction`.
 //!
 //! The entity actions take an `entity` of the world the inspector runs in. Rows of entities read
@@ -276,6 +276,38 @@ impl EditorAction for SetPresentation {
 
     fn run() -> impl ActionSystem {
         action_system(presentation::set_presentation)
+    }
+}
+
+/// Restores the default layout of the [current presentation](presentation::CurrentPresentation)
+/// and opens every closed panel. Another presentation's layout is kept.
+pub struct ResetLayout;
+
+impl EditorAction for ResetLayout {
+    const ID: &'static str = "inspector.layout.reset";
+    const LABEL: &'static str = "Reset Layout";
+    const DESCRIPTION: &'static str = "Restores the default panel layout and opens every panel";
+
+    fn run() -> impl ActionSystem {
+        action_system(presentation::reset_layout)
+    }
+}
+
+/// Restores the default key bindings of the [`ActionKeymap`](bevy_editor_actions::ActionKeymap).
+pub struct ResetKeyBindings;
+
+impl EditorAction for ResetKeyBindings {
+    const ID: &'static str = "inspector.keys.reset";
+    const LABEL: &'static str = "Reset Keybindings";
+    const DESCRIPTION: &'static str = "Restores the default key bindings";
+
+    fn run() -> impl ActionSystem {
+        action_system(
+            |In(_): In<ActionArgs>, mut keymap: ResMut<bevy_editor_actions::ActionKeymap>| {
+                keymap.reset();
+                ActionResult::Finished
+            },
+        )
     }
 }
 
