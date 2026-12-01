@@ -81,12 +81,23 @@ impl Level {
 pub(crate) enum TickAge {
     /// The tick is at or after the newest sample, recorded this frame.
     ThisFrame,
-    /// The tick happened during the frame this many frames before the newest sample.
-    Frames(usize),
+    /// The tick happened during the frame this many frames before the newest sample, which began
+    /// this long ago.
+    Frames(usize, Duration),
     /// The tick happened about this long ago.
     Ago(Duration),
     /// The tick is older than the oldest sample still held, which is this old.
     Over(Duration),
+}
+
+impl TickAge {
+    /// How long ago the tick happened, zero for this frame.
+    pub(crate) fn duration(self) -> Duration {
+        match self {
+            TickAge::ThisFrame => Duration::ZERO,
+            TickAge::Frames(_, age) | TickAge::Ago(age) | TickAge::Over(age) => age,
+        }
+    }
 }
 
 impl fmt::Display for TickAge {
@@ -94,8 +105,8 @@ impl fmt::Display for TickAge {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match *self {
             TickAge::ThisFrame => f.write_str("this frame"),
-            TickAge::Frames(1) => f.write_str("1 frame ago"),
-            TickAge::Frames(frames) => write!(f, "{frames} frames ago"),
+            TickAge::Frames(1, _) => f.write_str("1 frame ago"),
+            TickAge::Frames(frames, _) => write!(f, "{frames} frames ago"),
             TickAge::Ago(age) => write!(f, "{} ago", ShortDuration(age)),
             TickAge::Over(age) => write!(f, "over {} ago", ShortDuration(age)),
         }
@@ -182,7 +193,9 @@ impl TickLog {
             if tick == older.tick || tick.is_newer_than(older.tick, now) {
                 return Some(match (frames, newer) {
                     (0, _) => TickAge::ThisFrame,
-                    (frames, _) if frames < per_frame => TickAge::Frames(frames),
+                    (frames, _) if frames < per_frame => {
+                        TickAge::Frames(frames, elapsed.saturating_sub(older.elapsed))
+                    }
                     (_, Some(newer)) if tick != older.tick => {
                         TickAge::Ago(elapsed.saturating_sub(interpolate(older, newer, tick)))
                     }
