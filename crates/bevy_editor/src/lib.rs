@@ -17,7 +17,8 @@
 //! like an app registers a row of its own. The menu bar holds, from left to right, the Bevy logo,
 //! the menus of [`EditorMenus`], the Edit and Preview toggle, a dropdown with the current
 //! presentation, and the time controls. Each menu entry runs an editor action, is disabled while
-//! the action is unavailable and shows the chord bound to it. While the editor is shown, the key
+//! the action is unavailable and shows the chord bound to it. Its tooltip shows the action's
+//! description and why it is unavailable. While the editor is shown, the key
 //! bindings of [`EditorPlugin::KEY_CONTEXT`] are active. The status bar shows the items of
 //! [`EditorStatusItems`]: the [`InspectorMode`], and the frame rate and frame time when
 //! `FrameTimeDiagnosticsPlugin` is added.
@@ -59,7 +60,8 @@ use bevy_ecs::{
 };
 use bevy_editor_actions::{
     action_system, ActionArgs, ActionContextSystems, ActionKeymapAppExt, ActionResult,
-    ActionSystem, ActiveActionContexts, EditorAction, EditorActionsAppExt, KeyBinding, KeyChord,
+    ActionSystem, ActionTooltip, ActiveActionContexts, EditorAction, EditorActionsAppExt,
+    KeyBinding, KeyChord,
 };
 use bevy_feathers::{
     constants::{fonts, size},
@@ -71,6 +73,7 @@ use bevy_feathers::{
     tokens,
 };
 use bevy_inspector::{
+    action_tooltip::described_tooltip,
     entity_tree::InspectorUi,
     icons, inspector_dock, mode_toggle,
     pane_header::{PANE_ICON_SIZE, PANE_SELECTOR_HEIGHT},
@@ -87,7 +90,7 @@ use bevy_ui::{
     percent, px, widget::ImageNode, AlignItems, FlexDirection, GlobalZIndex, InteractionDisabled,
     JustifyContent, Node, PositionType, UiRect, UiSystems,
 };
-use bevy_ui_widgets::DragOverlayRoot;
+use bevy_ui_widgets::{popover::PopoverSide, DragOverlayRoot};
 
 /// Registers the editor presentation with the inspector.
 ///
@@ -372,6 +375,14 @@ fn menu_bar() -> impl Scene {
 }
 
 fn scene_pane_header() -> impl Scene {
+    let (tooltip, parts) = described_tooltip(
+        ActionTooltip {
+            label: Some("Choose View".into()),
+            reason: Some("The scene view is the only view".into()),
+            ..Default::default()
+        },
+        PopoverSide::Bottom,
+    );
     bsn! {
         Node {
             flex_grow: 1.0,
@@ -408,6 +419,8 @@ fn scene_pane_header() -> impl Scene {
                 }
                 ScenePaneSelector
                 InteractionDisabled
+                tooltip
+                parts
                 Node {
                     height: px(PANE_SELECTOR_HEIGHT),
                     padding: UiRect::horizontal(px(5)),

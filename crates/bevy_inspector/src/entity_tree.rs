@@ -61,8 +61,8 @@ use bevy_ui::{
     Selected, UiRect, Val,
 };
 use bevy_ui_widgets::{
-    tree_view_expand_self_update, tree_view_self_update, SelectedTreeItem, TreeItem,
-    TreeItemChildren, TreeItemExpandChange, ValueChange,
+    popover::PopoverAnchor, tree_view_expand_self_update, tree_view_self_update, SelectedTreeItem,
+    TreeItem, TreeItemChildren, TreeItemExpandChange, ValueChange,
 };
 use bevy_utils::DebugName;
 
@@ -1715,6 +1715,8 @@ fn is_hidden(world: &World, entity: Entity) -> bool {
     }
 }
 
+/// Whether `entity` is left out of the tree: it is internal, part of the inspector's own UI, or a
+/// popup anchored to the inspector's UI, such as the tooltip of one of its buttons.
 fn is_excluded(world: &World, entity: Entity) -> bool {
     let Ok(entity_ref) = world.get_entity(entity) else {
         return true;
@@ -1722,24 +1724,41 @@ fn is_excluded(world: &World, entity: Entity) -> bool {
     if entity_ref.contains::<IsResource>()
         || entity_ref.contains::<SystemIdMarker>()
         || entity_ref.contains::<Observer>()
-        || entity_ref.contains::<InspectorUi>()
     {
         return true;
     }
-
     let mut current = entity;
-    while let Some(child_of) = world.get::<ChildOf>(current) {
-        current = child_of.parent();
-        match world.get_entity(current) {
-            Ok(parent) => {
-                if parent.contains::<InspectorUi>() {
-                    return true;
-                }
-            }
-            Err(_) => return true,
+    for _ in 0..MAX_POPUP_ANCHORS {
+        let Some(root) = inspector_ui_root(world, current) else {
+            return true;
+        };
+        if world.get::<InspectorUi>(root).is_some() {
+            return true;
+        }
+        match world.get::<PopoverAnchor>(root) {
+            Some(PopoverAnchor::Entity(anchor)) if *anchor != root => current = *anchor,
+            _ => return false,
         }
     }
     false
+}
+
+const MAX_POPUP_ANCHORS: usize = 4;
+
+/// The nearest of `entity` and its ancestors with [`InspectorUi`], or else its root. `None` when an
+/// ancestor is missing.
+fn inspector_ui_root(world: &World, entity: Entity) -> Option<Entity> {
+    let mut current = entity;
+    loop {
+        let entity_ref = world.get_entity(current).ok()?;
+        if entity_ref.contains::<InspectorUi>() {
+            return Some(current);
+        }
+        match entity_ref.get::<ChildOf>() {
+            Some(child_of) => current = child_of.parent(),
+            None => return Some(current),
+        }
+    }
 }
 
 fn visible_children(world: &World, entity: Entity) -> Vec<Entity> {
@@ -1905,6 +1924,63 @@ pub(crate) fn select_available(
         entities.contains(entity)
             && selection.0 != Some(InspectableEntity::new(entity, InspectorSource::Local))
     })
+}
+
+/// Why [`select_entity`] cannot select the entity of the `entity` argument.
+pub(crate) fn select_unavailable_reason(
+    In(args): In<ActionArgs>,
+    entities: Query<()>,
+) -> Option<String> {
+    let entity = args.get_entity("entity")?;
+    let reason = match entities.contains(entity) {
+        true => "Already selected",
+        false => ENTITY_GONE,
+    };
+    Some(reason.into())
+}
+
+const ENTITY_GONE: &str = "The entity no longer exists";
+
+/// Why the visibility of the entity of the `entity` argument cannot be toggled.
+pub(crate) fn toggle_visibility_unavailable_reason(
+    In(args): In<ActionArgs>,
+    entities: Query<()>,
+) -> Option<String> {
+    let entity = args.get_entity("entity")?;
+    let reason = match entities.contains(entity) {
+        true => "This entity has no Visibility",
+        false => ENTITY_GONE,
+    };
+    Some(reason.into())
+}
+
+/// Why the rows below the row of the entity of the `entity` argument cannot be expanded.
+pub(crate) fn expand_subtree_unavailable_reason(
+    In(args): In<ActionArgs>,
+    world: &World,
+) -> Option<String> {
+    let entity = args.get_entity("entity")?;
+    let reason = match world.get_entity(entity) {
+        Ok(_) => "This row has no children",
+        Err(_) => ENTITY_GONE,
+    };
+    Some(reason.into())
+}
+
+/// Why the rows below the row of the entity of the `entity` argument cannot be collapsed.
+pub(crate) fn collapse_subtree_unavailable_reason(
+    In(args): In<ActionArgs>,
+    world: &World,
+) -> Option<String> {
+    let entity = args.get_entity("entity")?;
+    let reason = if world.get_entity(entity).is_err() {
+        ENTITY_GONE
+    } else if has_child_rows(world, entity) {
+        "Nothing is expanded"
+    } else {
+        "This row has no children"
+    };
+    Some(reason.into())
 }
 
 /// Whether the entity of the `entity` argument has a [`Visibility`] to toggle.
@@ -2194,6 +2270,21 @@ mod tests {
         assert!(is_excluded(&world, inner));
         assert!(!is_excluded(&world, subject));
         assert!(is_excluded(&world, nested_panel));
+    }
+
+    #[test]
+    fn excludes_popups_anchored_to_inspector_ui() {
+        let mut world = World::new();
+        let panel = world.spawn(InspectorUi).id();
+        let button = world.spawn(ChildOf(panel)).id();
+        let popup = world.spawn(PopoverAnchor::Entity(button)).id();
+        let popup_text = world.spawn(ChildOf(popup)).id();
+        let subject = world.spawn_empty().id();
+        let app_popup = world.spawn(PopoverAnchor::Entity(subject)).id();
+
+        assert!(is_excluded(&world, popup));
+        assert!(is_excluded(&world, popup_text));
+        assert!(!is_excluded(&world, app_popup));
     }
 
     #[test]

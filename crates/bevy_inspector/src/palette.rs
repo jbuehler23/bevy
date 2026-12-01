@@ -32,8 +32,9 @@ use bevy_ecs::{
     world::World,
 };
 use bevy_editor_actions::{
-    ActionArgs, ActionPalette, ActionPaletteAppExt, ActionResult, EditorAction, EditorActions,
-    EditorActionsAppExt, EditorActionsCommandsExt, EditorActionsWorldExt, PaletteEntry,
+    ActionArgs, ActionPalette, ActionPaletteAppExt, ActionResult, ActionTooltip, EditorAction,
+    EditorActions, EditorActionsAppExt, EditorActionsCommandsExt, EditorActionsWorldExt,
+    PaletteEntry,
 };
 use bevy_feathers::{
     controls::{FeathersListRow, FeathersListView, FeathersTextInput, FeathersTextInputContainer},
@@ -53,11 +54,12 @@ use bevy_ui::{
     GlobalZIndex, InteractionDisabled, Node, Overflow, PositionType, ScrollIntoView,
     ScrollIntoViewContainer, Selected, UiRect, UiSystems,
 };
-use bevy_ui_widgets::{ReselectListRow, ScrollArea, ValueChange};
+use bevy_ui_widgets::{popover::PopoverSide, ReselectListRow, ScrollArea, ValueChange};
 use bevy_window::Window;
 
 use crate::{
     action_menu::{shortcut_label, ActionShortcut},
+    action_tooltip::described_tooltip,
     actions::{ClosePanel, OpenPanel, SetInspectorMode, SetPresentation, ToggleCommandPalette},
     dock::InspectorPanels,
     entity_tree::InspectorUi,
@@ -85,6 +87,7 @@ struct PaletteItem {
     action: Cow<'static, str>,
     args: ActionArgs,
     available: bool,
+    reason: Option<String>,
 }
 
 /// The text input of the command palette.
@@ -211,6 +214,10 @@ pub(crate) fn palette_available(
         .any(|visibility| *visibility != Visibility::Hidden)
 }
 
+pub(crate) fn palette_unavailable_reason(_: In<ActionArgs>) -> Option<String> {
+    Some("The inspector is hidden".into())
+}
+
 pub(crate) fn toggle_palette(In(_): In<ActionArgs>, world: &mut World) -> ActionResult {
     let open = world
         .query::<(Entity, &CommandPalette)>()
@@ -240,6 +247,7 @@ fn open_palette(world: &mut World) {
                 action: entry.action,
                 args: entry.args,
                 available: false,
+                reason: None,
             })
             .collect()
     };
@@ -247,6 +255,12 @@ fn open_palette(world: &mut World) {
         item.available = world
             .is_editor_action_available_with(&item.action, item.args.clone())
             .unwrap_or(false);
+        if !item.available {
+            item.reason = world
+                .editor_action_unavailable_reason(&item.action, item.args.clone())
+                .ok()
+                .flatten();
+        }
     }
     let mut palette = CommandPalette {
         restore_focus: world.get_resource::<InputFocus>().and_then(InputFocus::get),
@@ -359,6 +373,16 @@ fn palette_row(row: usize, item: &PaletteItem, highlighted: bool) -> impl Scene 
     let description = item.description.clone();
     let shortcut = ActionShortcut::new(item.action.clone(), item.args.clone());
     let disabled = (!item.available).then_some(bsn! { InteractionDisabled });
+    let reason = item.reason.clone().map(|reason| {
+        let (tooltip, parts) = described_tooltip(
+            ActionTooltip {
+                reason: Some(reason),
+                ..Default::default()
+            },
+            PopoverSide::Right,
+        );
+        bsn! { tooltip parts }
+    });
     let selected = highlighted.then_some(bsn! { Selected });
     bsn! {
         @FeathersListRow
@@ -367,6 +391,7 @@ fn palette_row(row: usize, item: &PaletteItem, highlighted: bool) -> impl Scene 
             column_gap: px(12),
         }
         @{disabled}
+        @{reason}
         @{selected}
         Children [
             @caption(label)
@@ -1144,5 +1169,39 @@ mod tests {
             *app.world().resource::<InspectorMode>(),
             InspectorMode::Preview
         );
+    }
+
+    #[test]
+    fn dimmed_rows_give_their_reason_and_others_have_no_tooltip() {
+        let mut app = shown_app();
+        open_palette(&mut app);
+        app.update();
+        let world = app.world_mut();
+        let rows: Vec<(String, bool, Option<String>)> = world
+            .query::<(Entity, &PaletteRow)>()
+            .iter(world)
+            .map(|(row, _)| {
+                let label = world
+                    .get::<Children>(row)
+                    .and_then(|children| children.first())
+                    .and_then(|&caption| world.get::<Text>(caption))
+                    .map(|text| text.0.clone())
+                    .unwrap_or_default();
+                (
+                    label,
+                    world.get::<InteractionDisabled>(row).is_some(),
+                    world
+                        .get::<bevy_ui_widgets::Tooltip>(row)
+                        .map(|tooltip| tooltip.text.clone()),
+                )
+            })
+            .collect();
+        let step = rows.iter().find(|(label, ..)| label == "Step").unwrap();
+        assert!(step.1);
+        assert_eq!(step.2.as_deref(), Some("Time is not paused"));
+        assert!(rows
+            .iter()
+            .filter(|(_, disabled, _)| !disabled)
+            .all(|(.., tooltip)| tooltip.is_none()));
     }
 }

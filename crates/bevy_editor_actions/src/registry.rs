@@ -1,4 +1,4 @@
-use alloc::{borrow::Cow, vec::Vec};
+use alloc::{borrow::Cow, string::String, vec::Vec};
 
 use bevy_ecs::{
     resource::Resource,
@@ -86,6 +86,7 @@ pub(crate) struct ActionEntry {
     pub(crate) info: ActionInfo,
     pub(crate) run: SystemId<In<ActionArgs>, ActionResult>,
     pub(crate) available: Option<SystemId<In<ActionArgs>, bool>>,
+    pub(crate) reason: Option<SystemId<In<ActionArgs>, Option<String>>>,
 }
 
 impl EditorActions {

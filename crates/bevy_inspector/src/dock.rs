@@ -34,7 +34,8 @@ use bevy_ecs::{
     template::template,
 };
 use bevy_editor_actions::{
-    ActionArgs, ActionContextMenu, ActionMenuItem, ActionResult, EditorAction, RunAction,
+    ActionArgs, ActionContextMenu, ActionMenuItem, ActionResult, ActionTooltipOptions,
+    EditorAction, RunAction,
 };
 use bevy_feathers::{
     controls::{
@@ -599,6 +600,20 @@ pub(crate) fn open_panel_available(
     })
 }
 
+const NO_DOCK: &str = "Not available without a dock";
+
+/// Why [`open_panel`] cannot show the panel in the group of the `group` argument.
+pub(crate) fn open_panel_unavailable_reason(
+    _: In<ActionArgs>,
+    docks: Query<(), With<InspectorDock>>,
+) -> Option<String> {
+    let reason = match docks.is_empty() {
+        true => NO_DOCK,
+        false => "The pane no longer exists",
+    };
+    Some(reason.into())
+}
+
 pub(crate) fn close_panel(In(args): In<ActionArgs>, mut commands: Commands) -> ActionResult {
     let Some(key) = args.get_str("key") else {
         return ActionResult::Canceled;
@@ -797,6 +812,7 @@ where
     C: Component + Clone + Unpin,
     S: Scene,
 {
+    let tooltip = ActionTooltipOptions::MENU_ITEM;
     bsn! {
         @FeathersMenuItem {
             @caption: bsn_list! {
@@ -833,6 +849,7 @@ where
         Checkable
         item
         run
+        tooltip
     }
 }
 
@@ -1079,6 +1096,22 @@ pub(crate) fn move_panel_available(
     docks
         .iter()
         .any(|tree| move_panel_tab(&mut tree.clone(), &panels, key, placement).unwrap_or(false))
+}
+
+/// Why [`move_panel`] cannot move the panel of the `key` argument.
+pub(crate) fn move_panel_unavailable_reason(
+    In(args): In<ActionArgs>,
+    docks: Query<&DockTree, With<InspectorDock>>,
+) -> Option<String> {
+    let key = args.get_str("key")?;
+    let reason = if docks.is_empty() {
+        NO_DOCK
+    } else if docks.iter().all(|tree| tree.find_panel(key).is_none()) {
+        "The panel is closed"
+    } else {
+        "Already there"
+    };
+    Some(reason.into())
 }
 
 /// Keeps the context menu of each tab header of an [`InspectorDock`] pointing at its panel.

@@ -23,7 +23,7 @@ use bevy_ecs::{
     query::{Added, Has, With, Without},
     system::{Commands, Query, Res},
 };
-use bevy_editor_actions::RunAction;
+use bevy_editor_actions::{ActionTooltip, ActionTooltipOptions, RunAction};
 use bevy_feathers::{
     constants::{fonts, icons, size},
     controls::{
@@ -47,11 +47,13 @@ use bevy_ui::{
     InteractionDisabled, JustifyContent, Node, Overflow, UiRect,
 };
 use bevy_ui_widgets::{
-    DockNodeBinding, DockTabBinding, DockTree, DragForwardedFrom, SelectedTab, SplitPane, TabList,
+    popover::PopoverSide, DockNodeBinding, DockTabBinding, DockTree, DragForwardedFrom,
+    SelectedTab, SplitPane, TabList,
 };
 use bevy_window::SystemCursorIcon;
 
 use crate::{
+    action_tooltip::described_tooltip,
     actions::OpenPanel,
     dock::{
         any_icon, center_group, check_menu_item, check_visibility, menu_icon, set_checked,
@@ -165,6 +167,30 @@ pub(crate) struct PaneAddItem;
 
 const HEADER_GAP: f32 = 2.0;
 
+fn header_tooltip(
+    label: &str,
+    description: &str,
+    reason: Option<&str>,
+) -> (bevy_ui_widgets::Tooltip, ActionTooltip) {
+    described_tooltip(
+        ActionTooltip {
+            label: Some(label.into()),
+            description: Some(description.into()),
+            shortcut: None,
+            reason: reason.map(String::from),
+        },
+        PopoverSide::Top,
+    )
+}
+
+fn add_button_tooltip(all_open: bool) -> (bevy_ui_widgets::Tooltip, ActionTooltip) {
+    header_tooltip(
+        "Add Panel",
+        "Opens a closed panel in this pane",
+        all_open.then_some("Every panel is open"),
+    )
+}
+
 /// The size of the icon on a pane selector, in logical pixels.
 pub const PANE_ICON_SIZE: f32 = 18.0;
 
@@ -179,6 +205,7 @@ fn pane_header_start(group: Entity) -> impl Scene {
         entries: None,
     };
     let icon = PaneSelectorIcon { group, shown: None };
+    let (tooltip, parts) = header_tooltip("Choose Panel", "Shows a panel in this pane", None);
     bsn! {
         @FeathersTabListStartAdornment
         header
@@ -205,6 +232,8 @@ fn pane_header_start(group: Entity) -> impl Scene {
                         Pickable::IGNORE
                     },
                 }
+                tooltip
+                parts
                 Node {
                     height: px(PANE_SELECTOR_HEIGHT),
                     padding: UiRect::horizontal(px(5)),
@@ -229,6 +258,12 @@ fn pane_header_end(group: Entity) -> impl Scene {
         group,
         dragged: None,
     };
+    let (add_tooltip, add_parts) = add_button_tooltip(false);
+    let (grip_tooltip, grip_parts) = header_tooltip(
+        "Move Panel",
+        "Drag to move the active panel to another pane",
+        None,
+    );
     bsn! {
         @FeathersTabListEndAdornment
         header
@@ -256,6 +291,8 @@ fn pane_header_end(group: Entity) -> impl Scene {
                     @arrow: false,
                 }
                 add
+                add_tooltip
+                add_parts
                 ButtonVariant::Plain
                 Node {
                     padding: UiRect::horizontal(px(6)),
@@ -285,6 +322,8 @@ fn pane_header_end(group: Entity) -> impl Scene {
             }
             --
             grip
+            grip_tooltip
+            grip_parts
             Node {
                 align_items: AlignItems::Center,
                 justify_content: JustifyContent::Center,
@@ -510,6 +549,7 @@ pub(crate) fn build_pane_menus(
                     RunAction::new::<OpenPanel>().with_args(OpenPanel::args_in_group(key, group));
                 let title = title.clone();
                 let icon = menu_icon(icon.clone(), reserve);
+                let tooltip = ActionTooltipOptions::MENU_ITEM;
                 bsn! {
                     @FeathersMenuItem {
                         @caption: bsn_list! {
@@ -520,6 +560,7 @@ pub(crate) fn build_pane_menus(
                     }
                     PaneAddItem
                     run
+                    tooltip
                 }
             })
             .collect();
@@ -532,10 +573,15 @@ pub(crate) fn build_pane_menus(
     for (button, _, disabled) in &buttons {
         match (closed.is_empty(), disabled) {
             (true, false) => {
-                commands.entity(button).insert(InteractionDisabled);
+                commands
+                    .entity(button)
+                    .insert((InteractionDisabled, add_button_tooltip(true)));
             }
             (false, true) => {
-                commands.entity(button).remove::<InteractionDisabled>();
+                commands
+                    .entity(button)
+                    .remove::<InteractionDisabled>()
+                    .insert(add_button_tooltip(false));
             }
             _ => {}
         }
@@ -989,6 +1035,39 @@ mod tests {
         assert_eq!(group_tabs(&mut app, DETAILS).1, Some(DETAILS.into()));
         assert!(add_entries(&mut app, left).is_empty());
         assert!(add_button_disabled(&mut app, left));
+    }
+
+    fn add_button_tooltip_text(app: &mut App, group: Entity) -> String {
+        let world = app.world_mut();
+        let (button, _) = world
+            .query::<(Entity, &PaneAddButton)>()
+            .iter(world)
+            .find(|(_, button)| button.group == group)
+            .unwrap();
+        world
+            .get::<bevy_ui_widgets::Tooltip>(button)
+            .unwrap()
+            .text
+            .clone()
+    }
+
+    #[test]
+    fn the_add_button_says_why_it_is_disabled() {
+        let mut app = test_app();
+        press(&mut app);
+        let left = group_with(&mut app, ENTITIES);
+        assert_eq!(
+            add_button_tooltip_text(&mut app, left),
+            "Add Panel\nOpens a closed panel in this pane\nEvery panel is open"
+        );
+
+        app.world_mut().trigger(CloseInspectorPanel::new(DETAILS));
+        app.update();
+        let left = group_with(&mut app, ENTITIES);
+        assert_eq!(
+            add_button_tooltip_text(&mut app, left),
+            "Add Panel\nOpens a closed panel in this pane"
+        );
     }
 
     fn selector_icon(app: &mut App, group: Entity) -> (Option<String>, Option<String>, Display) {

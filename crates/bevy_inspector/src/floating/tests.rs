@@ -618,7 +618,9 @@ fn the_title_bar_context_menu_closes_its_panel() {
         camera: None,
     });
     app.update();
-    let wanted = RunAction::new::<ClosePanel>().with_args(ClosePanel::args(DETAILS));
+    let wanted = RunAction::new::<ClosePanel>()
+        .with_args(ClosePanel::args(DETAILS))
+        .with_label("Close");
     let world = app.world_mut();
     let close = world
         .query_filtered::<(Entity, &RunAction), Without<FloatingPanelClose>>()

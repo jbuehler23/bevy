@@ -1,4 +1,4 @@
-use alloc::borrow::Cow;
+use alloc::{borrow::Cow, string::String};
 
 use bevy_ecs::system::{In, IntoSystem, ReadOnlySystem, System};
 
@@ -29,6 +29,14 @@ pub trait EditorAction: 'static {
     fn availability() -> impl AvailabilitySystem {
         availability_system(|_: In<ActionArgs>| true)
     }
+
+    /// The system that says why the action cannot run with the arguments it is given, in a few
+    /// words such as "Time is not paused". Defaults to no reason.
+    ///
+    /// It is asked only while [`availability`](Self::availability) reports the action unavailable.
+    fn unavailable_reason() -> impl ReasonSystem {
+        reason_system(|_: In<ActionArgs>| None)
+    }
 }
 
 /// A system that runs an action with its [`ActionArgs`] and returns an [`ActionResult`].
@@ -53,6 +61,20 @@ pub fn action_system<M>(
 pub fn availability_system<M, S>(system: S) -> impl AvailabilitySystem
 where
     S: IntoSystem<In<ActionArgs>, bool, M, System: ReadOnlySystem>,
+{
+    IntoSystem::into_system(system)
+}
+
+/// A read-only system that returns why an action cannot run with the [`ActionArgs`] it receives.
+pub trait ReasonSystem: ReadOnlySystem<In = In<ActionArgs>, Out = Option<String>> {}
+
+impl<S: ReadOnlySystem<In = In<ActionArgs>, Out = Option<String>>> ReasonSystem for S {}
+
+/// Turns a read-only function or closure that takes [`In<ActionArgs>`](In) into a
+/// [`ReasonSystem`].
+pub fn reason_system<M, S>(system: S) -> impl ReasonSystem
+where
+    S: IntoSystem<In<ActionArgs>, Option<String>, M, System: ReadOnlySystem>,
 {
     IntoSystem::into_system(system)
 }

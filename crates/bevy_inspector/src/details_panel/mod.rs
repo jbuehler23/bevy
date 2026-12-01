@@ -492,6 +492,18 @@ pub(crate) fn all_collapse_available(
         .any(|key| details.is_collapsed(key) != collapsed)
 }
 
+/// Why every component the details panel shows cannot be set to `collapsed`.
+pub(crate) fn all_collapse_unavailable_reason(collapsed: bool, index: &DetailsIndex) -> String {
+    let reason = if index.groups.is_empty() {
+        "No components are shown"
+    } else if collapsed {
+        "Every component is collapsed"
+    } else {
+        "Every component is expanded"
+    };
+    reason.into()
+}
+
 /// Collapses or expands every component the details panel shows. Canceled when none changed.
 pub(crate) fn set_all_collapsed(
     collapsed: bool,

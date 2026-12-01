@@ -107,10 +107,10 @@ pub enum ActionMenuItem {
 /// Fills in the labels and arguments of `entries`.
 ///
 /// An item without its own label shows the label of its action, or its id when no action is
-/// registered under it. An argument of `target` is added to an item when its action declares a
-/// parameter of that name and kind and the item does not set it already. An item whose action
-/// still lacks a required argument is left out and logged at debug level, as is a submenu with no
-/// items.
+/// registered under it. An item's own label is also set on its [`RunAction`]. An argument of
+/// `target` is added to an item when its action declares a parameter of that name and kind and
+/// the item does not set it already. An item whose action still lacks a required argument is left
+/// out and logged at debug level, as is a submenu with no items.
 pub fn action_menu_items(
     entries: &[ActionMenuEntry],
     actions: &EditorActions,
@@ -126,11 +126,15 @@ pub fn action_menu_items(
                     debug!("left out menu item `{id}`: no argument for its parameter `{missing}`");
                     return None;
                 }
+                let mut run = RunAction::by_id(id.clone()).with_args(args);
+                if let Some(label) = label {
+                    run = run.with_label(label.clone());
+                }
                 Some(ActionMenuItem::Action {
                     label: label.clone().unwrap_or_else(|| {
                         info.map_or_else(|| id.clone().into_owned(), |info| info.label().into())
                     }),
-                    run: RunAction::by_id(id.clone()).with_args(args),
+                    run,
                 })
             }
             ActionMenuEntry::Separator => Some(ActionMenuItem::Separator),

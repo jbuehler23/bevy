@@ -32,10 +32,12 @@ pub(crate) fn sync_mode_toggles(
 /// A pair of buttons that run [`SetInspectorMode`] for Edit and Preview, with the button of the
 /// current [`InspectorMode`] selected.
 pub fn mode_toggle() -> impl Scene {
-    let edit =
-        RunAction::new::<SetInspectorMode>().with_args(SetInspectorMode::args(InspectorMode::Edit));
+    let edit = RunAction::new::<SetInspectorMode>()
+        .with_args(SetInspectorMode::args(InspectorMode::Edit))
+        .with_label("Edit Mode");
     let preview = RunAction::new::<SetInspectorMode>()
-        .with_args(SetInspectorMode::args(InspectorMode::Preview));
+        .with_args(SetInspectorMode::args(InspectorMode::Preview))
+        .with_label("Preview Mode");
     bsn! {
         Node {
             flex_direction: FlexDirection::Row,

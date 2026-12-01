@@ -35,6 +35,7 @@
 extern crate alloc;
 
 pub mod action_menu;
+pub mod action_tooltip;
 mod actions;
 pub mod column_split;
 #[cfg(feature = "remote")]
@@ -81,7 +82,7 @@ use bevy_ecs::{
     system::{In, IntoSystem, Local, Query, Res, ResMut},
     world::World,
 };
-use bevy_editor_actions::{EditorActionsAppExt, EditorActionsPlugin};
+use bevy_editor_actions::{EditorActionsAppExt, EditorActionsPlugin, RunActionSystems};
 use bevy_feathers::FeathersSystems;
 use bevy_picking::{backend::PointerHits, pointer::PointerInput};
 use bevy_platform::collections::HashSet;
@@ -610,6 +611,12 @@ impl Plugin for InspectorPlugin {
                 (sync_entity_tree_filter_input, sync_resource_filter_input)
                     .chain()
                     .before(EditableTextSystems)
+                    .before(UiSystems::Prepare),
+            )
+            .add_systems(
+                PostUpdate,
+                action_tooltip::sync_action_tooltip_content
+                    .after(RunActionSystems)
                     .before(UiSystems::Prepare),
             )
             .add_systems(

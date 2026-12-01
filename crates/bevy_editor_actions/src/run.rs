@@ -1,4 +1,4 @@
-use alloc::borrow::Cow;
+use alloc::{borrow::Cow, string::String};
 
 use bevy_app::App;
 use bevy_ecs::{
@@ -53,6 +53,14 @@ pub enum ActionError {
         /// The underlying error.
         source: RegisteredSystemError<In<ActionArgs>, bool>,
     },
+    /// The unavailable reason system failed.
+    #[error("asking why editor action `{id}` is unavailable failed: {source}")]
+    Reason {
+        /// The action id.
+        id: Cow<'static, str>,
+        /// The underlying error.
+        source: RegisteredSystemError<In<ActionArgs>, Option<String>>,
+    },
     /// The run system was skipped because its parameters failed validation.
     #[error("editor action `{id}` was skipped: {source}")]
     Skipped {
@@ -94,6 +102,19 @@ pub trait EditorActionsAppExt {
     ) -> &mut Self
     where
         S: IntoSystem<In<ActionArgs>, bool, N, System: ReadOnlySystem> + 'static;
+
+    /// Registers an action described by `info` whose `availability` system reports whether it
+    /// can run with the arguments it receives, and whose `reason` system says why it cannot.
+    fn register_editor_action_with_reason<M, N, O, S, R>(
+        &mut self,
+        info: ActionInfo,
+        run: impl IntoSystem<In<ActionArgs>, ActionResult, M> + 'static,
+        availability: S,
+        reason: R,
+    ) -> &mut Self
+    where
+        S: IntoSystem<In<ActionArgs>, bool, N, System: ReadOnlySystem> + 'static,
+        R: IntoSystem<In<ActionArgs>, Option<String>, O, System: ReadOnlySystem> + 'static;
 }
 
 impl EditorActionsAppExt for App {
@@ -124,6 +145,22 @@ impl EditorActionsAppExt for App {
             .register_editor_action_with_availability(info, run, availability);
         self
     }
+
+    fn register_editor_action_with_reason<M, N, O, S, R>(
+        &mut self,
+        info: ActionInfo,
+        run: impl IntoSystem<In<ActionArgs>, ActionResult, M> + 'static,
+        availability: S,
+        reason: R,
+    ) -> &mut Self
+    where
+        S: IntoSystem<In<ActionArgs>, bool, N, System: ReadOnlySystem> + 'static,
+        R: IntoSystem<In<ActionArgs>, Option<String>, O, System: ReadOnlySystem> + 'static,
+    {
+        self.world_mut()
+            .register_editor_action_with_reason(info, run, availability, reason);
+        self
+    }
 }
 
 /// Registers, checks and runs editor actions on a [`World`].
@@ -151,6 +188,18 @@ pub trait EditorActionsWorldExt {
         availability: S,
     ) where
         S: IntoSystem<In<ActionArgs>, bool, N, System: ReadOnlySystem> + 'static;
+
+    /// Registers an action described by `info` whose `availability` system reports whether it
+    /// can run with the arguments it receives, and whose `reason` system says why it cannot.
+    fn register_editor_action_with_reason<M, N, O, S, R>(
+        &mut self,
+        info: ActionInfo,
+        run: impl IntoSystem<In<ActionArgs>, ActionResult, M> + 'static,
+        availability: S,
+        reason: R,
+    ) where
+        S: IntoSystem<In<ActionArgs>, bool, N, System: ReadOnlySystem> + 'static,
+        R: IntoSystem<In<ActionArgs>, Option<String>, O, System: ReadOnlySystem> + 'static;
 
     /// Removes the action registered under `id` and unregisters its systems. Returns whether
     /// it was registered.
@@ -192,14 +241,27 @@ pub trait EditorActionsWorldExt {
         id: &str,
         args: ActionArgs,
     ) -> Result<bool, ActionError>;
+
+    /// Returns why the action registered under `id` cannot run right now with `args`, or `None`
+    /// when it can or gives no reason.
+    ///
+    /// The reason system is only run when the availability system reports the action
+    /// unavailable. Arguments that do not match the action's parameters return
+    /// [`ActionError::Argument`].
+    fn editor_action_unavailable_reason(
+        &mut self,
+        id: &str,
+        args: ActionArgs,
+    ) -> Result<Option<String>, ActionError>;
 }
 
 impl EditorActionsWorldExt for World {
     fn register_editor_action<A: EditorAction>(&mut self) {
-        self.register_editor_action_with_availability(
+        self.register_editor_action_with_reason(
             ActionInfo::of::<A>(),
             A::run(),
             A::availability(),
+            A::unavailable_reason(),
         );
     }
 
@@ -215,6 +277,7 @@ impl EditorActionsWorldExt for World {
                 info,
                 run,
                 available: None,
+                reason: None,
             },
         );
     }
@@ -235,6 +298,31 @@ impl EditorActionsWorldExt for World {
                 info,
                 run,
                 available,
+                reason: None,
+            },
+        );
+    }
+
+    fn register_editor_action_with_reason<M, N, O, S, R>(
+        &mut self,
+        info: ActionInfo,
+        run: impl IntoSystem<In<ActionArgs>, ActionResult, M> + 'static,
+        availability: S,
+        reason: R,
+    ) where
+        S: IntoSystem<In<ActionArgs>, bool, N, System: ReadOnlySystem> + 'static,
+        R: IntoSystem<In<ActionArgs>, Option<String>, O, System: ReadOnlySystem> + 'static,
+    {
+        let run = self.register_system(run);
+        let available = Some(self.register_system(availability));
+        let reason = Some(self.register_system(reason));
+        insert_entry(
+            self,
+            ActionEntry {
+                info,
+                run,
+                available,
+                reason,
             },
         );
     }
@@ -272,7 +360,9 @@ impl EditorActionsWorldExt for World {
         id: &str,
         mut args: ActionArgs,
     ) -> Result<ActionResult, ActionError> {
-        let Checked { id, run, available } = checked(self, id, &mut args)?;
+        let Checked {
+            id, run, available, ..
+        } = checked(self, id, &mut args)?;
         if !check_available(self, || id.clone(), available, &args)? {
             return Err(ActionError::Unavailable(id));
         }
@@ -302,6 +392,47 @@ impl EditorActionsWorldExt for World {
         let Checked { id, available, .. } = checked(self, id, &mut args)?;
         check_available(self, || id.clone(), available, &args)
     }
+
+    fn editor_action_unavailable_reason(
+        &mut self,
+        id: &str,
+        mut args: ActionArgs,
+    ) -> Result<Option<String>, ActionError> {
+        let checked = checked(self, id, &mut args)?;
+        if check_available(self, || checked.id.clone(), checked.available, &args)? {
+            return Ok(None);
+        }
+        ask_reason(self, checked, args)
+    }
+}
+
+/// Returns why the action under `id` cannot run with `args`, without checking its availability.
+#[cfg(feature = "ui")]
+pub(crate) fn reason_for_unavailable(
+    world: &mut World,
+    id: &str,
+    mut args: ActionArgs,
+) -> Result<Option<String>, ActionError> {
+    let checked = checked(world, id, &mut args)?;
+    ask_reason(world, checked, args)
+}
+
+fn ask_reason(
+    world: &mut World,
+    checked: Checked,
+    args: ActionArgs,
+) -> Result<Option<String>, ActionError> {
+    let Some(reason) = checked.reason else {
+        return Ok(None);
+    };
+    match world.run_system_with(reason, args) {
+        Ok(reason) => Ok(reason),
+        Err(RegisteredSystemError::Skipped(_)) => Ok(None),
+        Err(source) => Err(ActionError::Reason {
+            id: checked.id,
+            source,
+        }),
+    }
 }
 
 fn insert_entry(world: &mut World, entry: ActionEntry) {
@@ -316,6 +447,9 @@ fn free_systems(world: &mut World, entry: ActionEntry) {
     if let Some(available) = entry.available {
         world.unregister_system(available).ok();
     }
+    if let Some(reason) = entry.reason {
+        world.unregister_system(reason).ok();
+    }
 }
 
 fn lookup<'w>(world: &'w World, id: &str) -> Result<&'w ActionEntry, ActionError> {
@@ -329,6 +463,7 @@ struct Checked {
     id: Cow<'static, str>,
     run: SystemId<In<ActionArgs>, ActionResult>,
     available: Option<SystemId<In<ActionArgs>, bool>>,
+    reason: Option<SystemId<In<ActionArgs>, Option<String>>>,
 }
 
 /// Looks up the action under `id` and checks `args` against its parameters.
@@ -342,6 +477,7 @@ fn checked(world: &World, id: &str, args: &mut ActionArgs) -> Result<Checked, Ac
         id,
         run: entry.run,
         available: entry.available,
+        reason: entry.reason,
     })
 }
 

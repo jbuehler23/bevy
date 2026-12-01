@@ -14,7 +14,9 @@ use bevy_ecs::{
     observer::On,
     system::{Commands, Query, Res},
 };
-use bevy_editor_actions::{ActionArgs, ActionKeymap, ActionMenuItem, ShowActionContextMenu};
+use bevy_editor_actions::{
+    ActionArgs, ActionKeymap, ActionMenuItem, ActionTooltipOptions, ShowActionContextMenu,
+};
 use bevy_feathers::{
     controls::{context_menu, FeathersMenuDivider, FeathersMenuItem, FeathersSubmenuItem},
     display::caption,
@@ -95,7 +97,8 @@ pub(crate) fn sync_action_shortcuts(
 /// The scenes of the items of a menu built from `items`, in order.
 ///
 /// An item that runs an action shows the chord bound to it at its trailing edge, see
-/// [`ActionShortcut`].
+/// [`ActionShortcut`]. Its tooltip shows only the action's description and why it is unavailable,
+/// see [`ActionTooltipOptions::MENU_ITEM`].
 pub fn action_menu_scenes(items: Vec<ActionMenuItem>) -> Vec<Box<dyn Scene>> {
     items.into_iter().map(action_menu_scene).collect()
 }
@@ -104,12 +107,14 @@ fn action_menu_scene(item: ActionMenuItem) -> Box<dyn Scene> {
     match item {
         ActionMenuItem::Action { label, run } => {
             let shortcut = ActionShortcut::new(run.id.clone(), run.args.clone());
+            let tooltip = ActionTooltipOptions::MENU_ITEM;
             Box::new(bsn! {
                 @FeathersMenuItem {
                     @caption: bsn_list! { @caption(label) },
                 }
                 ActionMenuItemNode
                 run
+                tooltip
                 Children [
                     @shortcut_label(shortcut)
                 ]
@@ -142,13 +147,18 @@ mod tests {
 
     use bevy_app::App;
     use bevy_camera::visibility::Visibility;
+    use bevy_ecs::system::In;
     use bevy_ecs::{
         entity::Entity,
         hierarchy::{ChildOf, Children},
         name::Name,
         query::With,
     };
-    use bevy_editor_actions::{ActionContextMenu, ActionValue, RunAction};
+    use bevy_editor_actions::{
+        ActionArgs, ActionContextMenu, ActionContextMenuAppExt, ActionInfo, ActionMenuEntry,
+        ActionResult, ActionTooltip, ActionValue, EditorActionsAppExt, RunAction,
+    };
+    use bevy_feathers::controls::FeathersTooltipContent;
     use bevy_input::{
         keyboard::{Key, KeyCode, KeyboardInput},
         ButtonState,
@@ -162,7 +172,10 @@ mod tests {
         pointer::{Location, PointerButton, PointerId},
     };
     use bevy_ui::{Expanded, InteractionDisabled};
-    use bevy_ui_widgets::{ContextMenu, DockTabBinding, MenuFocusState, MenuPopup, SubmenuItem};
+    use bevy_ui_widgets::{
+        popover::PopoverSide, ContextMenu, DockTabBinding, MenuFocusState, MenuPopup, SubmenuItem,
+        Tooltip,
+    };
     use bevy_window::{PrimaryWindow, Window, WindowRef};
     use core::time::Duration;
 
@@ -560,5 +573,62 @@ mod tests {
             .world()
             .resource::<DetailsCollapsed>()
             .is_collapsed(&key));
+    }
+
+    fn tooltip_text(app: &App, entity: Entity) -> Option<String> {
+        app.world()
+            .get::<Tooltip>(entity)
+            .map(|tooltip| tooltip.text.clone())
+    }
+
+    #[test]
+    fn disabled_tree_row_entries_give_their_reasons() {
+        let (mut app, window) = shown_app();
+        let leaf = spawn_shown(&mut app, Name::new("Leaf"));
+        let row = menu_target(&mut app, ENTITY_CONTEXT, "entity", leaf.into());
+        right_click(&mut app, window, row);
+        let root = open_menus(&mut app)[0];
+        let expand = item(&app, root, "inspector.tree.expand_all", &[]);
+        let visibility = item(&app, root, "inspector.entity.visibility.toggle", &[]);
+        app.update();
+
+        assert_eq!(
+            tooltip_text(&app, expand).as_deref(),
+            Some("Expands an entity's row and every row below it\nThis row has no children")
+        );
+        assert_eq!(
+            app.world().get::<Tooltip>(expand).unwrap().side,
+            PopoverSide::Left
+        );
+        let parts = app.world().get::<ActionTooltip>(visibility).unwrap();
+        assert_eq!(parts.label, None);
+        assert_eq!(
+            parts.reason.as_deref(),
+            Some("This entity has no Visibility")
+        );
+        assert!(app.world().get::<FeathersTooltipContent>(expand).is_some());
+    }
+
+    #[test]
+    fn menu_entry_with_nothing_but_its_label_gets_no_tooltip() {
+        let (mut app, window) = shown_app();
+        app.register_editor_action_with(
+            ActionInfo::new("test.plain", "Plain"),
+            |In(_): In<ActionArgs>| ActionResult::Finished,
+        )
+        .add_context_menu_entry(ENTITY_CONTEXT, ActionMenuEntry::action_by_id("test.plain"));
+        let subject = spawn_shown(&mut app, Name::new("Subject"));
+        let row = menu_target(&mut app, ENTITY_CONTEXT, "entity", subject.into());
+        right_click(&mut app, window, row);
+        let root = open_menus(&mut app)[0];
+        let plain = item(&app, root, "test.plain", &[]);
+        let select = item(&app, root, "inspector.entity.select", &[]);
+        app.update();
+
+        assert_eq!(tooltip_text(&app, plain), None);
+        assert_eq!(
+            tooltip_text(&app, select).as_deref(),
+            Some("Selects an entity in the inspector")
+        );
     }
 }

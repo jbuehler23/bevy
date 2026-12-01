@@ -19,16 +19,17 @@ use bevy_ecs::{
     system::{In, Res, ResMut},
 };
 use bevy_editor_actions::{
-    action_system, availability_system, ActionArgs, ActionContextMenuAppExt, ActionMenuEntry,
-    ActionParam, ActionResult, ActionSystem, ActionValueKind, AvailabilitySystem, EditorAction,
-    EditorActionsAppExt,
+    action_system, availability_system, reason_system, ActionArgs, ActionContextMenuAppExt,
+    ActionMenuEntry, ActionParam, ActionResult, ActionSystem, ActionValueKind, AvailabilitySystem,
+    EditorAction, EditorActionsAppExt, ReasonSystem,
 };
 use bevy_log::warn;
 
 use crate::{
     details_panel::{
-        all_collapse_available, component_collapse_available, set_all_collapsed,
-        set_component_collapsed, DetailsCollapsed, DetailsIndex, DetailsPanelSync,
+        all_collapse_available, all_collapse_unavailable_reason, component_collapse_available,
+        set_all_collapsed, set_component_collapsed, DetailsCollapsed, DetailsIndex,
+        DetailsPanelSync,
     },
     dock, entity_tree, palette, presentation, time_controls, InspectorMode,
     InspectorPanelPlacement,
@@ -82,6 +83,10 @@ impl EditorAction for StepTime {
 
     fn availability() -> impl AvailabilitySystem {
         availability_system(time_controls::step_available)
+    }
+
+    fn unavailable_reason() -> impl ReasonSystem {
+        reason_system(time_controls::step_unavailable_reason)
     }
 }
 
@@ -177,6 +182,10 @@ impl EditorAction for OpenPanel {
     fn availability() -> impl AvailabilitySystem {
         availability_system(dock::open_panel_available)
     }
+
+    fn unavailable_reason() -> impl ReasonSystem {
+        reason_system(dock::open_panel_unavailable_reason)
+    }
 }
 
 /// Closes the panel under the `key` argument, as
@@ -252,6 +261,10 @@ impl EditorAction for ToggleCommandPalette {
 
     fn availability() -> impl AvailabilitySystem {
         availability_system(palette::palette_available)
+    }
+
+    fn unavailable_reason() -> impl ReasonSystem {
+        reason_system(palette::palette_unavailable_reason)
     }
 }
 
@@ -340,6 +353,10 @@ impl EditorAction for SelectEntity {
     fn availability() -> impl AvailabilitySystem {
         availability_system(entity_tree::select_available)
     }
+
+    fn unavailable_reason() -> impl ReasonSystem {
+        reason_system(entity_tree::select_unavailable_reason)
+    }
 }
 
 /// Hides the entity of the `entity` argument, or shows it when it is hidden, as its eye in the
@@ -358,6 +375,10 @@ impl EditorAction for ToggleEntityVisibility {
 
     fn availability() -> impl AvailabilitySystem {
         availability_system(entity_tree::toggle_visibility_available)
+    }
+
+    fn unavailable_reason() -> impl ReasonSystem {
+        reason_system(entity_tree::toggle_visibility_unavailable_reason)
     }
 }
 
@@ -378,6 +399,10 @@ impl EditorAction for ExpandEntityRows {
     fn availability() -> impl AvailabilitySystem {
         availability_system(entity_tree::expand_subtree_available)
     }
+
+    fn unavailable_reason() -> impl ReasonSystem {
+        reason_system(entity_tree::expand_subtree_unavailable_reason)
+    }
 }
 
 /// Collapses the entity tree row of the entity of the `entity` argument and every row below it.
@@ -396,6 +421,10 @@ impl EditorAction for CollapseEntityRows {
 
     fn availability() -> impl AvailabilitySystem {
         availability_system(entity_tree::collapse_subtree_available)
+    }
+
+    fn unavailable_reason() -> impl ReasonSystem {
+        reason_system(entity_tree::collapse_subtree_unavailable_reason)
     }
 }
 
@@ -433,6 +462,10 @@ impl EditorAction for CollapseComponent {
             },
         )
     }
+
+    fn unavailable_reason() -> impl ReasonSystem {
+        reason_system(|_: In<ActionArgs>| Some("Already collapsed".into()))
+    }
 }
 
 /// Expands the fields of the component of the `component` argument in the details panel.
@@ -461,6 +494,10 @@ impl EditorAction for ExpandComponent {
                 component_collapse_available(&args, false, &collapsed)
             },
         )
+    }
+
+    fn unavailable_reason() -> impl ReasonSystem {
+        reason_system(|_: In<ActionArgs>| Some("Already expanded".into()))
     }
 }
 
@@ -491,6 +528,12 @@ impl EditorAction for CollapseAllComponents {
             },
         )
     }
+
+    fn unavailable_reason() -> impl ReasonSystem {
+        reason_system(|_: In<ActionArgs>, index: Res<DetailsIndex>| {
+            Some(all_collapse_unavailable_reason(true, &index))
+        })
+    }
 }
 
 /// Expands the fields of every component the details panel shows. Unavailable when they are all
@@ -519,6 +562,12 @@ impl EditorAction for ExpandAllComponents {
                 all_collapse_available(false, &index, &collapsed)
             },
         )
+    }
+
+    fn unavailable_reason() -> impl ReasonSystem {
+        reason_system(|_: In<ActionArgs>, index: Res<DetailsIndex>| {
+            Some(all_collapse_unavailable_reason(false, &index))
+        })
     }
 }
 
@@ -554,6 +603,10 @@ impl EditorAction for MovePanel {
 
     fn availability() -> impl AvailabilitySystem {
         availability_system(dock::move_panel_available)
+    }
+
+    fn unavailable_reason() -> impl ReasonSystem {
+        reason_system(dock::move_panel_unavailable_reason)
     }
 }
 

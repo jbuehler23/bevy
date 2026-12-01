@@ -1,5 +1,5 @@
 use alloc::{borrow::Cow, string::String, vec, vec::Vec};
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use bevy_app::App;
 use bevy_ecs::{error::FallbackErrorHandler, prelude::*, system::RegisteredSystemError};
@@ -656,6 +656,152 @@ fn availability_with_rejected_arguments_is_an_error() {
     ));
 }
 
+/// Like [`UpTo`], and says by how much the `limit` argument falls short.
+struct UpToWithReason;
+
+#[derive(Resource, Default)]
+struct ReasonsAsked(AtomicUsize);
+
+impl EditorAction for UpToWithReason {
+    const ID: &'static str = "test.up_to_with_reason";
+    const LABEL: &'static str = "Up To";
+    const DESCRIPTION: &'static str = "Runs up to a limit";
+    const PARAMETERS: &'static [ActionParam] =
+        &[ActionParam::new("limit", ActionValueKind::Int, "").required()];
+
+    fn run() -> impl ActionSystem {
+        UpTo::run()
+    }
+
+    fn availability() -> impl AvailabilitySystem {
+        UpTo::availability()
+    }
+
+    fn unavailable_reason() -> impl ReasonSystem {
+        reason_system(
+            |In(args): In<ActionArgs>, ceiling: Res<Ceiling>, asked: Res<ReasonsAsked>| {
+                asked.0.fetch_add(1, Ordering::Relaxed);
+                let limit = args.get_i64("limit")?;
+                Some(alloc::format!("{} short", ceiling.0 - limit))
+            },
+        )
+    }
+}
+
+fn reason_app() -> App {
+    let mut app = test_app();
+    app.insert_resource(Ceiling(5))
+        .init_resource::<ReasonsAsked>()
+        .register_editor_action::<UpToWithReason>();
+    app
+}
+
+fn reasons_asked(app: &App) -> usize {
+    app.world()
+        .resource::<ReasonsAsked>()
+        .0
+        .load(Ordering::Relaxed)
+}
+
+fn reason(app: &mut App, limit: i64) -> Option<String> {
+    app.world_mut()
+        .editor_action_unavailable_reason(
+            UpToWithReason::ID,
+            ActionArgs::new().with("limit", limit),
+        )
+        .unwrap()
+}
+
+#[test]
+fn reason_is_given_only_while_unavailable_and_receives_the_arguments() {
+    let mut app = reason_app();
+    assert_eq!(reason(&mut app, 2).as_deref(), Some("3 short"));
+    assert_eq!(reason(&mut app, 4).as_deref(), Some("1 short"));
+    assert_eq!(reasons_asked(&app), 2);
+    assert_eq!(reason(&mut app, 5), None);
+    assert_eq!(reason(&mut app, 9), None);
+    assert_eq!(reasons_asked(&app), 2);
+}
+
+#[test]
+fn action_without_a_reason_gives_none_while_unavailable() {
+    let mut app = test_app();
+    app.insert_resource(Enabled(false));
+    assert_eq!(
+        app.world_mut()
+            .editor_action_unavailable_reason(Greet::ID, ActionArgs::new())
+            .unwrap(),
+        None
+    );
+}
+
+#[test]
+fn reason_with_rejected_arguments_or_unknown_id_is_an_error() {
+    let mut app = reason_app();
+    let world = app.world_mut();
+    assert!(matches!(
+        world.editor_action_unavailable_reason(UpToWithReason::ID, ActionArgs::new()),
+        Err(ActionError::Argument { .. })
+    ));
+    assert!(matches!(
+        world.editor_action_unavailable_reason("test.missing", ActionArgs::new()),
+        Err(ActionError::Unknown(_))
+    ));
+}
+
+#[test]
+fn reason_system_is_freed_on_replace_and_unregister() {
+    let mut app = reason_app();
+    let reason_of = |app: &App| {
+        app.world()
+            .resource::<EditorActions>()
+            .entry(UpToWithReason::ID)
+            .and_then(|entry| entry.reason)
+            .unwrap()
+    };
+    let first = reason_of(&app);
+    app.register_editor_action::<UpToWithReason>();
+    let second = reason_of(&app);
+    assert_ne!(first, second);
+    assert!(matches!(
+        app.world_mut().run_system_with(first, ActionArgs::new()),
+        Err(RegisteredSystemError::SystemIdNotRegistered(_))
+    ));
+
+    assert!(app.world_mut().unregister_editor_action(UpToWithReason::ID));
+    assert!(matches!(
+        app.world_mut().run_system_with(second, ActionArgs::new()),
+        Err(RegisteredSystemError::SystemIdNotRegistered(_))
+    ));
+}
+
+#[test]
+fn runtime_action_with_a_reason_gives_it_while_unavailable() {
+    let mut app = test_app();
+    app.register_editor_action_with_reason(
+        ActionInfo::new("runtime.gated", "Gated"),
+        |In(_): In<ActionArgs>| ActionResult::Finished,
+        |_: In<ActionArgs>, enabled: Res<Enabled>| enabled.0,
+        |_: In<ActionArgs>| Some(String::from("Switched off")),
+    );
+    let world = app.world_mut();
+    assert_eq!(
+        world
+            .editor_action_unavailable_reason("runtime.gated", ActionArgs::new())
+            .unwrap(),
+        None
+    );
+    world.insert_resource(Enabled(false));
+    assert_eq!(
+        world
+            .editor_action_unavailable_reason("runtime.gated", ActionArgs::new())
+            .unwrap()
+            .as_deref(),
+        Some("Switched off")
+    );
+    assert!(world.unregister_editor_action("runtime.gated"));
+}
+
 #[cfg(feature = "ui")]
 mod ui {
     use bevy_ui::InteractionDisabled;
@@ -793,6 +939,285 @@ mod ui {
         app.world_mut().entity_mut(widget).remove::<RunAction>();
         app.world_mut().flush();
         assert!(!app.world().entity(widget).contains::<InteractionDisabled>());
+    }
+
+    mod tooltips {
+        use bevy_ui_widgets::{popover::PopoverSide, Tooltip};
+
+        use super::*;
+        use crate::{ActionTooltip, ActionTooltipOptions, NoActionTooltip};
+
+        fn text(app: &App, widget: Entity) -> Option<String> {
+            app.world()
+                .get::<Tooltip>(widget)
+                .map(|tooltip| tooltip.text.clone())
+        }
+
+        fn parts(app: &App, widget: Entity) -> Option<ActionTooltip> {
+            app.world().get::<ActionTooltip>(widget).cloned()
+        }
+
+        fn up_to(limit: i64) -> RunAction {
+            RunAction::new::<UpToWithReason>().with_args(ActionArgs::new().with("limit", limit))
+        }
+
+        #[test]
+        fn bound_widget_gets_a_tooltip_with_label_and_description() {
+            let mut app = test_app();
+            let widget = app.world_mut().spawn(RunAction::new::<Greet>()).id();
+            app.update();
+            assert_eq!(
+                text(&app, widget).as_deref(),
+                Some("Greet\nAdds a greeting to the log")
+            );
+            assert_eq!(
+                parts(&app, widget),
+                Some(ActionTooltip {
+                    label: Some("Greet".into()),
+                    description: Some("Adds a greeting to the log".into()),
+                    shortcut: None,
+                    reason: None,
+                })
+            );
+            assert_eq!(
+                app.world().get::<Tooltip>(widget).unwrap().side,
+                PopoverSide::Top
+            );
+        }
+
+        #[cfg(feature = "keys")]
+        #[test]
+        fn tooltip_shows_the_bound_shortcut_and_follows_rebinding() {
+            use bevy_input::keyboard::KeyCode;
+
+            use crate::{ActionKeymap, ActionKeymapAppExt, KeyChord};
+
+            let mut app = test_app();
+            app.bind_editor_action::<Greet>(KeyChord::code(KeyCode::F5));
+            let widget = app.world_mut().spawn(RunAction::new::<Greet>()).id();
+            app.update();
+            assert_eq!(
+                text(&app, widget).as_deref(),
+                Some("Greet (F5)\nAdds a greeting to the log")
+            );
+
+            app.world_mut().resource_mut::<ActionKeymap>().replace(
+                Greet::ID,
+                &ActionArgs::new(),
+                KeyChord::code(KeyCode::F6).with_ctrl(),
+            );
+            app.update();
+            assert_eq!(
+                parts(&app, widget).unwrap().shortcut.as_deref(),
+                Some("Ctrl+F6")
+            );
+
+            app.world_mut()
+                .resource_mut::<ActionKeymap>()
+                .remove(Greet::ID, &ActionArgs::new());
+            app.update();
+            assert_eq!(parts(&app, widget).unwrap().shortcut, None);
+        }
+
+        #[test]
+        fn reason_shows_while_unavailable_and_goes_when_available() {
+            let mut app = reason_app();
+            let widget = app.world_mut().spawn(up_to(3)).id();
+            app.update();
+            assert_eq!(
+                text(&app, widget).as_deref(),
+                Some("Up To\nRuns up to a limit\n2 short")
+            );
+
+            app.insert_resource(Ceiling(1));
+            app.update();
+            assert_eq!(
+                text(&app, widget).as_deref(),
+                Some("Up To\nRuns up to a limit")
+            );
+            assert_eq!(parts(&app, widget).unwrap().reason, None);
+        }
+
+        #[test]
+        fn reason_is_asked_once_per_unavailable_pair_and_not_while_available() {
+            let mut app = reason_app();
+            for limit in [3, 3, 9] {
+                app.world_mut().spawn(up_to(limit));
+            }
+            app.update();
+            assert_eq!(reasons_asked(&app), 1);
+
+            app.insert_resource(Ceiling(1));
+            app.update();
+            app.update();
+            assert_eq!(reasons_asked(&app), 1);
+        }
+
+        #[test]
+        fn widgets_bound_with_different_args_get_their_own_reasons() {
+            let mut app = reason_app();
+            let low = app.world_mut().spawn(up_to(1)).id();
+            let lower = app.world_mut().spawn(up_to(0)).id();
+            let enough = app.world_mut().spawn(up_to(6)).id();
+            app.update();
+            assert_eq!(parts(&app, low).unwrap().reason.as_deref(), Some("4 short"));
+            assert_eq!(
+                parts(&app, lower).unwrap().reason.as_deref(),
+                Some("5 short")
+            );
+            assert_eq!(parts(&app, enough).unwrap().reason, None);
+        }
+
+        #[test]
+        fn unchanged_tooltip_is_not_written_again() {
+            let mut app = reason_app();
+            let widget = app.world_mut().spawn(up_to(3)).id();
+            app.update();
+            let written = app
+                .world()
+                .entity(widget)
+                .get_ref::<Tooltip>()
+                .unwrap()
+                .last_changed();
+            app.update();
+            app.update();
+            assert_eq!(
+                app.world()
+                    .entity(widget)
+                    .get_ref::<Tooltip>()
+                    .unwrap()
+                    .last_changed(),
+                written
+            );
+        }
+
+        #[test]
+        fn label_set_on_the_binding_is_used() {
+            let mut app = test_app();
+            let widget = app
+                .world_mut()
+                .spawn(RunAction::new::<Greet>().with_label("Say Hello"))
+                .id();
+            app.update();
+            assert_eq!(
+                parts(&app, widget).unwrap().label.as_deref(),
+                Some("Say Hello")
+            );
+        }
+
+        #[test]
+        fn tooltip_set_by_the_app_is_left_alone() {
+            let mut app = test_app();
+            let widget = app
+                .world_mut()
+                .spawn((RunAction::new::<Greet>(), Tooltip::new("Mine")))
+                .id();
+            app.update();
+            assert_eq!(text(&app, widget).as_deref(), Some("Mine"));
+            assert_eq!(parts(&app, widget), None);
+
+            let later = app.world_mut().spawn(RunAction::new::<Greet>()).id();
+            app.update();
+            app.world_mut()
+                .entity_mut(later)
+                .insert(Tooltip::new("Replaced"));
+            app.update();
+            assert_eq!(text(&app, later).as_deref(), Some("Replaced"));
+            assert_eq!(parts(&app, later), None);
+
+            app.world_mut().entity_mut(later).remove::<RunAction>();
+            app.world_mut().flush();
+            assert_eq!(text(&app, later).as_deref(), Some("Replaced"));
+        }
+
+        #[test]
+        fn opting_out_removes_and_keeps_away_the_tooltip() {
+            let mut app = test_app();
+            let opted_out = app
+                .world_mut()
+                .spawn((RunAction::new::<Greet>(), NoActionTooltip))
+                .id();
+            let widget = app.world_mut().spawn(RunAction::new::<Greet>()).id();
+            app.update();
+            assert_eq!(text(&app, opted_out), None);
+            assert!(text(&app, widget).is_some());
+
+            app.world_mut().entity_mut(widget).insert(NoActionTooltip);
+            app.update();
+            assert_eq!(text(&app, widget), None);
+            assert_eq!(parts(&app, widget), None);
+        }
+
+        #[test]
+        fn removing_the_binding_removes_the_tooltip_it_added() {
+            let mut app = test_app();
+            let widget = app.world_mut().spawn(RunAction::new::<Greet>()).id();
+            app.update();
+            assert!(text(&app, widget).is_some());
+
+            app.world_mut().entity_mut(widget).remove::<RunAction>();
+            app.world_mut().flush();
+            assert_eq!(text(&app, widget), None);
+            assert_eq!(parts(&app, widget), None);
+        }
+
+        #[test]
+        fn menu_item_tooltip_leaves_out_what_the_item_shows() {
+            let mut app = reason_app();
+            let greet = app
+                .world_mut()
+                .spawn((RunAction::new::<Greet>(), ActionTooltipOptions::MENU_ITEM))
+                .id();
+            let decline = app
+                .world_mut()
+                .spawn((RunAction::new::<Decline>(), ActionTooltipOptions::MENU_ITEM))
+                .id();
+            let short = app
+                .world_mut()
+                .spawn((up_to(3), ActionTooltipOptions::MENU_ITEM))
+                .id();
+            app.update();
+            assert_eq!(
+                text(&app, greet).as_deref(),
+                Some("Adds a greeting to the log")
+            );
+            assert_eq!(
+                app.world().get::<Tooltip>(greet).unwrap().side,
+                PopoverSide::Left
+            );
+            assert_eq!(text(&app, decline), None);
+            assert_eq!(
+                text(&app, short).as_deref(),
+                Some("Runs up to a limit\n2 short")
+            );
+        }
+
+        #[test]
+        fn unknown_action_gets_no_tooltip() {
+            let mut app = test_app();
+            let widget = app.world_mut().spawn(RunAction::by_id("test.missing")).id();
+            app.update();
+            assert_eq!(text(&app, widget), None);
+        }
+
+        #[test]
+        fn plain_text_puts_the_shortcut_after_the_label() {
+            let tooltip = ActionTooltip {
+                label: Some("Step".into()),
+                description: Some("Runs one frame".into()),
+                shortcut: Some("F10".into()),
+                reason: Some("Time is not paused".into()),
+            };
+            assert_eq!(
+                tooltip.text(),
+                "Step (F10)\nRuns one frame\nTime is not paused"
+            );
+            let reason_only = ActionTooltip {
+                reason: Some("Already there".into()),
+                ..Default::default()
+            };
+            assert_eq!(reason_only.text(), "Already there");
+        }
     }
 
     mod context_menus {

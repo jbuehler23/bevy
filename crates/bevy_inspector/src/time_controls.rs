@@ -4,6 +4,8 @@
 //! [`Time<Virtual>`]. The inspector's own panels pace themselves by [`Time<Real>`](bevy_time::Real),
 //! so they keep updating while virtual time is paused or slowed down.
 
+use alloc::string::String;
+
 use bevy_app::{App, First, Last, PostUpdate};
 use bevy_ecs::{
     change_detection::{DetectChanges, DetectChangesMut, Ref},
@@ -186,6 +188,18 @@ pub(crate) fn step_available(
     time.is_some_and(|time| step.paused(&time))
 }
 
+/// Why [`step`] cannot run while [`step_available`] is false.
+pub(crate) fn step_unavailable_reason(
+    _: In<ActionArgs>,
+    time: Option<Res<Time<Virtual>>>,
+) -> Option<String> {
+    let reason = match time {
+        Some(_) => "Time is not paused",
+        None => "This app has no virtual time",
+    };
+    Some(reason.into())
+}
+
 fn speed_changed(
     change: On<ValueChange<f32>>,
     controls: Query<&TimeControl>,
@@ -285,16 +299,20 @@ mod tests {
     use bevy_app::{TaskPoolPlugin, Update};
     use bevy_asset::{AssetApp, AssetPlugin};
     use bevy_ecs::{query::With, world::World};
-    use bevy_editor_actions::{ActionError, EditorAction, EditorActions, EditorActionsWorldExt};
+    use bevy_editor_actions::{
+        ActionError, ActionKeymapAppExt, ActionTooltip, EditorAction, EditorActions,
+        EditorActionsWorldExt, KeyChord,
+    };
     use bevy_feathers::{
-        controls::{Dimensionless, UnitsRegistry},
+        controls::{Dimensionless, FeathersTooltipContent, UnitsRegistry},
         theme::UiTheme,
     };
+    use bevy_input::keyboard::KeyCode;
     use bevy_input_focus::InputFocus;
     use bevy_scene::WorldSceneExt;
     use bevy_time::{TimePlugin, TimeUpdateStrategy};
     use bevy_ui::InteractionDisabled;
-    use bevy_ui_widgets::Activate;
+    use bevy_ui_widgets::{Activate, Tooltip};
     use core::time::Duration;
 
     use crate::{InspectorPlugin, SetInspectorMode};
@@ -705,5 +723,52 @@ mod tests {
             let button = control(&mut app, kind);
             assert!(app.world().get::<InteractionDisabled>(button).is_none());
         }
+    }
+
+    fn step_tooltip(app: &mut App) -> (Option<String>, Option<ActionTooltip>, bool) {
+        let step = control(app, TimeControl::Step);
+        let world = app.world();
+        (
+            world
+                .get::<Tooltip>(step)
+                .map(|tooltip| tooltip.text.clone()),
+            world.get::<ActionTooltip>(step).cloned(),
+            world.get::<FeathersTooltipContent>(step).is_some(),
+        )
+    }
+
+    #[test]
+    fn step_tooltip_gives_the_reason_while_time_runs_and_drops_it_when_paused() {
+        let mut app = test_app(true);
+        app.bind_editor_action::<StepTime>(KeyChord::code(KeyCode::F10));
+        app.update();
+        let (text, parts, rich) = step_tooltip(&mut app);
+        assert_eq!(
+            text.as_deref(),
+            Some("Step (F10)\nRuns one frame of paused virtual time\nTime is not paused")
+        );
+        assert_eq!(parts.unwrap().reason.as_deref(), Some("Time is not paused"));
+        assert!(rich);
+
+        click(&mut app, TimeControl::Pause);
+        app.update();
+        let (text, parts, _) = step_tooltip(&mut app);
+        assert_eq!(
+            text.as_deref(),
+            Some("Step (F10)\nRuns one frame of paused virtual time")
+        );
+        assert_eq!(parts.unwrap().reason, None);
+    }
+
+    #[test]
+    fn step_reason_without_virtual_time_says_so() {
+        let mut app = test_app(false);
+        assert_eq!(
+            app.world_mut()
+                .editor_action_unavailable_reason(StepTime::ID, ActionArgs::new())
+                .unwrap()
+                .as_deref(),
+            Some("This app has no virtual time")
+        );
     }
 }
