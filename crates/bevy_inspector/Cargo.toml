@@ -74,8 +74,8 @@ remote = [
   "dep:serde_json",
   "bevy_ecs/serialize",
 ]
-# Save the presentation, the dock layouts, the closed panels and changed key bindings when the app
-# adds SettingsPlugin
+# Save the presentation, the dock layouts, the floating boxes, the closed panels and changed key
+# bindings when the app adds SettingsPlugin
 settings = [
   "dep:bevy-settings",
   "dep:serde",

@@ -1,5 +1,5 @@
-//! Saves the inspector's presentation, dock layouts and closed panels with `bevy_settings`, for
-//! apps that add [`InspectorSettingsPlugin`].
+//! Saves the inspector's presentation, dock layouts, floating boxes and closed panels with
+//! `bevy_settings`, for apps that add [`InspectorSettingsPlugin`].
 
 use alloc::{
     collections::BTreeMap,
@@ -21,6 +21,7 @@ use bevy_ecs::{
 };
 use bevy_editor_actions::KeyBindingSettingsPlugin;
 use bevy_log::warn;
+use bevy_math::Rect;
 use bevy_platform::collections::HashMap;
 use bevy_reflect::{prelude::ReflectDefault, Reflect, ReflectDeserialize, ReflectSerialize};
 use bevy_settings::{
@@ -31,14 +32,16 @@ use serde::{ser::SerializeMap, Deserialize, Deserializer, Serialize, Serializer}
 
 use crate::{
     dock::{follow_inspector_panels, InspectorDock, InspectorPanels},
+    floating::FloatingLayout,
     presentation::{
         CurrentPresentation, InspectorPresentationRoot, InspectorPresentations, PresentationLayouts,
     },
     InspectorPresentationPlugin,
 };
 
-/// Saves the current presentation, each presentation's dock layout and the closed panels in the
-/// [`SavedPresentation`] and [`SavedLayouts`] settings groups, and the changed key bindings
+/// Saves the current presentation, each presentation's dock layout, the boxes of the floating
+/// presentation and the closed panels in the [`SavedPresentation`] and [`SavedLayouts`] settings
+/// groups, and the changed key bindings
 /// with [`KeyBindingSettingsPlugin`], which it adds.
 ///
 /// It needs `SettingsPlugin`, added before or after it, and [`InspectorPresentationPlugin`].
@@ -56,11 +59,14 @@ use crate::{
 /// - a layout that cannot be read, or has no single center group, is skipped with a warning and
 ///   kept as saved,
 /// - a saved closed panel stays closed, and one that is not registered yet is closed when it
-///   registers.
+///   registers,
+/// - saved floating boxes keep their rectangle and stacking order, also for panels that are not
+///   registered, and are pulled into view when they are spawned; a box entry that cannot be read
+///   is skipped with a warning and kept as saved.
 ///
 /// The groups change only when the user or the app changes what they hold after that: another
-/// presentation is chosen, a tab is moved or activated, a splitter is dragged, a panel is closed
-/// or opened, or the layout is reset. Each such change queues a write a second after the last
+/// presentation is chosen, a tab is moved or activated, a splitter is dragged, a floating box is
+/// moved, resized or brought to the front, a panel is closed or opened, or the layout is reset. Each such change queues a write a second after the last
 /// change, and the app writing [`AppExit`] writes what changed. A run without such a change writes
 /// nothing.
 #[derive(Default)]
@@ -134,6 +140,110 @@ pub struct SavedLayouts {
     pub presentations: PresentationDockTrees,
     /// The keys of the closed panels.
     pub closed_panels: Vec<String>,
+    /// The boxes of the floating presentation.
+    pub floating: FloatingPanelRects,
+}
+
+/// The rectangle of each box of the floating presentation by panel key, bottom to top, as
+/// [`FloatingLayout`] keeps them.
+///
+/// It reflects as an opaque value that serializes as a table of rectangles with their stacking
+/// order. Each entry is read on its own: one that cannot be read is skipped with a warning naming
+/// its panel, kept as it was, and written back until a rectangle for that panel replaces it.
+#[derive(Reflect, Clone, Debug, Default, PartialEq)]
+#[reflect(opaque)]
+#[reflect(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct FloatingPanelRects {
+    rects: Vec<(String, Rect)>,
+    unreadable: BTreeMap<String, toml::Value>,
+}
+
+impl FloatingPanelRects {
+    /// Every rectangle that was read with its panel key, bottom to top.
+    pub fn iter(&self) -> impl Iterator<Item = (&str, Rect)> {
+        self.rects.iter().map(|(key, rect)| (key.as_str(), *rect))
+    }
+
+    /// The panel keys of the entries that could not be read.
+    pub fn unreadable(&self) -> impl Iterator<Item = &str> {
+        self.unreadable.keys().map(String::as_str)
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+struct SavedRect {
+    x: f32,
+    y: f32,
+    width: f32,
+    height: f32,
+    order: usize,
+}
+
+impl Serialize for FloatingPanelRects {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut entries: BTreeMap<&str, Result<SavedRect, &toml::Value>> = BTreeMap::new();
+        entries.extend(self.rects.iter().enumerate().map(|(order, (key, rect))| {
+            let saved = SavedRect {
+                x: rect.min.x,
+                y: rect.min.y,
+                width: rect.width(),
+                height: rect.height(),
+                order,
+            };
+            (key.as_str(), Ok(saved))
+        }));
+        for (key, value) in &self.unreadable {
+            entries.entry(key.as_str()).or_insert(Err(value));
+        }
+        let mut map = serializer.serialize_map(Some(entries.len()))?;
+        for (key, entry) in entries {
+            match entry {
+                Ok(rect) => map.serialize_entry(key, &rect)?,
+                Err(value) => map.serialize_entry(key, value)?,
+            }
+        }
+        map.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for FloatingPanelRects {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let mut rects = Self::default();
+        let mut read: Vec<(usize, String, Rect)> = Vec::new();
+        for (key, value) in BTreeMap::<String, toml::Value>::deserialize(deserializer)? {
+            let saved = SavedRect::deserialize(value.clone())
+                .map_err(|error| error.to_string())
+                .and_then(|saved| {
+                    let values = [saved.x, saved.y, saved.width, saved.height];
+                    if !values.iter().all(|value| value.is_finite()) {
+                        Err("its position or size is not a finite number".to_string())
+                    } else if saved.width <= 0.0 || saved.height <= 0.0 {
+                        Err("its width or height is not positive".to_string())
+                    } else {
+                        Ok(saved)
+                    }
+                });
+            match saved {
+                Ok(saved) => read.push((
+                    saved.order,
+                    key,
+                    Rect::new(
+                        saved.x,
+                        saved.y,
+                        saved.x + saved.width,
+                        saved.y + saved.height,
+                    ),
+                )),
+                Err(error) => {
+                    warn!("Kept the saved floating inspector panel {key:?}, which could not be read: {error}");
+                    rects.unreadable.insert(key, value);
+                }
+            }
+        }
+        read.sort_by_key(|(order, ..)| *order);
+        rects.rects = read.into_iter().map(|(_, key, rect)| (key, rect)).collect();
+        Ok(rects)
+    }
 }
 
 /// Dock layouts by presentation key.
@@ -224,6 +334,7 @@ struct LayoutSettingsState {
     closed: Option<Vec<String>>,
     pending_closed: Vec<String>,
     docks: HashMap<Entity, SettledDock>,
+    floating_changes: Option<u64>,
 }
 
 /// A live dock's presentation, whether its saved layout is still waiting to be restored, and its
@@ -298,7 +409,17 @@ fn apply_saved_layouts(
     mut layouts: ResMut<PresentationLayouts>,
     mut panels: ResMut<InspectorPanels>,
     mut state: ResMut<LayoutSettingsState>,
+    floating: Option<ResMut<FloatingLayout>>,
 ) {
+    if let Some(mut floating) = floating {
+        floating.load(
+            saved
+                .floating
+                .iter()
+                .map(|(key, rect)| (key.to_string(), rect))
+                .collect(),
+        );
+    }
     for (key, tree) in saved.presentations.iter() {
         if let Some(tree) = usable_layout(key, tree) {
             layouts.0.insert(key.into(), tree);
@@ -368,12 +489,19 @@ fn store_layouts(
     docks: Query<(Entity, Ref<DockTree>), With<InspectorDock>>,
     roots: Query<&InspectorPresentationRoot>,
     parents: Query<&ChildOf>,
+    floating: Option<Res<FloatingLayout>>,
     mut saved: ResMut<SavedLayouts>,
     mut state: ResMut<LayoutSettingsState>,
     mut commands: Commands,
 ) {
     let state = &mut *state;
     let mut changed = false;
+    if let Some(floating) = &floating {
+        let seen = state.floating_changes.replace(floating.changes());
+        if seen.is_some_and(|seen| seen != floating.changes()) {
+            changed = true;
+        }
+    }
     match &state.closed {
         None => state.closed = Some(panels.closed.clone()),
         Some(seen) if *seen != panels.closed => {
@@ -446,6 +574,16 @@ fn store_layouts(
         next.presentations.insert(key, tree);
     }
     next.closed_panels = panels.closed.clone();
+    if let Some(floating) = &floating {
+        next.floating.rects = floating
+            .iter()
+            .map(|(key, rect)| (key.to_string(), rect))
+            .collect();
+        let rects = &next.floating.rects;
+        next.floating
+            .unreadable
+            .retain(|key, _| !rects.iter().any(|(read, _)| read == key));
+    }
     for key in &state.pending_closed {
         if !next.closed_panels.contains(key) {
             next.closed_panels.push(key.clone());
@@ -475,6 +613,7 @@ mod tests {
         ActionArgs, ActionKeymap, EditorAction, EditorActionsWorldExt, KeyChord,
     };
     use bevy_input::keyboard::KeyCode;
+    use bevy_math::Vec2;
     use bevy_scene::prelude::*;
     use bevy_settings::SettingsPlugin;
     use bevy_time::TimeUpdateStrategy;
@@ -873,6 +1012,173 @@ mod tests {
         assert!(!app.world().contains_resource::<SavedLayouts>());
         assert!(!app.world().contains_resource::<SavedPresentation>());
         assert_eq!(read_settings(&dir), None);
+    }
+
+    fn floating_app(dir: &Path) -> App {
+        let mut app = settings_app(dir, crate::floating::tests::add_floating);
+        set_presentation(&mut app, InspectorPresentations::FLOATING);
+        app
+    }
+
+    fn floating_rects(app: &mut App) -> Vec<(String, Rect)> {
+        crate::floating::tests::boxes(app)
+    }
+
+    #[test]
+    fn floating_boxes_keep_their_rectangles_and_order_after_a_restart() {
+        let dir = settings_dir("floating_round_trip");
+        let mut app = floating_app(&dir);
+        toggle(&mut app);
+        crate::floating::tests::drag_title(&mut app, DETAILS, Vec2::new(-300.0, 0.0));
+        app.world_mut()
+            .resource_mut::<FloatingLayout>()
+            .set_rect(ENTITIES, Rect::new(200.0, 120.0, 500.0, 420.0));
+        frames(&mut app, 2);
+        crate::floating::tests::bring_to_front(&mut app, ENTITIES);
+        crate::floating::tests::bring_to_front(&mut app, RESOURCES);
+        let before = floating_rects(&mut app);
+        assert_eq!(
+            crate::floating::tests::keys(&mut app),
+            [DETAILS, ENTITIES, RESOURCES]
+        );
+        exit(&mut app);
+        let text = read_settings(&dir).unwrap();
+        assert!(
+            text.contains("[inspector_layout.floating.\"inspector.details\"]"),
+            "{text}"
+        );
+
+        let mut fresh = settings_app(&dir, crate::floating::tests::add_floating);
+        assert_eq!(current(&fresh), InspectorPresentations::FLOATING);
+        toggle(&mut fresh);
+        assert_eq!(floating_rects(&mut fresh), before);
+        assert_eq!(
+            crate::floating::tests::keys(&mut fresh),
+            [DETAILS, ENTITIES, RESOURCES]
+        );
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    fn floating_changes(app: &App) -> u64 {
+        app.world().resource::<FloatingLayout>().changes()
+    }
+
+    #[test]
+    fn bringing_a_box_to_the_front_saves_once_and_pressing_the_front_box_saves_nothing() {
+        let dir = settings_dir("floating_front");
+        let text = "[inspector_presentation]\nkey = \"floating\"\n";
+        write_settings(&dir, text);
+        let mut app = settings_app(&dir, crate::floating::tests::add_floating);
+        toggle(&mut app);
+        frames(&mut app, 5);
+        let before = floating_changes(&app);
+        crate::floating::tests::bring_to_front(&mut app, ENTITIES);
+        assert_eq!(floating_changes(&app), before + 1);
+        assert_eq!(read_settings(&dir).as_deref(), Some(text));
+        frames(&mut app, 15);
+        let saved = read_settings(&dir).unwrap();
+        assert!(saved.contains("[inspector_layout.floating."), "{saved}");
+
+        fs::remove_file(dir.join("settings.toml")).unwrap();
+        for _ in 0..3 {
+            crate::floating::tests::bring_to_front(&mut app, ENTITIES);
+        }
+        assert_eq!(floating_changes(&app), before + 1);
+        frames(&mut app, 30);
+        assert_eq!(read_settings(&dir), None);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_saved_box_smaller_than_a_box_can_be_is_grown_to_the_smallest_size() {
+        let dir = settings_dir("floating_tiny");
+        write_settings(
+            &dir,
+            "[inspector_presentation]\nkey = \"floating\"\n\n\
+             [inspector_layout.floating.\"inspector.details\"]\nx = 300.0\ny = 200.0\n\
+             width = 1.0\nheight = 1.0\norder = 0\n",
+        );
+        let mut app = settings_app(&dir, crate::floating::tests::add_floating);
+        toggle(&mut app);
+        let details = crate::floating::tests::rect_of(&mut app, DETAILS);
+        assert_eq!(details.min, Vec2::new(300.0, 200.0));
+        assert_eq!(details.size(), crate::floating::FLOATING_MIN_SIZE);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn showing_and_hiding_floating_boxes_writes_nothing() {
+        let dir = settings_dir("floating_no_change");
+        let text = "[inspector_presentation]\nkey = \"floating\"\n";
+        write_settings(&dir, text);
+        let mut app = settings_app(&dir, crate::floating::tests::add_floating);
+        toggle(&mut app);
+        assert_eq!(floating_rects(&mut app).len(), 3);
+        toggle(&mut app);
+        toggle(&mut app);
+        frames(&mut app, 30);
+        exit(&mut app);
+        assert_eq!(read_settings(&dir).as_deref(), Some(text));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    const SAVED_FLOATING: &str = "[inspector_presentation]\nkey = \"floating\"\n\n\
+        [inspector_layout.floating.\"app.gone\"]\nx = 10.0\ny = 20.0\nwidth = 200.0\n\
+        height = 150.0\norder = 0\n\n\
+        [inspector_layout.floating.\"app.broken\"]\nx = \"left\"\n\n\
+        [inspector_layout.floating.\"inspector.details\"]\nx = 5000.0\ny = 3000.0\n\
+        width = 300.0\nheight = 200.0\norder = 1\n";
+
+    #[test]
+    fn saved_boxes_out_of_view_are_pulled_in_without_a_write() {
+        let dir = settings_dir("floating_clamp");
+        write_settings(&dir, SAVED_FLOATING);
+        let mut app = settings_app(&dir, crate::floating::tests::add_floating);
+        assert_eq!(current(&app), InspectorPresentations::FLOATING);
+        toggle(&mut app);
+        let details = crate::floating::tests::rect_of(&mut app, DETAILS);
+        let view = crate::floating::tests::VIEW;
+        assert!(
+            details.min.cmpge(Vec2::ZERO).all() && details.max.cmple(view).all(),
+            "{details:?}"
+        );
+        assert_eq!(details.size(), Vec2::new(300.0, 200.0));
+        frames(&mut app, 30);
+        exit(&mut app);
+        assert_eq!(read_settings(&dir).as_deref(), Some(SAVED_FLOATING));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn saved_boxes_of_unregistered_or_unreadable_panels_are_kept() {
+        let dir = settings_dir("floating_unknown");
+        write_settings(&dir, SAVED_FLOATING);
+        let mut app = settings_app(&dir, crate::floating::tests::add_floating);
+        let saved = app.world().resource::<SavedLayouts>();
+        assert_eq!(
+            saved.floating.unreadable().collect::<Vec<_>>(),
+            ["app.broken"]
+        );
+        assert_eq!(
+            app.world().resource::<FloatingLayout>().rect("app.gone"),
+            Some(Rect::new(10.0, 20.0, 210.0, 170.0))
+        );
+        toggle(&mut app);
+        crate::floating::tests::drag_title(&mut app, ENTITIES, Vec2::new(40.0, 30.0));
+        frames(&mut app, 2);
+        exit(&mut app);
+        let text = read_settings(&dir).unwrap();
+        assert!(
+            text.contains("[inspector_layout.floating.\"app.gone\"]"),
+            "{text}"
+        );
+        assert!(text.contains("x = 10.0"), "{text}");
+        assert!(text.contains("x = \"left\""), "{text}");
+        assert!(
+            text.contains("[inspector_layout.floating.\"inspector.entities\"]"),
+            "{text}"
+        );
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

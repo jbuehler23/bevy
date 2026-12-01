@@ -97,7 +97,9 @@ fn overlay_scene() -> impl Scene {
     }
 }
 
-fn toolbar() -> impl Scene {
+/// The overlay's draggable toolbar: the mode toggle, the time controls, and the Panel and View
+/// menus.
+pub(crate) fn toolbar() -> impl Scene {
     bsn! {
         Dialog
         Node {

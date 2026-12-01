@@ -10,8 +10,9 @@
 //!
 //! Apps are expected to add `bevy_feathers::FeathersPlugins` themselves, alongside
 //! [`InspectorPlugin`]. The `inspector` cargo feature of `bevy` instead adds the
-//! [`InspectorOverlayPlugin`] to `DefaultPlugins`, so that any
-//! app can open the inspector with a key.
+//! [`InspectorOverlayPlugin`] and the [`InspectorFloatingPlugin`] to `DefaultPlugins`, so that any
+//! app can open the inspector with a key and choose between a dock over the app and a box for
+//! each panel.
 //!
 //! While the inspector is shown in [`InspectorMode::Edit`], clicking an entity in the app selects
 //! it, and with the overlay the app sees neither the pointer's clicks nor its hover. That covers
@@ -28,7 +29,7 @@
 //!
 //! With the `settings` cargo feature, an app that adds `InspectorSettingsPlugin` and
 //! `bevy_settings::SettingsPlugin` keeps the current presentation, each presentation's dock layout,
-//! the closed panels and the changed key bindings between runs. An app that does not add it saves
+//! the floating boxes, the closed panels and the changed key bindings between runs. An app that does not add it saves
 //! none of these.
 
 extern crate alloc;
@@ -42,6 +43,7 @@ pub mod details_panel;
 pub mod dock;
 pub mod entity_icons;
 pub mod entity_tree;
+pub mod floating;
 pub mod icons;
 pub mod mode_toggle;
 mod outline;
@@ -96,6 +98,9 @@ pub use crate::dock::{
     InspectorPanelPlacement, InspectorPanels, OpenInspectorPanel,
 };
 pub use crate::entity_icons::{EntityIcon, EntityIconAppExt, EntityIcons};
+pub use crate::floating::{
+    FloatingLayout, FloatingPanelBox, InspectorFloating, InspectorFloatingPlugin,
+};
 pub use crate::mode_toggle::mode_toggle;
 pub use crate::overlay::{InspectorOverlay, InspectorOverlayPlugin};
 pub use crate::pane_header::{
@@ -103,9 +108,9 @@ pub use crate::pane_header::{
     PaneSelector, PaneSelectorIcon,
 };
 pub use crate::presentation::{
-    presentation_dropdown, presentation_menu, CurrentPresentation, InspectorOverlayKey,
-    InspectorPresentation, InspectorPresentationAppExt, InspectorPresentationPlugin,
-    InspectorPresentationRoot, InspectorPresentations,
+    presentation_dropdown, presentation_menu, CurrentPresentation, InspectorLayoutReset,
+    InspectorOverlayKey, InspectorPresentation, InspectorPresentationAppExt,
+    InspectorPresentationPlugin, InspectorPresentationRoot, InspectorPresentations,
 };
 #[cfg(feature = "settings")]
 pub use crate::settings::InspectorSettingsPlugin;

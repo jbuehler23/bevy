@@ -101,6 +101,8 @@ plugin_group! {
         bevy_inspector::presentation:::InspectorPresentationPlugin,
         #[cfg(feature = "inspector")]
         bevy_inspector::overlay:::InspectorOverlayPlugin,
+        #[cfg(feature = "inspector")]
+        bevy_inspector::floating:::InspectorFloatingPlugin,
         #[cfg(feature = "bevy_editor")]
         bevy_editor:::EditorPlugin,
         #[plugin_group]

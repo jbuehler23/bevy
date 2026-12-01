@@ -141,7 +141,8 @@ fn panel_args(key: impl Into<String>) -> ActionArgs {
 }
 
 /// Opens the panel under the `key` argument, as [`OpenInspectorPanel`](dock::OpenInspectorPanel)
-/// does, in the dock group given by the optional `group` argument.
+/// does, in the dock group given by the optional `group` argument. Unavailable when `group` is
+/// not a group of an [`InspectorDock`](dock::InspectorDock).
 pub struct OpenPanel;
 
 impl OpenPanel {
@@ -171,6 +172,10 @@ impl EditorAction for OpenPanel {
 
     fn run() -> impl ActionSystem {
         action_system(dock::open_panel)
+    }
+
+    fn availability() -> impl AvailabilitySystem {
+        availability_system(dock::open_panel_available)
     }
 }
 

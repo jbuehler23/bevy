@@ -2,7 +2,8 @@
 //!
 //! [`InspectorPresentations`] lists the presentations by key, and [`CurrentPresentation`] holds
 //! the key of the one that [`ToggleInspector`] shows and hides. The overlay registers itself under
-//! [`InspectorPresentations::OVERLAY`], and another crate adds one with
+//! [`InspectorPresentations::OVERLAY`], the floating presentation under
+//! [`InspectorPresentations::FLOATING`], and another crate adds one with
 //! [`register_inspector_presentation`](InspectorPresentationAppExt::register_inspector_presentation).
 //! [`InspectorPresentationPlugin`] chooses the presentation the inspector starts with, whether it
 //! is shown at startup and the key that toggles it. While a presentation is shown, the key
@@ -29,6 +30,7 @@ use bevy_ecs::{
     change_detection::{DetectChanges, DetectChangesMut, Ref},
     component::Component,
     entity::Entity,
+    event::Event,
     hierarchy::{ChildOf, Children},
     query::{Added, Has, With, Without},
     resource::Resource,
@@ -288,6 +290,8 @@ pub struct InspectorPresentations {
 impl InspectorPresentations {
     /// The key of the overlay.
     pub const OVERLAY: &'static str = "overlay";
+    /// The key of the floating presentation.
+    pub const FLOATING: &'static str = "floating";
 
     /// Registers a presentation under `key`, replacing one already registered there.
     pub fn register(
@@ -580,8 +584,19 @@ pub(crate) fn show_current_presentation(
     }
 }
 
+/// Triggered when [`ResetLayout`] restores the default layout of the presentation under `key`.
+///
+/// A presentation that keeps a layout of its own, such as the positions of floating panels,
+/// observes it to restore that layout.
+#[derive(Event, Clone, Debug, PartialEq, Eq)]
+pub struct InspectorLayoutReset {
+    /// The key of the presentation whose layout was reset.
+    pub key: String,
+}
+
 pub(crate) fn reset_layout(
     In(_): In<ActionArgs>,
+    mut commands: Commands,
     current: Res<CurrentPresentation>,
     mut panels: ResMut<InspectorPanels>,
     mut layouts: ResMut<PresentationLayouts>,
@@ -609,6 +624,9 @@ pub(crate) fn reset_layout(
             *tree = default.clone();
         }
     }
+    commands.trigger(InspectorLayoutReset {
+        key: current.key().to_string(),
+    });
     ActionResult::Finished
 }
 
@@ -1072,7 +1090,7 @@ mod tests {
     }
 
     #[test]
-    fn the_view_menu_is_hidden_until_a_second_presentation_is_registered() {
+    fn the_view_menu_is_hidden_without_the_floating_presentation_until_another_is_registered() {
         let mut app = test_app();
         press(&mut app);
         app.update();
@@ -1084,6 +1102,33 @@ mod tests {
         );
         app.update();
         assert_eq!(view_menu_display(&mut app), Display::Flex);
+    }
+
+    #[test]
+    fn the_view_menu_lists_the_overlay_and_floating_when_both_are_added() {
+        let mut app = test_app();
+        crate::floating::tests::add_floating(&mut app);
+        press(&mut app);
+        app.update();
+        assert_eq!(view_menu_display(&mut app), Display::Flex);
+        assert_eq!(
+            view_entries(&mut app),
+            [
+                ("overlay".to_string(), "Overlay".to_string(), true),
+                ("floating".to_string(), "Floating".to_string(), false),
+            ]
+        );
+
+        set_presentation(&mut app, InspectorPresentations::FLOATING);
+        app.update();
+        assert_eq!(view_menu_display(&mut app), Display::Flex);
+        assert_eq!(
+            view_entries(&mut app),
+            [
+                ("overlay".to_string(), "Overlay".to_string(), false),
+                ("floating".to_string(), "Floating".to_string(), true),
+            ]
+        );
     }
 
     #[test]

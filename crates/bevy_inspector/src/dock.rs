@@ -47,7 +47,7 @@ use bevy_feathers::{
     tokens,
 };
 use bevy_log::warn;
-use bevy_math::Rot2;
+use bevy_math::{Rect, Rot2};
 use bevy_picking::Pickable;
 use bevy_scene::prelude::*;
 use bevy_text::FontSize;
@@ -125,6 +125,7 @@ pub struct InspectorPanel {
     scene: SceneFn,
     header: Option<SceneFn>,
     icon: Option<String>,
+    floating_rect: Option<Rect>,
 }
 
 impl InspectorPanel {
@@ -140,6 +141,7 @@ impl InspectorPanel {
             scene: Box::new(move || -> Box<dyn Scene> { Box::new(scene()) }),
             header: None,
             icon: None,
+            floating_rect: None,
         }
     }
 
@@ -154,6 +156,18 @@ impl InspectorPanel {
     pub fn with_icon(mut self, icon: impl Into<String>) -> Self {
         self.icon = Some(icon.into());
         self
+    }
+
+    /// Sets the rectangle the panel's box starts at in the floating presentation, in logical pixels
+    /// from the top left of the inspector. Without one, its placement decides where it goes.
+    pub fn with_floating_rect(mut self, rect: Rect) -> Self {
+        self.floating_rect = Some(rect);
+        self
+    }
+
+    /// The rectangle the panel's box starts at in the floating presentation, if one was set.
+    pub fn floating_rect(&self) -> Option<Rect> {
+        self.floating_rect
     }
 
     /// The asset path of the panel's icon, if it has one.
@@ -409,30 +423,49 @@ pub(crate) fn build_inspector_panels(
             continue;
         }
         let key = panel.panel.as_str();
-        let registered = panels.registered(key);
-        let revision = BuiltPanel(registered.map(|registered| registered.revision));
-        if built == Some(&revision) {
-            continue;
+        if build_panel_body(&mut commands, content, key, &panels, built) {
+            let title = panels.get(key).map_or(key, InspectorPanel::title);
+            commands.entity(content).insert(DockPanelTitle::new(title));
         }
-        let mut content = commands.entity(content);
-        if built.is_some() {
-            content.despawn_related::<Children>();
-        }
-        content.insert(revision);
-        let Some(registered) = registered else {
-            content.insert(DockPanelTitle::new(key));
-            continue;
-        };
-        let body = registered.panel.scene();
-        content
-            .insert(DockPanelTitle::new(registered.panel.title()))
-            .apply_scene(bsn! {
-                Children [
-                    @{body}
-                    Node { flex_grow: 1.0, min_width: px(0) }
-                ]
-            });
     }
+}
+
+/// The registration of the panel under `key` that content built now is built from.
+pub(crate) fn panel_revision(panels: &InspectorPanels, key: &str) -> BuiltPanel {
+    BuiltPanel(panels.registered(key).map(|registered| registered.revision))
+}
+
+/// Builds the content of the panel under `key` from its registration as the only child of
+/// `content`, unless `built` is the registration it was last built from. Returns whether it built.
+///
+/// A key with no registration leaves `content` empty.
+pub(crate) fn build_panel_body(
+    commands: &mut Commands,
+    content: Entity,
+    key: &str,
+    panels: &InspectorPanels,
+    built: Option<&BuiltPanel>,
+) -> bool {
+    let registered = panels.registered(key);
+    let revision = panel_revision(panels, key);
+    if built == Some(&revision) {
+        return false;
+    }
+    let mut content = commands.entity(content);
+    if built.is_some() {
+        content.despawn_related::<Children>();
+    }
+    content.insert(revision);
+    if let Some(registered) = registered {
+        let body = registered.panel.scene();
+        content.apply_scene(bsn! {
+            Children [
+                @{body}
+                Node { flex_grow: 1.0, min_width: px(0) }
+            ]
+        });
+    }
+    true
 }
 
 pub(crate) fn follow_inspector_panels(
@@ -547,6 +580,23 @@ pub(crate) fn open_panel(In(args): In<ActionArgs>, mut commands: Commands) -> Ac
     open.group = args.get_entity("group");
     commands.trigger(open);
     ActionResult::Finished
+}
+
+/// Whether [`open_panel`] can show the panel: always without a `group` argument, and with one
+/// only when it is a group of an [`InspectorDock`].
+pub(crate) fn open_panel_available(
+    In(args): In<ActionArgs>,
+    docks: Query<&DockTree, With<InspectorDock>>,
+    groups: Query<&DockNodeBinding>,
+) -> bool {
+    let Some(group) = args.get_entity("group") else {
+        return true;
+    };
+    groups.get(group).is_ok_and(|binding| {
+        docks
+            .get(binding.dock)
+            .is_ok_and(|tree| tree.leaf(binding.node).is_some())
+    })
 }
 
 pub(crate) fn close_panel(In(args): In<ActionArgs>, mut commands: Commands) -> ActionResult {
