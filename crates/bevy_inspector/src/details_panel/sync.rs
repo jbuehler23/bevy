@@ -40,7 +40,7 @@ use bevy_scene::{bsn, on, Scene};
 use bevy_text::{FontSourceTemplate, FontStyle, FontWeight, LineBreak, TextFont, TextLayout};
 use bevy_ui::{
     px, widget::Text, AlignItems, BoxShadow, Checked, Display, FlexDirection, JustifyContent, Node,
-    Overflow, UiRect, Val,
+    Overflow, UiRect,
 };
 
 use super::{
@@ -50,8 +50,8 @@ use super::{
     inspector_details_toggled,
     rows::{apply_value, descendant_with, spawn_child_scene, spawn_fields},
     ticks::{
-        ages_field, ages_tooltip, changed_paths, find_ages, rows_of, show_ticks, written_by_app,
-        UNWRITTEN_BAR, WRITE_BAR_WIDTH,
+        ages_tooltip, changed_paths, rows_of, show_ticks, written_by_app, UNWRITTEN_BAR,
+        WRITE_BAR_WIDTH,
     },
     walk::field_entries,
     ComponentDetails, ComponentKey, DetailsCollapsed, DetailsColumnSplits, DetailsIndex,
@@ -363,7 +363,7 @@ fn update_in_place(world: &mut World, component: &ComponentDetails) -> Option<Ve
     {
         let index = world.resource::<DetailsIndex>();
         let group = index.groups.get(&component.key)?;
-        if group.ages.is_some() != component.ticks.is_some() {
+        if group.ticks != component.ticks.is_some() {
             return None;
         }
         if !group.expanded {
@@ -433,26 +433,22 @@ fn spawn_group(world: &mut World, body: Entity, component: &ComponentDetails, ex
     let Some(group) = spawn_child_scene(
         world,
         body,
-        component_group(
-            component.name.clone(),
-            component.memory.clone(),
-            component.ticks.is_some(),
-        ),
+        component_group(component.name.clone(), component.memory.clone()),
     ) else {
         return;
     };
     let header = descendant_with::<InspectorDetailsHeader>(world, group);
+    let ticks = component.ticks.is_some();
     if let Some(header) = header {
         let mut header = world.entity_mut(header);
         header.insert(
             ActionContextMenu::new(COMPONENT_CONTEXT)
                 .with_args(ActionArgs::new().with("component", component.key.0.to_string())),
         );
-        if component.ticks.is_some() {
+        if ticks {
             header.insert(ages_tooltip());
         }
     }
-    let ages = find_ages(world, group);
     world.resource_mut::<DetailsIndex>().groups.insert(
         component.key.clone(),
         GroupWidget {
@@ -460,7 +456,7 @@ fn spawn_group(world: &mut World, body: Entity, component: &ComponentDetails, ex
             expanded,
             layout: component.fields.iter().map(RowLayout::new).collect(),
             header,
-            ages,
+            ticks,
             marked: HashSet::default(),
         },
     );
@@ -504,23 +500,9 @@ fn spawn_group(world: &mut World, body: Entity, component: &ComponentDetails, ex
 pub(super) struct InspectorDetailsName;
 
 #[derive(Component, Debug, Default, Clone, Copy)]
-pub(super) struct InspectorDetailsHeader;
+struct InspectorDetailsHeader;
 
-#[derive(Component, Debug, Default, Clone, Copy)]
-pub(super) struct InspectorDetailsSize;
-
-/// The minimum width of the size in a card header, in logical pixels, which fits `1023 B`.
-const SIZE_WIDTH: f32 = 36.0;
-/// How readily the size in a card header shrinks, small enough that the name shrinks first.
-pub(super) const SIZE_SHRINK: f32 = 0.001;
-
-/// A component card, whose header shows the toggle, the name centered in the room left, the ages
-/// field if `ages` is set, and the size at the trailing edge.
-///
-/// When the header is too narrow the name is clipped first, then the size. The ages field never
-/// shrinks.
-fn component_group(name: String, memory: String, ages: bool) -> impl Scene {
-    let ages = ages.then(ages_field);
+fn component_group(name: String, memory: String) -> impl Scene {
     bsn! {
         InspectorUi
         Node {
@@ -562,7 +544,8 @@ fn component_group(name: String, memory: String, ages: bool) -> impl Scene {
             Children [
                 ThemedText
                 Node {
-                    flex_shrink: 0.0,
+                    flex_grow: 1.0,
+                    flex_basis: px(0),
                     align_items: AlignItems::Center,
                 }
                 Children [
@@ -573,7 +556,6 @@ fn component_group(name: String, memory: String, ages: bool) -> impl Scene {
                 ThemedText
                 Node {
                     min_width: px(0),
-                    margin: UiRect::horizontal(Val::Auto),
                     overflow: Overflow::clip(),
                 }
                 Children [
@@ -588,33 +570,29 @@ fn component_group(name: String, memory: String, ages: bool) -> impl Scene {
                     }
                 ]
                 --
-                {ages}
-                --
-                InspectorDetailsSize
                 ThemedText
                 Node {
-                    min_width: px(0),
-                    flex_shrink: SIZE_SHRINK,
+                    flex_grow: 1.0,
+                    flex_basis: px(0),
+                    align_items: AlignItems::Center,
                     justify_content: JustifyContent::FlexEnd,
-                    overflow: Overflow::clip(),
+                    column_gap: px(6),
                 }
                 Children [
-                    ThemedText
+                    @caption(memory)
                     Node {
-                        min_width: px(SIZE_WIDTH),
                         flex_shrink: 0.0,
-                        justify_content: JustifyContent::FlexEnd,
                     }
-                    Children [
-                        @caption(memory)
-                        Node {
-                            flex_shrink: 0.0,
-                        }
-                        TextLayout {
-                            linebreak: LineBreak::NoWrap,
-                        }
-                        ThemeTextColor(tokens::TEXT_DIM)
-                    ]
+                    TextLayout {
+                        linebreak: LineBreak::NoWrap,
+                    }
+                    ThemeTextColor(tokens::TEXT_DIM)
+                    --
+                    Node {
+                        width: px(15),
+                        height: px(15),
+                        flex_shrink: 0.0,
+                    }
                 ]
             ]
             --

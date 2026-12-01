@@ -317,14 +317,15 @@ pub(crate) struct ComponentDetails {
 }
 
 /// The group spawned for one component, whether its fields were spawned, the rows they were
-/// spawned for, its header ages field, and the rows currently marked as written by the app.
+/// spawned for, whether its header has the ages tooltip, and the rows currently marked as written
+/// by the app.
 #[derive(Debug, Clone)]
 struct GroupWidget {
     entity: Entity,
     expanded: bool,
     layout: Vec<RowLayout>,
     header: Option<Entity>,
-    ages: Option<ticks::AgesWidget>,
+    ticks: bool,
     marked: HashSet<Entity>,
 }
 

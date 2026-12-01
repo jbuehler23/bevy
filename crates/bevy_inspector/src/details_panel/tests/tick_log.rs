@@ -69,7 +69,7 @@ fn a_recent_tick_is_dated_to_its_frame() {
         for tick in older.tick..newer.tick {
             assert_eq!(
                 age(&log, tick, last),
-                Some(TickAge::Frames(back + 1, last.elapsed - older.elapsed)),
+                Some(TickAge::Frames(back + 1)),
                 "tick {tick}"
             );
         }
@@ -86,10 +86,7 @@ fn the_frame_window_ends_at_the_oldest_per_frame_sample() {
     assert_eq!(age(&log, last.tick, last), Some(TickAge::ThisFrame));
     assert_eq!(
         age(&log, oldest.tick, last),
-        Some(TickAge::Frames(
-            LEVEL_LEN - 1,
-            last.elapsed - oldest.elapsed
-        ))
+        Some(TickAge::Frames(LEVEL_LEN - 1))
     );
     assert!(matches!(
         age(&log, oldest.tick - 1, last),
@@ -199,8 +196,8 @@ fn ages_read_in_short_units() {
     let read = |age: TickAge| format!("{age}");
 
     assert_eq!(read(TickAge::ThisFrame), "this frame");
-    assert_eq!(read(TickAge::Frames(1, FRAME)), "1 frame ago");
-    assert_eq!(read(TickAge::Frames(12, FRAME * 12)), "12 frames ago");
+    assert_eq!(read(TickAge::Frames(1)), "1 frame ago");
+    assert_eq!(read(TickAge::Frames(12)), "12 frames ago");
     assert_eq!(read(TickAge::Ago(Duration::from_millis(840))), "840ms ago");
     assert_eq!(read(TickAge::Ago(Duration::from_millis(3_490))), "3.4s ago");
     assert_eq!(read(TickAge::Ago(Duration::from_millis(42_900))), "42s ago");
