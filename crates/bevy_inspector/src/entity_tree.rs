@@ -154,6 +154,11 @@ pub struct InspectorRowLabel {
 #[reflect(Component, Debug, Default, Clone)]
 pub struct InspectorTreeGuide;
 
+/// The dot shown in place of the disclosure chevron of a row without children.
+#[derive(Component, Debug, Default, Clone, Copy, Reflect)]
+#[reflect(Component, Debug, Default, Clone)]
+pub struct InspectorLeafDot;
+
 /// The icon before the label of an entity row, chosen by [`EntityIcons`].
 #[derive(Component, Debug, Default, Clone, PartialEq, Eq, Reflect)]
 #[reflect(Component, Debug, Default, Clone, PartialEq)]
@@ -1172,6 +1177,7 @@ fn apply_sync(world: &mut World, plan: SyncPlan) -> bool {
         if let Some(mut item) = world.get_mut::<TreeItem>(row) {
             item.expandable = expandable;
         }
+        show_leaf_dot(world, row, !expandable);
     }
 
     for row in plan.collapse {
@@ -1211,7 +1217,7 @@ fn apply_sync(world: &mut World, plan: SyncPlan) -> bool {
                 continue;
             }
         };
-        style_row(world, row);
+        style_row(world, row, true);
         if let Some(label_entity) = row_label_entity(world, row) {
             let label = InspectorRowLabel {
                 text: spawn.label,
@@ -1245,7 +1251,7 @@ fn apply_sync(world: &mut World, plan: SyncPlan) -> bool {
                 continue;
             }
         };
-        style_row(world, row);
+        style_row(world, row, spawn.expandable);
         if spawn.source == InspectorSource::Local
             && let Some(header) = child_with::<FeathersTreeItemHeader>(world, row)
         {
@@ -1542,8 +1548,8 @@ fn row_label_color(hidden: bool) -> ThemeToken {
 }
 
 /// Fits the header line of `row` to the compact tree layout, and adds the line drawn alongside its
-/// child rows.
-fn style_row(world: &mut World, row: Entity) {
+/// child rows and the dot shown while it has none.
+fn style_row(world: &mut World, row: Entity, expandable: bool) {
     if let Some(header) = child_with::<FeathersTreeItemHeader>(world, row) {
         if let Some(mut node) = world.get_mut::<Node>(header) {
             node.min_height = px(ROW_HEIGHT);
@@ -1557,6 +1563,25 @@ fn style_row(world: &mut World, row: Entity) {
             font_size: size::SMALL_FONT,
             weight: FontWeight::NORMAL,
         });
+        if let Some(toggle) = child_with::<FeathersTreeItemToggle>(world, header) {
+            world.spawn((
+                InspectorLeafDot,
+                Node {
+                    display: if expandable {
+                        Display::None
+                    } else {
+                        Display::Flex
+                    },
+                    width: px(4),
+                    height: px(4),
+                    border_radius: BorderRadius::all(px(2)),
+                    ..Default::default()
+                },
+                ThemeBackgroundColor(tokens::TEXT_DIM),
+                Pickable::IGNORE,
+                ChildOf(toggle),
+            ));
+        }
     }
     if let Some(children) = child_with::<FeathersTreeItemChildren>(world, row) {
         if let Some(mut node) = world.get_mut::<Node>(children) {
@@ -1576,6 +1601,22 @@ fn style_row(world: &mut World, row: Entity) {
             Pickable::IGNORE,
             ChildOf(children),
         ));
+    }
+}
+
+/// Shows or hides the [`InspectorLeafDot`] of `row`.
+fn show_leaf_dot(world: &mut World, row: Entity, show: bool) {
+    let Some(dot) = child_with::<FeathersTreeItemHeader>(world, row)
+        .and_then(|header| child_with::<FeathersTreeItemToggle>(world, header))
+        .and_then(|toggle| child_with::<InspectorLeafDot>(world, toggle))
+    else {
+        return;
+    };
+    let display = if show { Display::Flex } else { Display::None };
+    if let Some(mut node) = world.get_mut::<Node>(dot)
+        && node.display != display
+    {
+        node.display = display;
     }
 }
 
@@ -1782,6 +1823,8 @@ fn eye(hidden: bool) -> impl Scene {
     bsn! {
         @icon(image)
         Node {
+            width: px(ROW_ICON_SIZE),
+            height: px(ROW_ICON_SIZE),
             margin: UiRect::left(Val::Auto),
             flex_shrink: 0.0,
         }
@@ -3210,6 +3253,49 @@ mod tests {
         app.world_mut().entity_mut(shown).insert(Visibility::Hidden);
         sync(&mut app);
         assert_eq!(label_color(&app, shown), tokens::LISTROW_TEXT_DISABLED);
+    }
+
+    #[test]
+    fn eye_toggles_are_as_large_as_the_type_icons() {
+        let mut app = icon_app();
+        let entity = app.world_mut().spawn(Visibility::Inherited).id();
+        app.update();
+        sync(&mut app);
+        let world = app.world();
+        let row = row_of(&app, entity);
+        let size = |entity| {
+            let node = world.get::<Node>(entity).unwrap();
+            (node.width, node.height)
+        };
+        let eye = row_eye(world, row).unwrap();
+        let icon = row_icon_entity(world, row).unwrap();
+        assert_eq!(size(eye), (px(ROW_ICON_SIZE), px(ROW_ICON_SIZE)));
+        assert_eq!(size(eye), size(icon));
+    }
+
+    fn leaf_dot_shown(app: &App, entity: Entity) -> bool {
+        let world = app.world();
+        let header = child_with::<FeathersTreeItemHeader>(world, row_of(app, entity)).unwrap();
+        let toggle = child_with::<FeathersTreeItemToggle>(world, header).unwrap();
+        let dot = child_with::<InspectorLeafDot>(world, toggle).unwrap();
+        world.get::<Node>(dot).unwrap().display != Display::None
+    }
+
+    #[test]
+    fn rows_without_children_show_a_dot() {
+        let (mut app, _) = tree_app();
+        let parent = app.world_mut().spawn(Name::new("Parent")).id();
+        let leaf = app.world_mut().spawn(Name::new("Leaf")).id();
+        app.world_mut().spawn(ChildOf(parent));
+        app.update();
+        sync(&mut app);
+
+        assert!(!leaf_dot_shown(&app, parent));
+        assert!(leaf_dot_shown(&app, leaf));
+
+        app.world_mut().spawn(ChildOf(leaf));
+        sync(&mut app);
+        assert!(!leaf_dot_shown(&app, leaf));
     }
 
     #[derive(Component, Reflect, Default)]
