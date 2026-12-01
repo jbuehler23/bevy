@@ -68,6 +68,8 @@ mod slider;
 mod split_pane;
 mod tabs;
 mod text_input;
+mod tooltip;
+mod tooltip_popup;
 mod tree;
 
 use bevy_input_focus::pointer_focus::PointerFocusPlugin;
@@ -89,6 +91,8 @@ pub use slider::*;
 pub use split_pane::*;
 pub use tabs::*;
 pub use text_input::*;
+pub use tooltip::*;
+pub use tooltip_popup::*;
 pub use tree::*;
 
 use bevy_app::{PluginGroup, PluginGroupBuilder};
@@ -121,6 +125,8 @@ impl PluginGroup for UiWidgetsPlugins {
             .add(SliderPlugin)
             .add(SplitPanePlugin)
             .add(TabPlugin)
+            .add(TooltipPlugin)
+            .add(TooltipPopupPlugin)
             .add(TreePlugin)
             .add(PointerFocusPlugin)
     }
