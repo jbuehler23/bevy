@@ -56,6 +56,7 @@ use crate::{
 mod annotations;
 mod edit;
 mod entity_section;
+mod entity_value;
 mod rows;
 mod sync;
 mod tick_log;

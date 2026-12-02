@@ -1,3 +1,4 @@
+use bevy_a11y::AccessibilityNode;
 use bevy_ecs::{entity::Entity, world::World};
 use bevy_editor_actions::{EditorActionsWorldExt, RunAction};
 use bevy_feathers::{
@@ -5,6 +6,7 @@ use bevy_feathers::{
     theme::{ThemeBorderColor, ThemeTextColor},
     tokens,
 };
+use bevy_input_focus::Focusable;
 use bevy_picking::{cursor::EntityCursor, hover::Hovered};
 use bevy_text::{LineBreak, TextLayout};
 use bevy_ui::{px, Node, UiRect, Val};
@@ -37,4 +39,31 @@ pub(super) fn bind_value_link(world: &mut World, value: Entity, run: RunAction) 
             ..Default::default()
         },
     ));
+}
+
+pub(super) fn unbind_value_link(world: &mut World, value: Entity) {
+    let mut value = world.entity_mut(value);
+    if !value.contains::<RunAction>() {
+        return;
+    }
+    if let Some(mut node) = value.get_mut::<Node>() {
+        node.flex_grow = 1.0;
+        node.flex_basis = px(0);
+        node.border = UiRect::ZERO;
+    }
+    value
+        .remove::<(
+            RunAction,
+            Button,
+            AccessibilityNode,
+            Focusable,
+            Hovered,
+            FocusIndicator,
+            EntityCursor,
+            ThemeBorderColor,
+        )>()
+        .insert(TextLayout {
+            linebreak: LineBreak::AnyCharacter,
+            ..Default::default()
+        });
 }

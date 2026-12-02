@@ -47,6 +47,7 @@ use super::{
         inspector_field_hex_focus_lost, inspector_field_i32_changed, inspector_field_i64_changed,
         inspector_field_text_changed, inspector_field_variant_changed,
     },
+    entity_value::show_entity_value,
     ticks::{UNWRITTEN_BAR, WRITE_BAR_WIDTH},
     walk::join,
     ComponentDetails, DetailsIndex, FieldEntry, FieldValue, FieldWidget, InspectorField,
@@ -381,7 +382,7 @@ fn spawn_field_row(
         | FieldValue::Text(_)
         | FieldValue::Variant { .. } => [Some(widget.entity), None],
         FieldValue::Color(_) => [Some(widget.entity), widget.text],
-        FieldValue::Label(_) => [None, None],
+        FieldValue::Label(_) | FieldValue::Entity(_) => [None, None],
     };
     for input in inputs.into_iter().flatten() {
         let Ok(mut entity) = world.get_entity_mut(input) else {
@@ -625,6 +626,11 @@ fn spawn_widget(world: &mut World, row: Entity, entry: &FieldEntry) -> Option<Fi
             }
         }
         FieldValue::Label(text) => spawn_value_caption(world, row, text.clone())?,
+        FieldValue::Entity(target) => {
+            let caption = spawn_value_caption(world, row, String::new())?;
+            show_entity_value(world, caption, *target);
+            caption
+        }
     };
     Some(FieldWidget {
         entity,
@@ -728,6 +734,7 @@ pub(super) fn apply_value(world: &mut World, widget: &FieldWidget, value: &Field
             }
         }
         FieldValue::Label(text) => set_text(world, Some(widget.entity), text.clone()),
+        FieldValue::Entity(target) => show_entity_value(world, widget.entity, *target),
     }
 }
 

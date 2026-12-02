@@ -116,7 +116,7 @@ pub(crate) fn sync_action_tooltip_content(
         let tooltip = tooltip.clone();
         let content = FeathersTooltipContent::new(move || action_tooltip_content(&tooltip));
         let from_action = ContentFromAction(content.0.clone());
-        commands.entity(entity).insert((content, from_action));
+        commands.entity(entity).try_insert((content, from_action));
     }
     for entity in removed.read() {
         let Ok((content, from_action)) = owned.get(entity) else {

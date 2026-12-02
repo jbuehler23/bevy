@@ -417,6 +417,9 @@ const OPTION_PREFIX: &str = "core::option::Option<";
 
 /// The read-only caption form of a field value.
 pub(crate) fn read_only(value: FieldValue) -> FieldValue {
+    if let FieldValue::Entity(entity) = value {
+        return FieldValue::Entity(entity);
+    }
     FieldValue::Label(match value {
         FieldValue::Bool(value) => value.to_string(),
         FieldValue::Number(NumericValue::F32(value)) => value.to_string(),
@@ -425,6 +428,7 @@ pub(crate) fn read_only(value: FieldValue) -> FieldValue {
         FieldValue::Number(NumericValue::I64(value)) => value.to_string(),
         FieldValue::Text(text) | FieldValue::Label(text) => text,
         FieldValue::Color(color) => color_to_hex(color),
+        FieldValue::Entity(entity) => entity.to_string(),
         FieldValue::Variant { variants, selected } => {
             variants.get(selected).cloned().unwrap_or_default()
         }
@@ -585,7 +589,7 @@ pub(super) fn scalar_value(value: &dyn PartialReflect) -> Option<FieldValue> {
         return Some(FieldValue::Label(value.to_string()));
     }
     if let Some(value) = value.try_downcast_ref::<Entity>() {
-        return Some(FieldValue::Label(value.to_string()));
+        return Some(FieldValue::Entity(*value));
     }
     if let Some(value) = value.try_downcast_ref::<Color>() {
         return Some(FieldValue::Color(*value));

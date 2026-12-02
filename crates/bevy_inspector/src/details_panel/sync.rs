@@ -47,6 +47,7 @@ use super::{
     annotations::FieldAnnotations,
     edit::same_value,
     entity_section::prepend_entity_section,
+    entity_value::refresh_entity_values,
     inspector_details_toggled,
     rows::{apply_value, descendant_with, spawn_child_scene, spawn_fields},
     ticks::{
@@ -130,6 +131,7 @@ pub fn sync_details_panel(world: &mut World) {
         .unwrap_or_default();
     if !components.is_empty() {
         sync_groups(world, body, &components, &written);
+        refresh_entity_values(world);
     }
 }
 

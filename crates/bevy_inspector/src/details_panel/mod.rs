@@ -3,6 +3,7 @@
 mod annotations;
 mod edit;
 mod entity_section;
+mod entity_value;
 mod link;
 mod rows;
 mod sync;
@@ -200,6 +201,8 @@ pub enum FieldValue {
     },
     /// A read-only value with no dedicated widget, such as a container summary.
     Label(String),
+    /// An entity, shown by its label and id, as a link that selects it when it can be selected.
+    Entity(Entity),
 }
 
 impl FieldValue {
@@ -211,7 +214,7 @@ impl FieldValue {
             FieldValue::Text(_) => FieldKind::Text,
             FieldValue::Color(_) => FieldKind::Color,
             FieldValue::Variant { .. } => FieldKind::Variant,
-            FieldValue::Label(_) => FieldKind::Label,
+            FieldValue::Label(_) | FieldValue::Entity(_) => FieldKind::Label,
         }
     }
 }

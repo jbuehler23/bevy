@@ -468,7 +468,7 @@ fn write_field_value(
             Some(name) => write_variant_field(field, name, registry),
             None => FieldWrite::Rejected,
         },
-        FieldValue::Label(_) => FieldWrite::Rejected,
+        FieldValue::Label(_) | FieldValue::Entity(_) => FieldWrite::Rejected,
     }
 }
 
