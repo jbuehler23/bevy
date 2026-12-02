@@ -182,7 +182,8 @@ pub(crate) mod tests {
     use bevy_ui::{BackgroundColor, Checkable, Checked, Display};
     use bevy_ui_widgets::{
         Activate, DockChange, DockEdit, DockNodeId, DockPlugin, MenuAction, MenuEvent,
-        MenuFocusState, MenuFocusSystem, MenuPlugin, SelectedTreeItem, TabPlugin, ValueChange,
+        MenuFocusState, MenuFocusSystem, MenuItemCheckbox, MenuPlugin, SelectedTreeItem, TabPlugin,
+        ValueChange,
     };
     use bevy_ui_widgets::{
         DockEdge, DockNodeBinding, DockPanelContent, DockPanelTitle, DockTree, TabList,
@@ -532,7 +533,17 @@ pub(crate) mod tests {
     }
 
     pub(crate) fn click(app: &mut App, button: Entity) {
-        app.world_mut().trigger(Activate { entity: button });
+        let world = app.world_mut();
+        if world.get::<MenuItemCheckbox>(button).is_some() {
+            let value = world.get::<Checked>(button).is_none();
+            world.trigger(ValueChange {
+                source: button,
+                value,
+                is_final: true,
+            });
+        } else {
+            world.trigger(Activate { entity: button });
+        }
         app.update();
     }
 
@@ -1276,9 +1287,9 @@ pub(crate) mod tests {
                     &PanelMenuItem,
                     Has<Checked>,
                     Has<Checkable>,
+                    Has<MenuItemCheckbox>,
                     &AccessibilityNode,
                 )>,
-                      checks: Query<(&PanelMenuCheck, &Visibility)>,
                       texts: Query<&bevy_ui::widget::Text>| {
                     children
                         .get(menu)
@@ -1286,16 +1297,12 @@ pub(crate) mod tests {
                         .iter()
                         .filter(|item| items.contains(*item))
                         .map(|item| {
-                            let (PanelMenuItem(key), checked, checkable, node) =
+                            let (PanelMenuItem(key), checked, checkable, check_item, node) =
                                 items.get(item).unwrap();
-                            assert!(checkable);
+                            assert!(checkable && check_item);
                             assert_eq!(node.role(), Role::MenuItemCheckBox);
                             let mut title = None;
                             for entity in children.iter_descendants(item) {
-                                if let Ok((check, visibility)) = checks.get(entity) {
-                                    assert_eq!(&check.0, key);
-                                    assert_eq!(*visibility == Visibility::Inherited, checked);
-                                }
                                 if let Ok(text) = texts.get(entity) {
                                     title = Some(text.0.clone());
                                 }

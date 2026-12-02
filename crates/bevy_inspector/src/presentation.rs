@@ -63,9 +63,9 @@ use crate::{
     },
     details_panel::DetailsCollapsed,
     dock::{
-        build_inspector_panels, build_panel_menu, check_menu_item, check_visibility,
-        close_inspector_panel, follow_inspector_panels, follow_panels, inspector_dock_tree,
-        menu_icon, open_inspector_panel, see_through_empty_groups, set_checked, sync_panel_menu,
+        build_inspector_panels, build_panel_menu, check_menu_item, close_inspector_panel,
+        follow_inspector_panels, follow_panels, inspector_dock_tree, menu_icon,
+        open_inspector_panel, see_through_empty_groups, set_checked, sync_panel_menu,
         sync_tab_context_menus, InspectorDock, InspectorPanels,
     },
     entity_tree::InspectorUi,
@@ -661,9 +661,6 @@ pub(crate) struct PresentationMenu {
 #[derive(Component, Clone, Default)]
 pub(crate) struct PresentationMenuItem(pub(crate) String);
 
-#[derive(Component, Clone, Default)]
-pub(crate) struct PresentationMenuCheck(pub(crate) String);
-
 /// A "View" menu listing the registered presentations, with a check mark on the current one.
 ///
 /// Each entry runs [`SetPresentation`]. The menu button takes `variant`. The menu is hidden while
@@ -756,7 +753,6 @@ pub(crate) fn build_presentation_menu(
                     label.clone(),
                     menu_icon(None, false),
                     PresentationMenuItem(key.clone()),
-                    PresentationMenuCheck(key.clone()),
                     RunAction::new::<SetPresentation>().with_args(SetPresentation::args(key)),
                 )
             })
@@ -773,7 +769,6 @@ pub(crate) fn sync_presentation_menu(
     current: Res<CurrentPresentation>,
     added: Query<(), Added<PresentationMenuItem>>,
     items: Query<(Entity, &PresentationMenuItem, Has<Checked>)>,
-    mut checks: Query<(&PresentationMenuCheck, &mut Visibility)>,
     mut commands: Commands,
 ) {
     if !current.is_changed() && added.is_empty() {
@@ -781,9 +776,6 @@ pub(crate) fn sync_presentation_menu(
     }
     for (item, PresentationMenuItem(key), checked) in &items {
         set_checked(&mut commands, item, checked, key == current.key());
-    }
-    for (PresentationMenuCheck(key), mut visibility) in &mut checks {
-        visibility.set_if_neq(check_visibility(key == current.key()));
     }
 }
 
@@ -801,6 +793,7 @@ mod tests {
     use bevy_editor_actions::{ActionError, EditorAction, EditorActions, EditorActionsWorldExt};
     use bevy_picking::Pickable;
     use bevy_ui::{percent, PositionType};
+    use bevy_ui_widgets::MenuItemCheckbox;
 
     const TEST_PRESENTATION: &str = "test";
 
@@ -1051,17 +1044,11 @@ mod tests {
             .into_iter()
             .map(|item| {
                 let PresentationMenuItem(key) = world.get::<PresentationMenuItem>(item).unwrap();
+                assert!(world.get::<MenuItemCheckbox>(item).is_some());
                 let checked = world.get::<Checked>(item).is_some();
                 let mut label = None;
                 let mut stack = vec![item];
                 while let Some(entity) = stack.pop() {
-                    if let Some(check) = world.get::<PresentationMenuCheck>(entity) {
-                        assert_eq!(&check.0, key);
-                        assert_eq!(
-                            world.get::<Visibility>(entity) == Some(&Visibility::Inherited),
-                            checked
-                        );
-                    }
                     if let Some(text) = world.get::<Text>(entity) {
                         label = Some(text.0.clone());
                     }

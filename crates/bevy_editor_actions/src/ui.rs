@@ -7,20 +7,22 @@ use bevy_ecs::{
     entity::Entity,
     lifecycle::{Insert, Remove},
     observer::On,
-    query::{Has, QueryState},
+    query::{Has, QueryState, With},
     schedule::{IntoScheduleConfigs, SystemSet},
     system::{Commands, Local, Query},
     world::World,
 };
 use bevy_ui::{InteractionDisabled, UiSystems};
-use bevy_ui_widgets::{popover::PopoverSide, Activate, Tooltip};
+use bevy_ui_widgets::{popover::PopoverSide, Activate, MenuItemCheckbox, Tooltip, ValueChange};
 
 use crate::{
     run::{available_with_checked, check_args, reason_with_checked},
     ActionArgs, EditorAction, EditorActions, EditorActionsCommandsExt, EditorActionsWorldExt,
 };
 
-/// Runs an editor action when the widget it is on emits [`Activate`].
+/// Runs an editor action when the widget it is on emits [`Activate`], or when it is a
+/// [`MenuItemCheckbox`] and emits [`ValueChange<bool>`]. The action runs the same whichever value
+/// the menu item asks for, and the app keeps owning its [`Checked`](bevy_ui::Checked) state.
 ///
 /// While bound, the binding owns the widget's disabled state: it adds [`InteractionDisabled`]
 /// while the action is unavailable with [`args`](Self::args), unknown, rejects the arguments or
@@ -229,6 +231,7 @@ impl TooltipFromAction {
 
 pub(crate) fn build(app: &mut App) {
     app.add_observer(run_on_activate)
+        .add_observer(run_on_menu_check)
         .add_observer(disable_on_bind)
         .add_observer(clear_on_unbind)
         .add_systems(
@@ -242,6 +245,16 @@ pub(crate) fn build(app: &mut App) {
 
 fn run_on_activate(activate: On<Activate>, bindings: Query<&RunAction>, mut commands: Commands) {
     if let Ok(binding) = bindings.get(activate.entity) {
+        commands.run_editor_action_by_id_with(binding.id.clone(), binding.args.clone());
+    }
+}
+
+fn run_on_menu_check(
+    change: On<ValueChange<bool>>,
+    bindings: Query<&RunAction, With<MenuItemCheckbox>>,
+    mut commands: Commands,
+) {
+    if let Ok(binding) = bindings.get(change.source) {
         commands.run_editor_action_by_id_with(binding.id.clone(), binding.args.clone());
     }
 }

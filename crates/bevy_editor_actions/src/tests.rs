@@ -812,7 +812,7 @@ fn runtime_action_with_a_reason_gives_it_while_unavailable() {
 #[cfg(feature = "ui")]
 mod ui {
     use bevy_ui::InteractionDisabled;
-    use bevy_ui_widgets::Activate;
+    use bevy_ui_widgets::{Activate, MenuItemCheckbox, ValueChange};
 
     use super::*;
 
@@ -828,6 +828,28 @@ mod ui {
         app.world_mut().flush();
 
         assert_eq!(log(&app), ["hello button"]);
+    }
+
+    #[test]
+    fn toggling_a_bound_checkbox_menu_item_runs_the_action_either_way() {
+        let mut app = test_app();
+        let binding = RunAction::new::<Greet>().with_args(ActionArgs::new().with("name", "item"));
+        let item = app
+            .world_mut()
+            .spawn((MenuItemCheckbox, binding.clone()))
+            .id();
+        let plain = app.world_mut().spawn(binding).id();
+
+        for (source, value) in [(item, true), (item, false), (plain, true)] {
+            app.world_mut().trigger(ValueChange {
+                source,
+                value,
+                is_final: true,
+            });
+        }
+        app.world_mut().flush();
+
+        assert_eq!(log(&app), ["hello item", "hello item"]);
     }
 
     #[test]

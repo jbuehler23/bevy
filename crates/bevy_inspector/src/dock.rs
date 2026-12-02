@@ -17,10 +17,7 @@
 
 use alloc::{boxed::Box, string::String, vec::Vec};
 
-use accesskit::Role;
-use bevy_a11y::AccessibilityNode;
 use bevy_app::{App, Plugin};
-use bevy_camera::visibility::Visibility;
 use bevy_ecs::{
     change_detection::{DetectChanges, DetectChangesMut, Ref},
     component::Component,
@@ -39,23 +36,20 @@ use bevy_editor_actions::{
 };
 use bevy_feathers::{
     controls::{
-        ButtonVariant, FeathersDock, FeathersMenu, FeathersMenuButton, FeathersMenuItem,
+        ButtonVariant, FeathersDock, FeathersMenu, FeathersMenuButton, FeathersMenuItemCheckbox,
         FeathersMenuPopup,
     },
     display::{caption, ThemedIcon},
     font_styles::InheritableFont,
-    theme::{InheritableThemeTextColor, ThemeBackgroundColor, ThemeBorderColor},
+    theme::{InheritableThemeTextColor, ThemeBackgroundColor},
     tokens,
 };
 use bevy_log::warn;
-use bevy_math::{Rect, Rot2};
+use bevy_math::Rect;
 use bevy_picking::Pickable;
 use bevy_scene::prelude::*;
 use bevy_text::FontSize;
-use bevy_ui::{
-    px, widget::ImageNode, BackgroundColor, Checkable, Checked, Display, Node, PositionType,
-    UiRect, UiTransform,
-};
+use bevy_ui::{px, widget::ImageNode, BackgroundColor, Checked, Display, Node, UiRect};
 use bevy_ui_widgets::{
     dock_self_update, DockEdge, DockError, DockLeaf, DockNode, DockNodeBinding, DockNodeId,
     DockPanelContent, DockPanelTitle, DockTabBinding, DockTree, SplitPane, TabList,
@@ -414,9 +408,6 @@ pub(crate) struct PanelMenu {
 #[derive(Component, Clone, Default)]
 pub(crate) struct PanelMenuItem(pub(crate) String);
 
-#[derive(Component, Clone, Default)]
-pub(crate) struct PanelMenuCheck(pub(crate) String);
-
 #[derive(Component, Clone)]
 pub(crate) struct SeeThroughGroup {
     background: Option<ThemeBackgroundColor>,
@@ -739,7 +730,6 @@ pub(crate) fn sync_panel_menu(
     panels: Res<InspectorPanels>,
     added: Query<(), Added<PanelMenuItem>>,
     items: Query<(Entity, &PanelMenuItem, Has<Checked>)>,
-    mut checks: Query<(&PanelMenuCheck, &mut Visibility)>,
     mut commands: Commands,
 ) {
     if !panels.is_changed() && added.is_empty() {
@@ -747,17 +737,6 @@ pub(crate) fn sync_panel_menu(
     }
     for (item, PanelMenuItem(key), checked) in &items {
         set_checked(&mut commands, item, checked, !panels.is_closed(key));
-    }
-    for (PanelMenuCheck(key), mut visibility) in &mut checks {
-        visibility.set_if_neq(check_visibility(!panels.is_closed(key)));
-    }
-}
-
-pub(crate) fn check_visibility(checked: bool) -> Visibility {
-    if checked {
-        Visibility::Inherited
-    } else {
-        Visibility::Hidden
     }
 }
 
@@ -775,13 +754,7 @@ pub(crate) fn set_checked(commands: &mut Commands, item: Entity, checked: bool, 
 
 fn panel_menu_item(key: String, title: String, icon: impl Scene) -> impl Scene {
     let toggle = RunAction::new::<TogglePanel>().with_args(TogglePanel::args(key.clone()));
-    check_menu_item(
-        title,
-        icon,
-        PanelMenuItem(key.clone()),
-        PanelMenuCheck(key),
-        toggle,
-    )
+    check_menu_item(title, icon, PanelMenuItem(key), toggle)
 }
 
 /// The size of a panel icon in a menu, in logical pixels.
@@ -820,55 +793,22 @@ pub(crate) fn menu_icon(icon: Option<String>, reserve: bool) -> impl Scene {
     }
 }
 
-/// A menu item with a check mark, which `item` and `check` mark and `run` runs. The `icon` scene
-/// goes between the check mark and the title.
-pub(crate) fn check_menu_item<I, C, S>(
-    title: String,
-    icon: S,
-    item: I,
-    check: C,
-    run: RunAction,
-) -> impl Scene
+/// A menu item with a check mark, which `item` marks and `run` runs. The `icon` scene goes
+/// between the check mark and the title.
+pub(crate) fn check_menu_item<I, S>(title: String, icon: S, item: I, run: RunAction) -> impl Scene
 where
     I: Component + Clone + Unpin,
-    C: Component + Clone + Unpin,
     S: Scene,
 {
     let tooltip = ActionTooltipOptions::MENU_ITEM;
     bsn! {
-        @FeathersMenuItem {
+        @FeathersMenuItemCheckbox {
             @caption: bsn_list! {
-                Node {
-                    width: px(12),
-                    height: px(12),
-                    flex_shrink: 0.0,
-                    margin: UiRect::right(px(6)),
-                }
-                Children [
-                    Node {
-                        position_type: PositionType::Absolute,
-                        left: px(3),
-                        top: px(0),
-                        width: px(5),
-                        height: px(9),
-                        border: UiRect {
-                            bottom: px(2),
-                            right: px(2),
-                        },
-                    }
-                    UiTransform::from_rotation(Rot2::FRAC_PI_4)
-                    ThemeBorderColor(tokens::CHECKBOX_MARK)
-                    check
-                    Visibility::Hidden
-                ]
-                --
                 @{icon}
                 --
                 @caption(title)
             }
         }
-        AccessibilityNode({accesskit::Node::new(Role::MenuItemCheckBox)})
-        Checkable
         item
         run
         tooltip

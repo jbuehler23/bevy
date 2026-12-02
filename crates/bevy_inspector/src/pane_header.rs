@@ -13,9 +13,8 @@
 use alloc::{boxed::Box, string::String, sync::Arc, vec::Vec};
 
 use bevy_asset::AssetServer;
-use bevy_camera::visibility::Visibility;
 use bevy_ecs::{
-    change_detection::{DetectChanges, DetectChangesMut, Ref},
+    change_detection::{DetectChanges, Ref},
     component::Component,
     entity::Entity,
     hierarchy::Children,
@@ -56,8 +55,7 @@ use crate::{
     action_tooltip::described_tooltip,
     actions::OpenPanel,
     dock::{
-        any_icon, center_group, check_menu_item, check_visibility, menu_icon, set_checked,
-        InspectorDock, PanelEntry,
+        any_icon, center_group, check_menu_item, menu_icon, set_checked, InspectorDock, PanelEntry,
     },
     InspectorPanel, InspectorPanels,
 };
@@ -148,12 +146,6 @@ pub(crate) struct PaneSelectorMenu {
 pub(crate) struct PaneSelectorItem {
     group: Entity,
     pub(crate) key: String,
-}
-
-#[derive(Component, Clone)]
-pub(crate) struct PaneSelectorCheck {
-    group: Entity,
-    key: String,
 }
 
 #[derive(Component, Clone)]
@@ -516,10 +508,6 @@ pub(crate) fn build_pane_menus(
                         group,
                         key: key.clone(),
                     },
-                    PaneSelectorCheck {
-                        group,
-                        key: key.clone(),
-                    },
                     run,
                 )
             })
@@ -594,7 +582,6 @@ pub(crate) fn sync_pane_selector_checks(
     groups: Query<&DockNodeBinding>,
     added: Query<(), Added<PaneSelectorItem>>,
     items: Query<(Entity, &PaneSelectorItem, Has<Checked>)>,
-    mut checks: Query<(&PaneSelectorCheck, &mut Visibility)>,
     mut commands: Commands,
 ) {
     if added.is_empty() && !docks.iter().any(|tree| tree.is_changed()) {
@@ -603,10 +590,6 @@ pub(crate) fn sync_pane_selector_checks(
     for (item, PaneSelectorItem { group, key }, checked) in &items {
         let active = active_panel(*group, &groups, &docks) == Some(key.as_str());
         set_checked(&mut commands, item, checked, active);
-    }
-    for (PaneSelectorCheck { group, key }, mut visibility) in &mut checks {
-        let active = active_panel(*group, &groups, &docks) == Some(key.as_str());
-        visibility.set_if_neq(check_visibility(active));
     }
 }
 

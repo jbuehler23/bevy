@@ -54,7 +54,7 @@ use bevy_ui::{
 };
 use bevy_ui_widgets::{
     Activate, DockNodeBinding, DockPlugin, DockTree, MenuAction, MenuEvent, MenuFocusState,
-    MenuFocusSystem, MenuPlugin, SubmenuItem, TabPlugin,
+    MenuFocusSystem, MenuItemCheckbox, MenuPlugin, SubmenuItem, TabPlugin, ValueChange,
 };
 
 use crate::{
@@ -901,7 +901,12 @@ fn choosing_a_presentation_from_the_dropdown_switches_to_it() {
     let labels: Vec<&str> = items.iter().map(|(label, _)| label.as_str()).collect();
     assert_eq!(labels, ["Second", "Editor"]);
 
-    app.world_mut().trigger(Activate { entity: items[0].1 });
+    assert!(app.world().get::<MenuItemCheckbox>(items[0].1).is_some());
+    app.world_mut().trigger(ValueChange {
+        source: items[0].1,
+        value: true,
+        is_final: true,
+    });
     app.update();
     assert_eq!(app.world().resource::<CurrentPresentation>().key(), SECOND);
     let world = app.world_mut();
