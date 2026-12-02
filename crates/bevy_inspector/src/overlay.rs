@@ -156,8 +156,6 @@ pub(crate) mod tests {
     use accesskit::Role;
     use bevy_a11y::AccessibilityNode;
     use bevy_app::PostUpdate;
-    use bevy_app::TaskPoolPlugin;
-    use bevy_asset::{AssetApp, AssetPlugin};
     use bevy_camera::visibility::InheritedVisibility;
     use bevy_camera::visibility::Visibility;
     use bevy_ecs::{
@@ -167,9 +165,7 @@ pub(crate) mod tests {
     use bevy_editor_actions::{ActionResult, RunAction};
     use bevy_feathers::controls::FeathersMenuButton;
     use bevy_feathers::{
-        controls::{
-            Dimensionless, FeathersDockPlugin, FeathersTabsPlugin, SplitPanePlugin, UnitsRegistry,
-        },
+        controls::{FeathersDockPlugin, FeathersTabsPlugin, SplitPanePlugin},
         dark_theme::create_dark_theme,
         theme::UiTheme,
         FeathersSystems,
@@ -210,16 +206,13 @@ pub(crate) mod tests {
     }
 
     fn app_with_panels(default_panels: bool, before_plugins: impl FnOnce(&mut App)) -> App {
-        let mut app = App::new();
+        let mut app = crate::inspector_test_app();
         before_plugins(&mut app);
         if default_panels {
             app.add_plugins(InspectorDefaultPanelsPlugin);
         }
         app.add_plugins((
-            TaskPoolPlugin::default(),
             bevy_time::TimePlugin,
-            AssetPlugin::default(),
-            bevy_scene::ScenePlugin,
             TabPlugin,
             DockPlugin,
             FeathersTabsPlugin,
@@ -229,14 +222,7 @@ pub(crate) mod tests {
             InspectorPlugin,
             InspectorPresentationPlugin::default(),
         ));
-        app.init_asset::<bevy_image::Image>();
-        app.init_asset::<bevy_text::Font>();
-        app.init_resource::<UiTheme>();
         app.init_resource::<ButtonInput<KeyCode>>();
-        let mut units = UnitsRegistry::default();
-        units.insert(&Dimensionless);
-        app.insert_resource(units);
-        app.init_resource::<InputFocus>();
         app.init_resource::<InputFocusVisible>();
         app.add_systems(
             PostUpdate,

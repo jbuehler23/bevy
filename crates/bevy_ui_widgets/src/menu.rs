@@ -42,13 +42,14 @@ use bevy_ecs::{
     entity::Entity,
     event::EntityEvent,
     hierarchy::{ChildOf, Children},
+    lifecycle::Insert,
     observer::On,
     query::{Has, With},
     reflect::{ReflectComponent, ReflectEvent},
     resource::Resource,
     schedule::{IntoScheduleConfigs, SystemSet},
     system::{Commands, Query, Res, ResMut},
-    world::World,
+    world::{DeferredWorld, World},
 };
 use bevy_input::{
     keyboard::{KeyCode, KeyboardInput},
@@ -68,11 +69,12 @@ use bevy_picking::{
 };
 use bevy_reflect::{std_traits::ReflectDefault, Reflect};
 use bevy_time::{Real, Time};
-use bevy_ui::{InteractionDisabled, Pressed, UiSystems};
+use bevy_ui::{Checkable, Checked, InteractionDisabled, Pressed, UiSystems};
 use core::time::Duration;
 
 use crate::{
     context_menu, text_input::text_input_autoscroll_system, Activate, ActivateOnPress, Button,
+    ValueChange,
 };
 
 /// Action type for [`MenuEvent`].
@@ -154,6 +156,20 @@ pub struct MenuPopup {
 #[derive(Reflect)]
 #[reflect(Component)]
 pub struct MenuItem;
+
+/// Component that defines a menu item with a [`Checked`] state. Activating it emits a
+/// [`ValueChange<bool>`] with the new value instead of [`Activate`], then closes the menu.
+#[derive(Component, Debug, Clone, Default)]
+#[require(MenuItem, Checkable)]
+#[derive(Reflect)]
+#[reflect(Component)]
+pub struct MenuItemCheckbox;
+
+fn menu_item_checkbox_on_insert(insert: On<Insert<MenuItemCheckbox>>, mut world: DeferredWorld) {
+    if let Some(mut accessibility) = world.get_mut::<AccessibilityNode>(insert.entity) {
+        accessibility.set_role(Role::MenuItemCheckBox);
+    }
+}
 
 /// A menu item that opens a nested menu: its first child with a [`MenuPopup`].
 ///
@@ -262,7 +278,15 @@ fn menu_on_lose_focus(
 
 fn menu_on_key_event(
     mut ev: On<FocusedInput<KeyboardInput>>,
-    q_item: Query<(Has<InteractionDisabled>, Has<SubmenuItem>), With<MenuItem>>,
+    q_item: Query<
+        (
+            Has<InteractionDisabled>,
+            Has<SubmenuItem>,
+            Has<MenuItemCheckbox>,
+            Has<Checked>,
+        ),
+        With<MenuItem>,
+    >,
     q_popup: Query<&MenuPopup>,
     q_parent: Query<&ChildOf>,
     q_submenu: Query<(), With<SubmenuItem>>,
@@ -271,7 +295,7 @@ fn menu_on_key_event(
     mut commands: Commands,
 ) {
     let entity = ev.event().focused_entity;
-    if let Ok((disabled, submenu)) = q_item.get(entity) {
+    if let Ok((disabled, submenu, checkbox, checked)) = q_item.get(entity) {
         let event = &ev.event().input;
         if disabled
             || event.repeat
@@ -295,7 +319,7 @@ fn menu_on_key_event(
             KeyCode::Enter | KeyCode::NumpadEnter | KeyCode::Space => {
                 ev.propagate(false);
                 // Trigger the action for this menu item.
-                commands.trigger(Activate { entity });
+                trigger_item_action(&mut commands, entity, checkbox.then_some(checked));
                 // Set the focus to the menu button.
                 commands.trigger(MenuEvent {
                     source: entity,
@@ -637,13 +661,22 @@ fn popup_keeps_focus(mut ev: On<AcquireFocus>, q_popup: Query<(), With<MenuPopup
 
 fn menu_item_on_pointer_click(
     mut ev: On<PointerClick>,
-    mut q_state: Query<(Has<Pressed>, Has<InteractionDisabled>, Has<SubmenuItem>), With<MenuItem>>,
+    mut q_state: Query<
+        (
+            Has<Pressed>,
+            Has<InteractionDisabled>,
+            Has<SubmenuItem>,
+            Has<MenuItemCheckbox>,
+            Has<Checked>,
+        ),
+        With<MenuItem>,
+    >,
     mut commands: Commands,
 ) {
     if ev.button != PointerButton::Primary {
         return;
     }
-    if let Ok((pressed, disabled, submenu)) = q_state.get_mut(ev.entity) {
+    if let Ok((pressed, disabled, submenu, checkbox, checked)) = q_state.get_mut(ev.entity) {
         ev.propagate(false);
         if pressed && !disabled && submenu {
             commands.trigger(MenuEvent {
@@ -652,7 +685,7 @@ fn menu_item_on_pointer_click(
             });
         } else if pressed && !disabled {
             // Trigger the menu action.
-            commands.trigger(Activate { entity: ev.entity });
+            trigger_item_action(&mut commands, ev.entity, checkbox.then_some(checked));
             // Set the focus to the menu button.
             commands.trigger(MenuEvent {
                 source: ev.entity,
@@ -664,6 +697,17 @@ fn menu_item_on_pointer_click(
                 action: MenuAction::CloseAll,
             });
         }
+    }
+}
+
+fn trigger_item_action(commands: &mut Commands, entity: Entity, checked: Option<bool>) {
+    match checked {
+        Some(checked) => commands.trigger(ValueChange {
+            source: entity,
+            value: !checked,
+            is_final: true,
+        }),
+        None => commands.trigger(Activate { entity }),
     }
 }
 
@@ -812,6 +856,7 @@ impl Plugin for MenuPlugin {
                     .before(text_input_autoscroll_system)
                     .before(UiSystems::PostLayout),
             )
+            .add_observer(menu_item_checkbox_on_insert)
             .add_observer(menu_on_key_event)
             .add_observer(menu_item_on_pointer_down)
             .add_observer(menu_item_on_pointer_up)
@@ -836,7 +881,7 @@ impl Plugin for MenuPlugin {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bevy_ecs::resource::Resource;
+    use bevy_ecs::{bundle::Bundle, resource::Resource};
     use bevy_input::InputPlugin;
     use bevy_input_focus::{tab_navigation::TabIndex, InputDispatchPlugin, InputFocusPlugin};
     use bevy_window::{PrimaryWindow, Window};
@@ -855,11 +900,31 @@ mod tests {
         }
     }
 
+    #[derive(Resource, Default)]
+    struct ItemEvents {
+        activations: usize,
+        value_changes: Vec<bool>,
+    }
+
     fn menu_app() -> (App, Entity) {
         let mut app = App::new();
-        app.add_plugins((InputPlugin, InputFocusPlugin, MenuPlugin));
+        app.add_plugins((
+            InputPlugin,
+            InputFocusPlugin,
+            InputDispatchPlugin,
+            MenuPlugin,
+        ));
         app.init_resource::<CloseAllCount>();
+        app.init_resource::<ItemEvents>();
         app.add_observer(count_close_all);
+        app.add_observer(|_: On<Activate>, mut events: ResMut<ItemEvents>| {
+            events.activations += 1;
+        });
+        app.add_observer(
+            |change: On<ValueChange<bool>>, mut events: ResMut<ItemEvents>| {
+                events.value_changes.push(change.value);
+            },
+        );
         let window = app
             .world_mut()
             .spawn((Window::default(), PrimaryWindow))
@@ -871,13 +936,17 @@ mod tests {
     /// Spawns an open popup (state `Open`) with a single focusable menu item, and focuses that item —
     /// the steady state of a menu that is open and holding focus.
     fn spawn_open_menu(app: &mut App, window: Entity) -> (Entity, Entity) {
+        spawn_open_menu_with(app, window, MenuItem)
+    }
+
+    fn spawn_open_menu_with(app: &mut App, window: Entity, item: impl Bundle) -> (Entity, Entity) {
         let popup = app
             .world_mut()
             .spawn((MenuPopup::default(), MenuFocusState::Open, ChildOf(window)))
             .id();
         let item = app
             .world_mut()
-            .spawn((MenuItem, TabIndex(0), ChildOf(popup)))
+            .spawn((item, TabIndex(0), ChildOf(popup)))
             .id();
         app.world_mut()
             .resource_mut::<InputFocus>()
@@ -1388,5 +1457,72 @@ mod tests {
 
         assert_open(&app, &sub);
         assert_eq!(state(&app, sub.menu), MenuFocusState::Open);
+    }
+
+    #[test]
+    fn checkbox_item_exposes_role_and_toggled_state() {
+        let mut app = App::new();
+        app.add_plugins((bevy_ui::UiPlugin, MenuPlugin));
+        let unchecked = app.world_mut().spawn(MenuItemCheckbox).id();
+        let checked = app.world_mut().spawn((MenuItemCheckbox, Checked)).id();
+        let listed_after_item = app.world_mut().spawn((MenuItem, MenuItemCheckbox)).id();
+        let inserted_later = app.world_mut().spawn(MenuItem).id();
+        app.world_mut()
+            .entity_mut(inserted_later)
+            .insert(MenuItemCheckbox);
+
+        for (item, toggled) in [
+            (unchecked, accesskit::Toggled::False),
+            (checked, accesskit::Toggled::True),
+            (listed_after_item, accesskit::Toggled::False),
+            (inserted_later, accesskit::Toggled::False),
+        ] {
+            let node = app.world().entity(item).get::<AccessibilityNode>().unwrap();
+            assert_eq!(node.role(), Role::MenuItemCheckBox);
+            assert_eq!(node.toggled(), Some(toggled));
+        }
+    }
+
+    #[test]
+    fn enter_on_checkbox_item_requests_flipped_value_and_closes_menu() {
+        let (mut app, window) = menu_app();
+        let (_, item) = spawn_open_menu_with(&mut app, window, (MenuItemCheckbox, Checked));
+
+        press_key(&mut app, KeyCode::Enter, window);
+
+        let events = app.world().resource::<ItemEvents>();
+        assert_eq!(events.value_changes, [false]);
+        assert_eq!(events.activations, 0);
+        assert!(app.world().entity(item).contains::<Checked>());
+        assert_eq!(app.world().resource::<CloseAllCount>().0, 1);
+    }
+
+    #[test]
+    fn click_on_checkbox_item_requests_flipped_value_and_closes_menu() {
+        let (mut app, window) = menu_app();
+        let (_, item) = spawn_open_menu_with(&mut app, window, MenuItemCheckbox);
+
+        click(&mut app, item, window);
+
+        let events = app.world().resource::<ItemEvents>();
+        assert_eq!(events.value_changes, [true]);
+        assert_eq!(events.activations, 0);
+        assert!(!app.world().entity(item).contains::<Checked>());
+        assert_eq!(app.world().resource::<CloseAllCount>().0, 1);
+    }
+
+    #[test]
+    fn disabled_checkbox_item_ignores_enter_and_click() {
+        let (mut app, window) = menu_app();
+        let (_, item) =
+            spawn_open_menu_with(&mut app, window, (MenuItemCheckbox, InteractionDisabled));
+
+        press_key(&mut app, KeyCode::Enter, window);
+        click(&mut app, item, window);
+
+        let events = app.world().resource::<ItemEvents>();
+        assert!(events.value_changes.is_empty());
+        assert_eq!(events.activations, 0);
+        assert_eq!(app.world().resource::<CloseAllCount>().0, 0);
     }
 }

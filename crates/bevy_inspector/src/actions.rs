@@ -43,7 +43,8 @@ pub const PANEL_CONTEXT: &str = "inspector.panel";
 /// the component's type path.
 pub const COMPONENT_CONTEXT: &str = "inspector.component";
 
-/// Resumes paused virtual time. Does nothing while it runs.
+/// Resumes paused virtual time, raising a relative speed of zero to normal speed. Does nothing
+/// while it runs.
 pub struct PlayTime;
 
 impl EditorAction for PlayTime {
@@ -56,7 +57,7 @@ impl EditorAction for PlayTime {
     }
 }
 
-/// Pauses virtual time. Does nothing while it is paused.
+/// Pauses virtual time. Does nothing while it is paused or its relative speed is zero.
 pub struct PauseTime;
 
 impl EditorAction for PauseTime {
@@ -69,7 +70,8 @@ impl EditorAction for PauseTime {
     }
 }
 
-/// Runs one frame of paused virtual time. Available only while virtual time is paused.
+/// Runs one frame of paused virtual time. Available only while virtual time is paused or its
+/// relative speed is zero.
 pub struct StepTime;
 
 impl EditorAction for StepTime {
