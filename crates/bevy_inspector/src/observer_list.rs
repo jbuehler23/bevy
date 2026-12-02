@@ -188,7 +188,8 @@ pub const LOCAL_ONLY_NOTE: &str = "Observers are listed for the local world only
 
 /// The line of [`ObserverListNote`] shown without debug names. Rows are then named after their
 /// observer entity, and the engine checkbox is hidden.
-pub const NAMES_NOTE: &str = "System names and engine filtering need the debug cargo feature";
+pub const NAMES_NOTE: &str =
+    "System, event and component names and hiding engine observers need the debug cargo feature";
 
 /// The query and options filtering the observer list.
 ///
@@ -929,6 +930,11 @@ fn write_rows(world: &mut World, list: Entity, previous: &[RowContent], planned:
                 .collect()
         })
         .unwrap_or_default();
+    if let Some(mut selected) = world.get_mut::<SelectedTreeItem>(list)
+        && selected.0.is_some_and(|row| !positions.contains_key(&row))
+    {
+        selected.0 = None;
+    }
     if let Some(mut children) = world.get_mut::<Children>(rows) {
         children.sort_by_key(|row| positions.get(row).copied().unwrap_or(usize::MAX));
     }

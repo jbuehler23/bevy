@@ -369,7 +369,7 @@ fn a_hidden_list_does_no_work_until_it_is_shown() {
 }
 
 #[test]
-fn clicking_a_row_selects_the_observer_entity() {
+fn clicking_a_row_selects_the_observer_and_its_despawn_clears_the_highlight() {
     let mut app = test_app();
     let list = spawn_list(&mut app);
     show_engine(&mut app);
@@ -394,6 +394,10 @@ fn clicking_a_row_selects_the_observer_entity() {
         app.world().get::<SelectedTreeItem>(list).unwrap().0,
         Some(row)
     );
+
+    app.world_mut().despawn(observed.pings);
+    sync(&mut app);
+    assert_eq!(app.world().get::<SelectedTreeItem>(list).unwrap().0, None);
 }
 
 #[test]
