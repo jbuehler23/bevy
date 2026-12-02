@@ -65,6 +65,7 @@ use crate::{
     observer_list::observer_list_body,
     pane_header::CenterHeaderRow,
     resource_list::resource_list_body,
+    schedule_list::schedule_list_body,
 };
 
 /// Marker for a dock that shows the panels in [`InspectorPanels`].
@@ -238,6 +239,16 @@ impl InspectorPanel {
         )
     }
 
+    /// The inspector's tree of the world's schedules and their systems, placed at the bottom. It
+    /// has no icon.
+    pub fn schedules() -> Self {
+        Self::new(
+            "Schedules",
+            InspectorPanelPlacement::Bottom,
+            schedule_list_body,
+        )
+    }
+
     /// The inspector's details of the selected entity, placed on the right.
     pub fn details() -> Self {
         Self::new("Details", InspectorPanelPlacement::Right, details_body)
@@ -287,6 +298,9 @@ impl InspectorPanels {
     /// The key of the archetype list panel, which
     /// [`InspectorArchetypesPlugin`](crate::archetype_list::InspectorArchetypesPlugin) registers.
     pub const ARCHETYPES: &'static str = "inspector.archetypes";
+    /// The key of the schedule list panel, which
+    /// [`InspectorSchedulesPlugin`](crate::schedule_list::InspectorSchedulesPlugin) registers.
+    pub const SCHEDULES: &'static str = "inspector.schedules";
 
     /// Registers a panel under `key`. A panel registered again replaces its title and content in
     /// open tabs, which stay where they are when the placement changes.

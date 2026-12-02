@@ -295,6 +295,22 @@ fn the_archetype_list_shows_in_its_own_box() {
 }
 
 #[test]
+fn the_schedule_list_shows_in_its_own_box() {
+    let mut app = floating_app();
+    app.add_plugins(crate::InspectorSchedulesPlugin);
+    press(&mut app);
+    app.update();
+    let list = crate::schedule_list::tests::opened_list(&mut app);
+    assert_eq!(
+        in_box::<With<crate::schedule_list::InspectorScheduleList>>(
+            &mut app,
+            InspectorPanels::SCHEDULES
+        ),
+        list
+    );
+}
+
+#[test]
 fn the_boxes_start_at_their_placement_without_overlapping() {
     let mut app = shown_app();
     let entities = rect_of(&mut app, ENTITIES);

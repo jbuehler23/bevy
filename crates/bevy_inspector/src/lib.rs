@@ -3,8 +3,9 @@
 //! The inspector presents the data gathered by [`bevy_dev_tools::inspection`] as interactive
 //! widgets. This crate provides an entity tree panel, see [`entity_tree`], a list of the local
 //! world's resources, see [`resource_list`], a list of the local world's observers, see
-//! [`observer_list`], a list of the local world's archetypes, see [`archetype_list`], and a
-//! details panel for the selected entity, see [`details_panel`].
+//! [`observer_list`], a list of the local world's archetypes, see [`archetype_list`], a tree of the
+//! local world's schedules and their systems, see [`schedule_list`], and a details panel for the
+//! selected entity, see [`details_panel`].
 //!
 //! With the `remote` feature the same panels can inspect a separate running app over the Bevy
 //! Remote Protocol, see the `remote` module.
@@ -61,6 +62,8 @@ pub mod presentation;
 #[cfg(feature = "remote")]
 pub mod remote;
 pub mod resource_list;
+pub mod schedule_list;
+pub mod schedules;
 #[cfg(feature = "settings")]
 pub mod settings;
 pub mod time_controls;
@@ -121,6 +124,7 @@ pub use crate::presentation::{
     InspectorOverlayKey, InspectorPresentation, InspectorPresentationAppExt,
     InspectorPresentationPlugin, InspectorPresentationRoot, InspectorPresentations,
 };
+pub use crate::schedule_list::InspectorSchedulesPlugin;
 #[cfg(feature = "settings")]
 pub use crate::settings::InspectorSettingsPlugin;
 
@@ -688,8 +692,13 @@ impl Plugin for InspectorPlugin {
                     remote::sync_remote_worlds,
                 )
                     .chain()
+                    .ambiguous_with_all()
+                    .after(DockSystems::Panels)
                     .before(sync_entity_tree)
-                    .before(sync_details_panel),
+                    .before(sync_details_panel)
+                    .before(UiSystems::Prepare)
+                    .before(UiSystems::Stack)
+                    .before(VisibilitySystems::VisibilityPropagate),
             )
             .add_systems(
                 PostUpdate,

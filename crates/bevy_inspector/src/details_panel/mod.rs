@@ -15,8 +15,9 @@ mod walk;
 mod tests;
 
 pub use annotations::FieldAnnotations;
+pub(crate) use link::bind_value_link;
 pub use sync::sync_details_panel;
-pub(crate) use tick_log::{record_tick_time, TickLog};
+pub(crate) use tick_log::{record_tick_time, TickAge, TickLog};
 pub use walk::field_entries;
 
 pub(crate) use edit::apply_field_edit;

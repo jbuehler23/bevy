@@ -491,7 +491,7 @@ fn lifecycle_name(key: EventKey) -> Option<&'static str> {
 
 /// Whether the system named `path` is in the `bevy` crate or a crate whose name starts with
 /// `bevy_`, and is not the closure [`Observer::with_dynamic_runner`] gives every dynamic observer.
-fn is_engine_system(path: &str) -> bool {
+pub(crate) fn is_engine_system(path: &str) -> bool {
     let system_crate = crate_of(path);
     (system_crate == "bevy" || system_crate.starts_with("bevy_")) && !is_dynamic_runner(path)
 }
@@ -511,7 +511,7 @@ fn event_type_path(name: &str) -> &str {
 
 /// The short name of a system, keeping the function a closure is defined in, as in
 /// `setup::{{closure}}`.
-fn system_short_name(path: &str) -> String {
+pub(crate) fn system_short_name(path: &str) -> String {
     const CLOSURE: &str = "::{{closure}}";
     let mut base = path;
     let mut closures = 0;

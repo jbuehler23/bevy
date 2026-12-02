@@ -25,7 +25,10 @@ use alloc::{
 };
 
 use bevy_app::{App, Plugin, PostStartup, PostUpdate, PreUpdate, Update};
-use bevy_camera::visibility::{Visibility, VisibilitySystems};
+use bevy_camera::{
+    visibility::{Visibility, VisibilitySystems},
+    CameraUpdateSystems,
+};
 use bevy_ecs::{
     change_detection::{DetectChanges, DetectChangesMut, Ref},
     component::Component,
@@ -49,7 +52,7 @@ use bevy_feathers::{
     theme::UiTheme,
 };
 use bevy_input::keyboard::KeyCode;
-use bevy_input_focus::InputFocus;
+use bevy_input_focus::{set_initial_focus, InputFocus};
 use bevy_log::warn;
 use bevy_platform::collections::HashMap;
 use bevy_scene::prelude::*;
@@ -202,7 +205,12 @@ impl Plugin for InspectorPresentationPlugin {
                 .before(UiSystems::Prepare),
         );
         if self.show_at_startup {
-            app.add_systems(PostStartup, show_current_presentation);
+            app.add_systems(
+                PostStartup,
+                show_current_presentation
+                    .after(set_initial_focus)
+                    .after(CameraUpdateSystems),
+            );
         }
         app.world_mut()
             .resource_mut::<DetailsCollapsed>()

@@ -102,6 +102,8 @@ plugin_group! {
         #[cfg(feature = "inspector")]
         bevy_inspector::archetype_list:::InspectorArchetypesPlugin,
         #[cfg(feature = "inspector")]
+        bevy_inspector::schedule_list:::InspectorSchedulesPlugin,
+        #[cfg(feature = "inspector")]
         bevy_inspector::presentation:::InspectorPresentationPlugin,
         #[cfg(feature = "inspector")]
         bevy_inspector::overlay:::InspectorOverlayPlugin,

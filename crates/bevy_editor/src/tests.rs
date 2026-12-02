@@ -38,12 +38,14 @@ use bevy_inspector::{
     observer_list::{
         InspectorObserverList, InspectorObserverRow, ObserverListFilter, ObserverListSync,
     },
+    schedule_list::{InspectorScheduleList, InspectorScheduleRow, ScheduleListSync},
     time_controls::TimeControls,
     CenterHeaderRow, CurrentPresentation, InspectorArchetypesPlugin, InspectorDefaultPanelsPlugin,
     InspectorDock, InspectorMode, InspectorObserversPlugin, InspectorPanel, InspectorPanelAppExt,
     InspectorPanelPlacement, InspectorPanels, InspectorPresentation, InspectorPresentationAppExt,
-    InspectorPresentationRoot, InspectorPresentations, OpenInspectorPanel, PauseTime, PlayTime,
-    SetInspectorMode, SetPresentation, StepTime, ToggleInspector,
+    InspectorPresentationRoot, InspectorPresentations, InspectorSchedulesPlugin,
+    OpenInspectorPanel, PauseTime, PlayTime, SetInspectorMode, SetPresentation, StepTime,
+    ToggleInspector,
 };
 use bevy_picking::Pickable;
 use bevy_scene::prelude::*;
@@ -645,6 +647,55 @@ fn the_archetype_list_joins_the_bottom_group_after_the_observers_and_lists_arche
         .filter_map(|row| Some(app.world().get::<InspectorArchetypeRow>(row)?.archetype))
         .collect();
     assert!(rows.contains(&archetype));
+}
+
+#[test]
+fn the_schedule_list_joins_the_bottom_group_after_the_archetypes_and_lists_schedules() {
+    let mut app = test_app_with(|app| {
+        app.add_plugins((
+            InspectorObserversPlugin,
+            InspectorArchetypesPlugin,
+            InspectorSchedulesPlugin,
+        ));
+    });
+    app.add_systems(
+        bevy_app::Update,
+        IntoSystem::into_system(|| {}).with_name("my_game::tick"),
+    );
+    show_editor(&mut app);
+    let dock = single::<With<InspectorDock>>(&mut app);
+    let tree = app.world().get::<DockTree>(dock).unwrap().clone();
+    let (bottom, _) = tree.find_panel(InspectorPanels::SCHEDULES).unwrap();
+    let tabs: Vec<String> = tree
+        .leaf(bottom)
+        .unwrap()
+        .tabs()
+        .iter()
+        .map(|tab| tab.panel.as_str().into())
+        .collect();
+    assert_eq!(
+        tabs,
+        [
+            InspectorPanels::OBSERVERS,
+            InspectorPanels::ARCHETYPES,
+            InspectorPanels::SCHEDULES
+        ]
+    );
+
+    app.world_mut()
+        .trigger(OpenInspectorPanel::new(InspectorPanels::SCHEDULES));
+    app.update();
+    app.world_mut()
+        .resource_mut::<ScheduleListSync>()
+        .set_dirty();
+    app.update();
+    app.update();
+    let list = single::<With<InspectorScheduleList>>(&mut app);
+    let rows = descendants(app.world(), list)
+        .into_iter()
+        .filter(|row| app.world().get::<InspectorScheduleRow>(*row).is_some())
+        .count();
+    assert!(rows > 0);
 }
 
 #[test]

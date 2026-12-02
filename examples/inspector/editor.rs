@@ -15,6 +15,10 @@
 //! component, so it has an archetype of its own that shares their table. Clicking a row narrows
 //! the Entities tab to that archetype's entities.
 //!
+//! The Schedules tab lists the app's schedules and their systems in run order. In `Update`,
+//! `earn_points` and `spend_points` both change the points with no order between them, so they
+//! conflict, and `announce_points` runs only every ten seconds, so its row says when it last ran.
+//!
 //! The editor remembers the presentation, the dock layout, the closed panels and changed key
 //! bindings between runs, in the settings file of the app name it is given. The Panel menu's
 //! "Reset Layout" restores the default layout.
@@ -23,6 +27,8 @@
 //! ```bash
 //! cargo run --example editor --features="inspector bevy_editor bevy_settings"
 //! ```
+
+use std::time::Duration;
 
 use bevy::{
     diagnostic::FrameTimeDiagnosticsPlugin,
@@ -36,6 +42,7 @@ use bevy::{
         InspectorPanel, InspectorPanelAppExt, InspectorPanelPlacement, InspectorPresentationPlugin,
     },
     prelude::*,
+    time::common_conditions::on_timer,
 };
 
 fn main() {
@@ -62,12 +69,28 @@ fn main() {
         .add_editor_status_item("example.angle", EditorStatusItem::right(0, angle_status))
         .add_observer(log_cube_reset)
         .add_systems(Startup, setup)
-        .add_systems(Update, (spin, show_angle))
+        .init_resource::<Points>()
+        .add_systems(
+            Update,
+            (
+                spin,
+                show_angle,
+                earn_points,
+                spend_points,
+                announce_points
+                    .after(earn_points)
+                    .after(spend_points)
+                    .run_if(on_timer(Duration::from_secs(10))),
+            ),
+        )
         .run();
 }
 
 #[derive(Component)]
 struct Spinner;
+
+#[derive(Resource, Default)]
+struct Points(u32);
 
 #[derive(Component)]
 struct Orbiter;
@@ -197,4 +220,16 @@ fn show_angle(
     for mut text in &mut texts {
         text.0 = format!("Cube angle: {:.0} degrees", angle.to_degrees());
     }
+}
+
+fn earn_points(mut points: ResMut<Points>) {
+    points.0 += 2;
+}
+
+fn spend_points(mut points: ResMut<Points>) {
+    points.0 = points.0.saturating_sub(1);
+}
+
+fn announce_points(points: Res<Points>) {
+    info!("{} points", points.0);
 }

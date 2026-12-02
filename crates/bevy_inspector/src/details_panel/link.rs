@@ -13,7 +13,7 @@ use bevy_ui::{px, Node, UiRect, Val};
 use bevy_ui_widgets::Button;
 use bevy_window::SystemCursorIcon;
 
-pub(super) fn bind_value_link(world: &mut World, value: Entity, run: RunAction) {
+pub(crate) fn bind_value_link(world: &mut World, value: Entity, run: RunAction) {
     if !world
         .is_editor_action_available_with(&run.id, run.args.clone())
         .unwrap_or(false)

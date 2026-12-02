@@ -22,7 +22,7 @@ use bevy::{
     inspector::{
         InspectorArchetypesPlugin, InspectorDefaultPanelsPlugin, InspectorObserversPlugin,
         InspectorPanel, InspectorPanelAppExt, InspectorPanelPlacement, InspectorPanels,
-        InspectorPresentationPlugin,
+        InspectorPresentationPlugin, InspectorSchedulesPlugin,
     },
     prelude::*,
 };
@@ -38,7 +38,8 @@ fn main() {
                 })
                 .disable::<InspectorDefaultPanelsPlugin>()
                 .disable::<InspectorObserversPlugin>()
-                .disable::<InspectorArchetypesPlugin>(),
+                .disable::<InspectorArchetypesPlugin>()
+                .disable::<InspectorSchedulesPlugin>(),
         )
         .init_resource::<Spinning>()
         .register_inspector_panel(InspectorPanels::ENTITIES, InspectorPanel::entities())
