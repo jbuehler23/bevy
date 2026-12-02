@@ -3,9 +3,9 @@
 //!
 //! [`InspectorObserversPlugin`] registers [`InspectorPanel::observers`] under
 //! [`InspectorPanels::OBSERVERS`]. It is part of `DefaultPlugins` with the `inspector` cargo
-//! feature, after [`InspectorDefaultPanelsPlugin`](crate::InspectorDefaultPanelsPlugin), so the
-//! panel joins the left group after the entity tree and the resource list. An app that does not
-//! want it disables the plugin.
+//! feature, after [`InspectorDefaultPanelsPlugin`](crate::InspectorDefaultPanelsPlugin). The panel
+//! joins the bottom group, where its wide rows have room. An app that does not want it disables
+//! the plugin.
 //!
 //! Each row shows an observer's system, then dimmed its events, its component scope and what it
 //! watches, as read by [`ObserverReader`]. Its tooltip has the full paths. Clicking a row selects
@@ -487,7 +487,7 @@ pub fn observer_list_body() -> impl Scene {
     }
 }
 
-fn status_text() -> impl Scene {
+pub(crate) fn status_text() -> impl Scene {
     bsn! {
         Text(String::new())
         TextFont {

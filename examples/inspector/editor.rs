@@ -6,9 +6,14 @@
 //! the app's own that resets the cube's rotation, and an item at the right of the status bar that
 //! shows the cube's angle.
 //!
-//! The Observers tab next to Entities lists the app's observers: one on the event the reset
+//! The Observers tab below the app lists the app's observers: one on the event the reset
 //! triggers, one on the cube for the removal of its `Spinner`, and one watching both the camera
 //! and the light for their despawn. Add the `debug` feature to see their system and event names.
+//!
+//! The Archetypes tab next to it lists how the app's entities are stored. Of the four small
+//! spheres below the cube, three share an archetype. The fourth also has the sparse-set `Glowing`
+//! component, so it has an archetype of its own that shares their table. Clicking a row narrows
+//! the Entities tab to that archetype's entities.
 //!
 //! The editor remembers the presentation, the dock layout, the closed panels and changed key
 //! bindings between runs, in the settings file of the app name it is given. The Panel menu's
@@ -63,6 +68,13 @@ fn main() {
 
 #[derive(Component)]
 struct Spinner;
+
+#[derive(Component)]
+struct Orbiter;
+
+#[derive(Component)]
+#[component(storage = "SparseSet")]
+struct Glowing;
 
 /// Triggered when [`ResetCube`] turns the cube back.
 #[derive(Event)]
@@ -139,6 +151,21 @@ fn setup(
         ))
         .observe(log_spinner_removed);
     commands.spawn(Observer::new(warn_fixture_despawned).with_entities([camera, light]));
+
+    let sphere = meshes.add(Sphere::new(0.15));
+    let material = materials.add(Color::srgb(0.4, 0.6, 0.9));
+    for i in 0..4 {
+        let mut orbiter = commands.spawn((
+            Name::new(format!("Orbiter {i}")),
+            Orbiter,
+            Mesh3d(sphere.clone()),
+            MeshMaterial3d(material.clone()),
+            Transform::from_xyz(i as f32 * 0.5 - 0.75, -0.9, 0.8),
+        ));
+        if i == 0 {
+            orbiter.insert(Glowing);
+        }
+    }
 }
 
 fn log_cube_reset(_: On<CubeReset>) {

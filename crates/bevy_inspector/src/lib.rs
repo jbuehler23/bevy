@@ -3,7 +3,8 @@
 //! The inspector presents the data gathered by [`bevy_dev_tools::inspection`] as interactive
 //! widgets. This crate provides an entity tree panel, see [`entity_tree`], a list of the local
 //! world's resources, see [`resource_list`], a list of the local world's observers, see
-//! [`observer_list`], and a details panel for the selected entity, see [`details_panel`].
+//! [`observer_list`], a list of the local world's archetypes, see [`archetype_list`], and a
+//! details panel for the selected entity, see [`details_panel`].
 //!
 //! With the `remote` feature the same panels can inspect a separate running app over the Bevy
 //! Remote Protocol, see the `remote` module.
@@ -37,6 +38,8 @@ extern crate alloc;
 pub mod action_menu;
 pub mod action_tooltip;
 mod actions;
+pub mod archetype_list;
+pub mod archetypes;
 pub mod column_split;
 #[cfg(feature = "remote")]
 pub mod connection_panel;
@@ -96,6 +99,7 @@ use bevy_ui::{Display as NodeDisplay, Node, UiSystems};
 use bevy_ui_widgets::{DockSystems, SelectedTreeItem};
 
 pub use crate::actions::*;
+pub use crate::archetype_list::InspectorArchetypesPlugin;
 pub use crate::dock::{
     inspector_dock, inspector_dock_tree, panel_menu, CloseInspectorPanel,
     InspectorDefaultPanelsPlugin, InspectorDock, InspectorPanel, InspectorPanelAppExt,
@@ -551,6 +555,7 @@ impl Plugin for InspectorPlugin {
             .register_editor_action::<StepTime>()
             .register_editor_action::<SetInspectorMode>();
         register_inspector_actions(app);
+        archetype_list::actions::add_entity_section_jump(app);
 
         embedded_asset!(app, "assets/icons/eye.png");
         embedded_asset!(app, "assets/icons/eye-closed.png");

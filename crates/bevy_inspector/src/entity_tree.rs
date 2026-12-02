@@ -15,6 +15,7 @@ use bevy_dev_tools::inspection::label_resolution::{
     resolve_label, ComponentLabelData, LabelDefinitionPriority, LabelResolutionRegistry,
 };
 use bevy_ecs::{
+    archetype::ArchetypeId,
     change_detection::{DetectChanges, Ref},
     component::{Component, ComponentId, ComponentInfo},
     entity::Entity,
@@ -22,12 +23,12 @@ use bevy_ecs::{
     hierarchy::{ChildOf, Children},
     name::Name,
     observer::{Observer, On},
-    query::{Added, Changed, Has, Or, With},
+    query::{Added, Changed, Has, Or, With, Without},
     reflect::{AppTypeRegistry, ReflectComponent, ReflectResource},
     resource::{IsResource, Resource},
     system::{Commands, In, Query, Res, ResMut, SystemIdMarker},
     template::template,
-    world::World,
+    world::{EntityRef, World},
 };
 use bevy_editor_actions::{ActionArgs, ActionContextMenu, ActionResult};
 use bevy_feathers::{
@@ -51,8 +52,8 @@ use bevy_platform::collections::{HashMap, HashSet};
 use bevy_reflect::{prelude::ReflectDefault, Reflect};
 use bevy_scene::{bsn, bsn_list, on, Scene, WorldSceneExt};
 use bevy_text::{
-    EditableText, FontSource, FontWeight, Placeholder, TextColor, TextEdit, TextEditChange,
-    TextFont, TextSpan,
+    EditableText, FontSource, FontWeight, LineBreak, Placeholder, TextColor, TextEdit,
+    TextEditChange, TextFont, TextLayout, TextSpan,
 };
 use bevy_ui::{
     percent, px,
@@ -131,10 +132,72 @@ pub(crate) const FILTER_ICON: &str = "embedded://bevy_inspector/assets/icons/fil
 /// While it is blank, the tree shows the entity hierarchy. Otherwise it shows the entities whose
 /// label, or the short name of one of whose components, fuzzy matches the query (see
 /// [`FuzzyPattern`]), together with their ancestors, which are expanded. The matched characters
-/// of a label are highlighted. Clearing the query restores the rows expanded before filtering.
+/// of a label are highlighted. Its [`ARCHETYPE_TOKEN`] tokens keep only the entities of the given
+/// archetypes, see [`EntityTreeQuery`]. Clearing the query restores the rows expanded before
+/// filtering.
 #[derive(Resource, Debug, Default, Clone, PartialEq, Eq, Reflect)]
 #[reflect(Resource, Debug, Default, Clone, PartialEq)]
 pub struct EntityTreeFilter(pub String);
+
+/// The filter token that keeps the entities of an archetype of the local world, as in
+/// `archetype:12`. Several tokens keep the entities of any of them.
+pub const ARCHETYPE_TOKEN: &str = "archetype:";
+
+/// An [`EntityTreeFilter`] query split into its [`ARCHETYPE_TOKEN`] tokens and the fuzzy text.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct EntityTreeQuery {
+    /// The archetype ids of the `archetype:` tokens, as typed.
+    pub archetypes: Vec<String>,
+    /// The rest of the query, matched fuzzily.
+    pub text: String,
+    ids: Vec<Option<usize>>,
+}
+
+impl EntityTreeQuery {
+    /// Splits `query` on whitespace into its `archetype:` tokens and the rest.
+    pub fn parse(query: &str) -> Self {
+        let mut archetypes = Vec::new();
+        let mut words = Vec::new();
+        for word in query.split_whitespace() {
+            match word.strip_prefix(ARCHETYPE_TOKEN) {
+                Some("") => {}
+                Some(id) => archetypes.push(id.to_string()),
+                None => words.push(word),
+            }
+        }
+        let ids = archetypes
+            .iter()
+            .map(|typed: &String| typed.trim_start_matches('#').parse::<usize>().ok())
+            .collect();
+        Self {
+            archetypes,
+            text: words.join(" "),
+            ids,
+        }
+    }
+
+    /// The query that keeps the entities of archetype `id`.
+    pub fn archetype(id: ArchetypeId) -> String {
+        format!("{ARCHETYPE_TOKEN}{}", id.index())
+    }
+
+    /// This query's text with a single token, for archetype `id`, in place of its tokens.
+    pub fn with_archetype(&self, id: ArchetypeId) -> String {
+        match self.text.is_empty() {
+            true => Self::archetype(id),
+            false => format!("{} {}", self.text, Self::archetype(id)),
+        }
+    }
+
+    /// Whether one of the `archetype:` tokens names archetype `id`.
+    pub fn names_archetype(&self, id: ArchetypeId) -> bool {
+        self.ids.contains(&Some(id.index()))
+    }
+
+    fn is_empty(&self) -> bool {
+        self.archetypes.is_empty() && self.text.is_empty()
+    }
+}
 
 /// The text entity holding a row's label, and the label it shows.
 ///
@@ -438,7 +501,8 @@ fn sync_filtered_rows(
     query_changed: bool,
     restore: Option<&HashSet<InspectableEntity>>,
 ) {
-    let pattern = FuzzyPattern::new(query);
+    let query = EntityTreeQuery::parse(query);
+    let pattern = FuzzyPattern::new(&query.text);
     let Some(tree_view) = world
         .query_filtered::<Entity, With<InspectorTreeView>>()
         .iter(world)
@@ -449,7 +513,7 @@ fn sync_filtered_rows(
     // A pass only spawns and despawns inspector rows, which `is_excluded` keeps out of the
     // roots, so the inspected tree is the same for every pass of the loop below.
     let roots = Sources::new(world).roots();
-    let filter = (!pattern.is_empty()).then(|| FilteredTree::new(world, &roots, &pattern));
+    let filter = (!query.is_empty()).then(|| FilteredTree::new(world, &roots, &query, &pattern));
     loop {
         let plan = plan_sync(
             world,
@@ -841,11 +905,12 @@ struct FilteredTree {
 }
 
 impl FilteredTree {
-    /// Matches every shown entity of the inspected worlds against `pattern`, walking the tree
-    /// depth first.
+    /// Matches every shown entity of the inspected worlds against the archetype tokens of `query`
+    /// and against `pattern`, its text, walking the tree depth first.
     fn new(
         world: &World,
         roots: &[(InspectorSource, Vec<InspectableEntity>)],
+        query: &EntityTreeQuery,
         pattern: &FuzzyPattern,
     ) -> Self {
         let sources = Sources::new(world);
@@ -866,13 +931,18 @@ impl FilteredTree {
             let Some(world) = sources.get_world(entity.source) else {
                 continue;
             };
-            if let Some(highlight) = entity_match(
-                world,
-                sources.priorities,
-                pattern,
-                &entity,
-                &mut component_matches,
-            ) {
+            if let Some(highlight) = in_named_archetype(world, query, &entity)
+                .then(|| {
+                    entity_match(
+                        world,
+                        sources.priorities,
+                        pattern,
+                        &entity,
+                        &mut component_matches,
+                    )
+                })
+                .flatten()
+            {
                 filter.total += 1;
                 if matches.len() < MAX_FILTER_RESULTS {
                     if !highlight.is_empty() {
@@ -1535,6 +1605,9 @@ pub(crate) fn row_label(text: String) -> impl Scene {
             min_width: px(0),
             overflow: Overflow::clip(),
         }
+        TextLayout {
+            linebreak: LineBreak::NoWrap,
+        }
     }
 }
 
@@ -1734,6 +1807,38 @@ fn is_excluded(world: &World, entity: Entity) -> bool {
 /// it is a popup anchored to such an entity, such as the tooltip of one of its buttons.
 pub(crate) fn is_inspector_ui(world: &World, entity: Entity) -> bool {
     inspector_ui_root(world, entity).is_some_and(|root| root_in_inspector_ui(world, root))
+}
+
+pub(crate) fn for_each_inspector_ui_entity(world: &World, mut visit: impl FnMut(EntityRef)) {
+    let mut stack: Vec<Entity> = Vec::new();
+    if let Some(mut marked) = world.try_query_filtered::<Entity, With<InspectorUi>>() {
+        stack.extend(marked.iter(world));
+    }
+    if let Some(mut popups) = world.try_query_filtered::<Entity, (
+        With<PopoverAnchor>,
+        Without<ChildOf>,
+        Without<InspectorUi>,
+    )>() {
+        stack.extend(
+            popups
+                .iter(world)
+                .filter(|popup| root_in_inspector_ui(world, *popup)),
+        );
+    }
+    while let Some(entity) = stack.pop() {
+        let Ok(entity_ref) = world.get_entity(entity) else {
+            continue;
+        };
+        if let Some(children) = entity_ref.get::<Children>() {
+            stack.extend(
+                children
+                    .iter()
+                    .copied()
+                    .filter(|child| world.get::<InspectorUi>(*child).is_none()),
+            );
+        }
+        visit(entity_ref);
+    }
 }
 
 fn root_in_inspector_ui(world: &World, mut root: Entity) -> bool {
@@ -2163,8 +2268,17 @@ fn shown_components(world: &World, entity: Entity) -> Option<Vec<ComponentId>> {
     Some(entity_ref.archetype().components().to_vec())
 }
 
+fn in_named_archetype(world: &World, query: &EntityTreeQuery, entity: &InspectableEntity) -> bool {
+    query.archetypes.is_empty()
+        || (entity.source == InspectorSource::Local
+            && world
+                .get_entity(entity.entity)
+                .is_ok_and(|entity_ref| query.names_archetype(entity_ref.location().archetype_id)))
+}
+
 /// Matches the label of `entity`, then the short names of its shown components, against
-/// `pattern`, returning the matched label chars, which are empty for a component match.
+/// `pattern`, returning the matched label chars, which are empty for a component match or an
+/// empty pattern.
 ///
 /// `component_matches` caches whether each component name matched.
 ///
@@ -2177,6 +2291,9 @@ fn entity_match(
     entity: &InspectableEntity,
     component_matches: &mut HashMap<(InspectorSource, ComponentId), bool>,
 ) -> Option<Vec<usize>> {
+    if pattern.is_empty() {
+        return Some(Vec::new());
+    }
     let label = entity_label(world, priorities, entity.entity);
     if let Some(matched) = pattern.match_str(&label) {
         return Some(matched.indices);
@@ -2807,6 +2924,112 @@ mod tests {
         assert!(label_of(&app, alpha).matched.is_empty());
         assert!(label_spans(&app, alpha).is_empty());
         assert_eq!(label_text(&app, alpha), "Alpha");
+    }
+
+    #[test]
+    fn an_archetype_token_keeps_the_entities_of_that_archetype() {
+        let mut app = test_app();
+        app.register_type::<Health>();
+        let (_, tree) = spawn_tree(&mut app);
+        let level = app.world_mut().spawn(Name::new("Level")).id();
+        let alpha = app
+            .world_mut()
+            .spawn((Name::new("Alpha"), Health, ChildOf(level)))
+            .id();
+        let beta = app.world_mut().spawn((Name::new("Beta"), Health)).id();
+        let gamma = app.world_mut().spawn(Name::new("Gamma")).id();
+        let alpha_archetype = app.world().entity(alpha).location().archetype_id;
+        let beta_archetype = app.world().entity(beta).location().archetype_id;
+        sync(&mut app);
+        assert_eq!(local_rows(&app, tree), [level, beta, gamma]);
+
+        set_filter(&mut app, &EntityTreeQuery::archetype(beta_archetype));
+        assert_eq!(local_rows(&app, tree), [beta]);
+        assert!(label_of(&app, beta).matched.is_empty());
+
+        set_filter(
+            &mut app,
+            &format!(
+                "archetype:{} archetype:#{}",
+                alpha_archetype.index(),
+                beta_archetype.index()
+            ),
+        );
+        assert_eq!(local_rows(&app, tree), [level, beta]);
+        assert_eq!(child_rows(&app, level), [alpha]);
+
+        set_filter(
+            &mut app,
+            &format!("{} alp", EntityTreeQuery::archetype(alpha_archetype)),
+        );
+        assert_eq!(local_rows(&app, tree), [level]);
+        assert_eq!(label_of(&app, alpha).matched, [0, 1, 2]);
+
+        set_filter(&mut app, "archetype:nothing");
+        assert!(local_rows(&app, tree).is_empty());
+
+        set_filter(&mut app, "");
+        assert_eq!(local_rows(&app, tree), [level, beta, gamma]);
+    }
+
+    #[test]
+    fn tree_row_labels_never_wrap_and_clip_at_the_row_edge() {
+        let mut app = test_app();
+        let (_, tree) = spawn_tree(&mut app);
+        let orbiter = app.world_mut().spawn(Name::new("Orbiter 0")).id();
+        sync(&mut app);
+        assert_eq!(local_rows(&app, tree), [orbiter]);
+        let label = row_label_entity(app.world(), row_of(&app, orbiter)).unwrap();
+        assert_eq!(label_text(&app, orbiter), "Orbiter 0");
+        assert_eq!(
+            app.world().get::<TextLayout>(label).unwrap().linebreak,
+            LineBreak::NoWrap
+        );
+        let node = app.world().get::<Node>(label).unwrap();
+        assert_eq!(node.min_width, px(0));
+        assert_eq!(node.overflow, Overflow::clip());
+    }
+
+    #[cfg(feature = "remote")]
+    #[test]
+    fn a_remote_entity_never_matches_an_archetype_token() {
+        let mut world = World::new();
+        let entity = world.spawn(Name::new("Alpha")).id();
+        let archetype = world.entity(entity).location().archetype_id;
+        let query = EntityTreeQuery::parse(&EntityTreeQuery::archetype(archetype));
+        let local = InspectableEntity::new(entity, InspectorSource::Local);
+        let remote = InspectableEntity::new(
+            entity,
+            InspectorSource::Remote(crate::remote::RemoteSource::new(
+                "localhost",
+                1,
+                crate::WorldKind::Main,
+            )),
+        );
+        assert!(in_named_archetype(&world, &query, &local));
+        assert!(!in_named_archetype(&world, &query, &remote));
+    }
+
+    #[test]
+    fn a_tree_query_splits_archetype_tokens_from_the_text() {
+        let query = EntityTreeQuery::parse("archetype:12 big  archetype: archetype:#3 crate");
+        assert_eq!(query.archetypes, ["12", "#3"]);
+        assert_eq!(query.text, "big crate");
+        assert!(query.names_archetype(ArchetypeId::new(12)));
+        assert!(query.names_archetype(ArchetypeId::new(3)));
+        assert!(!query.names_archetype(ArchetypeId::new(1)));
+        assert_eq!(
+            EntityTreeQuery::archetype(ArchetypeId::new(7)),
+            "archetype:7"
+        );
+        assert_eq!(
+            query.with_archetype(ArchetypeId::new(7)),
+            "big crate archetype:7"
+        );
+        assert_eq!(
+            EntityTreeQuery::parse("archetype:3").with_archetype(ArchetypeId::new(7)),
+            "archetype:7"
+        );
     }
 
     #[test]

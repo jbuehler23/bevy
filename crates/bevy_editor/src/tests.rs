@@ -33,13 +33,14 @@ use bevy_input::{
 use bevy_input_focus::{tab_navigation::NavAction, FocusedInput, InputFocus, InputFocusVisible};
 use bevy_inspector::{
     action_menu::ActionShortcut,
+    archetype_list::{ArchetypeListSync, InspectorArchetypeList, InspectorArchetypeRow},
     entity_tree::InspectorUi,
     observer_list::{
         InspectorObserverList, InspectorObserverRow, ObserverListFilter, ObserverListSync,
     },
     time_controls::TimeControls,
-    CenterHeaderRow, CurrentPresentation, InspectorDefaultPanelsPlugin, InspectorDock,
-    InspectorMode, InspectorObserversPlugin, InspectorPanel, InspectorPanelAppExt,
+    CenterHeaderRow, CurrentPresentation, InspectorArchetypesPlugin, InspectorDefaultPanelsPlugin,
+    InspectorDock, InspectorMode, InspectorObserversPlugin, InspectorPanel, InspectorPanelAppExt,
     InspectorPanelPlacement, InspectorPanels, InspectorPresentation, InspectorPresentationAppExt,
     InspectorPresentationRoot, InspectorPresentations, OpenInspectorPanel, PauseTime, PlayTime,
     SetInspectorMode, SetPresentation, StepTime, ToggleInspector,
@@ -559,7 +560,7 @@ fn on_ping(_: On<Pong>) {}
 struct Pong;
 
 #[test]
-fn the_observer_list_joins_the_left_group_of_the_editor_and_lists_observers() {
+fn the_observer_list_joins_the_bottom_group_of_the_editor_and_lists_observers() {
     let mut app = test_app_with(|app| {
         app.add_plugins(InspectorObserversPlugin);
     });
@@ -570,21 +571,22 @@ fn the_observer_list_joins_the_left_group_of_the_editor_and_lists_observers() {
     show_editor(&mut app);
     let dock = single::<With<InspectorDock>>(&mut app);
     let tree = app.world().get::<DockTree>(dock).unwrap().clone();
-    let (left, _) = tree.find_panel(InspectorPanels::ENTITIES).unwrap();
-    let tabs: Vec<String> = tree
-        .leaf(left)
-        .unwrap()
-        .tabs()
-        .iter()
-        .map(|tab| tab.panel.as_str().into())
-        .collect();
+    let tabs = |key: &str| -> Vec<String> {
+        let (leaf, _) = tree.find_panel(key).unwrap();
+        tree.leaf(leaf)
+            .unwrap()
+            .tabs()
+            .iter()
+            .map(|tab| tab.panel.as_str().into())
+            .collect()
+    };
     assert_eq!(
-        tabs,
-        [
-            InspectorPanels::ENTITIES,
-            InspectorPanels::RESOURCES,
-            InspectorPanels::OBSERVERS
-        ]
+        tabs(InspectorPanels::ENTITIES),
+        [InspectorPanels::ENTITIES, InspectorPanels::RESOURCES]
+    );
+    assert_eq!(
+        tabs(InspectorPanels::OBSERVERS),
+        [InspectorPanels::OBSERVERS]
     );
 
     app.world_mut()
@@ -600,6 +602,49 @@ fn the_observer_list_joins_the_left_group_of_the_editor_and_lists_observers() {
         .filter_map(|row| Some(app.world().get::<InspectorObserverRow>(row)?.observer))
         .collect();
     assert!(rows.contains(&observer));
+}
+
+#[derive(Component)]
+struct Cargo;
+
+#[test]
+fn the_archetype_list_joins_the_bottom_group_after_the_observers_and_lists_archetypes() {
+    let mut app = test_app_with(|app| {
+        app.add_plugins((InspectorObserversPlugin, InspectorArchetypesPlugin));
+    });
+    let cargo = app.world_mut().spawn(Cargo).id();
+    let archetype = app.world().entity(cargo).location().archetype_id;
+    show_editor(&mut app);
+    let dock = single::<With<InspectorDock>>(&mut app);
+    let tree = app.world().get::<DockTree>(dock).unwrap().clone();
+    let (bottom, _) = tree.find_panel(InspectorPanels::ARCHETYPES).unwrap();
+    let tabs: Vec<String> = tree
+        .leaf(bottom)
+        .unwrap()
+        .tabs()
+        .iter()
+        .map(|tab| tab.panel.as_str().into())
+        .collect();
+    assert_eq!(
+        tabs,
+        [InspectorPanels::OBSERVERS, InspectorPanels::ARCHETYPES]
+    );
+    let (left, _) = tree.find_panel(InspectorPanels::ENTITIES).unwrap();
+    assert_ne!(left, bottom);
+
+    app.world_mut()
+        .trigger(OpenInspectorPanel::new(InspectorPanels::ARCHETYPES));
+    app.update();
+    app.world_mut()
+        .resource_mut::<ArchetypeListSync>()
+        .set_dirty();
+    app.update();
+    let list = single::<With<InspectorArchetypeList>>(&mut app);
+    let rows: Vec<_> = descendants(app.world(), list)
+        .into_iter()
+        .filter_map(|row| Some(app.world().get::<InspectorArchetypeRow>(row)?.archetype))
+        .collect();
+    assert!(rows.contains(&archetype));
 }
 
 #[test]

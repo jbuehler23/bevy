@@ -20,8 +20,8 @@ use bevy::{
         tokens,
     },
     inspector::{
-        InspectorDefaultPanelsPlugin, InspectorObserversPlugin, InspectorPanel,
-        InspectorPanelAppExt, InspectorPanelPlacement, InspectorPanels,
+        InspectorArchetypesPlugin, InspectorDefaultPanelsPlugin, InspectorObserversPlugin,
+        InspectorPanel, InspectorPanelAppExt, InspectorPanelPlacement, InspectorPanels,
         InspectorPresentationPlugin,
     },
     prelude::*,
@@ -37,7 +37,8 @@ fn main() {
                     ..default()
                 })
                 .disable::<InspectorDefaultPanelsPlugin>()
-                .disable::<InspectorObserversPlugin>(),
+                .disable::<InspectorObserversPlugin>()
+                .disable::<InspectorArchetypesPlugin>(),
         )
         .init_resource::<Spinning>()
         .register_inspector_panel(InspectorPanels::ENTITIES, InspectorPanel::entities())

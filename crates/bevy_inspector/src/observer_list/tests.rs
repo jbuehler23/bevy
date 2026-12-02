@@ -580,7 +580,7 @@ fn the_plugin_registers_the_panel_and_the_entity_menu_entry() {
     let panels = app.world().resource::<InspectorPanels>();
     let panel = panels.get(InspectorPanels::OBSERVERS).unwrap();
     assert_eq!(panel.title(), "Observers");
-    assert_eq!(panel.placement(), InspectorPanelPlacement::Left);
+    assert_eq!(panel.placement(), InspectorPanelPlacement::Bottom);
     assert!(panel.icon().is_none());
     let entries = app
         .world()

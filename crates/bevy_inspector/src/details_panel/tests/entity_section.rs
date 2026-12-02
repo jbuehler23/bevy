@@ -1,6 +1,7 @@
 use super::*;
 use crate::details_panel::entity_section::SECTION_KEY;
 use bevy_ecs::{change_detection::MaybeLocation, entity_disabling::Disabled};
+use bevy_editor_actions::ActionContextMenu;
 
 fn expand_section(app: &mut App) {
     app.world_mut()
@@ -61,6 +62,24 @@ fn selecting_an_entity_shows_its_archetype_and_spawn_tick() {
     );
     assert!(section_value(&app, "spawn_tick").starts_with(&format!("{spawn_tick} (")));
     assert_eq!(section_value(&app, "disabled"), "false");
+}
+
+#[test]
+fn only_the_archetype_row_opens_the_archetype_menu() {
+    let mut app = test_app();
+    expand_section(&mut app);
+    inspect(&mut app, Subject::default());
+    let index = app.world().resource::<DetailsIndex>();
+    let row_of = |path: &str| index.fields[&(SECTION_KEY.into(), path.to_string())].row;
+    let archetype_row = row_of("archetype").unwrap();
+    assert_eq!(
+        app.world()
+            .get::<ActionContextMenu>(archetype_row)
+            .map(|menu| menu.context.clone()),
+        Some(crate::archetype_list::actions::ARCHETYPE_FIELD_CONTEXT.into())
+    );
+    let table_row = row_of("table").unwrap();
+    assert!(app.world().get::<ActionContextMenu>(table_row).is_none());
 }
 
 #[test]

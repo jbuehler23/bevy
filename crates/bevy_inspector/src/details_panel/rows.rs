@@ -367,6 +367,9 @@ fn spawn_field_row(
         ))
         .id();
 
+    if let Some(menu) = super::entity_section::field_menu(component, entry) {
+        world.entity_mut(row).insert(menu);
+    }
     spawn_row_label(world, row, entry.label.clone(), !stacked)?;
 
     let widget = spawn_widget(world, row, entry)?;

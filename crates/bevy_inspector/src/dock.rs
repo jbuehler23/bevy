@@ -51,13 +51,14 @@ use bevy_scene::prelude::*;
 use bevy_text::FontSize;
 use bevy_ui::{px, widget::ImageNode, BackgroundColor, Checked, Display, Node, UiRect};
 use bevy_ui_widgets::{
-    dock_self_update, DockEdge, DockError, DockLeaf, DockNode, DockNodeBinding, DockNodeId,
-    DockPanelContent, DockPanelTitle, DockTabBinding, DockTree, SplitPane, TabList,
+    dock_self_update, ControlOrientation, DockEdge, DockError, DockLeaf, DockNode, DockNodeBinding,
+    DockNodeId, DockPanelContent, DockPanelTitle, DockTabBinding, DockTree, SplitPane, TabList,
 };
 
 use crate::{
     action_menu::action_menu_scenes,
     actions::{ResetLayout, TogglePanel, PANEL_CONTEXT},
+    archetype_list::archetype_list_body,
     details_panel::details_body,
     entity_tree::entity_tree_body,
     icons,
@@ -219,12 +220,21 @@ impl InspectorPanel {
         .with_icon(icons::RESOURCES_PANEL)
     }
 
-    /// The inspector's list of the world's observers, placed on the left. It has no icon.
+    /// The inspector's list of the world's observers, placed at the bottom. It has no icon.
     pub fn observers() -> Self {
         Self::new(
             "Observers",
-            InspectorPanelPlacement::Left,
+            InspectorPanelPlacement::Bottom,
             observer_list_body,
+        )
+    }
+
+    /// The inspector's list of the world's archetypes, placed at the bottom. It has no icon.
+    pub fn archetypes() -> Self {
+        Self::new(
+            "Archetypes",
+            InspectorPanelPlacement::Bottom,
+            archetype_list_body,
         )
     }
 
@@ -274,6 +284,9 @@ impl InspectorPanels {
     /// The key of the observer list panel, which
     /// [`InspectorObserversPlugin`](crate::observer_list::InspectorObserversPlugin) registers.
     pub const OBSERVERS: &'static str = "inspector.observers";
+    /// The key of the archetype list panel, which
+    /// [`InspectorArchetypesPlugin`](crate::archetype_list::InspectorArchetypesPlugin) registers.
+    pub const ARCHETYPES: &'static str = "inspector.archetypes";
 
     /// Registers a panel under `key`. A panel registered again replaces its title and content in
     /// open tabs, which stay where they are when the placement changes.
@@ -911,21 +924,68 @@ fn add_panel(
     Ok(())
 }
 
-/// The group holding a panel registered with `placement`, other than the panel under `except`.
+/// The group for panels registered with `placement`, leaving out the panel under `except`: a group
+/// on that side of the app whose tabs are mostly of that placement.
 fn placement_group(
     tree: &DockTree,
     panels: &InspectorPanels,
     placement: InspectorPanelPlacement,
     except: Option<&str>,
 ) -> Option<DockNodeId> {
-    tree.tabs()
-        .find(|(_, tab)| {
-            except != Some(tab.panel.as_str())
-                && panels
+    let center = center_group(tree)?;
+    tree.leaves()
+        .filter(|(leaf, _)| *leaf != center)
+        .find(|(leaf, group)| {
+            let (mut same, mut other) = (0, 0);
+            for tab in group.tabs() {
+                if except == Some(tab.panel.as_str()) {
+                    continue;
+                }
+                match panels
                     .get(tab.panel.as_str())
-                    .is_some_and(|panel| panel.placement() == placement)
+                    .map(InspectorPanel::placement)
+                {
+                    Some(registered) if registered == placement => same += 1,
+                    Some(_) => other += 1,
+                    None => {}
+                }
+            }
+            same > other && side_of(tree, *leaf, center) == Some(placement)
         })
         .map(|(leaf, _)| leaf)
+}
+
+fn side_of(
+    tree: &DockTree,
+    leaf: DockNodeId,
+    center: DockNodeId,
+) -> Option<InspectorPanelPlacement> {
+    let path = |mut node: DockNodeId| {
+        let mut path = alloc::vec![node];
+        while let Some(parent) = tree.parent_of(node) {
+            path.push(parent);
+            node = parent;
+        }
+        path
+    };
+    let (leaf_path, center_path) = (path(leaf), path(center));
+    let shared = leaf_path
+        .iter()
+        .position(|node| center_path.contains(node))
+        .filter(|index| *index > 0)?;
+    let center_index = center_path
+        .iter()
+        .position(|node| *node == leaf_path[shared])
+        .filter(|index| *index > 0)?;
+    let split = tree.node(leaf_path[shared]).and_then(DockNode::as_split)?;
+    let position = |node| split.children().iter().position(|child| child.node == node);
+    let before = position(leaf_path[shared - 1])? < position(center_path[center_index - 1])?;
+    match (split.orientation(), before) {
+        (ControlOrientation::Horizontal, true) => Some(InspectorPanelPlacement::Left),
+        (ControlOrientation::Horizontal, false) => Some(InspectorPanelPlacement::Right),
+        (ControlOrientation::Vertical, false) => Some(InspectorPanelPlacement::Bottom),
+        (ControlOrientation::Vertical, true) => None,
+    }
 }
 
 /// Where a new group for `placement` goes: the edge of the dock beside the app, or below it.
@@ -1208,5 +1268,85 @@ pub fn panel_menu(variant: ButtonVariant, arrow: bool, font_size: FontSize) -> i
             @FeathersMenuPopup
             PanelMenu
         ]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn leaf_of(tree: &DockTree, key: &str) -> DockNodeId {
+        tree.find_panel(key).unwrap().0
+    }
+
+    #[test]
+    fn a_panel_added_to_an_older_layout_gets_a_group_on_its_own_side() {
+        let mut panels = InspectorPanels::default();
+        panels
+            .register(InspectorPanels::ENTITIES, InspectorPanel::entities())
+            .register(InspectorPanels::RESOURCES, InspectorPanel::resources())
+            .register(
+                InspectorPanels::OBSERVERS,
+                InspectorPanel::new(
+                    "Observers",
+                    InspectorPanelPlacement::Left,
+                    observer_list_body,
+                ),
+            )
+            .register(InspectorPanels::DETAILS, InspectorPanel::details());
+        let mut tree = inspector_dock_tree(&panels).unwrap();
+        let left = leaf_of(&tree, InspectorPanels::ENTITIES);
+        assert_eq!(leaf_of(&tree, InspectorPanels::OBSERVERS), left);
+
+        panels
+            .register(InspectorPanels::OBSERVERS, InspectorPanel::observers())
+            .register(InspectorPanels::ARCHETYPES, InspectorPanel::archetypes());
+        let center = center_group(&tree).unwrap();
+        add_panel(
+            &mut tree,
+            &panels,
+            center,
+            InspectorPanels::ARCHETYPES,
+            InspectorPanelPlacement::Bottom,
+        )
+        .unwrap();
+        let archetypes = leaf_of(&tree, InspectorPanels::ARCHETYPES);
+        assert_ne!(archetypes, left);
+        assert_eq!(
+            side_of(&tree, archetypes, center),
+            Some(InspectorPanelPlacement::Bottom)
+        );
+        assert_eq!(
+            side_of(&tree, left, center),
+            Some(InspectorPanelPlacement::Left)
+        );
+        assert_eq!(
+            side_of(&tree, leaf_of(&tree, InspectorPanels::DETAILS), center),
+            Some(InspectorPanelPlacement::Right)
+        );
+    }
+
+    #[test]
+    fn a_panel_joins_the_group_on_its_side_where_its_placement_is_the_majority() {
+        let mut panels = InspectorPanels::default();
+        panels
+            .register(InspectorPanels::ENTITIES, InspectorPanel::entities())
+            .register(InspectorPanels::OBSERVERS, InspectorPanel::observers())
+            .register(InspectorPanels::DETAILS, InspectorPanel::details());
+        let mut tree = inspector_dock_tree(&panels).unwrap();
+        panels.register(InspectorPanels::ARCHETYPES, InspectorPanel::archetypes());
+        let center = center_group(&tree).unwrap();
+        add_panel(
+            &mut tree,
+            &panels,
+            center,
+            InspectorPanels::ARCHETYPES,
+            InspectorPanelPlacement::Bottom,
+        )
+        .unwrap();
+        assert_eq!(
+            leaf_of(&tree, InspectorPanels::ARCHETYPES),
+            leaf_of(&tree, InspectorPanels::OBSERVERS)
+        );
     }
 }

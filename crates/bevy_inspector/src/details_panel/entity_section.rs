@@ -14,9 +14,12 @@ use bevy_ecs::{
     world::World,
 };
 
+use bevy_editor_actions::ActionContextMenu;
+
 use super::{
     tick_log::tick_age, ComponentDetails, ComponentKey, FieldAnnotations, FieldEntry, FieldValue,
 };
+use crate::archetype_list::actions::ARCHETYPE_FIELD_CONTEXT;
 
 pub(super) const SECTION_KEY: &str = "#entity";
 
@@ -51,7 +54,7 @@ fn entity_section(world: &World, entity: Entity) -> Option<ComponentDetails> {
     let rows = [
         ("index", entity.index().to_string()),
         ("generation", entity.generation().to_string()),
-        ("archetype", location.archetype_id.index().to_string()),
+        (ARCHETYPE_PATH, location.archetype_id.index().to_string()),
         ("archetype row", location.archetype_row.index().to_string()),
         ("table", location.table_id.as_usize().to_string()),
         ("table row", location.table_row.index().to_string()),
@@ -71,6 +74,16 @@ fn entity_section(world: &World, entity: Entity) -> Option<ComponentDetails> {
         ticks: None,
     })
 }
+
+pub(super) fn field_menu(
+    component: &ComponentDetails,
+    entry: &FieldEntry,
+) -> Option<ActionContextMenu> {
+    (is_entity_section(&component.key) && entry.path == ARCHETYPE_PATH)
+        .then(|| ActionContextMenu::new(ARCHETYPE_FIELD_CONTEXT))
+}
+
+const ARCHETYPE_PATH: &str = "archetype";
 
 fn tick_with_age(world: &World, tick: Tick) -> String {
     match tick_age(world, tick) {
