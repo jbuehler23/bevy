@@ -3,6 +3,7 @@
 mod annotations;
 mod edit;
 mod entity_section;
+mod link;
 mod rows;
 mod sync;
 mod tick_log;

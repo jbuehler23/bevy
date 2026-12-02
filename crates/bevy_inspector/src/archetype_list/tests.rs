@@ -1102,3 +1102,72 @@ fn the_panel_shows_in_the_overlay_and_its_controls_follow_the_filter() {
         ArchetypeSort::Id
     );
 }
+
+fn details_app() -> (App, Entity, Stored) {
+    let mut app = test_app();
+    app.add_plugins(bevy_ui_widgets::ButtonPlugin)
+        .init_resource::<InputFocus>()
+        .insert_resource(bevy_feathers::theme::UiTheme(
+            bevy_feathers::dark_theme::create_dark_theme(),
+        ));
+    let mut units = bevy_feathers::controls::UnitsRegistry::default();
+    units.insert(&bevy_feathers::controls::Dimensionless);
+    app.insert_resource(units);
+    app.world_mut()
+        .resource_mut::<crate::details_panel::DetailsCollapsed>()
+        .toggled
+        .insert(crate::details_panel::ComponentKey::from("#entity"));
+    let list = spawn_list(&mut app);
+    let stored = spawn_stored(&mut app);
+    sync(&mut app);
+    app.world_mut()
+        .spawn((InspectorUi, crate::details_panel::InspectorDetailsBody));
+    app.world_mut().resource_mut::<InspectorSelection>().0 = Some(InspectableEntity::new(
+        stored.first_health,
+        InspectorSource::Local,
+    ));
+    app.update();
+    (app, list, stored)
+}
+
+fn archetype_link(app: &App) -> Entity {
+    app.world()
+        .resource::<crate::details_panel::DetailsIndex>()
+        .widget("#entity", "archetype")
+        .unwrap()
+}
+
+#[test]
+fn clicking_the_archetype_link_in_the_details_panel_lists_that_archetype() {
+    let (mut app, list, stored) = details_app();
+    record_opened(&mut app);
+    let link = archetype_link(&app);
+    app.world_mut()
+        .trigger(bevy_ui_widgets::Activate { entity: link });
+    app.update();
+    assert_eq!(
+        app.world().resource::<Opened>().0,
+        [InspectorPanels::ARCHETYPES]
+    );
+    let filter = app.world().get::<ArchetypeListFilter>(list).unwrap();
+    assert_eq!(filter.query, format!("#{}", stored.health.index()));
+    assert!(filter.hide_empty && filter.hide_internal);
+    assert_eq!(shown(&app, list), [stored.health]);
+}
+
+#[test]
+fn enter_on_the_focused_archetype_link_lists_that_archetype() {
+    let (mut app, list, stored) = details_app();
+    record_opened(&mut app);
+    let link = archetype_link(&app);
+    press(&mut app, link, KeyCode::Enter, Key::Enter);
+    app.update();
+    assert_eq!(
+        app.world().resource::<Opened>().0,
+        [InspectorPanels::ARCHETYPES]
+    );
+    assert_eq!(
+        app.world().get::<ArchetypeListFilter>(list).unwrap().query,
+        format!("#{}", stored.health.index())
+    );
+}

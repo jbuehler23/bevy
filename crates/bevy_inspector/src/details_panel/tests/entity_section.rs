@@ -1,7 +1,11 @@
 use super::*;
+use crate::archetype_list::actions::ShowArchetype;
 use crate::details_panel::entity_section::SECTION_KEY;
 use bevy_ecs::{change_detection::MaybeLocation, entity_disabling::Disabled};
-use bevy_editor_actions::ActionContextMenu;
+use bevy_editor_actions::{ActionContextMenu, EditorAction, RunAction};
+use bevy_feathers::theme::ThemeTextColor;
+use bevy_picking::cursor::EntityCursor;
+use bevy_window::SystemCursorIcon;
 
 fn expand_section(app: &mut App) {
     app.world_mut()
@@ -80,6 +84,68 @@ fn only_the_archetype_row_opens_the_archetype_menu() {
     );
     let table_row = row_of("table").unwrap();
     assert!(app.world().get::<ActionContextMenu>(table_row).is_none());
+}
+
+fn archetype_value(app: &App) -> Entity {
+    app.world()
+        .resource::<DetailsIndex>()
+        .widget(SECTION_KEY, "archetype")
+        .unwrap()
+}
+
+#[test]
+fn the_archetype_id_is_a_link_to_the_archetypes_panel_when_it_is_added() {
+    let mut app = test_app();
+    app.add_plugins(crate::InspectorArchetypesPlugin);
+    expand_section(&mut app);
+    inspect(&mut app, Subject::default());
+    let value = app.world().entity(archetype_value(&app));
+    assert_eq!(
+        value.get::<RunAction>().map(|run| run.id.clone()),
+        Some(ShowArchetype::ID.into())
+    );
+    assert!(value.contains::<bevy_ui_widgets::Button>());
+    assert_eq!(
+        value.get::<ThemeTextColor>().map(|color| color.0.clone()),
+        Some(bevy_feathers::tokens::TEXT_ACCENT)
+    );
+    assert_eq!(
+        value
+            .get::<bevy_feathers::theme::ThemeBorderColor>()
+            .map(|color| color.0.clone()),
+        Some(bevy_feathers::tokens::TEXT_ACCENT)
+    );
+    assert_eq!(value.get::<Node>().unwrap().border.bottom, px(1));
+    assert_eq!(
+        value.get::<TextLayout>().unwrap().linebreak,
+        LineBreak::NoWrap
+    );
+    assert_eq!(
+        value.get::<EntityCursor>(),
+        Some(&EntityCursor::System(SystemCursorIcon::Pointer))
+    );
+    let table = app
+        .world()
+        .resource::<DetailsIndex>()
+        .widget(SECTION_KEY, "table")
+        .unwrap();
+    assert!(!app.world().entity(table).contains::<RunAction>());
+}
+
+#[test]
+fn the_archetype_id_is_plain_text_without_the_archetypes_panel() {
+    let mut app = test_app();
+    expand_section(&mut app);
+    inspect(&mut app, Subject::default());
+    let value = app.world().entity(archetype_value(&app));
+    assert!(!value.contains::<RunAction>());
+    assert!(!value.contains::<bevy_ui_widgets::Button>());
+    assert_eq!(value.get::<Node>().unwrap().border.bottom, px(0));
+    assert!(!value.contains::<EntityCursor>());
+    assert_ne!(
+        value.get::<ThemeTextColor>().map(|color| color.0.clone()),
+        Some(bevy_feathers::tokens::TEXT_ACCENT)
+    );
 }
 
 #[test]

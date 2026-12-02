@@ -367,15 +367,13 @@ fn spawn_field_row(
         ))
         .id();
 
-    if let Some(menu) = super::entity_section::field_menu(component, entry) {
-        world.entity_mut(row).insert(menu);
-    }
     spawn_row_label(world, row, entry.label.clone(), !stacked)?;
 
     let widget = spawn_widget(world, row, entry)?;
     if !matches!(entry.value, FieldValue::Variant { .. }) {
         apply_value(world, &widget, &entry.value);
     }
+    super::entity_section::link_field_row(world, component, entry, row, widget.entity);
 
     let inputs = match entry.value {
         FieldValue::Bool(_)
