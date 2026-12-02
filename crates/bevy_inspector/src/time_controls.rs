@@ -176,7 +176,12 @@ pub(crate) fn add_time_controls(app: &mut App) {
                 .ambiguous_with(message_update_system),
         )
         .add_systems(Last, end_frame_step)
-        .add_systems(PostUpdate, sync_time_controls.before(UiSystems::Prepare));
+        .add_systems(
+            PostUpdate,
+            sync_time_controls
+                .ambiguous_with_all()
+                .before(UiSystems::Prepare),
+        );
 }
 
 pub(crate) fn play(
