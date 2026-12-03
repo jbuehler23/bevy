@@ -23,6 +23,10 @@
 //! `FrameTimeDiagnosticsPlugin`, and the entity count from `EntityCountDiagnosticsPlugin`, each with
 //! a graph of its latest values. Right-click a row to disable or enable it.
 //!
+//! The Query tab lists the entities with a set of components. Type `Mesh3d Name` to list the cube
+//! and the four spheres, and click a row to select its entity. Right-click a component's header in
+//! the Details tab and choose "Query Entities With This" to start from that component.
+//!
 //! The editor remembers the presentation, the dock layout, the closed panels and changed key
 //! bindings between runs, in the settings file of the app name it is given. The Panel menu's
 //! "Reset Layout" restores the default layout.

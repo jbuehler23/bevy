@@ -327,6 +327,19 @@ fn the_diagnostic_list_shows_in_its_own_box() {
 }
 
 #[test]
+fn the_query_list_shows_in_its_own_box() {
+    let mut app = floating_app();
+    app.add_plugins(crate::InspectorQueryPlugin);
+    press(&mut app);
+    app.update();
+    let list = crate::query_list::tests::opened_list(&mut app);
+    assert_eq!(
+        in_box::<With<crate::query_list::InspectorQueryList>>(&mut app, InspectorPanels::QUERY),
+        list
+    );
+}
+
+#[test]
 fn the_boxes_start_at_their_placement_without_overlapping() {
     let mut app = shown_app();
     let entities = rect_of(&mut app, ENTITIES);

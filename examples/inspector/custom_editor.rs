@@ -22,7 +22,8 @@ use bevy::{
     inspector::{
         InspectorArchetypesPlugin, InspectorDefaultPanelsPlugin, InspectorDiagnosticsPlugin,
         InspectorObserversPlugin, InspectorPanel, InspectorPanelAppExt, InspectorPanelPlacement,
-        InspectorPanels, InspectorPresentationPlugin, InspectorSchedulesPlugin,
+        InspectorPanels, InspectorPresentationPlugin, InspectorQueryPlugin,
+        InspectorSchedulesPlugin,
     },
     prelude::*,
     ui_widgets::DockEdge,
@@ -41,7 +42,8 @@ fn main() {
                 .disable::<InspectorObserversPlugin>()
                 .disable::<InspectorArchetypesPlugin>()
                 .disable::<InspectorSchedulesPlugin>()
-                .disable::<InspectorDiagnosticsPlugin>(),
+                .disable::<InspectorDiagnosticsPlugin>()
+                .disable::<InspectorQueryPlugin>(),
         )
         .init_resource::<Spinning>()
         .register_inspector_panel(InspectorPanels::ENTITIES, InspectorPanel::entities())

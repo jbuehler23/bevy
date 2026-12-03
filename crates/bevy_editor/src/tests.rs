@@ -42,14 +42,16 @@ use bevy_inspector::{
     observer_list::{
         InspectorObserverList, InspectorObserverRow, ObserverListFilter, ObserverListSync,
     },
+    query_list::{InspectorQueryList, InspectorQueryRow, QueryListSync, QueryListText},
     schedule_list::{InspectorScheduleList, InspectorScheduleRow, ScheduleListSync},
     time_controls::TimeControls,
     CenterHeaderRow, CurrentPresentation, InspectorArchetypesPlugin, InspectorDefaultPanelsPlugin,
     InspectorDiagnosticsPlugin, InspectorDock, InspectorMode, InspectorObserversPlugin,
     InspectorPanel, InspectorPanelAppExt, InspectorPanelPlacement, InspectorPanels,
     InspectorPresentation, InspectorPresentationAppExt, InspectorPresentationRoot,
-    InspectorPresentations, InspectorSchedulesPlugin, MovePanel, OpenInspectorPanel, PauseTime,
-    PlayTime, SetInspectorMode, SetPresentation, StepTime, ToggleInspector,
+    InspectorPresentations, InspectorQueryPlugin, InspectorSchedulesPlugin, MovePanel,
+    OpenInspectorPanel, PauseTime, PlayTime, SetInspectorMode, SetPresentation, StepTime,
+    ToggleInspector,
 };
 use bevy_picking::Pickable;
 use bevy_scene::prelude::*;
@@ -797,6 +799,54 @@ fn the_diagnostic_list_joins_the_bottom_group_after_the_schedules_and_lists_fram
         .collect();
     assert!(paths.contains(&"frame_time".to_string()));
     assert!(paths.contains(&"fps".to_string()));
+}
+
+#[test]
+fn the_query_list_joins_the_bottom_group_after_the_diagnostics_and_lists_matches() {
+    let mut app = test_app_with(|app| {
+        app.add_plugins((
+            InspectorObserversPlugin,
+            InspectorArchetypesPlugin,
+            InspectorSchedulesPlugin,
+            InspectorDiagnosticsPlugin,
+            InspectorQueryPlugin,
+        ));
+    });
+    show_editor(&mut app);
+    let dock = single::<With<InspectorDock>>(&mut app);
+    let tree = app.world().get::<DockTree>(dock).unwrap().clone();
+    let (bottom, _) = tree.find_panel(InspectorPanels::QUERY).unwrap();
+    let tabs: Vec<String> = tree
+        .leaf(bottom)
+        .unwrap()
+        .tabs()
+        .iter()
+        .map(|tab| tab.panel.as_str().into())
+        .collect();
+    assert_eq!(
+        tabs,
+        [
+            InspectorPanels::OBSERVERS,
+            InspectorPanels::ARCHETYPES,
+            InspectorPanels::SCHEDULES,
+            InspectorPanels::DIAGNOSTICS,
+            InspectorPanels::QUERY
+        ]
+    );
+
+    let named = app.world_mut().spawn(Name::new("Queried")).id();
+    app.world_mut()
+        .trigger(OpenInspectorPanel::new(InspectorPanels::QUERY));
+    app.update();
+    app.world_mut().resource_mut::<QueryListText>().0 = "Name !Node".into();
+    app.world_mut().resource_mut::<QueryListSync>().set_dirty();
+    app.update();
+    let list = single::<With<InspectorQueryList>>(&mut app);
+    let listed: Vec<Entity> = descendants(app.world(), list)
+        .into_iter()
+        .filter_map(|row| Some(app.world().get::<InspectorQueryRow>(row)?.entity))
+        .collect();
+    assert!(listed.contains(&named));
 }
 
 #[test]

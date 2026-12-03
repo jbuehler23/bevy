@@ -1546,7 +1546,7 @@ fn entity_row(expandable: bool, hidden: bool, icon: Option<String>) -> impl Scen
     }
 }
 
-fn row_icon(icon: Option<String>) -> impl Scene {
+pub(crate) fn row_icon(icon: Option<String>) -> impl Scene {
     let image = icon.clone().map(|icon| {
         bsn! {
             ImageNode { image: {icon.clone()} }
@@ -1566,7 +1566,7 @@ fn row_icon(icon: Option<String>) -> impl Scene {
 }
 
 /// Shows `icon` on the [`InspectorRowIcon`] entity `icon_entity`, tinted like the label.
-fn show_row_icon(world: &mut World, icon_entity: Entity, icon: Option<String>) {
+pub(crate) fn show_row_icon(world: &mut World, icon_entity: Entity, icon: Option<String>) {
     let handle = icon
         .as_ref()
         .map(|icon| world.resource::<AssetServer>().load(icon.clone()));

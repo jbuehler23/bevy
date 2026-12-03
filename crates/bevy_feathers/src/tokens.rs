@@ -18,6 +18,8 @@ pub const TEXT_MAIN: ThemeToken = ThemeToken::new_static("feathers.text.main");
 pub const TEXT_DIM: ThemeToken = ThemeToken::new_static("feathers.text.dim");
 /// Accented text, such as the matched characters of a search result
 pub const TEXT_ACCENT: ThemeToken = ThemeToken::new_static("feathers.text.accent");
+/// Warning text, such as input that could not be understood
+pub const TEXT_WARNING: ThemeToken = ThemeToken::new_static("feathers.text.warning");
 
 // Normal buttons
 
@@ -536,6 +538,8 @@ pub mod semantic {
     pub const TEXT_DIM: SemanticToken = SemanticToken::new_static("text.dim");
     /// Accented labels, such as highlighted search matches
     pub const TEXT_ACCENT: SemanticToken = SemanticToken::new_static("text.accent");
+    /// Warning labels
+    pub const TEXT_WARNING: SemanticToken = SemanticToken::new_static("text.warning");
     /// Text on accent or saturated fills
     pub const TEXT_ON_ACCENT: SemanticToken = SemanticToken::new_static("text.onAccent");
     /// Disabled text

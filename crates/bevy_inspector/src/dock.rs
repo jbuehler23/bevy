@@ -62,6 +62,7 @@ use crate::{
     icons,
     observer_list::observer_list_body,
     pane_header::CenterHeaderRow,
+    query_list::query_list_body,
     resource_list::resource_list_body,
     schedule_list::schedule_list_body,
 };
@@ -341,6 +342,16 @@ impl InspectorPanel {
         )
     }
 
+    /// The inspector's list of the entities with a set of components, placed at the bottom edge.
+    /// It has no icon.
+    pub fn query() -> Self {
+        Self::new(
+            "Query",
+            InspectorPanelPlacement::edge(DockEdge::Bottom),
+            query_list_body,
+        )
+    }
+
     /// The inspector's details of the selected entity, placed at the right edge.
     pub fn details() -> Self {
         Self::new(
@@ -401,6 +412,9 @@ impl InspectorPanels {
     /// [`InspectorDiagnosticsPlugin`](crate::diagnostic_list::InspectorDiagnosticsPlugin)
     /// registers.
     pub const DIAGNOSTICS: &'static str = "inspector.diagnostics";
+    /// The key of the query list panel, which
+    /// [`InspectorQueryPlugin`](crate::query_list::InspectorQueryPlugin) registers.
+    pub const QUERY: &'static str = "inspector.query";
     /// The key of the group in the middle that shows the app. It is not a panel, so it cannot be
     /// registered or closed.
     pub const APP: &'static str = "inspector.app";
