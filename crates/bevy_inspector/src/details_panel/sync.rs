@@ -49,6 +49,7 @@ use super::{
     entity_section::prepend_entity_section,
     entity_value::refresh_entity_values,
     inspector_details_toggled,
+    relationships::prepend_relationship_section,
     rows::{apply_value, descendant_with, spawn_child_scene, spawn_fields},
     ticks::{
         ages_tooltip, changed_paths, rows_of, show_ticks, written_by_app, UNWRITTEN_BAR,
@@ -114,6 +115,7 @@ pub fn sync_details_panel(world: &mut World) {
         && matches!(empty, None | Some(EmptyState::NoComponents))
         && let Some(entity) = maybe_selected
     {
+        prepend_relationship_section(inspected, entity, &mut components);
         prepend_entity_section(inspected, entity, &mut components);
     }
 

@@ -5,6 +5,7 @@ mod edit;
 mod entity_section;
 mod entity_value;
 mod link;
+mod relationships;
 mod rows;
 mod sync;
 mod tick_log;

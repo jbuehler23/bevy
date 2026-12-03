@@ -27,6 +27,10 @@
 //! and the four spheres, and click a row to select its entity. Right-click a component's header in
 //! the Details tab and choose "Query Entities With This" to start from that component.
 //!
+//! Select "Shelf" in the Entities tab to see its Relationships card in the Details tab: its two
+//! children, and the "Guard" whose custom `Targets` relationship points at it. Click a row to
+//! select that entity.
+//!
 //! The editor remembers the presentation, the dock layout, the closed panels and changed key
 //! bindings between runs, in the settings file of the app name it is given. The Panel menu's
 //! "Reset Layout" restores the default layout.
@@ -112,6 +116,14 @@ struct Orbiter;
 #[derive(Component)]
 #[component(storage = "SparseSet")]
 struct Glowing;
+
+#[derive(Component)]
+#[relationship(relationship_target = TargetedBy)]
+struct Targets(Entity);
+
+#[derive(Component)]
+#[relationship_target(relationship = Targets)]
+struct TargetedBy(Vec<Entity>);
 
 /// Triggered when [`ResetCube`] turns the cube back.
 #[derive(Event)]
@@ -203,6 +215,14 @@ fn setup(
             orbiter.insert(Glowing);
         }
     }
+
+    let shelf = commands
+        .spawn((
+            Name::new("Shelf"),
+            children![Name::new("Book"), Name::new("Candle")],
+        ))
+        .id();
+    commands.spawn((Name::new("Guard"), Targets(shelf)));
 }
 
 fn log_cube_reset(_: On<CubeReset>) {

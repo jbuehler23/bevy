@@ -57,6 +57,7 @@ mod annotations;
 mod edit;
 mod entity_section;
 mod entity_value;
+mod relationships;
 mod rows;
 mod sync;
 mod tick_log;
@@ -478,15 +479,16 @@ fn body_children(app: &mut App) -> Vec<Entity> {
         .unwrap_or_default()
 }
 
-/// The children of the panel body other than the entity section.
+/// The children of the panel body other than the entity and relationship sections.
 fn component_groups(app: &mut App) -> Vec<Entity> {
-    let section = app
-        .world()
-        .resource::<DetailsIndex>()
-        .group(crate::details_panel::entity_section::SECTION_KEY);
+    let index = app.world().resource::<DetailsIndex>();
+    let sections = [
+        index.group(crate::details_panel::entity_section::SECTION_KEY),
+        index.group(crate::details_panel::relationships::SECTION_KEY),
+    ];
     body_children(app)
         .into_iter()
-        .filter(|child| Some(*child) != section)
+        .filter(|child| !sections.contains(&Some(*child)))
         .collect()
 }
 
