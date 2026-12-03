@@ -9,7 +9,7 @@ use crate::{
     },
     presentation::CurrentPresentation,
     resource_list::InspectorResourceList,
-    InspectorPanelAppExt,
+    InspectorPanelAppExt, InspectorPanelPlacement,
 };
 use bevy_camera::{ComputedCameraValues, NormalizedRenderTarget, RenderTarget, RenderTargetInfo};
 use bevy_ecs::query::Without;

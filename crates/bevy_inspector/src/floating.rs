@@ -16,12 +16,12 @@
 //! [`FloatingLayout`] keeps the rectangle of each box and the order the boxes are stacked in, by
 //! panel key, across hiding the inspector and switching presentations. A panel opened for the
 //! first time starts at the rectangle set with [`InspectorPanel::with_floating_rect`], or else
-//! at the edge its [`InspectorPanelPlacement`] leads to: the edge it names, or the edge of the
-//! panel it is placed within or beside, or for a reference to [`InspectorPanels::APP`] or to a key
-//! with no registration, the edge a dock falls back to. Left panels share the left edge from top
-//! to bottom, right panels the right edge, and top and bottom panels the top and bottom edges
-//! between them. Boxes are pulled back into view when they are spawned and when the window changes
-//! size.
+//! at the edge its [`InspectorPanelPlacement`](crate::InspectorPanelPlacement) leads to: the edge
+//! it names, or the edge of the panel it is placed within or beside, or for a reference to
+//! [`InspectorPanels::APP`] or to a key with no registration, the edge a dock falls back to. Left
+//! panels share the left edge from top to bottom, right panels the right edge, and top and bottom
+//! panels the top and bottom edges between them. Boxes are pulled back into view when they are
+//! spawned and when the window changes size.
 
 use alloc::{
     string::{String, ToString},
@@ -65,8 +65,8 @@ use bevy_ui_widgets::{Dialog, DialogDragHandle, DialogResize, DialogStack, DockE
 use crate::{
     actions::{ClosePanel, PANEL_CONTEXT},
     dock::{
-        build_panel_body, follow_inspector_panels, panel_revision, see_through_empty_groups,
-        BuiltPanel, InspectorPanel, InspectorPanelPlacement, InspectorPanels, OpenInspectorPanel,
+        build_panel_body, default_edge, follow_inspector_panels, panel_revision,
+        see_through_empty_groups, BuiltPanel, InspectorPanel, InspectorPanels, OpenInspectorPanel,
     },
     overlay::toolbar,
     presentation::{
@@ -293,28 +293,6 @@ pub(crate) fn placement_rect(edge: DockEdge, index: usize, count: usize, view: V
             Rect::new(x, y, x + width, y + height)
         }
     }
-}
-
-/// The edge of the inspector a box for a panel at `placement` starts at: the edge it names, or the
-/// edge of the panel it refers to, or the edge a dock falls back to when there is no such panel or
-/// the references go round in a cycle.
-pub(crate) fn floating_edge(
-    panels: &InspectorPanels,
-    placement: &InspectorPanelPlacement,
-) -> DockEdge {
-    let mut current = placement;
-    for _ in 0..=panels.iter().count() {
-        let (InspectorPanelPlacement::Within(reference)
-        | InspectorPanelPlacement::Beside(reference, _)) = current
-        else {
-            return current.side();
-        };
-        match panels.get(reference) {
-            Some(panel) if reference != InspectorPanels::APP => current = panel.placement(),
-            _ => return current.side(),
-        }
-    }
-    placement.side()
 }
 
 /// The start, length and cascade offset of box `index` of `count` sharing `length` from `start`.
@@ -609,11 +587,11 @@ fn default_rect(panels: &InspectorPanels, key: &str, view: Vec2) -> Rect {
     if let Some(rect) = panel.floating_rect() {
         return rect;
     }
-    let edge = floating_edge(panels, panel.placement());
+    let edge = default_edge(panels, panel.placement());
     let shared: Vec<&str> = panels
         .iter()
         .filter(|(_, other)| {
-            other.floating_rect().is_none() && floating_edge(panels, other.placement()) == edge
+            other.floating_rect().is_none() && default_edge(panels, other.placement()) == edge
         })
         .map(|(key, _)| key)
         .collect();

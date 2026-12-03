@@ -43,7 +43,7 @@ use bevy_inspector::{
     CenterHeaderRow, CurrentPresentation, InspectorArchetypesPlugin, InspectorDefaultPanelsPlugin,
     InspectorDock, InspectorMode, InspectorObserversPlugin, InspectorPanel, InspectorPanelAppExt,
     InspectorPanelPlacement, InspectorPanels, InspectorPresentation, InspectorPresentationAppExt,
-    InspectorPresentationRoot, InspectorPresentations, InspectorSchedulesPlugin,
+    InspectorPresentationRoot, InspectorPresentations, InspectorSchedulesPlugin, MovePanel,
     OpenInspectorPanel, PauseTime, PlayTime, SetInspectorMode, SetPresentation, StepTime,
     ToggleInspector,
 };
@@ -1558,4 +1558,41 @@ fn removing_a_row_that_holds_the_focus_clears_it() {
     app.remove_editor_row(crate::EditorRows::MENU_BAR);
     app.update();
     assert_eq!(app.world().resource::<InputFocus>().get(), Some(toolbar));
+}
+
+#[test]
+fn moving_a_panel_to_the_edge_of_its_own_default_group_is_unavailable_and_changes_nothing() {
+    let mut app = test_app_with(|app| {
+        app.add_plugins(InspectorObserversPlugin);
+    });
+    show_editor(&mut app);
+    let dock = single::<With<InspectorDock>>(&mut app);
+    let tree = app.world().get::<DockTree>(dock).unwrap().clone();
+    for (key, edge) in [
+        (InspectorPanels::ENTITIES, DockEdge::Left),
+        (InspectorPanels::DETAILS, DockEdge::Right),
+        (InspectorPanels::OBSERVERS, DockEdge::Bottom),
+    ] {
+        let world = app.world_mut();
+        let args = MovePanel::args(key, edge);
+        assert!(
+            !world
+                .is_editor_action_available_with(MovePanel::ID, args.clone())
+                .unwrap(),
+            "{key}"
+        );
+        assert_eq!(
+            world
+                .editor_action_unavailable_reason(MovePanel::ID, args.clone())
+                .unwrap()
+                .as_deref(),
+            Some("Already there"),
+            "{key}"
+        );
+        assert!(world
+            .run_editor_action_by_id_with(MovePanel::ID, args)
+            .is_err());
+        app.update();
+        assert_eq!(app.world().get::<DockTree>(dock), Some(&tree), "{key}");
+    }
 }

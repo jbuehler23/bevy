@@ -1458,6 +1458,54 @@ pub(crate) mod tests {
         assert!(bottom_strip(&tree, "app.log"));
     }
 
+    fn left_group_tabs_and_groups(app: &mut App) -> (Vec<String>, usize) {
+        let tree = dock_tree(app);
+        let (left, _) = tree.find_panel(RESOURCES).unwrap();
+        let root = tree.node(tree.root()).unwrap().as_split().unwrap();
+        assert_eq!(root.children().first().map(|child| child.node), Some(left));
+        (group_tabs(app, RESOURCES).0, root.children().len())
+    }
+
+    #[test]
+    fn closing_and_reopening_entities_puts_it_back_in_the_left_group() {
+        let mut app = test_app();
+        press(&mut app);
+        close_panel(&mut app, ENTITIES);
+        open_panel(&mut app, ENTITIES);
+        let (tabs, columns) = left_group_tabs_and_groups(&mut app);
+        assert_eq!(tabs, [RESOURCES, ENTITIES]);
+        assert_eq!(columns, 3);
+        assert_eq!(dock_tree(&mut app).leaves().count(), 3);
+    }
+
+    #[test]
+    fn a_panel_within_a_closed_panel_goes_to_the_edge_of_that_panel() {
+        let mut app = test_app();
+        press(&mut app);
+        close_panel(&mut app, ENTITIES);
+        close_panel(&mut app, RESOURCES);
+        open_panel(&mut app, RESOURCES);
+        let (tabs, columns) = left_group_tabs_and_groups(&mut app);
+        assert_eq!(tabs, [RESOURCES]);
+        assert_eq!(columns, 3);
+
+        open_panel(&mut app, ENTITIES);
+        let (tabs, columns) = left_group_tabs_and_groups(&mut app);
+        assert_eq!(tabs, [RESOURCES, ENTITIES]);
+        assert_eq!(columns, 3);
+    }
+
+    #[test]
+    fn a_dock_built_while_entities_is_closed_keeps_resources_on_the_left() {
+        let mut app = test_app();
+        app.update();
+        app.world_mut().trigger(CloseInspectorPanel::new(ENTITIES));
+        press(&mut app);
+        let (tabs, columns) = left_group_tabs_and_groups(&mut app);
+        assert_eq!(tabs, [RESOURCES]);
+        assert_eq!(columns, 3);
+    }
+
     #[test]
     fn the_app_key_cannot_be_registered() {
         let mut app = test_app();

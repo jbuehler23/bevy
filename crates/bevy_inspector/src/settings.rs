@@ -865,6 +865,36 @@ mod tests {
     }
 
     #[test]
+    fn a_late_right_panel_does_not_join_a_saved_left_group_that_holds_the_details() {
+        let dir = settings_dir("late_right");
+        let mut app = settings_app(&dir, |_| {});
+        press(&mut app);
+        move_details_left(&mut app);
+        exit(&mut app);
+
+        let mut fresh = settings_app(&dir, |_| {});
+        press(&mut fresh);
+        fresh.update();
+        let (left, _) = dock_tree(&mut fresh).find_panel(ENTITIES).unwrap();
+        assert_eq!(dock_tree(&mut fresh).find_panel(DETAILS).unwrap().0, left);
+        fresh.register_inspector_panel(
+            "app.late",
+            InspectorPanel::new(
+                "Late",
+                InspectorPanelPlacement::edge(DockEdge::Right),
+                empty_panel,
+            ),
+        );
+        fresh.update();
+        let tree = dock_tree(&mut fresh);
+        let (late, _) = tree.find_panel("app.late").unwrap();
+        assert_ne!(late, left);
+        let root = tree.node(tree.root()).unwrap().as_split().unwrap();
+        assert_eq!(root.children().last().map(|child| child.node), Some(late));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn a_saved_closed_panel_registered_later_starts_closed_and_stays_saved() {
         let dir = settings_dir("closed_later");
         write_settings(&dir, "[inspector_layout]\nclosed_panels = [\"app.late\"]\n");
