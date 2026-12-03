@@ -704,9 +704,14 @@ impl Plugin for InspectorPlugin {
                 PostUpdate,
                 (
                     connection_panel::init_address_input,
-                    connection_panel::sync_connection_status,
-                    remote::stepping::sync_stepping_controls
-                        .after(remote::stepping::poll_remote_stepping),
+                    (
+                        connection_panel::sync_connection_status,
+                        remote::stepping::sync_stepping_controls
+                            .after(remote::stepping::poll_remote_stepping),
+                    )
+                        .chain()
+                        .after(DockSystems::Titles)
+                        .after(presentation::sync_presentation_captions),
                 )
                     .after(remote::poll_remote_connections)
                     // These conflict on `EditableText` and should be disjoint, but squashing
