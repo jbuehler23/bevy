@@ -85,7 +85,9 @@ pub struct InspectorDock;
 /// reference is registered, and the bottom edge otherwise.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum InspectorPanelPlacement {
-    /// In a group at this edge of the dock, which the panels placed at the same edge share.
+    /// In a group at this edge of the dock, which the panels placed at the same edge share. Left
+    /// and right groups span the full height of the dock, and top and bottom groups span the
+    /// column between them that holds the app view.
     Edge(DockEdge),
     /// As the last tab of the group that holds the panel with this key.
     Within(String),
@@ -1119,7 +1121,8 @@ fn add_panel(
             if let Some(group) = edge_panels.group(tree, edge, None) {
                 return add_inactive_tab(tree, group, key);
             }
-            let (group, _) = tree.split(tree.root(), edge, key)?;
+            let target = edge_target(tree, edge_panels, center, edge);
+            let (group, _) = tree.split(target, edge, key)?;
             set_share_of_center(tree, group, center, edge);
             Ok(())
         }
@@ -1194,16 +1197,56 @@ pub(crate) fn move_panel_tab(
         }
         None => {
             let alone = tree.leaf(leaf).is_some_and(|leaf| leaf.tabs().len() == 1);
-            let root = tree.root();
-            if alone && at_edge(tree, leaf, root, edge) {
+            let target = edge_target(tree, edge_panels, center, edge);
+            if alone && at_edge(tree, leaf, target, edge) {
                 return Ok(false);
             }
-            let group = tree.move_tab_to_edge(tab, root, edge)?;
+            let group = tree.move_tab_to_edge(tab, target, edge)?;
             set_share_of_center(tree, group, center, edge);
             edge_panels.record(key, Some(edge));
             Ok(true)
         }
     }
+}
+
+/// The node a new group at `edge` of the dock splits: the root for the left and right edges, so
+/// those groups span the full height, and the middle column for the top and bottom edges.
+fn edge_target(
+    tree: &DockTree,
+    edge_panels: &EdgeGroupPanels,
+    center: DockNodeId,
+    edge: DockEdge,
+) -> DockNodeId {
+    match edge {
+        DockEdge::Left | DockEdge::Right => tree.root(),
+        DockEdge::Top | DockEdge::Bottom => middle_column(tree, edge_panels, center),
+    }
+}
+
+/// The largest part of the dock around the center group that holds no left or right edge group:
+/// the app view and what is placed above, below or beside it between the side groups.
+fn middle_column(tree: &DockTree, edge_panels: &EdgeGroupPanels, center: DockNodeId) -> DockNodeId {
+    let side_groups: Vec<DockNodeId> = tree
+        .leaves()
+        .map(|(leaf, _)| leaf)
+        .filter(|leaf| {
+            edge_panels.is_group(tree, *leaf, DockEdge::Left)
+                || edge_panels.is_group(tree, *leaf, DockEdge::Right)
+        })
+        .collect();
+    let holds_side_group = |node: DockNodeId| {
+        side_groups.iter().any(|leaf| {
+            core::iter::successors(Some(*leaf), |&n| tree.parent_of(n)).any(|n| n == node)
+        })
+    };
+    let mut column = center;
+    while let Some(parent) = tree.parent_of(column) {
+        if holds_side_group(parent) {
+            break;
+        }
+        column = parent;
+    }
+    column
 }
 
 /// Whether `leaf` is where a split of `target` at `edge` would put a new group.

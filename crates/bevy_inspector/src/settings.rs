@@ -625,8 +625,8 @@ mod tests {
     use crate::{
         dock::inspector_dock,
         overlay::tests::{
-            close_panel, dock_tree, is_open, move_tab, press, shows, single, test_app, title,
-            DETAILS, ENTITIES, RESOURCES,
+            assert_sides_and_middle, close_panel, dock_tree, is_open, move_tab, press, shows,
+            single, test_app, title, DETAILS, ENTITIES, RESOURCES,
         },
         overlay::OverlayDock,
         InspectorPanel, InspectorPanelAppExt, InspectorPanelPlacement, InspectorPresentation,
@@ -891,6 +891,40 @@ mod tests {
         assert_ne!(late, left);
         let root = tree.node(tree.root()).unwrap().as_split().unwrap();
         assert_eq!(root.children().last().map(|child| child.node), Some(late));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_late_bottom_panel_after_a_restored_layout_sits_between_the_side_panes() {
+        let dir = settings_dir("late_bottom");
+        let mut app = settings_app(&dir, |_| {});
+        press(&mut app);
+        let (right, _) = dock_tree(&mut app).find_panel(DETAILS).unwrap();
+        move_tab(&mut app, RESOURCES, right);
+        exit(&mut app);
+
+        let mut fresh = settings_app(&dir, |_| {});
+        press(&mut fresh);
+        fresh.update();
+        assert_eq!(
+            dock_tree(&mut fresh).find_panel(RESOURCES).unwrap().0,
+            dock_tree(&mut fresh).find_panel(DETAILS).unwrap().0
+        );
+        fresh.register_inspector_panel(
+            "app.late",
+            InspectorPanel::new(
+                "Late",
+                InspectorPanelPlacement::edge(DockEdge::Bottom),
+                empty_panel,
+            ),
+        );
+        fresh.update();
+        assert_sides_and_middle(
+            &dock_tree(&mut fresh),
+            ENTITIES,
+            DETAILS,
+            &[None, Some("app.late")],
+        );
         fs::remove_dir_all(&dir).unwrap();
     }
 

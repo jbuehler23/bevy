@@ -1116,8 +1116,28 @@ pub(crate) mod tests {
         assert!(under_overlay);
     }
 
+    pub(crate) fn assert_sides_and_middle(
+        tree: &DockTree,
+        left: &str,
+        right: &str,
+        middle: &[Option<&str>],
+    ) {
+        let center = center(tree);
+        let group = |key: Option<&str>| key.map_or(center, |key| tree.find_panel(key).unwrap().0);
+        let column = tree.parent_of(center).unwrap();
+        let root = tree.node(tree.root()).unwrap().as_split().unwrap();
+        assert_eq!(root.orientation(), DockEdge::Left.orientation());
+        let nodes: Vec<DockNodeId> = root.children().iter().map(|child| child.node).collect();
+        assert_eq!(nodes, [group(Some(left)), column, group(Some(right))]);
+        let column = tree.node(column).unwrap().as_split().unwrap();
+        assert_eq!(column.orientation(), DockEdge::Bottom.orientation());
+        let nodes: Vec<DockNodeId> = column.children().iter().map(|child| child.node).collect();
+        let wanted: Vec<DockNodeId> = middle.iter().map(|key| group(*key)).collect();
+        assert_eq!(nodes, wanted);
+    }
+
     #[test]
-    fn panels_at_the_bottom_edge_share_one_group_below_the_whole_dock() {
+    fn panels_at_the_bottom_edge_share_one_group_below_the_app_between_the_sides() {
         let mut app = test_app();
         for (key, title) in [("app.log", "Log"), ("app.console", "Console")] {
             register(
@@ -1133,18 +1153,11 @@ pub(crate) mod tests {
         assert_eq!(active.as_deref(), Some("app.log"));
 
         let tree = dock_tree(&mut app);
-        let (bottom, _) = tree.find_panel("app.log").unwrap();
-        let row = tree.parent_of(center(&tree)).unwrap();
-        let root = tree.node(tree.root()).unwrap().as_split().unwrap();
-        assert_eq!(root.orientation(), DockEdge::Bottom.orientation());
-        let nodes: Vec<DockNodeId> = root.children().iter().map(|child| child.node).collect();
-        assert_eq!(nodes, [row, bottom]);
-        let ratio = root.children()[0].size / root.children()[1].size;
+        assert_sides_and_middle(&tree, ENTITIES, DETAILS, &[None, Some("app.log")]);
+        let column = tree.node(tree.parent_of(center(&tree)).unwrap()).unwrap();
+        let column = column.as_split().unwrap();
+        let ratio = column.children()[0].size / column.children()[1].size;
         assert!((ratio - 3.0).abs() < 1e-4);
-        assert_eq!(
-            tree.node(row).unwrap().as_split().unwrap().children().len(),
-            3
-        );
         assert_eq!(tree.leaves().count(), 4);
         assert_eq!(title(&mut app, "app.console"), "Console");
     }
@@ -1258,17 +1271,26 @@ pub(crate) mod tests {
         let (tabs, active) = group_tabs(&mut app, "app.log");
         assert_eq!(tabs, ["app.log", "app.console"]);
         assert_eq!(active.as_deref(), Some("app.log"));
-        let tree = dock_tree(&mut app);
-        let (bottom, _) = tree.find_panel("app.log").unwrap();
-        assert_eq!(tree.parent_of(bottom), Some(tree.root()));
+        assert_sides_and_middle(
+            &dock_tree(&mut app),
+            ENTITIES,
+            DETAILS,
+            &[None, Some("app.log")],
+        );
     }
 
     fn bottom_strip(tree: &DockTree, panel: &str) -> bool {
         let (group, _) = tree.find_panel(panel).unwrap();
+        let Some(column) = tree.parent_of(center(tree)) else {
+            return false;
+        };
+        let split = tree.node(column).unwrap().as_split().unwrap();
         let root = tree.node(tree.root()).unwrap().as_split().unwrap();
-        tree.parent_of(group) == Some(tree.root())
-            && root.orientation() == DockEdge::Bottom.orientation()
-            && root.children().last().map(|child| child.node) == Some(group)
+        tree.parent_of(group) == Some(column)
+            && split.orientation() == DockEdge::Bottom.orientation()
+            && split.children().last().map(|child| child.node) == Some(group)
+            && tree.parent_of(column) == Some(tree.root())
+            && root.orientation() == DockEdge::Left.orientation()
     }
 
     #[test]
@@ -1301,7 +1323,7 @@ pub(crate) mod tests {
         let (trace, _) = tree.find_panel("app.trace").unwrap();
         let strip = tree.parent_of(log).unwrap();
         assert_eq!(tree.parent_of(trace), Some(strip));
-        assert_eq!(tree.parent_of(strip), Some(tree.root()));
+        assert_eq!(tree.parent_of(strip), tree.parent_of(center(&tree)));
     }
 
     #[test]
@@ -1341,7 +1363,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_panel_at_the_top_edge_gets_a_group_above_the_whole_dock() {
+    fn a_panel_at_the_top_edge_gets_a_group_above_the_app_between_the_sides() {
         let mut app = test_app();
         register(
             &mut app,
@@ -1351,13 +1373,10 @@ pub(crate) mod tests {
         );
         press(&mut app);
         let tree = dock_tree(&mut app);
-        let (top, _) = tree.find_panel("app.toolbar").unwrap();
-        let row = tree.parent_of(center(&tree)).unwrap();
-        let root = tree.node(tree.root()).unwrap().as_split().unwrap();
-        assert_eq!(root.orientation(), DockEdge::Top.orientation());
-        let nodes: Vec<DockNodeId> = root.children().iter().map(|child| child.node).collect();
-        assert_eq!(nodes, [top, row]);
-        let ratio = root.children()[1].size / root.children()[0].size;
+        assert_sides_and_middle(&tree, ENTITIES, DETAILS, &[Some("app.toolbar"), None]);
+        let column = tree.node(tree.parent_of(center(&tree)).unwrap()).unwrap();
+        let column = column.as_split().unwrap();
+        let ratio = column.children()[1].size / column.children()[0].size;
         assert!((ratio - 3.0).abs() < 1e-4);
     }
 
@@ -1456,6 +1475,155 @@ pub(crate) mod tests {
         let tree = dock_tree(&mut app);
         assert!(tree.leaf(center(&tree)).unwrap().tabs().is_empty());
         assert!(bottom_strip(&tree, "app.log"));
+    }
+
+    fn log_at_bottom(app: &mut App) {
+        register(
+            app,
+            "app.log",
+            "Log",
+            InspectorPanelPlacement::edge(DockEdge::Bottom),
+        );
+    }
+
+    fn move_to(app: &mut App, key: &str, edge: DockEdge) {
+        app.world_mut()
+            .run_editor_action_by_id_with(MovePanel::ID, MovePanel::args(key, edge))
+            .unwrap();
+        app.update();
+    }
+
+    #[test]
+    fn a_bottom_panel_registered_before_the_side_panels_stays_between_them() {
+        let mut app = test_app_with(log_at_bottom);
+        press(&mut app);
+        let tree = dock_tree(&mut app);
+        assert_sides_and_middle(&tree, ENTITIES, DETAILS, &[None, Some("app.log")]);
+        let column = tree.node(tree.parent_of(center(&tree)).unwrap()).unwrap();
+        let column = column.as_split().unwrap();
+        let ratio = column.children()[0].size / column.children()[1].size;
+        assert!((ratio - 3.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn a_right_panel_registered_late_beside_a_bottom_group_spans_the_full_height() {
+        let mut app = test_app();
+        log_at_bottom(&mut app);
+        press(&mut app);
+        close_panel(&mut app, DETAILS);
+        register(
+            &mut app,
+            "app.side",
+            "Side",
+            InspectorPanelPlacement::edge(DockEdge::Right),
+        );
+        app.update();
+        assert_sides_and_middle(
+            &dock_tree(&mut app),
+            ENTITIES,
+            "app.side",
+            &[None, Some("app.log")],
+        );
+    }
+
+    #[test]
+    fn moving_panels_to_an_edge_keeps_the_side_panes_full_height() {
+        let mut app = test_app();
+        press(&mut app);
+        move_to(&mut app, RESOURCES, DockEdge::Bottom);
+        assert_sides_and_middle(
+            &dock_tree(&mut app),
+            ENTITIES,
+            DETAILS,
+            &[None, Some(RESOURCES)],
+        );
+
+        log_at_bottom(&mut app);
+        app.update();
+        assert_eq!(group_tabs(&mut app, RESOURCES).0, [RESOURCES, "app.log"]);
+
+        close_panel(&mut app, DETAILS);
+        move_to(&mut app, RESOURCES, DockEdge::Right);
+        assert_sides_and_middle(
+            &dock_tree(&mut app),
+            ENTITIES,
+            RESOURCES,
+            &[None, Some("app.log")],
+        );
+
+        open_panel(&mut app, DETAILS);
+        assert_eq!(group_tabs(&mut app, RESOURCES).0, [RESOURCES, DETAILS]);
+        move_to(&mut app, "app.log", DockEdge::Left);
+        assert_eq!(group_tabs(&mut app, ENTITIES).0, [ENTITIES, "app.log"]);
+        move_to(&mut app, "app.log", DockEdge::Bottom);
+        assert_sides_and_middle(
+            &dock_tree(&mut app),
+            ENTITIES,
+            RESOURCES,
+            &[None, Some("app.log")],
+        );
+    }
+
+    #[test]
+    fn reopening_a_closed_side_panel_beside_a_bottom_group_spans_the_full_height() {
+        let mut app = test_app();
+        log_at_bottom(&mut app);
+        press(&mut app);
+        close_panel(&mut app, DETAILS);
+        open_panel(&mut app, DETAILS);
+        assert_sides_and_middle(
+            &dock_tree(&mut app),
+            ENTITIES,
+            DETAILS,
+            &[None, Some("app.log")],
+        );
+
+        close_panel(&mut app, ENTITIES);
+        close_panel(&mut app, RESOURCES);
+        open_panel(&mut app, ENTITIES);
+        assert_sides_and_middle(
+            &dock_tree(&mut app),
+            ENTITIES,
+            DETAILS,
+            &[None, Some("app.log")],
+        );
+    }
+
+    #[test]
+    fn reset_layout_puts_the_bottom_group_back_between_the_side_panes() {
+        let mut app = test_app();
+        log_at_bottom(&mut app);
+        press(&mut app);
+        move_to(&mut app, DETAILS, DockEdge::Bottom);
+        move_to(&mut app, ENTITIES, DockEdge::Right);
+        app.world_mut().run_editor_action::<ResetLayout>().unwrap();
+        app.update();
+        assert_sides_and_middle(
+            &dock_tree(&mut app),
+            ENTITIES,
+            DETAILS,
+            &[None, Some("app.log")],
+        );
+        assert_eq!(group_tabs(&mut app, ENTITIES).0, [ENTITIES, RESOURCES]);
+    }
+
+    #[test]
+    fn a_panel_beside_the_app_sits_between_the_app_and_the_bottom_group() {
+        let mut app = test_app();
+        log_at_bottom(&mut app);
+        register(
+            &mut app,
+            "app.spin",
+            "Spin",
+            InspectorPanelPlacement::beside(InspectorPanels::APP, DockEdge::Bottom),
+        );
+        press(&mut app);
+        assert_sides_and_middle(
+            &dock_tree(&mut app),
+            ENTITIES,
+            DETAILS,
+            &[None, Some("app.spin"), Some("app.log")],
+        );
     }
 
     fn left_group_tabs_and_groups(app: &mut App) -> (Vec<String>, usize) {
@@ -1598,7 +1766,7 @@ pub(crate) mod tests {
         let (trace, _) = tree.find_panel("app.trace").unwrap();
         let strip = tree.parent_of(log).unwrap();
         assert_eq!(tree.parent_of(trace), Some(strip));
-        assert_eq!(tree.parent_of(strip), Some(tree.root()));
+        assert_eq!(tree.parent_of(strip), tree.parent_of(center(&tree)));
         assert_eq!(title(&mut app, "app.trace"), "Trace");
     }
 
@@ -2142,7 +2310,7 @@ pub(crate) mod tests {
         choose(&mut app, "other.build.panel");
         let tree = dock_tree(&mut app);
         let (bottom, _) = tree.find_panel("other.build.panel").unwrap();
-        assert_eq!(tree.parent_of(bottom), Some(tree.root()));
+        assert_eq!(tree.parent_of(bottom), tree.parent_of(center));
         assert_eq!(title(&mut app, "other.build.panel"), "other.build.panel");
         assert_eq!(
             menu_entries(&mut app)[3],
