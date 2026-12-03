@@ -228,11 +228,23 @@ pub(crate) struct GraphCanvasState {
     pub(crate) paths_changed: bool,
     pub(crate) hover: HoverInput,
     pub(crate) hover_changed: bool,
+    pub(crate) hold_content: bool,
     pub(crate) edges: Vec<(Entity, Option<Rect>)>,
     slots: EntityHashMap<usize>,
 }
 
 impl GraphCanvasState {
+    /// Frames the content again, unless `view` was changed since the last fit.
+    pub(crate) fn refit(&mut self, view: &GraphView) {
+        if let AutoFit::Fitted { view: fitted, .. } = self.auto_fit {
+            self.auto_fit = if fitted == *view {
+                AutoFit::Pending
+            } else {
+                AutoFit::Done
+            };
+        }
+    }
+
     /// Replaces the hit-test list with `edges`, in paint order.
     pub(crate) fn set_edges(&mut self, edges: Vec<(Entity, Option<Rect>)>) {
         self.slots.clear();
@@ -452,7 +464,8 @@ pub(crate) fn spawn_graph_layers(add: On<Add<GraphCanvas>>, mut commands: Comman
 }
 
 /// Keeps [`InGraphCanvas`] in step with where nodes and edges are parented, moves nodes and
-/// edges parented to a canvas into its layers, and cleans up the canvas a node or edge leaves.
+/// edges parented to a canvas into its layers in the order they had among its children, and
+/// cleans up the canvas a node or edge leaves.
 pub(crate) fn track_graph_members(
     q_moved: Query<
         (Entity, &ChildOf, Option<&InGraphCanvas>, Has<GraphNode>),
@@ -468,9 +481,11 @@ pub(crate) fn track_graph_members(
     q_edge_layer: Query<&GraphEdgeLayer>,
     mut q_state: Query<&mut GraphCanvasState>,
     q_selected: Query<&GraphSelected>,
+    q_children: Query<&Children>,
     mut commands: Commands,
 ) {
     let mut changes: Vec<(Entity, Option<Entity>, Option<Entity>, bool)> = Vec::new();
+    let mut moves: Vec<(Entity, Entity, Entity)> = Vec::new();
     for (entity, child_of, member, is_node) in &q_moved {
         let parent = child_of.parent();
         let canvas = if let Ok(layers) = q_layers.get(parent) {
@@ -479,16 +494,16 @@ pub(crate) fn track_graph_members(
             } else {
                 layers.edges
             };
-            commands.entity(layer).add_child(entity);
+            moves.push((parent, layer, entity));
             Some(parent)
         } else if let Ok(content) = q_content.get(parent) {
             if !is_node && let Ok(layers) = q_layers.get(content.canvas) {
-                commands.entity(layers.edges).add_child(entity);
+                moves.push((parent, layers.edges, entity));
             }
             Some(content.canvas)
         } else if let Ok(layer) = q_edge_layer.get(parent) {
             if is_node && let Ok(layers) = q_layers.get(layer.canvas) {
-                commands.entity(layers.content).add_child(entity);
+                moves.push((parent, layers.content, entity));
             }
             Some(layer.canvas)
         } else {
@@ -497,6 +512,20 @@ pub(crate) fn track_graph_members(
         let old = member.map(InGraphCanvas::canvas);
         if old != canvas {
             changes.push((entity, old, canvas, is_node));
+        }
+    }
+    if !moves.is_empty() {
+        let mut order: EntityHashMap<(Entity, usize)> = EntityHashMap::default();
+        let parents: EntityHashSet = moves.iter().map(|&(parent, ..)| parent).collect();
+        for parent in parents {
+            for (index, &child) in q_children.get(parent).into_iter().flatten().enumerate() {
+                order.insert(child, (parent, index));
+            }
+        }
+        moves
+            .sort_by_key(|&(parent, _, entity)| order.get(&entity).copied().unwrap_or((parent, 0)));
+        for (_, layer, entity) in moves {
+            commands.entity(layer).add_child(entity);
         }
     }
     for entity in orphaned.read() {
@@ -537,7 +566,8 @@ pub(crate) fn track_graph_members(
     }
 }
 
-/// Frames canvases with [`GraphAutoFit`], and hides their content until the first fit.
+/// Frames canvases with [`GraphAutoFit`], and hides their content until the first fit and
+/// while it is held.
 pub(crate) fn auto_fit_graph_canvases(
     mut q_canvas: Query<
         (
@@ -554,7 +584,8 @@ pub(crate) fn auto_fit_graph_canvases(
     q_card: Query<(&GraphNode, &ComputedNode)>,
 ) {
     for (mut view, mut state, auto_fit, node, layers) in &mut q_canvas {
-        let pending = auto_fit && state.auto_fit == AutoFit::Pending;
+        let held = state.hold_content;
+        let pending = held || (auto_fit && state.auto_fit == AutoFit::Pending);
         if let Ok(mut visibility) = q_visibility.get_mut(layers.content) {
             let wanted = if pending {
                 Visibility::Hidden
@@ -563,7 +594,7 @@ pub(crate) fn auto_fit_graph_canvases(
             };
             visibility.set_if_neq(wanted);
         }
-        if !auto_fit {
+        if !auto_fit || held {
             continue;
         }
         let refit = match state.auto_fit {
@@ -758,5 +789,6 @@ pub(crate) fn clear_graph_flags(mut q_canvas: Query<&mut GraphCanvasState, With<
         state.selection_changed = false;
         state.paths_changed = false;
         state.hover_changed = false;
+        state.hold_content = false;
     }
 }

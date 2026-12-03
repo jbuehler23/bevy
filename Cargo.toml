@@ -5853,7 +5853,7 @@ required-features = ["bevy_feathers"]
 
 [package.metadata.example.feathers_graph]
 name = "Feathers Graph Canvas"
-description = "A graph canvas styled with Feathers, with tones, labels, routed edges and dimming"
+description = "A graph canvas styled with Feathers, with tones, labels, routed edges, dimming and automatic layout"
 category = "UI (User Interface)"
 wasm = true
 

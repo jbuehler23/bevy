@@ -6,7 +6,8 @@
 //! text stays readable. For each edge the canvas computes an [`EdgePath`]: cubic Bezier segments
 //! that never enter the edge's own two cards, with queries for points, directions and distance.
 //! It also keeps [`GraphNodeState`] and [`EdgeState`] up to date for the selection and hover, so a
-//! styled layer can dim and highlight. The canvas draws nothing itself.
+//! styled layer can dim and highlight. The canvas draws nothing itself. Nodes stay where they are
+//! put unless the canvas has a [`GraphLayout`].
 //!
 //! Gestures: the wheel zooms about the cursor by [`ZOOM_WHEEL_BASE`] per notch; a middle drag, or
 //! a left drag while Space is held, pans; a left drag on a node moves it; clicking a node selects
@@ -34,6 +35,7 @@
 mod canvas;
 mod edge;
 mod input;
+mod layout;
 mod path;
 mod route;
 #[cfg(test)]
@@ -47,6 +49,10 @@ pub use canvas::{
 pub use edge::{
     EdgeAnchor, EdgeEnds, EdgeFrom, EdgeMetrics, EdgeRouting, EdgeState, EdgeTangent, EdgeTangents,
     EdgeTo, GraphEdge, GraphFlow, HoveredEdge, IncomingEdges, NodeSide, OutgoingEdges,
+};
+pub use layout::{
+    layered_layout, tree_layout, GraphLayout, GraphLayoutKind, GraphLayoutPinned,
+    GraphLayoutPlugin, GraphLayoutSpacing, LayeredLayout, MAX_SIZE_LAYOUTS,
 };
 pub use path::EdgePath;
 pub use route::MAX_EDGE_SEGMENTS;

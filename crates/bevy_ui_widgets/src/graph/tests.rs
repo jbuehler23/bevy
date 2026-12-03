@@ -1055,3 +1055,354 @@ fn clicking_a_label_activates_its_edge() {
     click(&mut f, edge, Vec2::new(200.0, 20.0));
     assert_eq!(f.app.world().resource::<Activated>().0, [edge]);
 }
+
+fn laid_out(layout: GraphLayout) -> Fixture {
+    let mut f = Fixture::new();
+    f.app.add_plugins(GraphLayoutPlugin);
+    let canvas = f.canvas;
+    f.app.world_mut().entity_mut(canvas).insert(layout);
+    f
+}
+
+fn layout_runs(f: &Fixture) -> u32 {
+    f.app
+        .world()
+        .get::<layout::GraphLayoutState>(f.canvas)
+        .unwrap()
+        .runs
+}
+
+fn assert_cards_apart(f: &Fixture, nodes: &[Entity]) {
+    for (index, &a) in nodes.iter().enumerate() {
+        for &b in &nodes[index + 1..] {
+            let (pa, pb) = (f.position(a), f.position(b));
+            let apart = pa.x + CARD.x <= pb.x
+                || pb.x + CARD.x <= pa.x
+                || pa.y + CARD.y <= pb.y
+                || pb.y + CARD.y <= pa.y;
+            assert!(apart, "{pa} and {pb} overlap");
+        }
+    }
+}
+
+#[test]
+fn layout_waits_for_card_sizes_and_skips_view_and_pointer_changes() {
+    let mut f = laid_out(GraphLayout::default());
+    let a = f.node(0.0, 0.0);
+    let b = f.node(0.0, 0.0);
+    let c = f.node(0.0, 0.0);
+    f.edge(a, b);
+    f.edge(a, c);
+    f.app.update();
+    assert_eq!(layout_runs(&f), 0);
+    let content = f.layers().content();
+    assert_eq!(
+        f.app.world().get::<Visibility>(content),
+        Some(&Visibility::Hidden),
+        "content is hidden until the first layout"
+    );
+    f.settle();
+    assert_eq!(layout_runs(&f), 1);
+    assert_eq!(
+        f.app.world().get::<Visibility>(content),
+        Some(&Visibility::Inherited)
+    );
+    assert_cards_apart(&f, &[a, b, c]);
+    assert!(f.position(b).x > f.position(a).x + CARD.x);
+
+    f.set_view(GraphView {
+        pan: Vec2::new(40.0, -30.0),
+        zoom: 1.6,
+    });
+    f.settle();
+    let at = f.position(a) * 1.6 + Vec2::new(40.0, -30.0) + CARD / 2.0;
+    click(&mut f, a, at);
+    f.settle();
+    assert_eq!(f.selected(), Some(a));
+    hover(&mut f, at + Vec2::new(150.0, 0.0));
+    f.settle();
+    assert_eq!(layout_runs(&f), 1);
+}
+
+#[test]
+fn adding_or_removing_nodes_and_edges_lays_out_again() {
+    let mut f = laid_out(GraphLayout::default());
+    let a = f.node(0.0, 0.0);
+    let b = f.node(0.0, 0.0);
+    f.edge(a, b);
+    f.settle();
+    assert_eq!(layout_runs(&f), 1);
+
+    let c = f.node(0.0, 0.0);
+    f.settle();
+    assert_eq!(layout_runs(&f), 2);
+    assert_cards_apart(&f, &[a, b, c]);
+
+    let edge = f.edge(b, c);
+    f.settle();
+    assert_eq!(layout_runs(&f), 3);
+    assert!(f.position(c).x > f.position(b).x + CARD.x);
+
+    f.app.world_mut().despawn(edge);
+    f.settle();
+    assert_eq!(layout_runs(&f), 4);
+
+    f.app.world_mut().get_mut::<Node>(c).unwrap().width = px(180.0);
+    f.settle();
+    assert_eq!(layout_runs(&f), 5, "a card size change lays out again");
+}
+
+#[test]
+fn pinned_and_dragged_nodes_keep_their_place() {
+    let mut f = laid_out(GraphLayout::tree());
+    let a = f.node(0.0, 0.0);
+    let b = f.node(0.0, 0.0);
+    let pinned = f.node(500.0, 400.0);
+    f.app
+        .world_mut()
+        .entity_mut(pinned)
+        .insert(GraphLayoutPinned);
+    f.edge(a, b);
+    f.edge(a, pinned);
+    f.settle();
+    assert_eq!(layout_runs(&f), 1);
+    assert_eq!(f.position(pinned), Vec2::new(500.0, 400.0));
+
+    let start = f.position(b);
+    let grab = start + CARD / 2.0;
+    drag(
+        &mut f,
+        b,
+        PointerButton::Primary,
+        grab,
+        Vec2::new(60.0, 200.0),
+    );
+    release(
+        &mut f,
+        b,
+        PointerButton::Primary,
+        grab,
+        Vec2::new(60.0, 200.0),
+    );
+    f.settle();
+    let dragged = f.position(b);
+    assert_eq!(dragged, start + Vec2::new(60.0, 200.0));
+    assert!(f.app.world().get::<GraphLayoutPinned>(b).is_some());
+
+    let c = f.node(0.0, 0.0);
+    f.edge(a, c);
+    f.settle();
+    assert_eq!(layout_runs(&f), 2);
+    assert_eq!(f.position(b), dragged);
+    assert_eq!(f.position(pinned), Vec2::new(500.0, 400.0));
+
+    f.app
+        .world_mut()
+        .entity_mut(b)
+        .remove::<GraphLayoutPinned>();
+    f.settle();
+    assert_eq!(layout_runs(&f), 3);
+    assert_ne!(f.position(b), dragged, "an unpinned node is laid out again");
+}
+
+#[test]
+fn auto_fit_frames_the_first_layout() {
+    let mut f = laid_out(GraphLayout::default());
+    let canvas = f.canvas;
+    f.app.world_mut().entity_mut(canvas).insert(GraphAutoFit);
+    let nodes: Vec<Entity> = (0..12).map(|_| f.node(0.0, 0.0)).collect();
+    for pair in nodes.windows(2) {
+        f.edge(pair[0], pair[1]);
+    }
+    f.settle();
+    assert_eq!(layout_runs(&f), 1);
+    let cards: Vec<(Vec2, Vec2)> = nodes.iter().map(|&n| (f.position(n), CARD)).collect();
+    let fitted = fit_cards(&cards, SIZE.as_vec2(), FIT_PADDING);
+    assert!(fitted.zoom < 1.0);
+    assert_eq!(f.view(), fitted);
+
+    let extra = f.node(0.0, 0.0);
+    f.edge(nodes[11], extra);
+    f.settle();
+    let cards: Vec<(Vec2, Vec2)> = nodes
+        .iter()
+        .chain([&extra])
+        .map(|&n| (f.position(n), CARD))
+        .collect();
+    assert_eq!(
+        f.view(),
+        fit_cards(&cards, SIZE.as_vec2(), FIT_PADDING),
+        "an untouched view follows later layouts"
+    );
+}
+
+fn visibility(f: &Fixture, entity: Entity) -> Visibility {
+    *f.app.world().get::<Visibility>(entity).unwrap()
+}
+
+#[test]
+fn cards_without_a_size_are_left_out_until_they_have_one() {
+    let mut f = laid_out(GraphLayout::default());
+    let a = f.node(0.0, 0.0);
+    let b = f.node(0.0, 0.0);
+    let canvas = f.canvas;
+    let empty = f
+        .app
+        .world_mut()
+        .spawn((GraphNode::default(), Node::default(), ChildOf(canvas)))
+        .id();
+    f.edge(a, b);
+    f.edge(b, empty);
+    f.settle();
+    assert_eq!(layout_runs(&f), 1);
+    assert_eq!(
+        visibility(&f, f.layers().content()),
+        Visibility::Inherited,
+        "a card without a size does not keep the content hidden"
+    );
+    assert!(f.position(b).x > f.position(a).x + CARD.x);
+
+    let mut node = f.app.world_mut().get_mut::<Node>(empty).unwrap();
+    node.width = px(CARD.x);
+    node.height = px(CARD.y);
+    f.settle();
+    assert_eq!(layout_runs(&f), 2);
+    assert!(f.position(empty).x > f.position(b).x + CARD.x);
+}
+
+#[test]
+fn an_empty_laid_out_canvas_is_not_hidden() {
+    let mut f = laid_out(GraphLayout::default());
+    f.settle();
+    assert_eq!(visibility(&f, f.layers().content()), Visibility::Inherited);
+    assert_eq!(layout_runs(&f), 0);
+    let a = f.node(0.0, 0.0);
+    f.settle();
+    assert_eq!(layout_runs(&f), 1);
+    assert_eq!(visibility(&f, a), Visibility::Inherited);
+}
+
+#[test]
+fn small_or_endless_size_changes_are_bounded() {
+    let mut f = laid_out(GraphLayout::default());
+    let a = f.node(0.0, 0.0);
+    let b = f.node(0.0, 0.0);
+    f.edge(a, b);
+    f.settle();
+    assert_eq!(layout_runs(&f), 1);
+
+    f.app.world_mut().get_mut::<Node>(a).unwrap().width = px(CARD.x + 0.3);
+    f.settle();
+    assert_eq!(layout_runs(&f), 1, "a change under half a pixel is ignored");
+
+    for step in 0..8 {
+        f.app.world_mut().get_mut::<Node>(a).unwrap().width = px(CARD.x + 10.0 * step as f32);
+        f.app.update();
+    }
+    f.settle();
+    let runs = layout_runs(&f);
+    assert!(
+        runs <= 1 + MAX_SIZE_LAYOUTS,
+        "size changes alone stop laying out, ran {runs}"
+    );
+
+    f.node(0.0, 0.0);
+    f.settle();
+    assert_eq!(layout_runs(&f), runs + 1, "a new node lays out again");
+}
+
+#[test]
+fn layout_follows_spawn_order_whatever_the_edge_components() {
+    let mut f = laid_out(GraphLayout::tree());
+    let canvas = f.canvas;
+    let a = f.node(0.0, 0.0);
+    let b = f.node(0.0, 0.0);
+    let c = f.node(0.0, 0.0);
+    let plain = f.edge(a, b);
+    f.settle();
+    f.app.world_mut().despawn(plain);
+    f.settle();
+    let labeled = |f: &mut Fixture, from, to| {
+        f.app
+            .world_mut()
+            .spawn((
+                GraphEdge,
+                EdgeFrom(from),
+                EdgeTo(to),
+                bevy_ui::widget::Text::new("tree"),
+                ChildOf(canvas),
+            ))
+            .id()
+    };
+    let to_b = labeled(&mut f, a, b);
+    let to_c = labeled(&mut f, a, c);
+    let cross = f.edge(c, b);
+    f.settle();
+    let layer: Vec<Entity> = f
+        .app
+        .world()
+        .get::<Children>(f.layers().edges())
+        .unwrap()
+        .to_vec();
+    assert_eq!(layer, [to_b, to_c, cross]);
+    assert_eq!(
+        f.position(b).x,
+        f.position(c).x,
+        "b hangs under a, its first edge, and not under the cross link"
+    );
+}
+
+#[test]
+fn a_view_change_in_the_frame_of_a_layout_wins_over_the_fit() {
+    let mut f = laid_out(GraphLayout::default());
+    let canvas = f.canvas;
+    f.app.world_mut().entity_mut(canvas).insert(GraphAutoFit);
+    let nodes: Vec<Entity> = (0..6).map(|_| f.node(0.0, 0.0)).collect();
+    for pair in nodes.windows(2) {
+        f.edge(pair[0], pair[1]);
+    }
+    f.settle();
+    let chosen = GraphView {
+        pan: Vec2::new(12.0, 34.0),
+        zoom: 1.3,
+    };
+    f.node(0.0, 0.0);
+    f.settle();
+    let runs = layout_runs(&f);
+    f.edge(nodes[5], nodes[0]);
+    f.app.update();
+    f.set_view(chosen);
+    f.settle();
+    assert_eq!(layout_runs(&f), runs + 1);
+    assert_eq!(f.view(), chosen);
+}
+
+#[test]
+fn a_node_added_later_stays_hidden_until_it_is_placed() {
+    let mut f = laid_out(GraphLayout::default());
+    let a = f.node(0.0, 0.0);
+    let b = f.node(0.0, 0.0);
+    f.edge(a, b);
+    f.settle();
+    let c = f.node(0.0, 0.0);
+    f.edge(b, c);
+    f.app.update();
+    assert_eq!(visibility(&f, c), Visibility::Hidden);
+    assert_eq!(layout_runs(&f), 1);
+    f.settle();
+    assert_eq!(layout_runs(&f), 2);
+    assert_eq!(visibility(&f, c), Visibility::Inherited);
+    assert!(f.position(c).x > f.position(b).x + CARD.x);
+
+    let hidden = f.node(0.0, 0.0);
+    f.app
+        .world_mut()
+        .entity_mut(hidden)
+        .insert(Visibility::Hidden);
+    f.settle();
+    assert_eq!(
+        visibility(&f, hidden),
+        Visibility::Hidden,
+        "a card hidden by the app stays hidden"
+    );
+}

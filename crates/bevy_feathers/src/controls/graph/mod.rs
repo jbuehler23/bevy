@@ -20,7 +20,7 @@ use bevy_reflect::{prelude::ReflectDefault, Reflect};
 use bevy_scene::prelude::*;
 use bevy_text::{FontSource, FontSourceTemplate, FontWeight, TextColor, TextFont};
 use bevy_ui::{
-    percent, px, widget::Text, BorderRadius, FlexDirection, Node, Overflow, UiRect, UiSystems,
+    percent, px, widget::Text, BorderRadius, FlexDirection, Node, Overflow, UiRect, UiSystems, Val,
 };
 use bevy_ui_render::UiMaterialPlugin;
 use bevy_ui_widgets::graph::{
@@ -125,11 +125,16 @@ impl GraphEdgeTone {
     }
 }
 
+/// The widest a [`FeathersGraphNode`] grows to fit its contents, in logical pixels.
+pub const GRAPH_CARD_MAX_WIDTH: f32 = 280.0;
+
 /// A [`GraphNode`] card in the feathers style: a title above the panel's own contents.
 ///
 /// The card brightens under the pointer, takes an accent border while selected, and dims while
 /// another node is selected and this one shares no edge with it. Spawn it as a scene with
-/// optional [`FeathersGraphNodeProps`], and set its position with a [`GraphNode`].
+/// optional [`FeathersGraphNodeProps`], and set its position with a [`GraphNode`]. The card is
+/// as wide as its contents, up to [`GRAPH_CARD_MAX_WIDTH`] where text wraps, wherever it sits, so
+/// zooming never changes its size.
 #[derive(SceneComponent, Default, Clone)]
 #[scene(FeathersGraphNodeProps)]
 #[derive(Reflect)]
@@ -158,6 +163,8 @@ impl FeathersGraphNode {
     fn scene(props: FeathersGraphNodeProps) -> impl Scene {
         bsn! {
             Node {
+                width: Val::MaxContent,
+                max_width: px(GRAPH_CARD_MAX_WIDTH),
                 flex_direction: FlexDirection::Column,
                 row_gap: px(4),
                 padding: UiRect::axes(px(12), px(8)),

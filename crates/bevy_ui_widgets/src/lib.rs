@@ -100,7 +100,10 @@ use bevy_app::{PluginGroup, PluginGroupBuilder};
 use bevy_ecs::{entity::Entity, event::EntityEvent, reflect::ReflectEvent};
 use bevy_reflect::Reflect;
 
-use crate::{graph::GraphCanvasPlugin, popover::PopoverPlugin};
+use crate::{
+    graph::{GraphCanvasPlugin, GraphLayoutPlugin},
+    popover::PopoverPlugin,
+};
 
 /// A plugin group that registers the observers for all of the widgets in this crate. If you don't want to
 /// use all of the widgets, you can import the individual widget plugins instead.
@@ -119,6 +122,7 @@ impl PluginGroup for UiWidgetsPlugins {
             .add(DockPlugin)
             .add(DragProxyPlugin)
             .add(GraphCanvasPlugin)
+            .add(GraphLayoutPlugin)
             .add(ModalDialogPlugin)
             .add(PopoverPlugin)
             .add(RadioGroupPlugin)
