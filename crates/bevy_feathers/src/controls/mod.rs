@@ -11,6 +11,7 @@ mod color_wheel;
 mod dialog;
 mod disclosure_toggle;
 mod dock;
+mod graph;
 mod listview;
 mod menu;
 mod number_input;
@@ -38,6 +39,7 @@ pub use color_wheel::*;
 pub use dialog::*;
 pub use disclosure_toggle::*;
 pub use dock::*;
+pub use graph::*;
 pub use listview::*;
 pub use menu::*;
 pub use number_input::*;
@@ -75,6 +77,7 @@ impl PluginGroup for ControlsPlugin {
             .add(DisclosureTogglePlugin)
             .add(FeathersDialogPlugin)
             .add(FeathersDockPlugin)
+            .add(FeathersGraphPlugin)
             .add(ListViewPlugin)
             .add(MenuPlugin)
             .add(NumberInputPlugin)

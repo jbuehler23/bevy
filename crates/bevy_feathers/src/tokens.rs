@@ -495,6 +495,48 @@ pub const DIALOG_TEXT: ThemeToken = ThemeToken::new_static("feathers.dialog.text
 /// Dialog header text
 pub const DIALOG_HEADER_TEXT: ThemeToken = ThemeToken::new_static("feathers.dialog.header.text");
 
+// Graph canvas
+
+/// Graph canvas background
+pub const GRAPH_CANVAS_BG: ThemeToken = ThemeToken::new_static("feathers.graph.canvas.bg");
+/// Dots of the graph canvas grid
+pub const GRAPH_CANVAS_DOT: ThemeToken = ThemeToken::new_static("feathers.graph.canvas.dot");
+/// Graph node card background
+pub const GRAPH_NODE_BG: ThemeToken = ThemeToken::new_static("feathers.graph.node.bg");
+/// Graph node card background (hovered)
+pub const GRAPH_NODE_BG_HOVER: ThemeToken = ThemeToken::new_static("feathers.graph.node.bg.hover");
+/// Graph node card background (not connected to the selection)
+pub const GRAPH_NODE_BG_DIMMED: ThemeToken =
+    ThemeToken::new_static("feathers.graph.node.bg.dimmed");
+/// Graph node card border
+pub const GRAPH_NODE_BORDER: ThemeToken = ThemeToken::new_static("feathers.graph.node.border");
+/// Graph node card border (selected)
+pub const GRAPH_NODE_BORDER_SELECTED: ThemeToken =
+    ThemeToken::new_static("feathers.graph.node.border.selected");
+/// Graph node card border (not connected to the selection)
+pub const GRAPH_NODE_BORDER_DIMMED: ThemeToken =
+    ThemeToken::new_static("feathers.graph.node.border.dimmed");
+/// Graph node card text
+pub const GRAPH_NODE_TEXT: ThemeToken = ThemeToken::new_static("feathers.graph.node.text");
+/// Graph node card text (not connected to the selection)
+pub const GRAPH_NODE_TEXT_DIMMED: ThemeToken =
+    ThemeToken::new_static("feathers.graph.node.text.dimmed");
+/// Background of an edge's label chip
+pub const GRAPH_EDGE_LABEL_BG: ThemeToken = ThemeToken::new_static("feathers.graph.edge.label.bg");
+/// Stroke of the edge under the pointer
+pub const GRAPH_EDGE_HOVER: ThemeToken = ThemeToken::new_static("feathers.graph.edge.hover");
+/// Edge strokes, one per [`GraphEdgeTone`](crate::controls::GraphEdgeTone)
+pub const GRAPH_EDGE_TONES: [ThemeToken; 8] = [
+    ThemeToken::new_static("feathers.graph.edge.tone.0"),
+    ThemeToken::new_static("feathers.graph.edge.tone.1"),
+    ThemeToken::new_static("feathers.graph.edge.tone.2"),
+    ThemeToken::new_static("feathers.graph.edge.tone.3"),
+    ThemeToken::new_static("feathers.graph.edge.tone.4"),
+    ThemeToken::new_static("feathers.graph.edge.tone.5"),
+    ThemeToken::new_static("feathers.graph.edge.tone.6"),
+    ThemeToken::new_static("feathers.graph.edge.tone.7"),
+];
+
 /// Semantic tokens.
 ///
 /// Terms:

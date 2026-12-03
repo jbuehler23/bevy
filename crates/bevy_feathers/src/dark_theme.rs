@@ -4,14 +4,14 @@ use crate::{
     theme::SurfaceLevel,
     tokens::{self, semantic},
 };
-use bevy_color::{Alpha, Color, Luminance};
+use bevy_color::{Alpha, Color, Luminance, Mix, Oklcha};
 use bevy_platform::collections::HashMap;
 
-use crate::theme::ThemeProps;
+use crate::theme::{SemanticToken, ThemeProps};
 
 /// Create a [`ThemeProps`] object and populate it with the colors for the default dark theme.
 pub fn create_dark_theme() -> ThemeProps {
-    ThemeProps {
+    let mut theme = ThemeProps {
         semantic_base: HashMap::from([
             (semantic::SURFACE_WINDOW, palette::GRAY_0),
             (semantic::SURFACE_PANE_BODY, palette::GRAY_1),
@@ -400,6 +400,62 @@ pub fn create_dark_theme() -> ThemeProps {
             (tokens::DIALOG_HEADER_BG, semantic::SURFACE_WINDOW),
             (tokens::DIALOG_TEXT, semantic::TEXT_DEFAULT),
             (tokens::DIALOG_HEADER_TEXT, semantic::TEXT_DEFAULT),
+            (tokens::GRAPH_CANVAS_BG, semantic::SURFACE_PANE_BODY),
+            (tokens::GRAPH_CANVAS_DOT, semantic::BORDER_DEFAULT),
+            (tokens::GRAPH_NODE_BG, semantic::SURFACE_GROUP),
+            (tokens::GRAPH_NODE_BG_HOVER, semantic::FILL_FIELD_HOVER),
+            (tokens::GRAPH_NODE_BG_DIMMED, semantic::FILL_SOLID_DISABLED),
+            (tokens::GRAPH_NODE_BORDER, semantic::BORDER_DEFAULT),
+            (
+                tokens::GRAPH_NODE_BORDER_SELECTED,
+                semantic::FILL_ACCENT_DEFAULT,
+            ),
+            (tokens::GRAPH_NODE_BORDER_DIMMED, semantic::SURFACE_GROUP),
+            (tokens::GRAPH_NODE_TEXT, semantic::TEXT_DEFAULT),
+            (tokens::GRAPH_NODE_TEXT_DIMMED, semantic::TEXT_DISABLED),
+            (tokens::GRAPH_EDGE_LABEL_BG, semantic::SURFACE_GROUP),
+            (tokens::GRAPH_EDGE_HOVER, EDGE_HOVER),
         ]),
+    };
+    theme.semantic_base.insert(EDGE_HOVER, palette::WHITE);
+    for (token, (tone, color)) in tokens::GRAPH_EDGE_TONES
+        .into_iter()
+        .zip(TONES.into_iter().zip(tones()))
+    {
+        theme.token_assignments.insert(token, tone.clone());
+        theme.semantic_base.insert(tone, color);
     }
+    theme
+}
+
+/// The stroke of a graph edge under the pointer.
+const EDGE_HOVER: SemanticToken = SemanticToken::new_static("graph.edge.hover");
+
+/// Eight colors for telling graph edges apart.
+const TONES: [SemanticToken; 8] = [
+    SemanticToken::new_static("tone.0"),
+    SemanticToken::new_static("tone.1"),
+    SemanticToken::new_static("tone.2"),
+    SemanticToken::new_static("tone.3"),
+    SemanticToken::new_static("tone.4"),
+    SemanticToken::new_static("tone.5"),
+    SemanticToken::new_static("tone.6"),
+    SemanticToken::new_static("tone.7"),
+];
+
+/// Eight tones built from the palette, spread in hue and lightness: the dim label gray, the
+/// accent, the axis colors and the warning color, plus mixes between pairs of them.
+fn tones() -> [Color; 8] {
+    let mix =
+        |a: Color, b: Color, t: f32| -> Color { Oklcha::from(a).mix(&Oklcha::from(b), t).into() };
+    [
+        palette::LIGHT_GRAY_2,
+        palette::ACCENT.lighter(0.15),
+        palette::Y_AXIS.lighter(0.08),
+        palette::WARNING.lighter(0.06),
+        palette::X_AXIS.lighter(0.08),
+        mix(palette::X_AXIS, palette::ACCENT, 0.5).lighter(0.14),
+        mix(palette::Y_AXIS, palette::ACCENT, 0.5).lighter(0.2),
+        mix(palette::X_AXIS, palette::ACCENT, 0.2).lighter(0.24),
+    ]
 }

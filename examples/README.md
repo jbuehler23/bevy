@@ -619,6 +619,7 @@ Example | Description
 [Editable Text Filter](../examples/ui/text/editable_text_filter.rs) | Demonstrates an 8-character hex input using EditableTextFilter
 [Feathers Counter](../examples/ui/widgets/feathers_counter.rs) | Simple counter using feathers
 [Feathers Dock](../examples/ui/widgets/feathers_dock.rs) | A dock layout styled with Feathers
+[Feathers Graph Canvas](../examples/ui/widgets/feathers_graph.rs) | A graph canvas styled with Feathers, with tones, labels, routed edges and dimming
 [Feathers Number Input](../examples/ui/widgets/feathers_number_input.rs) | Feathers Number Input Options
 [Feathers Widgets](../examples/ui/widgets/feathers_gallery.rs) | Gallery of Feathers Widgets
 [Fixed Node](../examples/ui/layout/fixed_node.rs) | Demonstrates how to use FixedNode to lay out a UI node as a root node

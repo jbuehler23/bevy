@@ -92,6 +92,8 @@ impl Plugin for FeathersCorePlugin {
         embedded_asset!(app, "assets/shaders/alpha_pattern.wesl");
         embedded_asset!(app, "assets/shaders/color_plane.wesl");
         embedded_asset!(app, "assets/shaders/color_wheel.wesl");
+        embedded_asset!(app, "assets/shaders/graph_backdrop.wesl");
+        embedded_asset!(app, "assets/shaders/graph_edge.wesl");
 
         app.add_plugins((
             ControlsPlugin,

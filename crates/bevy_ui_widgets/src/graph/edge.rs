@@ -11,6 +11,7 @@ use bevy_ecs::{
     query::{Added, Changed, Or, With},
     reflect::ReflectComponent,
     system::{Commands, Query, Res},
+    template::FromTemplate,
     world::Ref,
 };
 use bevy_math::{Dir2, Vec2};
@@ -50,7 +51,7 @@ const TOUCH_TOLERANCE: f32 = 10.0;
 pub struct GraphEdge;
 
 /// The node a [`GraphEdge`] leaves from.
-#[derive(Component, Clone, Debug, PartialEq, Eq, Reflect)]
+#[derive(Component, FromTemplate, Clone, Debug, PartialEq, Eq, Reflect)]
 #[relationship(relationship_target = OutgoingEdges)]
 #[reflect(Component, Clone, Debug, PartialEq)]
 pub struct EdgeFrom(#[entities] pub Entity);
@@ -62,7 +63,7 @@ pub struct EdgeFrom(#[entities] pub Entity);
 pub struct OutgoingEdges(Vec<Entity>);
 
 /// The node a [`GraphEdge`] arrives at.
-#[derive(Component, Clone, Debug, PartialEq, Eq, Reflect)]
+#[derive(Component, FromTemplate, Clone, Debug, PartialEq, Eq, Reflect)]
 #[relationship(relationship_target = IncomingEdges)]
 #[reflect(Component, Clone, Debug, PartialEq)]
 pub struct EdgeTo(#[entities] pub Entity);
