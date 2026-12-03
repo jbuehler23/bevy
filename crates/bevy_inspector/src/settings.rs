@@ -618,6 +618,7 @@ mod tests {
     use bevy_settings::SettingsPlugin;
     use bevy_time::TimeUpdateStrategy;
     use bevy_ui::{percent, Node, PositionType};
+    use bevy_ui_widgets::DockEdge;
     use core::time::Duration;
 
     use super::*;
@@ -832,7 +833,11 @@ mod tests {
         let mut app = settings_app(&dir, |app| {
             app.register_inspector_panel(
                 "app.gone",
-                InspectorPanel::new("Gone", InspectorPanelPlacement::Bottom, empty_panel),
+                InspectorPanel::new(
+                    "Gone",
+                    InspectorPanelPlacement::edge(DockEdge::Bottom),
+                    empty_panel,
+                ),
             );
         });
         press(&mut app);
@@ -842,7 +847,11 @@ mod tests {
         let mut fresh = settings_app(&dir, |app| {
             app.register_inspector_panel(
                 "app.new",
-                InspectorPanel::new("New", InspectorPanelPlacement::Right, empty_panel),
+                InspectorPanel::new(
+                    "New",
+                    InspectorPanelPlacement::edge(DockEdge::Right),
+                    empty_panel,
+                ),
             );
         });
         press(&mut fresh);
@@ -870,7 +879,11 @@ mod tests {
         press(&mut app);
         app.register_inspector_panel(
             "app.late",
-            InspectorPanel::new("Late", InspectorPanelPlacement::Right, empty_panel),
+            InspectorPanel::new(
+                "Late",
+                InspectorPanelPlacement::edge(DockEdge::Right),
+                empty_panel,
+            ),
         );
         frames(&mut app, 3);
         assert!(!is_open(&mut app, "app.late"));

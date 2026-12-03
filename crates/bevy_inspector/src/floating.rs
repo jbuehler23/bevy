@@ -16,9 +16,12 @@
 //! [`FloatingLayout`] keeps the rectangle of each box and the order the boxes are stacked in, by
 //! panel key, across hiding the inspector and switching presentations. A panel opened for the
 //! first time starts at the rectangle set with [`InspectorPanel::with_floating_rect`], or else
-//! at the edge of its [`InspectorPanelPlacement`]: left panels share the left edge from top to
-//! bottom, right panels the right edge, and bottom panels the bottom edge between them. Boxes are
-//! pulled back into view when they are spawned and when the window changes size.
+//! at the edge its [`InspectorPanelPlacement`] leads to: the edge it names, or the edge of the
+//! panel it is placed within or beside, or for a reference to [`InspectorPanels::APP`] or to a key
+//! with no registration, the edge a dock falls back to. Left panels share the left edge from top
+//! to bottom, right panels the right edge, and top and bottom panels the top and bottom edges
+//! between them. Boxes are pulled back into view when they are spawned and when the window changes
+//! size.
 
 use alloc::{
     string::{String, ToString},
@@ -57,7 +60,7 @@ use bevy_ui::{
     FlexDirection, GlobalZIndex, Node, Overflow, PositionType, UiRect, UiScale, UiTransform, Val,
     Val2,
 };
-use bevy_ui_widgets::{Dialog, DialogDragHandle, DialogResize, DialogStack, DockSystems};
+use bevy_ui_widgets::{Dialog, DialogDragHandle, DialogResize, DialogStack, DockEdge, DockSystems};
 
 use crate::{
     actions::{ClosePanel, PANEL_CONTEXT},
@@ -255,17 +258,12 @@ const LEFT_SHARE: f32 = 1.0 / 5.3;
 const RIGHT_SHARE: f32 = 1.3 / 5.3;
 const BOTTOM_SHARE: f32 = 0.25;
 
-/// Where box `index` of the `count` panels with `placement` starts in an inspector of `view` size.
-pub(crate) fn placement_rect(
-    placement: InspectorPanelPlacement,
-    index: usize,
-    count: usize,
-    view: Vec2,
-) -> Rect {
+/// Where box `index` of the `count` panels at `edge` starts in an inspector of `view` size.
+pub(crate) fn placement_rect(edge: DockEdge, index: usize, count: usize, view: Vec2) -> Rect {
     let left_width = (view.x * LEFT_SHARE).round().max(FLOATING_MIN_SIZE.x);
     let right_width = (view.x * RIGHT_SHARE).round().max(FLOATING_MIN_SIZE.x);
-    match placement {
-        InspectorPanelPlacement::Left | InspectorPanelPlacement::Right => {
+    match edge {
+        DockEdge::Left | DockEdge::Right => {
             let (y, height, cascade) = tile(
                 MARGIN,
                 view.y - 2.0 * MARGIN,
@@ -273,25 +271,50 @@ pub(crate) fn placement_rect(
                 count,
                 FLOATING_MIN_SIZE.y,
             );
-            let x = match placement {
-                InspectorPanelPlacement::Left => MARGIN + cascade,
+            let x = match edge {
+                DockEdge::Left => MARGIN + cascade,
                 _ => view.x - MARGIN - right_width - cascade,
             };
-            let width = match placement {
-                InspectorPanelPlacement::Left => left_width,
+            let width = match edge {
+                DockEdge::Left => left_width,
                 _ => right_width,
             };
             Rect::new(x, y, x + width, y + height)
         }
-        InspectorPanelPlacement::Bottom => {
+        DockEdge::Top | DockEdge::Bottom => {
             let start = 2.0 * MARGIN + left_width;
             let end = view.x - 2.0 * MARGIN - right_width;
             let (x, width, cascade) = tile(start, end - start, index, count, FLOATING_MIN_SIZE.x);
             let height = (view.y * BOTTOM_SHARE).round().max(FLOATING_MIN_SIZE.y);
-            let y = view.y - MARGIN - height - cascade;
+            let y = match edge {
+                DockEdge::Top => MARGIN + cascade,
+                _ => view.y - MARGIN - height - cascade,
+            };
             Rect::new(x, y, x + width, y + height)
         }
     }
+}
+
+/// The edge of the inspector a box for a panel at `placement` starts at: the edge it names, or the
+/// edge of the panel it refers to, or the edge a dock falls back to when there is no such panel or
+/// the references go round in a cycle.
+pub(crate) fn floating_edge(
+    panels: &InspectorPanels,
+    placement: &InspectorPanelPlacement,
+) -> DockEdge {
+    let mut current = placement;
+    for _ in 0..=panels.iter().count() {
+        let (InspectorPanelPlacement::Within(reference)
+        | InspectorPanelPlacement::Beside(reference, _)) = current
+        else {
+            return current.side();
+        };
+        match panels.get(reference) {
+            Some(panel) if reference != InspectorPanels::APP => current = panel.placement(),
+            _ => return current.side(),
+        }
+    }
+    placement.side()
 }
 
 /// The start, length and cascade offset of box `index` of `count` sharing `length` from `start`.
@@ -581,19 +604,21 @@ fn place_floating_boxes(
 
 fn default_rect(panels: &InspectorPanels, key: &str, view: Vec2) -> Rect {
     let Some(panel) = panels.get(key) else {
-        return placement_rect(InspectorPanelPlacement::Bottom, 0, 1, view);
+        return placement_rect(DockEdge::Bottom, 0, 1, view);
     };
     if let Some(rect) = panel.floating_rect() {
         return rect;
     }
-    let placement = panel.placement();
+    let edge = floating_edge(panels, panel.placement());
     let shared: Vec<&str> = panels
         .iter()
-        .filter(|(_, other)| other.placement() == placement && other.floating_rect().is_none())
+        .filter(|(_, other)| {
+            other.floating_rect().is_none() && floating_edge(panels, other.placement()) == edge
+        })
         .map(|(key, _)| key)
         .collect();
     let index = shared.iter().position(|other| *other == key).unwrap_or(0);
-    placement_rect(placement, index, shared.len(), view)
+    placement_rect(edge, index, shared.len(), view)
 }
 
 fn build_floating_panels(

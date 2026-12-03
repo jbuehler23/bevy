@@ -11,6 +11,7 @@ use bevy_editor_actions::{
 };
 use bevy_feathers::controls::FeathersTooltipContent;
 use bevy_time::TimeUpdateStrategy;
+use bevy_ui_widgets::DockEdge;
 use bevy_ui_widgets::{popover::PopoverAnchor, ShowTooltip, Tooltip};
 
 use super::actions::{
@@ -846,7 +847,10 @@ fn the_plugin_registers_the_panel_at_the_bottom_without_an_icon() {
     let panels = app.world().resource::<InspectorPanels>();
     let panel = panels.get(InspectorPanels::SCHEDULES).unwrap();
     assert_eq!(panel.title(), "Schedules");
-    assert_eq!(panel.placement(), InspectorPanelPlacement::Bottom);
+    assert_eq!(
+        panel.placement(),
+        &InspectorPanelPlacement::edge(DockEdge::Bottom)
+    );
     assert!(panel.icon().is_none());
 }
 

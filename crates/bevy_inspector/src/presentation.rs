@@ -67,9 +67,9 @@ use crate::{
     details_panel::DetailsCollapsed,
     dock::{
         build_inspector_panels, build_panel_menu, check_menu_item, close_inspector_panel,
-        follow_inspector_panels, follow_panels, inspector_dock_tree, menu_icon,
+        follow_inspector_panels, follow_panels, inspector_dock_layout, menu_icon,
         open_inspector_panel, see_through_empty_groups, set_checked, sync_panel_menu,
-        sync_tab_context_menus, InspectorDock, InspectorPanels,
+        sync_tab_context_menus, EdgeGroupPanels, InspectorDock, InspectorPanels,
     },
     entity_tree::InspectorUi,
     mode_toggle::sync_mode_toggles,
@@ -608,7 +608,7 @@ pub(crate) fn reset_layout(
     current: Res<CurrentPresentation>,
     mut panels: ResMut<InspectorPanels>,
     mut layouts: ResMut<PresentationLayouts>,
-    mut docks: Query<(Entity, &mut DockTree), With<InspectorDock>>,
+    mut docks: Query<(Entity, &mut DockTree, &mut EdgeGroupPanels), With<InspectorDock>>,
     roots: Query<&InspectorPresentationRoot>,
     parents: Query<&ChildOf>,
 ) -> ActionResult {
@@ -616,20 +616,21 @@ pub(crate) fn reset_layout(
         panels.closed.clear();
     }
     layouts.0.remove(current.key());
-    let default = match inspector_dock_tree(&panels) {
-        Ok(tree) => tree,
+    let (default, default_edges) = match inspector_dock_layout(&panels) {
+        Ok(layout) => layout,
         Err(error) => {
             warn!("failed to build the default inspector layout: {error}");
             return ActionResult::Canceled;
         }
     };
-    for (dock, mut tree) in &mut docks {
+    for (dock, mut tree, mut edge_panels) in &mut docks {
         let in_current = parents
             .iter_ancestors(dock)
             .filter_map(|ancestor| roots.get(ancestor).ok())
             .any(|root| root.key() == current.key());
         if in_current {
             *tree = default.clone();
+            *edge_panels = default_edges.clone();
         }
     }
     commands.trigger(InspectorLayoutReset {
@@ -641,11 +642,11 @@ pub(crate) fn reset_layout(
 pub(crate) fn restore_dock_layouts(
     mut layouts: ResMut<PresentationLayouts>,
     panels: Res<InspectorPanels>,
-    mut docks: Query<(Entity, &mut DockTree), Added<InspectorDock>>,
+    mut docks: Query<(Entity, &mut DockTree, &mut EdgeGroupPanels), Added<InspectorDock>>,
     roots: Query<&InspectorPresentationRoot>,
     parents: Query<&ChildOf>,
 ) -> bevy_ecs::error::Result {
-    for (dock, mut tree) in &mut docks {
+    for (dock, mut tree, mut edge_panels) in &mut docks {
         let Some(root) = parents
             .iter_ancestors(dock)
             .find_map(|ancestor| roots.get(ancestor).ok())
@@ -656,7 +657,7 @@ pub(crate) fn restore_dock_layouts(
             continue;
         };
         *tree = layout;
-        follow_panels(&panels, &mut tree)?;
+        follow_panels(&panels, &mut tree, &mut edge_panels)?;
     }
     Ok(())
 }

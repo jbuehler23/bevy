@@ -11,6 +11,7 @@ use bevy_ecs::{
 };
 use bevy_editor_actions::{ActionMenuItem, EditorActionsWorldExt};
 use bevy_math::Vec2;
+use bevy_ui_widgets::DockEdge;
 
 #[derive(Event)]
 struct Explode;
@@ -580,7 +581,10 @@ fn the_plugin_registers_the_panel_and_the_entity_menu_entry() {
     let panels = app.world().resource::<InspectorPanels>();
     let panel = panels.get(InspectorPanels::OBSERVERS).unwrap();
     assert_eq!(panel.title(), "Observers");
-    assert_eq!(panel.placement(), InspectorPanelPlacement::Bottom);
+    assert_eq!(
+        panel.placement(),
+        &InspectorPanelPlacement::edge(DockEdge::Bottom)
+    );
     assert!(panel.icon().is_none());
     let entries = app
         .world()

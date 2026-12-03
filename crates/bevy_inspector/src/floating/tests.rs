@@ -224,8 +224,8 @@ fn set_presentation(app: &mut App, key: &str) {
     app.update();
 }
 
-fn default_rect_of(placement: InspectorPanelPlacement, index: usize, count: usize) -> Rect {
-    placement_rect(placement, index, count, VIEW)
+fn default_rect_of(edge: DockEdge, index: usize, count: usize) -> Rect {
+    placement_rect(edge, index, count, VIEW)
 }
 
 fn moved(rect: Rect, by: Vec2) -> Rect {
@@ -316,18 +316,9 @@ fn the_boxes_start_at_their_placement_without_overlapping() {
     let entities = rect_of(&mut app, ENTITIES);
     let resources = rect_of(&mut app, RESOURCES);
     let details = rect_of(&mut app, DETAILS);
-    assert_eq!(
-        entities,
-        default_rect_of(InspectorPanelPlacement::Left, 0, 2)
-    );
-    assert_eq!(
-        resources,
-        default_rect_of(InspectorPanelPlacement::Left, 1, 2)
-    );
-    assert_eq!(
-        details,
-        default_rect_of(InspectorPanelPlacement::Right, 0, 1)
-    );
+    assert_eq!(entities, default_rect_of(DockEdge::Left, 0, 2));
+    assert_eq!(resources, default_rect_of(DockEdge::Left, 1, 2));
+    assert_eq!(details, default_rect_of(DockEdge::Right, 0, 1));
     assert_eq!(entities.min.x, MARGIN);
     assert_eq!(entities.min.x, resources.min.x);
     assert!(entities.max.y < resources.min.y);
@@ -347,8 +338,8 @@ fn the_boxes_start_at_their_placement_without_overlapping() {
 #[test]
 fn two_left_panels_cascade_when_the_window_is_too_short_to_share_it() {
     let short = Vec2::new(800.0, 200.0);
-    let first = placement_rect(InspectorPanelPlacement::Left, 0, 2, short);
-    let second = placement_rect(InspectorPanelPlacement::Left, 1, 2, short);
+    let first = placement_rect(DockEdge::Left, 0, 2, short);
+    let second = placement_rect(DockEdge::Left, 1, 2, short);
     assert_eq!(first.size(), second.size());
     assert_eq!(first.height(), FLOATING_MIN_SIZE.y);
     assert_eq!(second.min.x - first.min.x, CASCADE);
@@ -358,10 +349,10 @@ fn two_left_panels_cascade_when_the_window_is_too_short_to_share_it() {
 
 #[test]
 fn bottom_panels_share_the_bottom_edge_between_the_sides() {
-    let first = default_rect_of(InspectorPanelPlacement::Bottom, 0, 2);
-    let second = default_rect_of(InspectorPanelPlacement::Bottom, 1, 2);
-    let left = default_rect_of(InspectorPanelPlacement::Left, 0, 1);
-    let right = default_rect_of(InspectorPanelPlacement::Right, 0, 1);
+    let first = default_rect_of(DockEdge::Bottom, 0, 2);
+    let second = default_rect_of(DockEdge::Bottom, 1, 2);
+    let left = default_rect_of(DockEdge::Left, 0, 1);
+    let right = default_rect_of(DockEdge::Right, 0, 1);
     assert!((first.max.y - (VIEW.y - MARGIN)).abs() < 0.01);
     assert_eq!(first.min.y, second.min.y);
     assert!(first.max.x < second.min.x);
@@ -398,7 +389,7 @@ fn opening_a_panel_spawns_its_box_at_the_default_for_its_placement() {
     assert_eq!(keys(&mut app), [ENTITIES, RESOURCES, DETAILS]);
     assert_eq!(
         rect_of(&mut app, DETAILS),
-        default_rect_of(InspectorPanelPlacement::Right, 0, 1)
+        default_rect_of(DockEdge::Right, 0, 1)
     );
 }
 
@@ -637,12 +628,8 @@ fn moving_a_panel_and_opening_it_in_a_group_are_unavailable() {
     let mut app = shown_app();
     let body = in_box::<With<FloatingPanelBody>>(&mut app, ENTITIES);
     let world = app.world_mut();
-    for placement in [
-        InspectorPanelPlacement::Left,
-        InspectorPanelPlacement::Right,
-        InspectorPanelPlacement::Bottom,
-    ] {
-        let args = MovePanel::args(ENTITIES, placement);
+    for edge in [DockEdge::Left, DockEdge::Right, DockEdge::Bottom] {
+        let args = MovePanel::args(ENTITIES, edge);
         assert!(!world
             .is_editor_action_available_with(MovePanel::ID, args)
             .unwrap());
@@ -689,15 +676,19 @@ fn an_app_rectangle_on_the_registration_is_where_the_box_starts() {
     let rect = Rect::new(400.0, 200.0, 700.0, 500.0);
     app.register_inspector_panel(
         "app.custom",
-        InspectorPanel::new("Custom", InspectorPanelPlacement::Left, || bsn! { Node })
-            .with_floating_rect(rect),
+        InspectorPanel::new(
+            "Custom",
+            InspectorPanelPlacement::edge(DockEdge::Left),
+            || bsn! { Node },
+        )
+        .with_floating_rect(rect),
     );
     press(&mut app);
     app.update();
     assert_eq!(rect_of(&mut app, "app.custom"), rect);
     assert_eq!(
         rect_of(&mut app, ENTITIES),
-        default_rect_of(InspectorPanelPlacement::Left, 0, 2)
+        default_rect_of(DockEdge::Left, 0, 2)
     );
 }
 
@@ -727,8 +718,12 @@ fn the_header_shows_only_in_a_wide_box() {
     let mut app = floating_app();
     app.register_inspector_panel(
         "app.headed",
-        InspectorPanel::new("Headed", InspectorPanelPlacement::Bottom, || bsn! { Node })
-            .with_header(|| bsn! { Node }),
+        InspectorPanel::new(
+            "Headed",
+            InspectorPanelPlacement::edge(DockEdge::Bottom),
+            || bsn! { Node },
+        )
+        .with_header(|| bsn! { Node }),
     );
     press(&mut app);
     app.update();

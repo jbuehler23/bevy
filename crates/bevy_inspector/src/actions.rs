@@ -24,6 +24,7 @@ use bevy_editor_actions::{
     EditorAction, EditorActionsAppExt, ReasonSystem,
 };
 use bevy_log::warn;
+use bevy_ui_widgets::DockEdge;
 
 use crate::{
     details_panel::{
@@ -31,8 +32,8 @@ use crate::{
         component_collapse_blocker, set_all_collapsed, set_component_collapsed, DetailsCollapsed,
         DetailsIndex, DetailsPanelSync,
     },
-    dock, entity_tree, palette, presentation, time_controls, InspectorMode,
-    InspectorPanelPlacement,
+    dock::{self, edge_name},
+    entity_tree, palette, presentation, time_controls, InspectorMode,
 };
 
 /// The context menu of a row of the entity tree. Its target argument is `entity`.
@@ -581,28 +582,30 @@ impl EditorAction for ExpandAllComponents {
     }
 }
 
-/// Moves the open panel under the `key` argument to the group of the `placement` argument, as
-/// for a panel registered with that [`InspectorPanelPlacement`]. Unavailable when it is closed
-/// or already there.
+/// Moves the open panel under the `key` argument to the group at the dock edge of the
+/// `placement` argument, as for a panel placed at that edge with
+/// [`InspectorPanelPlacement::Edge`](crate::InspectorPanelPlacement::Edge). Unavailable when it
+/// is closed or already there.
 pub struct MovePanel;
 
 impl MovePanel {
-    /// The arguments that move the panel under `key` to `placement`.
-    pub fn args(key: impl Into<String>, placement: InspectorPanelPlacement) -> ActionArgs {
-        panel_args(key).with("placement", placement.name())
+    /// The arguments that move the panel under `key` to the group at `edge` of the dock.
+    pub fn args(key: impl Into<String>, edge: DockEdge) -> ActionArgs {
+        panel_args(key).with("placement", edge_name(edge))
     }
 }
 
 impl EditorAction for MovePanel {
     const ID: &'static str = "inspector.panel.move";
     const LABEL: &'static str = "Move Panel";
-    const DESCRIPTION: &'static str = "Moves an inspector panel to the left, right or bottom group";
+    const DESCRIPTION: &'static str =
+        "Moves an inspector panel to the group at an edge of the dock";
     const PARAMETERS: &'static [ActionParam] = &[
         PANEL_KEY_PARAM,
         ActionParam::new(
             "placement",
             ActionValueKind::String,
-            "\"left\", \"right\" or \"bottom\"",
+            "\"left\", \"right\", \"top\" or \"bottom\"",
         )
         .required(),
     ];
@@ -665,11 +668,9 @@ pub(crate) fn register_inspector_actions(app: &mut App) {
 
 /// Adds the entries of the context menu of a panel's tab.
 pub(crate) fn add_panel_context_menu(app: &mut App) {
-    let move_to = |label: &str, placement| {
+    let move_to = |label: &str, edge| {
         ActionMenuEntry::action::<MovePanel>()
-            .with_args(
-                ActionArgs::new().with("placement", InspectorPanelPlacement::name(placement)),
-            )
+            .with_args(ActionArgs::new().with("placement", edge_name(edge)))
             .with_label(label)
     };
     app.add_context_menu_entry(
@@ -681,9 +682,9 @@ pub(crate) fn add_panel_context_menu(app: &mut App) {
         ActionMenuEntry::submenu(
             "Move To",
             [
-                move_to("Left", InspectorPanelPlacement::Left),
-                move_to("Right", InspectorPanelPlacement::Right),
-                move_to("Bottom", InspectorPanelPlacement::Bottom),
+                move_to("Left", DockEdge::Left),
+                move_to("Right", DockEdge::Right),
+                move_to("Bottom", DockEdge::Bottom),
             ],
         ),
     );

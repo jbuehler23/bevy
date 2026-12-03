@@ -17,6 +17,7 @@ use bevy_input::{
     ButtonState,
 };
 use bevy_input_focus::{FocusedInput, InputFocus, InputFocusVisible};
+use bevy_ui_widgets::DockEdge;
 use bevy_ui_widgets::{Tooltip, TreeView};
 
 use super::actions::{
@@ -942,7 +943,10 @@ fn the_plugin_registers_the_panel_at_the_bottom_without_an_icon() {
     let panels = app.world().resource::<InspectorPanels>();
     let panel = panels.get(InspectorPanels::ARCHETYPES).unwrap();
     assert_eq!(panel.title(), "Archetypes");
-    assert_eq!(panel.placement(), InspectorPanelPlacement::Bottom);
+    assert_eq!(
+        panel.placement(),
+        &InspectorPanelPlacement::edge(DockEdge::Bottom)
+    );
     assert!(panel.icon().is_none());
 }
 

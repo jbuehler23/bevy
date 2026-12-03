@@ -319,7 +319,7 @@ Example | Description
 Example | Description
 --- | ---
 [Custom Editor](../examples/inspector/custom_editor.rs) | Builds an editor from parts: chosen panels, a toolbar row, fewer menus and a status item
-[Custom Inspector Panel](../examples/inspector/custom_inspector_panel.rs) | Adds an app's own panel to the inspector overlay with one call
+[Custom Inspector Panel](../examples/inspector/custom_inspector_panel.rs) | Adds a custom panel to the inspector overlay
 [Diagnostics overlay](../examples/dev_tools/diagnostics_overlay.rs) | Demonstrates diagnostics overlay
 [Editor](../examples/inspector/editor.rs) | Shows the inspector as an editor with a menu bar, a dock and a status bar, and remembers its layout
 [Editor Actions](../examples/dev_tools/editor_actions.rs) | Binds buttons to editor actions that enable and disable with the app's state

@@ -25,6 +25,7 @@ use bevy::{
         InspectorPresentationPlugin, InspectorSchedulesPlugin,
     },
     prelude::*,
+    ui_widgets::DockEdge,
 };
 
 fn main() {
@@ -46,7 +47,11 @@ fn main() {
         .register_inspector_panel(InspectorPanels::DETAILS, InspectorPanel::details())
         .register_inspector_panel(
             "example.notes",
-            InspectorPanel::new("Notes", InspectorPanelPlacement::Bottom, notes_panel),
+            InspectorPanel::new(
+                "Notes",
+                InspectorPanelPlacement::edge(DockEdge::Bottom),
+                notes_panel,
+            ),
         )
         .register_editor_action::<ToggleSpin>()
         .register_editor_action::<ResetCube>()

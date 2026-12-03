@@ -43,6 +43,7 @@ use bevy::{
     },
     prelude::*,
     time::common_conditions::on_timer,
+    ui_widgets::DockEdge,
 };
 
 fn main() {
@@ -61,7 +62,11 @@ fn main() {
         ))
         .register_inspector_panel(
             "example.spin",
-            InspectorPanel::new("Spin", InspectorPanelPlacement::Bottom, spin_panel),
+            InspectorPanel::new(
+                "Spin",
+                InspectorPanelPlacement::edge(DockEdge::Bottom),
+                spin_panel,
+            ),
         )
         .register_editor_action::<ResetCube>()
         .add_editor_menu_entry(EditorMenus::DEBUG, EditorMenuEntry::Separator)

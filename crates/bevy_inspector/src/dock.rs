@@ -2,11 +2,8 @@
 //!
 //! Every [presentation](crate::presentation) shows the panels in [`InspectorPanels`] in an
 //! [`InspectorDock`]. [`InspectorDefaultPanelsPlugin`] registers the inspector's own panels there,
-//! and an app or another crate adds one with
-//! [`register_inspector_panel`](InspectorPanelAppExt::register_inspector_panel). A
-//! panel registered while a dock exists is added as the last tab of the group that holds the
-//! panels with the same [`InspectorPanelPlacement`], or in a new group if there is none. A panel
-//! registered again has its open tab rebuilt with the new title and content.
+//! and apps or other crates can add their own with
+//! [`register_inspector_panel`](InspectorPanelAppExt::register_inspector_panel).
 //!
 //! The Panel menu of [`panel_menu`] lists the registered panels and runs [`TogglePanel`] on them,
 //! and after them [`ResetLayout`].
@@ -73,44 +70,107 @@ use crate::{
 /// Its tabs follow the open and closed state of the panels, their content is built from the
 /// registry, and the group that holds no tabs is see-through. Spawn one with [`inspector_dock`].
 #[derive(Component, Clone, Copy, Debug, Default)]
+#[require(EdgeGroupPanels)]
 pub struct InspectorDock;
 
-/// The group of an [`InspectorDock`] a panel joins when the dock is first built.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+/// Where a panel goes in an [`InspectorDock`], at an edge of the whole dock or relative to the
+/// panel registered under another key.
+///
+/// The reference is looked up when the panel is placed, as a dock is built or after the panel is
+/// registered or opened while a dock exists, so panels registered before then can refer to each
+/// other in any order. In a cycle, the first panel registered is placed as if its reference were
+/// missing. A panel whose reference has no tab in the dock at that time, or that is placed within
+/// [`InspectorPanels::APP`], goes to the dock edge on that side instead, or to the bottom edge for
+/// [`Within`](Self::Within), and stays there.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum InspectorPanelPlacement {
-    /// The group left of the app.
-    Left,
-    /// The group right of the app.
-    Right,
-    /// A group below the app, created only when a panel is placed there.
-    Bottom,
+    /// In a group at this edge of the dock, which the panels placed at the same edge share.
+    Edge(DockEdge),
+    /// As the last tab of the group that holds the panel with this key.
+    Within(String),
+    /// In a new group at this edge of the group that holds the panel with this key.
+    Beside(String, DockEdge),
 }
 
 impl InspectorPanelPlacement {
-    /// The placement named `"left"`, `"right"` or `"bottom"`.
-    pub fn from_name(name: &str) -> Option<Self> {
-        match name {
-            "left" => Some(Self::Left),
-            "right" => Some(Self::Right),
-            "bottom" => Some(Self::Bottom),
-            _ => None,
+    /// Places a panel at an edge of the dock.
+    pub fn edge(edge: DockEdge) -> Self {
+        Self::Edge(edge)
+    }
+
+    /// Places a panel in the group that holds the panel with `key`.
+    pub fn within(key: impl Into<String>) -> Self {
+        Self::Within(key.into())
+    }
+
+    /// Places a panel in a new group at an edge of the group that holds the panel with `key`.
+    pub fn beside(key: impl Into<String>, edge: DockEdge) -> Self {
+        Self::Beside(key.into(), edge)
+    }
+
+    pub(crate) fn reference(&self) -> Option<&str> {
+        match self {
+            Self::Edge(_) => None,
+            Self::Within(key) | Self::Beside(key, _) => Some(key),
         }
     }
 
-    /// The name of the placement: `"left"`, `"right"` or `"bottom"`.
-    pub fn name(self) -> &'static str {
+    pub(crate) fn side(&self) -> DockEdge {
         match self {
-            Self::Left => "left",
-            Self::Right => "right",
-            Self::Bottom => "bottom",
+            Self::Edge(edge) | Self::Beside(_, edge) => *edge,
+            Self::Within(_) => DockEdge::Bottom,
         }
     }
+}
 
-    fn share_of_center(self) -> f32 {
-        match self {
-            InspectorPanelPlacement::Left | InspectorPanelPlacement::Bottom => 1.0 / 3.0,
-            InspectorPanelPlacement::Right => 1.3 / 3.0,
+/// The keys of the panels placed at an edge of a dock, with that edge. A panel placed at an edge
+/// joins a group on that side of the center that holds one of them.
+#[derive(Component, Clone, Debug, Default)]
+pub(crate) struct EdgeGroupPanels(Vec<(String, DockEdge)>);
+
+impl EdgeGroupPanels {
+    fn group(&self, tree: &DockTree, edge: DockEdge, except: Option<&str>) -> Option<DockNodeId> {
+        let center = center_group(tree)?;
+        tree.tabs()
+            .filter(|(group, tab)| {
+                let key = tab.panel.as_str();
+                *group != center
+                    && except != Some(key)
+                    && self
+                        .0
+                        .iter()
+                        .any(|(recorded, at)| *at == edge && recorded == key)
+            })
+            .map(|(group, _)| group)
+            .find(|group| side_of(tree, *group, center) == Some(edge))
+    }
+
+    fn record(&mut self, key: &str, edge: Option<DockEdge>) {
+        self.0.retain(|(recorded, _)| recorded != key);
+        if let Some(edge) = edge {
+            self.0.push((key.into(), edge));
         }
+    }
+}
+
+/// The dock edge named `"left"`, `"right"`, `"top"` or `"bottom"`.
+pub(crate) fn edge_from_name(name: &str) -> Option<DockEdge> {
+    match name {
+        "left" => Some(DockEdge::Left),
+        "right" => Some(DockEdge::Right),
+        "top" => Some(DockEdge::Top),
+        "bottom" => Some(DockEdge::Bottom),
+        _ => None,
+    }
+}
+
+/// The name of `edge`, as [`edge_from_name`] reads it.
+pub(crate) fn edge_name(edge: DockEdge) -> &'static str {
+    match edge {
+        DockEdge::Left => "left",
+        DockEdge::Right => "right",
+        DockEdge::Top => "top",
+        DockEdge::Bottom => "bottom",
     }
 }
 
@@ -178,9 +238,9 @@ impl InspectorPanel {
         &self.title
     }
 
-    /// The group the panel joins when a dock is first built.
-    pub fn placement(&self) -> InspectorPanelPlacement {
-        self.placement
+    /// Where the panel goes in a dock.
+    pub fn placement(&self) -> &InspectorPanelPlacement {
+        &self.placement
     }
 
     /// Builds the panel's content, which is spawned as the only child of the tab's content.
@@ -205,54 +265,62 @@ pub(crate) struct RegisteredPanel {
 }
 
 impl InspectorPanel {
-    /// The inspector's entity tree, placed on the left.
+    /// The inspector's entity tree, placed at the left edge.
     pub fn entities() -> Self {
-        Self::new("Entities", InspectorPanelPlacement::Left, entity_tree_body)
-            .with_icon(icons::ENTITIES_PANEL)
+        Self::new(
+            "Entities",
+            InspectorPanelPlacement::edge(DockEdge::Left),
+            entity_tree_body,
+        )
+        .with_icon(icons::ENTITIES_PANEL)
     }
 
-    /// The inspector's list of the world's resources, placed on the left.
+    /// The inspector's list of the world's resources, placed within the entity tree's group.
     pub fn resources() -> Self {
         Self::new(
             "Resources",
-            InspectorPanelPlacement::Left,
+            InspectorPanelPlacement::within(InspectorPanels::ENTITIES),
             resource_list_body,
         )
         .with_icon(icons::RESOURCES_PANEL)
     }
 
-    /// The inspector's list of the world's observers, placed at the bottom. It has no icon.
+    /// The inspector's list of the world's observers, placed at the bottom edge. It has no icon.
     pub fn observers() -> Self {
         Self::new(
             "Observers",
-            InspectorPanelPlacement::Bottom,
+            InspectorPanelPlacement::edge(DockEdge::Bottom),
             observer_list_body,
         )
     }
 
-    /// The inspector's list of the world's archetypes, placed at the bottom. It has no icon.
+    /// The inspector's list of the world's archetypes, placed at the bottom edge. It has no icon.
     pub fn archetypes() -> Self {
         Self::new(
             "Archetypes",
-            InspectorPanelPlacement::Bottom,
+            InspectorPanelPlacement::edge(DockEdge::Bottom),
             archetype_list_body,
         )
     }
 
-    /// The inspector's tree of the world's schedules and their systems, placed at the bottom. It
-    /// has no icon.
+    /// The inspector's tree of the world's schedules and their systems, placed at the bottom
+    /// edge. It has no icon.
     pub fn schedules() -> Self {
         Self::new(
             "Schedules",
-            InspectorPanelPlacement::Bottom,
+            InspectorPanelPlacement::edge(DockEdge::Bottom),
             schedule_list_body,
         )
     }
 
-    /// The inspector's details of the selected entity, placed on the right.
+    /// The inspector's details of the selected entity, placed at the right edge.
     pub fn details() -> Self {
-        Self::new("Details", InspectorPanelPlacement::Right, details_body)
-            .with_icon(icons::DETAILS_PANEL)
+        Self::new(
+            "Details",
+            InspectorPanelPlacement::edge(DockEdge::Right),
+            details_body,
+        )
+        .with_icon(icons::DETAILS_PANEL)
     }
 }
 
@@ -276,8 +344,8 @@ impl Plugin for InspectorDefaultPanelsPlugin {
 
 /// The panels of the inspector by dock panel key, in registration order.
 ///
-/// It starts empty. Registration order is the order of tabs in a group. It also keeps the keys of
-/// closed panels, which every dock leaves out.
+/// It starts empty. Registration order is the order of tabs in a group, and a panel placed within
+/// another follows it. It also keeps the keys of closed panels, which every dock leaves out.
 #[derive(Resource, Default)]
 pub struct InspectorPanels {
     panels: Vec<RegisteredPanel>,
@@ -301,11 +369,19 @@ impl InspectorPanels {
     /// The key of the schedule list panel, which
     /// [`InspectorSchedulesPlugin`](crate::schedule_list::InspectorSchedulesPlugin) registers.
     pub const SCHEDULES: &'static str = "inspector.schedules";
+    /// The key of the group in the middle that shows the app. It is not a panel, so it cannot be
+    /// registered or closed.
+    pub const APP: &'static str = "inspector.app";
 
     /// Registers a panel under `key`. A panel registered again replaces its title and content in
-    /// open tabs, which stay where they are when the placement changes.
+    /// open tabs, which stay where they are when the placement changes. A panel under
+    /// [`APP`](Self::APP) is not registered.
     pub fn register(&mut self, key: impl Into<String>, panel: InspectorPanel) -> &mut Self {
         let key = key.into();
+        if key == Self::APP {
+            warn!("No inspector panel can be registered under {}.", Self::APP);
+            return self;
+        }
         let revision = self.next_revision;
         self.next_revision += 1;
         match self
@@ -357,6 +433,28 @@ impl InspectorPanels {
 pub trait InspectorPanelAppExt {
     /// Registers a panel in [`InspectorPanels`], whether or not
     /// [`InspectorPlugin`](crate::InspectorPlugin) has been added.
+    ///
+    /// A panel registered while a dock exists is added to it at the panel's placement. A panel
+    /// registered again has its open tab rebuilt with the new title and content, and the tab
+    /// stays where it is.
+    ///
+    /// ```
+    /// # use bevy_app::App;
+    /// # use bevy_inspector::{
+    /// #     InspectorPanel, InspectorPanelAppExt, InspectorPanelPlacement, InspectorPanels,
+    /// # };
+    /// # use bevy_scene::{bsn, Scene};
+    /// # use bevy_ui::Node;
+    /// # fn stats() -> impl Scene { bsn! { Node } }
+    /// App::new().register_inspector_panel(
+    ///     "app.stats",
+    ///     InspectorPanel::new(
+    ///         "Stats",
+    ///         InspectorPanelPlacement::within(InspectorPanels::DETAILS),
+    ///         stats,
+    ///     ),
+    /// );
+    /// ```
     fn register_inspector_panel(
         &mut self,
         key: impl Into<String>,
@@ -379,8 +477,8 @@ impl InspectorPanelAppExt for App {
 
 /// Opens the panel under `key` in every [`InspectorDock`] and makes it the active tab of its group.
 ///
-/// A closed panel joins its [`InspectorPanelPlacement`] group as a new tab, and a closed key with
-/// no registration joins the bottom group. With a [`group`](Self::group), the dock of that group
+/// A closed panel is placed again at its [`InspectorPanelPlacement`], and a closed key with no
+/// registration goes to the group at the bottom edge. With a [`group`](Self::group), the dock of that group
 /// shows the panel there instead, moving its tab from another group if needed. It also marks the
 /// panel open in [`InspectorPanels`], so a dock spawned later is built with it. A hidden dock
 /// changes right away.
@@ -502,10 +600,10 @@ pub(crate) fn build_panel_body(
 
 pub(crate) fn follow_inspector_panels(
     panels: Res<InspectorPanels>,
-    mut docks: Query<&mut DockTree, With<InspectorDock>>,
+    mut docks: Query<(&mut DockTree, &mut EdgeGroupPanels), With<InspectorDock>>,
 ) -> bevy_ecs::error::Result {
-    for mut tree in &mut docks {
-        follow_panels(&panels, &mut tree)?;
+    for (mut tree, mut edge_panels) in &mut docks {
+        follow_panels(&panels, &mut tree, &mut edge_panels)?;
     }
     Ok(())
 }
@@ -514,6 +612,7 @@ pub(crate) fn follow_inspector_panels(
 pub(crate) fn follow_panels(
     panels: &InspectorPanels,
     tree: &mut DockTree,
+    edge_panels: &mut EdgeGroupPanels,
 ) -> Result<(), DockError> {
     for key in &panels.closed {
         remove_tabs(tree, key)?;
@@ -521,10 +620,34 @@ pub(crate) fn follow_panels(
     let Some(center) = center_group(tree) else {
         return Ok(());
     };
-    for (key, panel) in panels.iter() {
-        if !panels.is_closed(key) && tree.find_panel(key).is_none() {
-            add_panel(tree, panels, center, key, panel.placement())?;
-        }
+    add_missing_panels(tree, edge_panels, panels, center)
+}
+
+/// Adds the open panels of `panels` that `tree` lacks, each after the panel it refers to when
+/// that one is added too.
+fn add_missing_panels(
+    tree: &mut DockTree,
+    edge_panels: &mut EdgeGroupPanels,
+    panels: &InspectorPanels,
+    center: DockNodeId,
+) -> Result<(), DockError> {
+    let mut pending: Vec<(&str, &InspectorPanel)> = panels
+        .iter()
+        .filter(|(key, _)| !panels.is_closed(key) && tree.find_panel(key).is_none())
+        .collect();
+    while !pending.is_empty() {
+        let waits = |panel: &InspectorPanel| {
+            panel
+                .placement()
+                .reference()
+                .is_some_and(|reference| pending.iter().any(|(key, _)| *key == reference))
+        };
+        let next = pending
+            .iter()
+            .position(|(_, panel)| !waits(panel))
+            .unwrap_or(0);
+        let (key, panel) = pending.remove(next);
+        add_panel(tree, edge_panels, center, key, panel.placement())?;
     }
     Ok(())
 }
@@ -545,7 +668,7 @@ fn remove_tabs(tree: &mut DockTree, key: &str) -> Result<(), DockError> {
 pub(crate) fn open_inspector_panel(
     open: On<OpenInspectorPanel>,
     mut panels: ResMut<InspectorPanels>,
-    mut docks: Query<(Entity, &mut DockTree), With<InspectorDock>>,
+    mut docks: Query<(Entity, &mut DockTree, &mut EdgeGroupPanels), With<InspectorDock>>,
     groups: Query<&DockNodeBinding>,
 ) -> bevy_ecs::error::Result {
     let key = open.key.as_str();
@@ -556,9 +679,9 @@ pub(crate) fn open_inspector_panel(
     }
     let placement = panels
         .get(key)
-        .map(InspectorPanel::placement)
-        .or(was_closed.then_some(InspectorPanelPlacement::Bottom));
-    for (dock, mut tree) in &mut docks {
+        .map(|panel| panel.placement().clone())
+        .or_else(|| was_closed.then(|| InspectorPanelPlacement::edge(DockEdge::Bottom)));
+    for (dock, mut tree, mut edge_panels) in &mut docks {
         if let Some(target) =
             target.filter(|target| target.dock == dock && tree.leaf(target.node).is_some())
         {
@@ -577,10 +700,10 @@ pub(crate) fn open_inspector_panel(
             continue;
         }
         if tree.find_panel(key).is_none() {
-            let (Some(placement), Some(center)) = (placement, center_group(&tree)) else {
+            let (Some(placement), Some(center)) = (placement.as_ref(), center_group(&tree)) else {
                 continue;
             };
-            add_panel(&mut tree, &panels, center, key, placement)?;
+            add_panel(&mut tree, &mut edge_panels, center, key, placement)?;
         }
         if let Some((leaf, tab)) = tree.find_panel(key) {
             tree.set_active(leaf, tab)?;
@@ -919,61 +1042,58 @@ fn pass_pointer(commands: &mut Commands, entity: Entity, pass: bool) {
 
 fn add_panel(
     tree: &mut DockTree,
-    panels: &InspectorPanels,
+    edge_panels: &mut EdgeGroupPanels,
     center: DockNodeId,
     key: &str,
-    placement: InspectorPanelPlacement,
+    placement: &InspectorPanelPlacement,
 ) -> Result<(), DockError> {
-    if let Some(group) = placement_group(tree, panels, placement, None) {
-        let active = tree.leaf(group).and_then(DockLeaf::active);
-        tree.add_tab(group, key)?;
-        if let Some(active) = active {
-            tree.set_active(group, active)?;
+    let reference = match placement {
+        InspectorPanelPlacement::Beside(reference, _) if reference == InspectorPanels::APP => {
+            Some(center)
         }
-        return Ok(());
+        InspectorPanelPlacement::Within(reference) if reference == InspectorPanels::APP => None,
+        _ => placement
+            .reference()
+            .and_then(|reference| tree.find_panel(reference))
+            .map(|(group, _)| group),
+    };
+    match (placement, reference) {
+        (InspectorPanelPlacement::Within(_), Some(group)) => {
+            edge_panels.record(key, None);
+            add_inactive_tab(tree, group, key)
+        }
+        (InspectorPanelPlacement::Beside(reference, edge), Some(group)) => {
+            edge_panels.record(key, None);
+            let (new_group, _) = tree.split(group, *edge, key)?;
+            if reference == InspectorPanels::APP {
+                set_share_of_center(tree, new_group, center, *edge);
+            }
+            Ok(())
+        }
+        _ => {
+            let edge = placement.side();
+            edge_panels.record(key, Some(edge));
+            if let Some(group) = edge_panels.group(tree, edge, None) {
+                return add_inactive_tab(tree, group, key);
+            }
+            let (group, _) = tree.split(tree.root(), edge, key)?;
+            set_share_of_center(tree, group, center, edge);
+            Ok(())
+        }
     }
-    let (target, edge) = placement_edge(tree, center, placement);
-    let (group, _) = tree.split(target, edge, key)?;
-    size_new_group(tree, group, center, placement);
+}
+
+fn add_inactive_tab(tree: &mut DockTree, group: DockNodeId, key: &str) -> Result<(), DockError> {
+    let active = tree.leaf(group).and_then(DockLeaf::active);
+    tree.add_tab(group, key)?;
+    if let Some(active) = active {
+        tree.set_active(group, active)?;
+    }
     Ok(())
 }
 
-/// The group for panels registered with `placement`, leaving out the panel under `except`: a group
-/// on that side of the app whose tabs are mostly of that placement.
-fn placement_group(
-    tree: &DockTree,
-    panels: &InspectorPanels,
-    placement: InspectorPanelPlacement,
-    except: Option<&str>,
-) -> Option<DockNodeId> {
-    let center = center_group(tree)?;
-    tree.leaves()
-        .filter(|(leaf, _)| *leaf != center)
-        .find(|(leaf, group)| {
-            let (mut same, mut other) = (0, 0);
-            for tab in group.tabs() {
-                if except == Some(tab.panel.as_str()) {
-                    continue;
-                }
-                match panels
-                    .get(tab.panel.as_str())
-                    .map(InspectorPanel::placement)
-                {
-                    Some(registered) if registered == placement => same += 1,
-                    Some(_) => other += 1,
-                    None => {}
-                }
-            }
-            same > other && side_of(tree, *leaf, center) == Some(placement)
-        })
-        .map(|(leaf, _)| leaf)
-}
-
-fn side_of(
-    tree: &DockTree,
-    leaf: DockNodeId,
-    center: DockNodeId,
-) -> Option<InspectorPanelPlacement> {
+/// The side of `center` that `leaf` is on, as the edge of the split they share.
+fn side_of(tree: &DockTree, leaf: DockNodeId, center: DockNodeId) -> Option<DockEdge> {
     let path = |mut node: DockNodeId| {
         let mut path = alloc::vec![node];
         while let Some(parent) = tree.parent_of(node) {
@@ -994,63 +1114,47 @@ fn side_of(
     let split = tree.node(leaf_path[shared]).and_then(DockNode::as_split)?;
     let position = |node| split.children().iter().position(|child| child.node == node);
     let before = position(leaf_path[shared - 1])? < position(center_path[center_index - 1])?;
-    match (split.orientation(), before) {
-        (ControlOrientation::Horizontal, true) => Some(InspectorPanelPlacement::Left),
-        (ControlOrientation::Horizontal, false) => Some(InspectorPanelPlacement::Right),
-        (ControlOrientation::Vertical, false) => Some(InspectorPanelPlacement::Bottom),
-        (ControlOrientation::Vertical, true) => None,
-    }
+    Some(match (split.orientation(), before) {
+        (ControlOrientation::Horizontal, true) => DockEdge::Left,
+        (ControlOrientation::Horizontal, false) => DockEdge::Right,
+        (ControlOrientation::Vertical, true) => DockEdge::Top,
+        (ControlOrientation::Vertical, false) => DockEdge::Bottom,
+    })
 }
 
-/// Where a new group for `placement` goes: the edge of the dock beside the app, or below it.
-fn placement_edge(
-    tree: &DockTree,
-    center: DockNodeId,
-    placement: InspectorPanelPlacement,
-) -> (DockNodeId, DockEdge) {
-    match placement {
-        InspectorPanelPlacement::Left => (tree.root(), DockEdge::Left),
-        InspectorPanelPlacement::Right => (tree.root(), DockEdge::Right),
-        InspectorPanelPlacement::Bottom => (center, DockEdge::Bottom),
-    }
-}
-
-fn size_new_group(
-    tree: &mut DockTree,
-    group: DockNodeId,
-    center: DockNodeId,
-    placement: InspectorPanelPlacement,
-) {
-    if let Some((split, sizes)) = new_group_sizes(tree, group, center, placement) {
+fn set_share_of_center(tree: &mut DockTree, group: DockNodeId, center: DockNodeId, edge: DockEdge) {
+    if let Some((split, sizes)) = new_group_sizes(tree, group, center, edge) {
         tree.set_sizes(split, &sizes).ok();
     }
 }
 
-/// Moves the tab of the panel under `key` to the group of `placement`, chosen as for a panel
-/// registered there, and makes it active. Returns whether it moved.
+/// Moves the tab of the panel under `key` to the group at `edge` of the dock, chosen as for a
+/// panel placed at that edge, and makes it active. Returns whether it moved.
 pub(crate) fn move_panel_tab(
     tree: &mut DockTree,
-    panels: &InspectorPanels,
+    edge_panels: &mut EdgeGroupPanels,
     key: &str,
-    placement: InspectorPanelPlacement,
+    edge: DockEdge,
 ) -> Result<bool, DockError> {
     let (Some((leaf, tab)), Some(center)) = (tree.find_panel(key), center_group(tree)) else {
         return Ok(false);
     };
-    match placement_group(tree, panels, placement, Some(key)) {
+    match edge_panels.group(tree, edge, Some(key)) {
         Some(group) if group == leaf => Ok(false),
         Some(group) => {
             tree.move_tab(tab, group, None)?;
+            edge_panels.record(key, Some(edge));
             Ok(true)
         }
         None => {
             let alone = tree.leaf(leaf).is_some_and(|leaf| leaf.tabs().len() == 1);
-            let (target, edge) = placement_edge(tree, center, placement);
-            if alone && at_edge(tree, leaf, target, edge) {
+            let root = tree.root();
+            if alone && at_edge(tree, leaf, root, edge) {
                 return Ok(false);
             }
-            let group = tree.move_tab_to_edge(tab, target, edge)?;
-            size_new_group(tree, group, center, placement);
+            let group = tree.move_tab_to_edge(tab, root, edge)?;
+            set_share_of_center(tree, group, center, edge);
+            edge_panels.record(key, Some(edge));
             Ok(true)
         }
     }
@@ -1083,26 +1187,27 @@ fn at_edge(tree: &DockTree, leaf: DockNodeId, target: DockNodeId, edge: DockEdge
     })
 }
 
-/// Moves the open panel under the `key` argument to the group of the `placement` argument,
-/// `"left"`, `"right"` or `"bottom"`, in every [`InspectorDock`]. Canceled when it moved nowhere.
+/// Moves the open panel under the `key` argument to the group at the dock edge named by the
+/// `placement` argument, `"left"`, `"right"`, `"top"` or `"bottom"`, in every [`InspectorDock`].
+/// Canceled when it moved nowhere.
 pub(crate) fn move_panel(
     In(args): In<ActionArgs>,
-    panels: Res<InspectorPanels>,
-    mut docks: Query<&mut DockTree, With<InspectorDock>>,
+    mut docks: Query<(&mut DockTree, &mut EdgeGroupPanels), With<InspectorDock>>,
 ) -> ActionResult {
-    let (Some(key), Some(placement)) = (
+    let (Some(key), Some(edge)) = (
         args.get_str("key"),
-        args.get_str("placement")
-            .and_then(InspectorPanelPlacement::from_name),
+        args.get_str("placement").and_then(edge_from_name),
     ) else {
         return ActionResult::Canceled;
     };
     let mut moved = false;
-    for mut tree in &mut docks {
+    for (mut tree, mut edge_panels) in &mut docks {
         let mut moved_tree = tree.bypass_change_detection().clone();
-        match move_panel_tab(&mut moved_tree, &panels, key, placement) {
+        let mut moved_edges = edge_panels.bypass_change_detection().clone();
+        match move_panel_tab(&mut moved_tree, &mut moved_edges, key, edge) {
             Ok(true) => {
                 *tree = moved_tree;
+                *edge_panels = moved_edges;
                 moved = true;
             }
             Ok(false) => {}
@@ -1116,28 +1221,23 @@ pub(crate) fn move_panel(
     }
 }
 
-/// Whether [`move_panel`] would move the open panel under the `key` argument.
 /// Why [`move_panel`] cannot move the panel of the `key` argument to the `placement` argument,
 /// or `None` when it can.
 fn move_panel_blocker(
     args: &ActionArgs,
-    panels: &InspectorPanels,
-    docks: &Query<&DockTree, With<InspectorDock>>,
+    docks: &Query<(&DockTree, &EdgeGroupPanels), With<InspectorDock>>,
 ) -> Option<&'static str> {
     let Some(key) = args.get_str("key") else {
         return Some("No panel given");
     };
-    let Some(placement) = args
-        .get_str("placement")
-        .and_then(InspectorPanelPlacement::from_name)
-    else {
+    let Some(edge) = args.get_str("placement").and_then(edge_from_name) else {
         return Some("Unknown placement");
     };
     if docks.is_empty() {
         return Some(NO_DOCK);
     }
     let mut blocker = "The panel is closed";
-    for tree in docks {
+    for (tree, edge_panels) in docks {
         if tree.find_panel(key).is_none() {
             continue;
         }
@@ -1145,7 +1245,7 @@ fn move_panel_blocker(
             blocker = "The dock has no center pane";
             continue;
         }
-        match move_panel_tab(&mut tree.clone(), panels, key, placement) {
+        match move_panel_tab(&mut tree.clone(), &mut edge_panels.clone(), key, edge) {
             Ok(true) => return None,
             Ok(false) => blocker = "Already there",
             Err(_) => blocker = "Cannot move it there",
@@ -1157,19 +1257,17 @@ fn move_panel_blocker(
 /// Whether [`move_panel`] can move the panel, see [`move_panel_blocker`].
 pub(crate) fn move_panel_available(
     In(args): In<ActionArgs>,
-    panels: Res<InspectorPanels>,
-    docks: Query<&DockTree, With<InspectorDock>>,
+    docks: Query<(&DockTree, &EdgeGroupPanels), With<InspectorDock>>,
 ) -> bool {
-    move_panel_blocker(&args, &panels, &docks).is_none()
+    move_panel_blocker(&args, &docks).is_none()
 }
 
 /// Why [`move_panel`] cannot move the panel of the `key` argument.
 pub(crate) fn move_panel_unavailable_reason(
     In(args): In<ActionArgs>,
-    panels: Res<InspectorPanels>,
-    docks: Query<&DockTree, With<InspectorDock>>,
+    docks: Query<(&DockTree, &EdgeGroupPanels), With<InspectorDock>>,
 ) -> Option<String> {
-    move_panel_blocker(&args, &panels, &docks).map(Into::into)
+    move_panel_blocker(&args, &docks).map(Into::into)
 }
 
 /// Keeps the context menu of each tab header of an [`InspectorDock`] pointing at its panel.
@@ -1204,18 +1302,22 @@ fn new_group_sizes(
     tree: &DockTree,
     group: DockNodeId,
     center: DockNodeId,
-    placement: InspectorPanelPlacement,
+    edge: DockEdge,
 ) -> Option<(DockNodeId, Vec<f32>)> {
     let split = tree.parent_of(group)?;
     let children = tree.node(split).and_then(DockNode::as_split)?.children();
     let holds_center =
         |node| core::iter::successors(Some(center), |&n| tree.parent_of(n)).any(|n| n == node);
     let center_size = children.iter().find(|child| holds_center(child.node))?.size;
+    let share_of_center = match edge {
+        DockEdge::Right => 1.3 / 3.0,
+        DockEdge::Left | DockEdge::Top | DockEdge::Bottom => 1.0 / 3.0,
+    };
     let sizes = children
         .iter()
         .map(|child| {
             if child.node == group {
-                center_size * placement.share_of_center()
+                center_size * share_of_center
             } else {
                 child.size
             }
@@ -1224,18 +1326,22 @@ fn new_group_sizes(
     Some((split, sizes))
 }
 
-/// The layout an [`InspectorDock`] starts with: the open panels of `panels` in the groups of their
+/// The layout an [`InspectorDock`] starts with: the open panels of `panels` at their
 /// [`InspectorPanelPlacement`] around a persistent center group that holds no tabs.
 pub fn inspector_dock_tree(panels: &InspectorPanels) -> Result<DockTree, DockError> {
+    inspector_dock_layout(panels).map(|(tree, _)| tree)
+}
+
+/// The layout of [`inspector_dock_tree`] with the panels it placed at an edge of the dock.
+pub(crate) fn inspector_dock_layout(
+    panels: &InspectorPanels,
+) -> Result<(DockTree, EdgeGroupPanels), DockError> {
     let mut tree = DockTree::new();
+    let mut edge_panels = EdgeGroupPanels::default();
     let center = tree.root();
     tree.set_persistent(center, true)?;
-    for (key, panel) in panels.iter() {
-        if !panels.is_closed(key) {
-            add_panel(&mut tree, panels, center, key, panel.placement())?;
-        }
-    }
-    Ok(tree)
+    add_missing_panels(&mut tree, &mut edge_panels, panels, center)?;
+    Ok((tree, edge_panels))
 }
 
 /// A dock that grows to fill its parent and shows the open panels of [`InspectorPanels`], laid
@@ -1247,9 +1353,12 @@ pub fn inspector_dock() -> impl Scene {
     bsn! {
         InspectorDock
         FeathersDock
-        template(|context| Ok(inspector_dock_tree(
-            context.entity.world().resource::<InspectorPanels>()
-        )?))
+        template(|context| {
+            let (tree, edge_panels) =
+                inspector_dock_layout(context.entity.world().resource::<InspectorPanels>())?;
+            context.entity.insert(edge_panels);
+            Ok(tree)
+        })
         Node {
             flex_grow: 1.0,
             min_width: px(0),
@@ -1303,12 +1412,12 @@ mod tests {
                 InspectorPanels::OBSERVERS,
                 InspectorPanel::new(
                     "Observers",
-                    InspectorPanelPlacement::Left,
+                    InspectorPanelPlacement::edge(DockEdge::Left),
                     observer_list_body,
                 ),
             )
             .register(InspectorPanels::DETAILS, InspectorPanel::details());
-        let mut tree = inspector_dock_tree(&panels).unwrap();
+        let (mut tree, mut edge_panels) = inspector_dock_layout(&panels).unwrap();
         let left = leaf_of(&tree, InspectorPanels::ENTITIES);
         assert_eq!(leaf_of(&tree, InspectorPanels::OBSERVERS), left);
 
@@ -1318,49 +1427,116 @@ mod tests {
         let center = center_group(&tree).unwrap();
         add_panel(
             &mut tree,
-            &panels,
+            &mut edge_panels,
             center,
             InspectorPanels::ARCHETYPES,
-            InspectorPanelPlacement::Bottom,
+            &InspectorPanelPlacement::edge(DockEdge::Bottom),
         )
         .unwrap();
         let archetypes = leaf_of(&tree, InspectorPanels::ARCHETYPES);
         assert_ne!(archetypes, left);
-        assert_eq!(
-            side_of(&tree, archetypes, center),
-            Some(InspectorPanelPlacement::Bottom)
-        );
-        assert_eq!(
-            side_of(&tree, left, center),
-            Some(InspectorPanelPlacement::Left)
-        );
+        assert_eq!(side_of(&tree, archetypes, center), Some(DockEdge::Bottom));
+        assert_eq!(side_of(&tree, left, center), Some(DockEdge::Left));
         assert_eq!(
             side_of(&tree, leaf_of(&tree, InspectorPanels::DETAILS), center),
-            Some(InspectorPanelPlacement::Right)
+            Some(DockEdge::Right)
         );
     }
 
     #[test]
-    fn a_panel_joins_the_group_on_its_side_where_its_placement_is_the_majority() {
+    fn a_panel_at_an_edge_joins_the_group_of_the_panels_placed_at_that_edge() {
         let mut panels = InspectorPanels::default();
         panels
             .register(InspectorPanels::ENTITIES, InspectorPanel::entities())
             .register(InspectorPanels::OBSERVERS, InspectorPanel::observers())
             .register(InspectorPanels::DETAILS, InspectorPanel::details());
-        let mut tree = inspector_dock_tree(&panels).unwrap();
+        let (mut tree, mut edge_panels) = inspector_dock_layout(&panels).unwrap();
         panels.register(InspectorPanels::ARCHETYPES, InspectorPanel::archetypes());
         let center = center_group(&tree).unwrap();
         add_panel(
             &mut tree,
-            &panels,
+            &mut edge_panels,
             center,
             InspectorPanels::ARCHETYPES,
-            InspectorPanelPlacement::Bottom,
+            &InspectorPanelPlacement::edge(DockEdge::Bottom),
         )
         .unwrap();
         assert_eq!(
             leaf_of(&tree, InspectorPanels::ARCHETYPES),
             leaf_of(&tree, InspectorPanels::OBSERVERS)
         );
+    }
+
+    #[test]
+    fn a_tab_dragged_to_another_side_does_not_take_its_edge_group_with_it() {
+        let mut panels = InspectorPanels::default();
+        panels
+            .register(InspectorPanels::ENTITIES, InspectorPanel::entities())
+            .register(InspectorPanels::DETAILS, InspectorPanel::details());
+        let (mut tree, mut edge_panels) = inspector_dock_layout(&panels).unwrap();
+        let left = leaf_of(&tree, InspectorPanels::ENTITIES);
+        let (_, details) = tree.find_panel(InspectorPanels::DETAILS).unwrap();
+        tree.move_tab(details, left, None).unwrap();
+        let center = center_group(&tree).unwrap();
+        add_panel(
+            &mut tree,
+            &mut edge_panels,
+            center,
+            "app.stats",
+            &InspectorPanelPlacement::edge(DockEdge::Right),
+        )
+        .unwrap();
+        let stats = leaf_of(&tree, "app.stats");
+        assert_ne!(stats, left);
+        assert_eq!(side_of(&tree, stats, center), Some(DockEdge::Right));
+    }
+
+    #[test]
+    fn moving_a_tab_to_an_edge_joins_that_edge_group_and_records_it_there() {
+        let mut panels = InspectorPanels::default();
+        panels
+            .register(InspectorPanels::ENTITIES, InspectorPanel::entities())
+            .register(InspectorPanels::RESOURCES, InspectorPanel::resources())
+            .register(InspectorPanels::DETAILS, InspectorPanel::details())
+            .register(InspectorPanels::OBSERVERS, InspectorPanel::observers());
+        let (mut tree, mut edge_panels) = inspector_dock_layout(&panels).unwrap();
+        let bottom = leaf_of(&tree, InspectorPanels::OBSERVERS);
+        assert!(move_panel_tab(
+            &mut tree,
+            &mut edge_panels,
+            InspectorPanels::ENTITIES,
+            DockEdge::Bottom
+        )
+        .unwrap());
+        assert_eq!(leaf_of(&tree, InspectorPanels::ENTITIES), bottom);
+        assert!(!move_panel_tab(
+            &mut tree,
+            &mut edge_panels,
+            InspectorPanels::ENTITIES,
+            DockEdge::Bottom
+        )
+        .unwrap());
+
+        assert!(move_panel_tab(
+            &mut tree,
+            &mut edge_panels,
+            InspectorPanels::OBSERVERS,
+            DockEdge::Right
+        )
+        .unwrap());
+        assert_eq!(
+            leaf_of(&tree, InspectorPanels::OBSERVERS),
+            leaf_of(&tree, InspectorPanels::DETAILS)
+        );
+        let center = center_group(&tree).unwrap();
+        add_panel(
+            &mut tree,
+            &mut edge_panels,
+            center,
+            "app.log",
+            &InspectorPanelPlacement::edge(DockEdge::Bottom),
+        )
+        .unwrap();
+        assert_eq!(leaf_of(&tree, "app.log"), bottom);
     }
 }

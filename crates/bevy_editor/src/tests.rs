@@ -56,8 +56,9 @@ use bevy_ui::{
     BackgroundColor, Display, InteractionDisabled, Node, UiSystems,
 };
 use bevy_ui_widgets::{
-    Activate, DockNodeBinding, DockPlugin, DockTree, MenuAction, MenuEvent, MenuFocusState,
-    MenuFocusSystem, MenuItemCheckbox, MenuPlugin, SubmenuItem, TabPlugin, ValueChange,
+    Activate, DockEdge, DockNodeBinding, DockPlugin, DockTree, MenuAction, MenuEvent,
+    MenuFocusState, MenuFocusSystem, MenuItemCheckbox, MenuPlugin, SubmenuItem, TabPlugin,
+    ValueChange,
 };
 
 use crate::{
@@ -703,7 +704,11 @@ fn the_editor_dock_shows_the_registered_panels_in_their_placements_around_a_see_
     let mut app = test_app();
     app.register_inspector_panel(
         "app.log",
-        InspectorPanel::new("Log", InspectorPanelPlacement::Bottom, app_panel),
+        InspectorPanel::new(
+            "Log",
+            InspectorPanelPlacement::edge(DockEdge::Bottom),
+            app_panel,
+        ),
     );
     show_editor(&mut app);
     let dock = single::<With<InspectorDock>>(&mut app);
@@ -738,14 +743,19 @@ fn the_editor_dock_shows_the_registered_panels_in_their_placements_around_a_see_
         .find(|(_, leaf)| leaf.is_persistent())
         .unwrap()
         .0;
-    assert_eq!(tree.parent_of(bottom), tree.parent_of(center));
-    let root_split = tree.node(tree.root()).unwrap().as_split().unwrap();
-    let columns: Vec<_> = root_split
+    let row = tree.parent_of(center).unwrap();
+    assert_eq!(tree.parent_of(bottom), Some(tree.root()));
+    assert_eq!(tree.parent_of(row), Some(tree.root()));
+    let columns: Vec<_> = tree
+        .node(row)
+        .unwrap()
+        .as_split()
+        .unwrap()
         .children()
         .iter()
         .map(|child| child.node)
         .collect();
-    assert_eq!(columns, [left, tree.parent_of(center).unwrap(), right]);
+    assert_eq!(columns, [left, center, right]);
     single::<With<AppPanel>>(&mut app);
 
     let world = app.world_mut();

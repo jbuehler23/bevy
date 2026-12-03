@@ -1076,7 +1076,11 @@ mod tests {
         let mut app = test_app();
         app.register_inspector_panel(
             "app.plain",
-            InspectorPanel::new("Plain", InspectorPanelPlacement::Left, panel_body),
+            InspectorPanel::new(
+                "Plain",
+                InspectorPanelPlacement::edge(DockEdge::Left),
+                panel_body,
+            ),
         );
         press(&mut app);
         let left = group_with(&mut app, ENTITIES);
@@ -1170,13 +1174,21 @@ mod tests {
         let mut app = test_app();
         app.register_inspector_panel(
             "app.first",
-            InspectorPanel::new("First", InspectorPanelPlacement::Left, panel_body)
-                .with_header(first_header),
+            InspectorPanel::new(
+                "First",
+                InspectorPanelPlacement::edge(DockEdge::Left),
+                panel_body,
+            )
+            .with_header(first_header),
         )
         .register_inspector_panel(
             "app.second",
-            InspectorPanel::new("Second", InspectorPanelPlacement::Left, panel_body)
-                .with_header(second_header),
+            InspectorPanel::new(
+                "Second",
+                InspectorPanelPlacement::edge(DockEdge::Left),
+                panel_body,
+            )
+            .with_header(second_header),
         );
         press(&mut app);
         let left = group_with(&mut app, ENTITIES);
