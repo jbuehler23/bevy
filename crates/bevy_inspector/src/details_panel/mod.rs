@@ -402,6 +402,7 @@ pub struct DetailsIndex {
     empty: Option<EmptyState>,
     changed: HashMap<ComponentKey, Tick>,
     inspector_writes: HashMap<(Entity, ComponentKey), Tick>,
+    filtered: HashSet<ComponentKey>,
 }
 
 impl DetailsIndex {
@@ -416,6 +417,12 @@ impl DetailsIndex {
     /// The group entity of the component with the type path `component`, if one is shown.
     pub(crate) fn group(&self, component: &str) -> Option<Entity> {
         self.groups.get(component).map(|group| group.entity)
+    }
+
+    fn shown_groups(&self) -> impl Iterator<Item = &ComponentKey> {
+        self.groups
+            .keys()
+            .filter(|key| !self.filtered.contains(*key))
     }
 
     /// The number of fields currently tracked.
@@ -517,14 +524,13 @@ pub(crate) fn all_collapse_available(
     details: &DetailsCollapsed,
 ) -> bool {
     index
-        .groups
-        .keys()
+        .shown_groups()
         .any(|key| details.is_collapsed(key) != collapsed)
 }
 
 /// Why every component the details panel shows cannot be set to `collapsed`.
 pub(crate) fn all_collapse_unavailable_reason(collapsed: bool, index: &DetailsIndex) -> String {
-    let reason = if index.groups.is_empty() {
+    let reason = if index.shown_groups().next().is_none() {
         "No components are shown"
     } else if collapsed {
         "Every component is collapsed"
@@ -542,7 +548,7 @@ pub(crate) fn set_all_collapsed(
     sync: &mut DetailsPanelSync,
 ) -> ActionResult {
     let mut changed = false;
-    for key in index.groups.keys() {
+    for key in index.shown_groups() {
         changed |= details.set_collapsed(key, collapsed);
     }
     if changed {

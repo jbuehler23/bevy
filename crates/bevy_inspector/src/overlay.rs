@@ -237,7 +237,7 @@ pub(crate) mod tests {
         app
     }
 
-    fn inherit_visibility(
+    pub(crate) fn inherit_visibility(
         roots: Query<Entity, Without<ChildOf>>,
         children: Query<&Children>,
         mut nodes: Query<(Option<&Visibility>, &mut InheritedVisibility)>,

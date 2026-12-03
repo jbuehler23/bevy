@@ -7,12 +7,13 @@ use alloc::{
 };
 
 use bevy_app::{Propagate, PropagateOver};
+use bevy_camera::visibility::Visibility;
 use bevy_ecs::{
     change_detection::{DetectChanges, Ref},
     component::Component,
     entity::Entity,
     event::EntityEvent,
-    hierarchy::Children,
+    hierarchy::{ChildOf, Children},
     observer::On,
     query::With,
     reflect::ReflectResource,
@@ -29,7 +30,8 @@ use bevy_feathers::{
     tokens,
 };
 use bevy_fuzzy::FuzzyPattern;
-use bevy_platform::collections::HashMap;
+use bevy_input_focus::InputFocus;
+use bevy_platform::collections::{HashMap, HashSet};
 use bevy_reflect::{prelude::ReflectDefault, Reflect};
 use bevy_scene::{bsn, on, Scene};
 use bevy_text::{
@@ -37,6 +39,7 @@ use bevy_text::{
     TextFont,
 };
 use bevy_ui::{px, widget::Text, Display, Node, UiRect};
+use bevy_utils::prelude::ShortName;
 
 use super::{
     rows::{descendant_with, set_text},
@@ -45,8 +48,8 @@ use super::{
 };
 use crate::entity_tree::{write_label, InspectorRowLabel, FILTER_ICON};
 
-/// The query filtering the details panel to the cards whose component name fuzzy matches it (see
-/// [`FuzzyPattern`]), or whose type path holds its words. Blank shows every card.
+/// The query filtering the details panel to the cards whose shown name, or Rust type name when it
+/// differs, fuzzy matches it (see [`FuzzyPattern`]). Blank shows every card.
 #[derive(Resource, Debug, Default, Clone, PartialEq, Eq, Reflect)]
 #[reflect(Resource, Debug, Default, Clone, PartialEq)]
 pub struct DetailsFilter(pub String);
@@ -61,8 +64,6 @@ pub(crate) struct DetailsFilterInput;
 pub(super) struct DetailsFilterStatus;
 
 const SECTION_PREFIX: char = '#';
-
-const PATH_MATCH_SCORE: f32 = 0.75;
 
 pub(super) fn details_filter_box() -> impl Scene {
     bsn! {
@@ -143,14 +144,21 @@ pub(crate) fn sync_details_filter_input(
     }
 }
 
-pub(super) fn filter_changed(world: &World) -> bool {
-    let (Some(filter), Some(applied)) = (
-        world.get_resource::<DetailsFilter>(),
-        world.get_resource::<AppliedDetailsFilter>(),
-    ) else {
+pub(super) fn take_filter_change(world: &mut World) -> bool {
+    let Some(query) = world
+        .get_resource::<DetailsFilter>()
+        .map(|filter| filter.0.trim().to_string())
+    else {
         return false;
     };
-    filter.0.trim() != applied.0
+    let Some(mut applied) = world.get_resource_mut::<AppliedDetailsFilter>() else {
+        return false;
+    };
+    if applied.0 == query {
+        return false;
+    }
+    applied.0 = query;
+    true
 }
 
 struct CardMatch {
@@ -175,12 +183,11 @@ fn match_card(pattern: &FuzzyPattern, key: &ComponentKey, name: &str) -> CardMat
             label: label(matched.indices),
         };
     }
-    let section = key.0.starts_with(SECTION_PREFIX);
+    let type_name = ShortName(&key.0).to_string();
     CardMatch {
-        shown: !section
-            && pattern
-                .score(&key.0)
-                .is_some_and(|score| score >= PATH_MATCH_SCORE),
+        shown: !key.0.starts_with(SECTION_PREFIX)
+            && type_name != name
+            && pattern.match_str(&type_name).is_some(),
         label: label(Vec::new()),
     }
 }
@@ -190,11 +197,6 @@ pub(super) fn apply_details_filter(world: &mut World, components: &[ComponentDet
         .get_resource::<DetailsFilter>()
         .map(|filter| filter.0.trim().to_string())
         .unwrap_or_default();
-    if let Some(mut applied) = world.get_resource_mut::<AppliedDetailsFilter>()
-        && applied.0 != query
-    {
-        applied.0 = query.clone();
-    }
     let pattern = FuzzyPattern::new(&query);
 
     let names: HashMap<&ComponentKey, &str> = components
@@ -208,24 +210,33 @@ pub(super) fn apply_details_filter(world: &mut World, components: &[ComponentDet
         .map(|(key, group)| (key.clone(), group.entity))
         .collect();
 
-    let (mut total, mut shown) = (0, 0);
-    let mut any_shown = false;
+    let (mut total, mut shown, mut sections) = (0, 0, 0);
+    let mut filtered = HashSet::default();
     for (key, group) in groups {
         let Some(name) = names.get(&key) else {
             continue;
         };
         let card = match_card(&pattern, &key, name);
-        if !key.0.starts_with(SECTION_PREFIX) {
-            total += 1;
-            shown += usize::from(card.shown);
+        match key.0.starts_with(SECTION_PREFIX) {
+            true => sections += usize::from(card.shown),
+            false => {
+                total += 1;
+                shown += usize::from(card.shown);
+            }
         }
-        any_shown |= card.shown;
+        if !card.shown {
+            filtered.insert(key);
+        }
         show_card(world, group, card);
     }
+    let mut index = world.resource_mut::<DetailsIndex>();
+    if index.filtered != filtered {
+        index.filtered = filtered;
+    }
 
-    let status = if pattern.is_empty() || total == 0 && !any_shown {
+    let status = if pattern.is_empty() || shown == 0 && (sections > 0 || total == 0) {
         None
-    } else if !any_shown {
+    } else if shown == 0 {
         Some("No component matches".to_string())
     } else {
         Some(format!("{shown} of {total} components"))
@@ -234,9 +245,9 @@ pub(super) fn apply_details_filter(world: &mut World, components: &[ComponentDet
 }
 
 fn show_card(world: &mut World, group: Entity, card: CardMatch) {
-    let display = match card.shown {
-        true => Display::Flex,
-        false => Display::None,
+    let (display, visibility) = match card.shown {
+        true => (Display::Flex, Visibility::Inherited),
+        false => (Display::None, Visibility::Hidden),
     };
     if world
         .get::<Node>(group)
@@ -244,6 +255,12 @@ fn show_card(world: &mut World, group: Entity, card: CardMatch) {
         && let Some(mut node) = world.get_mut::<Node>(group)
     {
         node.display = display;
+    }
+    if world.get::<Visibility>(group) != Some(&visibility) {
+        world.entity_mut(group).insert(visibility);
+    }
+    if !card.shown {
+        release_focus_within(world, group);
     }
     let Some(title) = descendant_with::<InspectorDetailsName>(world, group) else {
         return;
@@ -255,6 +272,23 @@ fn show_card(world: &mut World, group: Entity, card: CardMatch) {
     };
     if !unchanged {
         write_label(world, title, card.label);
+    }
+}
+
+fn release_focus_within(world: &mut World, card: Entity) {
+    let Some(focused) = world.get_resource::<InputFocus>().and_then(InputFocus::get) else {
+        return;
+    };
+    let mut entity = focused;
+    loop {
+        if entity == card {
+            world.resource_mut::<InputFocus>().clear();
+            return;
+        }
+        let Some(&ChildOf(parent)) = world.get::<ChildOf>(entity) else {
+            return;
+        };
+        entity = parent;
     }
 }
 

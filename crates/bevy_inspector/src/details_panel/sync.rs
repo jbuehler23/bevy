@@ -48,7 +48,7 @@ use super::{
     edit::same_value,
     entity_section::prepend_entity_section,
     entity_value::refresh_entity_values,
-    filter::{apply_details_filter, filter_changed},
+    filter::{apply_details_filter, take_filter_change},
     inspector_details_toggled,
     relationships::{prepend_relationship_section, relationship_rows, sync_relationship_rows},
     rows::{apply_value, descendant_with, spawn_child_scene, spawn_fields},
@@ -89,7 +89,8 @@ pub fn sync_details_panel(world: &mut World) {
 
     let selection = world.resource::<InspectorSelection>().0.clone();
     let selection_changed = world.resource::<DetailsIndex>().selection.clone() != selection;
-    if !run && !selection_changed && !filter_changed(world) {
+    let filter_changed = take_filter_change(world);
+    if !run && !selection_changed && !filter_changed {
         return;
     }
 

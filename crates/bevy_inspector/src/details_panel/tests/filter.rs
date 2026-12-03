@@ -1,10 +1,23 @@
 use super::*;
 use crate::details_panel::rows::spawn_child_scene;
 use crate::details_panel::{
+    details_body,
     entity_section::SECTION_KEY,
-    filter::{DetailsFilter, DetailsFilterInput},
+    filter::{take_filter_change, DetailsFilter, DetailsFilterInput},
+    sync_details_panel,
 };
 use crate::entity_tree::InspectorRowLabel;
+use bevy_app::PostUpdate;
+use bevy_camera::visibility::Visibility;
+use bevy_ecs::schedule::IntoScheduleConfigs;
+use bevy_editor_actions::EditorActionsWorldExt;
+use bevy_input::keyboard::{Key, KeyCode};
+use bevy_input_focus::{
+    tab_navigation::{handle_tab_navigation, TabGroup},
+    FocusCause, InputDispatchPlugin, InputFocusVisible,
+};
+use bevy_ui::widget::Text;
+use bevy_window::{PrimaryWindow, Window};
 
 fn filter_app() -> App {
     let mut app = test_app();
@@ -45,26 +58,44 @@ fn status(app: &mut App) -> Option<String> {
     (node.display != Display::None).then(|| text.0.clone())
 }
 
-fn spawn_status(app: &mut App) {
-    let body = find_body(app.world_mut()).unwrap();
-    let parent = app.world().get::<ChildOf>(body).map(ChildOf::parent);
-    let status = spawn_child_scene(
-        app.world_mut(),
-        parent.unwrap_or(body),
-        super::super::filter::details_filter_status(),
-    );
-    assert!(status.is_some());
+fn spawn_panel(app: &mut App) -> Entity {
+    let root = app.world_mut().spawn((InspectorUi, TabGroup::new(0))).id();
+    let panel = spawn_child_scene(app.world_mut(), root, details_body()).unwrap();
+    app.update();
+    panel
+}
+
+fn panel_app() -> App {
+    let mut app = filter_app();
+    spawn_panel(&mut app);
+    app
 }
 
 fn filtered_app() -> (App, Entity) {
-    let mut app = filter_app();
-    let entity = inspect(
+    let mut app = panel_app();
+    let entity = app
+        .world_mut()
+        .spawn((Changing::default(), Items::default(), Stage::A(1.0)))
+        .id();
+    select(
         &mut app,
-        (Changing::default(), Items::default(), Stage::A(1.0)),
+        Some(InspectableEntity::new(entity, InspectorSource::Local)),
     );
-    spawn_status(&mut app);
-    app.update();
     (app, entity)
+}
+
+fn within(app: &App, entity: Entity, ancestor: Entity) -> bool {
+    core::iter::successors(Some(entity), |entity| {
+        app.world().get::<ChildOf>(*entity).map(ChildOf::parent)
+    })
+    .any(|entity| entity == ancestor)
+}
+
+fn filter_input(app: &mut App) -> Entity {
+    app.world_mut()
+        .query_filtered::<Entity, With<DetailsFilterInput>>()
+        .single(app.world())
+        .unwrap()
 }
 
 const CHANGING: &str = "bevy_inspector::details_panel::tests::Changing";
@@ -98,24 +129,36 @@ fn typing_narrows_the_cards_and_clearing_restores_them() {
     assert_eq!(status(&mut app), None);
 }
 
-#[test]
-fn a_type_path_matches_by_whole_words_and_without_highlight() {
-    let (mut app, _) = filtered_app();
-    set_filter(&mut app, "tests");
-    for key in [CHANGING, ITEMS, STAGE] {
-        assert!(visible(&app, key), "{key} is hidden");
-        assert_eq!(
-            title_label(&app, key).map(|label| label.matched),
-            None,
-            "{key} is highlighted"
-        );
-    }
-    assert!(!visible(&app, SECTION_KEY));
+#[derive(Component, Reflect, Default)]
+#[reflect(Component, Default, @DisplayName("Health Bar"))]
+struct Vitality {
+    amount: f32,
+}
 
-    set_filter(&mut app, "nspc");
-    for key in [CHANGING, ITEMS, STAGE] {
-        assert!(!visible(&app, key), "{key} shows");
+const VITALITY: &str = "bevy_inspector::details_panel::tests::filter::Vitality";
+
+#[test]
+fn a_crate_name_matches_no_card_and_a_type_name_finds_a_renamed_one() {
+    let (mut app, entity) = filtered_app();
+    app.register_type::<Vitality>();
+    app.world_mut()
+        .entity_mut(entity)
+        .insert(Vitality::default());
+    refresh(&mut app);
+
+    for query in ["bevy", "inspector", "tests", "details_panel"] {
+        set_filter(&mut app, query);
+        for key in [CHANGING, ITEMS, STAGE, VITALITY, SECTION_KEY] {
+            assert!(!visible(&app, key), "{query:?} shows {key}");
+        }
     }
+
+    set_filter(&mut app, "vitality");
+    assert!(visible(&app, VITALITY));
+    assert_eq!(title_label(&app, VITALITY).map(|label| label.matched), None);
+    set_filter(&mut app, "health");
+    assert!(visible(&app, VITALITY));
+    assert!(!visible(&app, STAGE));
 }
 
 #[test]
@@ -123,6 +166,8 @@ fn the_entity_card_shows_while_its_title_matches() {
     let (mut app, _) = filtered_app();
     set_filter(&mut app, "entity");
     assert!(visible(&app, SECTION_KEY));
+    assert!(!visible(&app, STAGE));
+    assert_eq!(status(&mut app), None);
     set_filter(&mut app, "stage");
     assert!(!visible(&app, SECTION_KEY));
 }
@@ -257,7 +302,7 @@ fn a_remote_selection_is_filtered_too() {
     };
 
     let mut app = test_app();
-    app.world_mut().spawn((InspectorUi, InspectorDetailsBody));
+    spawn_panel(&mut app);
     app.insert_resource(InspectorSources::remote_main("localhost", 1));
     app.update();
     let remote = Entity::from_raw_u32(7).unwrap();
@@ -282,4 +327,121 @@ fn a_remote_selection_is_filtered_too() {
     assert!(!visible(&app, name));
     set_filter(&mut app, "name");
     assert!(visible(&app, name));
+}
+
+#[test]
+fn collapse_all_while_filtered_leaves_the_hidden_cards_alone() {
+    let (mut app, _) = filtered_app();
+    set_filter(&mut app, "stage");
+    app.world_mut()
+        .run_editor_action::<crate::actions::CollapseAllComponents>()
+        .unwrap();
+    refresh(&mut app);
+    set_filter(&mut app, "");
+
+    let collapsed = app.world().resource::<DetailsCollapsed>();
+    assert!(collapsed.is_collapsed(&ComponentKey::from(STAGE)));
+    assert!(!collapsed.is_collapsed(&ComponentKey::from(CHANGING)));
+    assert!(!collapsed.is_collapsed(&ComponentKey::from(ITEMS)));
+}
+
+#[test]
+fn the_no_selection_message_shows_below_the_filter_box() {
+    let mut app = filter_app();
+    let panel = spawn_panel(&mut app);
+    set_filter(&mut app, "stage");
+
+    let parts = app.world().get::<Children>(panel).unwrap().to_vec();
+    let input = filter_input(&mut app);
+    assert!(within(&app, input, parts[0]));
+    let body = find_body(app.world_mut()).unwrap();
+    assert!(within(&app, body, parts[2]));
+    assert_eq!(
+        body_message(&mut app).as_deref(),
+        Some("No entity selected")
+    );
+    assert_eq!(status(&mut app), None);
+}
+
+#[test]
+fn a_typed_filter_settles_without_a_panel() {
+    let mut app = filter_app();
+    app.world_mut().resource_mut::<DetailsFilter>().0 = "stage".into();
+    sync_details_panel(app.world_mut());
+    assert!(!take_filter_change(app.world_mut()));
+    sync_details_panel(app.world_mut());
+    assert!(!take_filter_change(app.world_mut()));
+}
+
+fn tab_app() -> (App, Entity) {
+    let (mut app, entity) = filtered_app();
+    app.add_plugins((
+        bevy_input::InputPlugin,
+        bevy_text::TextPlugin,
+        InputDispatchPlugin,
+    ))
+    .add_message::<bevy_window::Ime>()
+    .add_message::<bevy_picking::events::PointerRelease>()
+    .init_resource::<bevy_picking::events::PointerState>()
+    .init_resource::<InputFocusVisible>();
+    app.add_systems(
+        PostUpdate,
+        crate::overlay::tests::inherit_visibility.after(sync_details_panel),
+    );
+    app.world_mut()
+        .spawn((Window::default(), PrimaryWindow))
+        .observe(handle_tab_navigation);
+    app.update();
+    (app, entity)
+}
+
+#[test]
+fn tab_from_the_filter_box_skips_hidden_cards() {
+    let (mut app, _) = tab_app();
+    set_filter(&mut app, "stage");
+    app.update();
+    let input = filter_input(&mut app);
+    app.world_mut()
+        .resource_mut::<InputFocus>()
+        .set(input, FocusCause::Navigated);
+
+    crate::overlay::tests::send_key(&mut app, &[], KeyCode::Tab, Key::Tab);
+    let focused = app.world().resource::<InputFocus>().get().unwrap();
+    assert_ne!(focused, input);
+    assert!(
+        within(&app, focused, group(&app, STAGE)),
+        "focus moved to {focused} outside the shown card"
+    );
+    for key in [CHANGING, ITEMS, SECTION_KEY] {
+        assert_eq!(
+            app.world().get::<Visibility>(group(&app, key)),
+            Some(&Visibility::Hidden)
+        );
+    }
+}
+
+#[test]
+fn focus_inside_a_card_that_hides_is_released() {
+    let (mut app, _) = filtered_app();
+    let card = group(&app, CHANGING);
+    let toggle =
+        descendant_with::<bevy_feathers::controls::FeathersDisclosureToggle>(app.world(), card)
+            .unwrap();
+    app.world_mut()
+        .resource_mut::<InputFocus>()
+        .set(toggle, FocusCause::Navigated);
+
+    set_filter(&mut app, "stage");
+    assert_eq!(app.world().resource::<InputFocus>().get(), None);
+
+    let stage = descendant_with::<bevy_feathers::controls::FeathersDisclosureToggle>(
+        app.world(),
+        group(&app, STAGE),
+    )
+    .unwrap();
+    app.world_mut()
+        .resource_mut::<InputFocus>()
+        .set(stage, FocusCause::Navigated);
+    refresh(&mut app);
+    assert_eq!(app.world().resource::<InputFocus>().get(), Some(stage));
 }
