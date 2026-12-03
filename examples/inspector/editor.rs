@@ -29,7 +29,8 @@
 //!
 //! Select "Shelf" in the Entities tab to see its Relationships card in the Details tab: its two
 //! children, and the "Guard" whose custom `Targets` relationship points at it. Click a row to
-//! select that entity.
+//! select that entity. With the cube selected, type `mesh` in the box at the top of the Details tab
+//! to show only the components whose names match.
 //!
 //! The editor remembers the presentation, the dock layout, the closed panels and changed key
 //! bindings between runs, in the settings file of the app name it is given. The Panel menu's

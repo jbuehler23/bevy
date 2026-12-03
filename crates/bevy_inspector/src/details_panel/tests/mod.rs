@@ -57,6 +57,7 @@ mod annotations;
 mod edit;
 mod entity_section;
 mod entity_value;
+mod filter;
 mod relationships;
 mod rows;
 mod sync;

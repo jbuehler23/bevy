@@ -48,6 +48,7 @@ use super::{
     edit::same_value,
     entity_section::prepend_entity_section,
     entity_value::refresh_entity_values,
+    filter::{apply_details_filter, filter_changed},
     inspector_details_toggled,
     relationships::prepend_relationship_section,
     rows::{apply_value, descendant_with, spawn_child_scene, spawn_fields},
@@ -88,7 +89,7 @@ pub fn sync_details_panel(world: &mut World) {
 
     let selection = world.resource::<InspectorSelection>().0.clone();
     let selection_changed = world.resource::<DetailsIndex>().selection.clone() != selection;
-    if !run && !selection_changed {
+    if !run && !selection_changed && !filter_changed(world) {
         return;
     }
 
@@ -104,6 +105,7 @@ pub fn sync_details_panel(world: &mut World) {
         if index.body != Some(body) || index.empty != Some(EmptyState::NoSelection) {
             reset_body(world, body, None, Some(EmptyState::NoSelection));
         }
+        apply_details_filter(world, &[]);
         return;
     };
     let local = inspector_source == InspectorSource::Local;
@@ -135,6 +137,7 @@ pub fn sync_details_panel(world: &mut World) {
         sync_groups(world, body, &components, &written);
         refresh_entity_values(world);
     }
+    apply_details_filter(world, &components);
 }
 
 /// Forces a details panel synchronization pass on the next tick, if the panel is set up.

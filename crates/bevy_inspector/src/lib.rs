@@ -596,6 +596,8 @@ impl Plugin for InspectorPlugin {
             .init_resource::<TreeReveal>()
             .init_resource::<ResourceListSync>()
             .init_resource::<ResourceListFilter>()
+            .init_resource::<details_panel::DetailsFilter>()
+            .init_resource::<details_panel::AppliedDetailsFilter>()
             .init_resource::<DetailsIndex>()
             .init_resource::<DetailsCollapsed>()
             .init_resource::<DetailsColumnSplits>()
@@ -655,7 +657,11 @@ impl Plugin for InspectorPlugin {
             )
             .add_systems(
                 PostUpdate,
-                (sync_entity_tree_filter_input, sync_resource_filter_input)
+                (
+                    sync_entity_tree_filter_input,
+                    sync_resource_filter_input,
+                    details_panel::sync_details_filter_input,
+                )
                     .chain()
                     .before(EditableTextSystems)
                     .before(UiSystems::Prepare),
@@ -725,6 +731,7 @@ impl Plugin for InspectorPlugin {
                     // These conflict on `EditableText` and should be disjoint, but squashing
                     // the ambiguity is good.
                     .after(sync_resource_filter_input)
+                    .after(details_panel::sync_details_filter_input)
                     .before(UiSystems::Prepare),
             );
     }

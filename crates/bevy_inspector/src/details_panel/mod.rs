@@ -4,6 +4,7 @@ mod annotations;
 mod edit;
 mod entity_section;
 mod entity_value;
+mod filter;
 mod link;
 mod relationships;
 mod rows;
@@ -16,6 +17,8 @@ mod walk;
 mod tests;
 
 pub use annotations::FieldAnnotations;
+pub use filter::DetailsFilter;
+pub(crate) use filter::{sync_details_filter_input, AppliedDetailsFilter};
 pub(crate) use link::bind_value_link;
 pub use sync::sync_details_panel;
 pub(crate) use tick_log::{record_tick_time, TickAge, TickLog};
@@ -587,44 +590,56 @@ pub fn details_panel() -> impl Scene {
     }
 }
 
-/// The scrolling contents of [`details_panel`], without its header.
+/// The filter box and scrolling contents of [`details_panel`], without its header.
 pub fn details_body() -> impl Scene {
     bsn! {
         @subpane_body()
         Node {
-            padding: UiRect {
-                top: px(6),
-                left: px(6),
-                right: px(14),
-                bottom: px(6),
-            },
+            padding: px(0),
             min_height: px(0),
         }
-        ScrollbarGutter(px(14))
         Children [
-            #inner
-            InspectorDetailsBody
-            ThemedText
+            @filter::details_filter_box()
+            --
+            @filter::details_filter_status()
+            --
             Node {
                 display: Display::Flex,
                 flex_direction: FlexDirection::Column,
-                align_items: AlignItems::Stretch,
-                row_gap: px(6),
-                overflow: Overflow::scroll_y(),
+                flex_shrink: 1.0,
+                min_height: px(0),
+                padding: UiRect {
+                    left: px(6),
+                    right: px(14),
+                    bottom: px(6),
+                },
             }
-            ScrollArea
-            --
-            @FeathersScrollbar {
-                @target: #inner,
-                @orientation: {ControlOrientation::Vertical}
-            }
-            Node {
-                position_type: PositionType::Absolute,
-                right: px(4),
-                top: px(0),
-                bottom: px(0),
-                width: px(4),
-            }
+            ScrollbarGutter(px(14))
+            Children [
+                #inner
+                InspectorDetailsBody
+                ThemedText
+                Node {
+                    display: Display::Flex,
+                    flex_direction: FlexDirection::Column,
+                    align_items: AlignItems::Stretch,
+                    row_gap: px(6),
+                    overflow: Overflow::scroll_y(),
+                }
+                ScrollArea
+                --
+                @FeathersScrollbar {
+                    @target: #inner,
+                    @orientation: {ControlOrientation::Vertical}
+                }
+                Node {
+                    position_type: PositionType::Absolute,
+                    right: px(4),
+                    top: px(0),
+                    bottom: px(0),
+                    width: px(4),
+                }
+            ]
         ]
     }
 }
