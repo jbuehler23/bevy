@@ -145,7 +145,7 @@ fn vector_axes<'a>(entry: &FieldEntry, children: &'a [FieldEntry]) -> Option<&'a
 
 /// The padding of a field row at `indent`, whose right side leaves room between the widgets and
 /// the write bar.
-fn row_padding(indent: usize) -> UiRect {
+pub(super) fn row_padding(indent: usize) -> UiRect {
     UiRect::left(px(indent as f32 * INDENT)).with_right(px(CARD_PADDING - WRITE_BAR_WIDTH))
 }
 
@@ -212,7 +212,7 @@ fn spawn_vector_row(
 
 /// Spawns a block grouping the fields of a struct under a collapsible header, returning the block
 /// and the body that holds the fields.
-fn spawn_field_group(
+pub(super) fn spawn_field_group(
     world: &mut World,
     container: Entity,
     label: &str,
@@ -306,7 +306,7 @@ pub(crate) fn inspector_field_group_toggled(
 
 /// Spawns the single-line label of a row into `parent`, inside a leading column that lines up
 /// with the [`ColumnSplit`](crate::column_split::ColumnSplit) of the row's group if `leading` is set.
-fn spawn_row_label(
+pub(super) fn spawn_row_label(
     world: &mut World,
     parent: Entity,
     text: String,
@@ -669,7 +669,7 @@ fn spawn_text_input(
 }
 
 /// Spawns the caption showing a field value, wrapped so that long values stay inside the panel.
-fn spawn_value_caption(world: &mut World, row: Entity, text: String) -> Option<Entity> {
+pub(super) fn spawn_value_caption(world: &mut World, row: Entity, text: String) -> Option<Entity> {
     let entity = spawn_child_scene(world, row, caption(text))?;
     world.entity_mut(entity).insert((
         TextLayout {

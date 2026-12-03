@@ -50,7 +50,7 @@ use super::{
     entity_value::refresh_entity_values,
     filter::{apply_details_filter, filter_changed},
     inspector_details_toggled,
-    relationships::prepend_relationship_section,
+    relationships::{prepend_relationship_section, relationship_rows, sync_relationship_rows},
     rows::{apply_value, descendant_with, spawn_child_scene, spawn_fields},
     ticks::{
         ages_tooltip, changed_paths, rows_of, show_ticks, written_by_app, UNWRITTEN_BAR,
@@ -113,11 +113,13 @@ pub fn sync_details_panel(world: &mut World) {
     let inspected = crate::world_to_inspect(world, &inspector_source);
     let mut components = inspect_components(inspected, selection.clone(), local);
     let empty = empty_state(inspected, maybe_selected, &components);
+    let mut relationships = Vec::new();
     if local
         && matches!(empty, None | Some(EmptyState::NoComponents))
         && let Some(entity) = maybe_selected
     {
-        prepend_relationship_section(inspected, entity, &mut components);
+        relationships = relationship_rows(inspected, entity);
+        prepend_relationship_section(&relationships, &mut components);
         prepend_entity_section(inspected, entity, &mut components);
     }
 
@@ -137,6 +139,7 @@ pub fn sync_details_panel(world: &mut World) {
         sync_groups(world, body, &components, &written);
         refresh_entity_values(world);
     }
+    sync_relationship_rows(world, &relationships);
     apply_details_filter(world, &components);
 }
 
