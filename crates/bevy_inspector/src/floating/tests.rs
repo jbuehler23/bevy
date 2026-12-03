@@ -311,6 +311,22 @@ fn the_schedule_list_shows_in_its_own_box() {
 }
 
 #[test]
+fn the_diagnostic_list_shows_in_its_own_box() {
+    let mut app = floating_app();
+    app.add_plugins(crate::InspectorDiagnosticsPlugin);
+    press(&mut app);
+    app.update();
+    let list = crate::diagnostic_list::tests::opened_list(&mut app);
+    assert_eq!(
+        in_box::<With<crate::diagnostic_list::InspectorDiagnosticList>>(
+            &mut app,
+            InspectorPanels::DIAGNOSTICS
+        ),
+        list
+    );
+}
+
+#[test]
 fn the_boxes_start_at_their_placement_without_overlapping() {
     let mut app = shown_app();
     let entities = rect_of(&mut app, ENTITIES);

@@ -4,8 +4,9 @@
 //! widgets. This crate provides an entity tree panel, see [`entity_tree`], a list of the local
 //! world's resources, see [`resource_list`], a list of the local world's observers, see
 //! [`observer_list`], a list of the local world's archetypes, see [`archetype_list`], a tree of the
-//! local world's schedules and their systems, see [`schedule_list`], and a details panel for the
-//! selected entity, see [`details_panel`].
+//! local world's schedules and their systems, see [`schedule_list`], a list of the local world's
+//! diagnostics with a graph of each, see [`diagnostic_list`], and a details panel for the selected
+//! entity, see [`details_panel`].
 //!
 //! With the `remote` feature the same panels can inspect a separate running app over the Bevy
 //! Remote Protocol, see the `remote` module.
@@ -45,6 +46,8 @@ pub mod column_split;
 #[cfg(feature = "remote")]
 pub mod connection_panel;
 pub mod details_panel;
+pub mod diagnostic_list;
+pub mod diagnostics;
 pub mod dock;
 pub mod entity_icons;
 pub mod entity_tree;
@@ -103,6 +106,7 @@ use bevy_ui_widgets::{DockSystems, SelectedTreeItem};
 
 pub use crate::actions::*;
 pub use crate::archetype_list::InspectorArchetypesPlugin;
+pub use crate::diagnostic_list::InspectorDiagnosticsPlugin;
 pub use crate::dock::{
     inspector_dock, inspector_dock_tree, panel_menu, CloseInspectorPanel,
     InspectorDefaultPanelsPlugin, InspectorDock, InspectorPanel, InspectorPanelAppExt,

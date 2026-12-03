@@ -124,6 +124,7 @@ pub(crate) fn show_frame_rate(
         store
             .as_ref()
             .and_then(|store| store.get(path))
+            .filter(|diagnostic| diagnostic.is_enabled)
             .and_then(Diagnostic::smoothed)
     };
     let Some(fps) = smoothed(&FrameTimeDiagnosticsPlugin::FPS) else {

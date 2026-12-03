@@ -20,9 +20,9 @@ use bevy::{
         tokens,
     },
     inspector::{
-        InspectorArchetypesPlugin, InspectorDefaultPanelsPlugin, InspectorObserversPlugin,
-        InspectorPanel, InspectorPanelAppExt, InspectorPanelPlacement, InspectorPanels,
-        InspectorPresentationPlugin, InspectorSchedulesPlugin,
+        InspectorArchetypesPlugin, InspectorDefaultPanelsPlugin, InspectorDiagnosticsPlugin,
+        InspectorObserversPlugin, InspectorPanel, InspectorPanelAppExt, InspectorPanelPlacement,
+        InspectorPanels, InspectorPresentationPlugin, InspectorSchedulesPlugin,
     },
     prelude::*,
     ui_widgets::DockEdge,
@@ -40,7 +40,8 @@ fn main() {
                 .disable::<InspectorDefaultPanelsPlugin>()
                 .disable::<InspectorObserversPlugin>()
                 .disable::<InspectorArchetypesPlugin>()
-                .disable::<InspectorSchedulesPlugin>(),
+                .disable::<InspectorSchedulesPlugin>()
+                .disable::<InspectorDiagnosticsPlugin>(),
         )
         .init_resource::<Spinning>()
         .register_inspector_panel(InspectorPanels::ENTITIES, InspectorPanel::entities())

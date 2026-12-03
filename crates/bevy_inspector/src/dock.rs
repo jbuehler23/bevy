@@ -57,6 +57,7 @@ use crate::{
     actions::{ResetLayout, TogglePanel, PANEL_CONTEXT},
     archetype_list::archetype_list_body,
     details_panel::details_body,
+    diagnostic_list::diagnostic_list_body,
     entity_tree::entity_tree_body,
     icons,
     observer_list::observer_list_body,
@@ -330,6 +331,16 @@ impl InspectorPanel {
         )
     }
 
+    /// The inspector's list of the world's diagnostics, placed at the bottom edge. It has no
+    /// icon.
+    pub fn diagnostics() -> Self {
+        Self::new(
+            "Diagnostics",
+            InspectorPanelPlacement::edge(DockEdge::Bottom),
+            diagnostic_list_body,
+        )
+    }
+
     /// The inspector's details of the selected entity, placed at the right edge.
     pub fn details() -> Self {
         Self::new(
@@ -386,6 +397,10 @@ impl InspectorPanels {
     /// The key of the schedule list panel, which
     /// [`InspectorSchedulesPlugin`](crate::schedule_list::InspectorSchedulesPlugin) registers.
     pub const SCHEDULES: &'static str = "inspector.schedules";
+    /// The key of the diagnostic list panel, which
+    /// [`InspectorDiagnosticsPlugin`](crate::diagnostic_list::InspectorDiagnosticsPlugin)
+    /// registers.
+    pub const DIAGNOSTICS: &'static str = "inspector.diagnostics";
     /// The key of the group in the middle that shows the app. It is not a panel, so it cannot be
     /// registered or closed.
     pub const APP: &'static str = "inspector.app";

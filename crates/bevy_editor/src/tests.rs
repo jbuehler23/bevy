@@ -7,7 +7,10 @@ use alloc::{
 use bevy_app::{App, AppExit, PostUpdate, TaskPoolPlugin};
 use bevy_asset::{AssetApp, AssetPlugin};
 use bevy_camera::visibility::{InheritedVisibility, Visibility};
-use bevy_diagnostic::{DiagnosticsPlugin, FrameCountPlugin, FrameTimeDiagnosticsPlugin};
+use bevy_diagnostic::{
+    DiagnosticPath, DiagnosticsPlugin, DiagnosticsStore, FrameCountPlugin,
+    FrameTimeDiagnosticsPlugin,
+};
 use bevy_ecs::{
     entity::Entity,
     hierarchy::{ChildOf, Children},
@@ -34,6 +37,7 @@ use bevy_input_focus::{tab_navigation::NavAction, FocusedInput, InputFocus, Inpu
 use bevy_inspector::{
     action_menu::ActionShortcut,
     archetype_list::{ArchetypeListSync, InspectorArchetypeList, InspectorArchetypeRow},
+    diagnostic_list::{DiagnosticListSync, InspectorDiagnosticList, InspectorDiagnosticRow},
     entity_tree::InspectorUi,
     observer_list::{
         InspectorObserverList, InspectorObserverRow, ObserverListFilter, ObserverListSync,
@@ -41,11 +45,11 @@ use bevy_inspector::{
     schedule_list::{InspectorScheduleList, InspectorScheduleRow, ScheduleListSync},
     time_controls::TimeControls,
     CenterHeaderRow, CurrentPresentation, InspectorArchetypesPlugin, InspectorDefaultPanelsPlugin,
-    InspectorDock, InspectorMode, InspectorObserversPlugin, InspectorPanel, InspectorPanelAppExt,
-    InspectorPanelPlacement, InspectorPanels, InspectorPresentation, InspectorPresentationAppExt,
-    InspectorPresentationRoot, InspectorPresentations, InspectorSchedulesPlugin, MovePanel,
-    OpenInspectorPanel, PauseTime, PlayTime, SetInspectorMode, SetPresentation, StepTime,
-    ToggleInspector,
+    InspectorDiagnosticsPlugin, InspectorDock, InspectorMode, InspectorObserversPlugin,
+    InspectorPanel, InspectorPanelAppExt, InspectorPanelPlacement, InspectorPanels,
+    InspectorPresentation, InspectorPresentationAppExt, InspectorPresentationRoot,
+    InspectorPresentations, InspectorSchedulesPlugin, MovePanel, OpenInspectorPanel, PauseTime,
+    PlayTime, SetInspectorMode, SetPresentation, StepTime, ToggleInspector,
 };
 use bevy_picking::Pickable;
 use bevy_scene::prelude::*;
@@ -550,6 +554,42 @@ fn the_frame_rate_is_shown_with_frame_time_diagnostics() {
     assert_eq!(app.world().get::<Text>(rate).unwrap().0, "50 FPS  20.0 ms");
 }
 
+#[test]
+fn a_disabled_frame_time_or_fps_diagnostic_leaves_the_status_bar() {
+    let mut app = test_app_with(|app| {
+        app.add_plugins((
+            DiagnosticsPlugin,
+            FrameCountPlugin,
+            FrameTimeDiagnosticsPlugin::default(),
+        ))
+        .insert_resource(TimeUpdateStrategy::ManualDuration(
+            core::time::Duration::from_millis(20),
+        ));
+    });
+    show_editor(&mut app);
+    for _ in 0..3 {
+        app.update();
+    }
+    let rate = single::<With<StatusFrameRate>>(&mut app);
+    let set_enabled = |app: &mut App, path: &DiagnosticPath, enabled: bool| {
+        let mut store = app.world_mut().resource_mut::<DiagnosticsStore>();
+        store.get_mut(path).unwrap().is_enabled = enabled;
+    };
+
+    set_enabled(&mut app, &FrameTimeDiagnosticsPlugin::FRAME_TIME, false);
+    for _ in 0..30 {
+        app.update();
+    }
+    assert_eq!(app.world().get::<Text>(rate).unwrap().0, "50 FPS");
+
+    set_enabled(&mut app, &FrameTimeDiagnosticsPlugin::FPS, false);
+    app.update();
+    assert_eq!(
+        app.world().get::<Node>(rate).unwrap().display,
+        Display::None
+    );
+}
+
 #[derive(Component, Default, Clone)]
 struct AppPanel;
 
@@ -697,6 +737,66 @@ fn the_schedule_list_joins_the_bottom_group_after_the_archetypes_and_lists_sched
         .filter(|row| app.world().get::<InspectorScheduleRow>(*row).is_some())
         .count();
     assert!(rows > 0);
+}
+
+#[test]
+fn the_diagnostic_list_joins_the_bottom_group_after_the_schedules_and_lists_frame_time() {
+    let mut app = test_app_with(|app| {
+        app.add_plugins((
+            DiagnosticsPlugin,
+            FrameCountPlugin,
+            FrameTimeDiagnosticsPlugin::default(),
+            InspectorObserversPlugin,
+            InspectorArchetypesPlugin,
+            InspectorSchedulesPlugin,
+            InspectorDiagnosticsPlugin,
+        ))
+        .insert_resource(TimeUpdateStrategy::ManualDuration(
+            core::time::Duration::from_millis(20),
+        ));
+    });
+    show_editor(&mut app);
+    let dock = single::<With<InspectorDock>>(&mut app);
+    let tree = app.world().get::<DockTree>(dock).unwrap().clone();
+    let (bottom, _) = tree.find_panel(InspectorPanels::DIAGNOSTICS).unwrap();
+    let tabs: Vec<String> = tree
+        .leaf(bottom)
+        .unwrap()
+        .tabs()
+        .iter()
+        .map(|tab| tab.panel.as_str().into())
+        .collect();
+    assert_eq!(
+        tabs,
+        [
+            InspectorPanels::OBSERVERS,
+            InspectorPanels::ARCHETYPES,
+            InspectorPanels::SCHEDULES,
+            InspectorPanels::DIAGNOSTICS
+        ]
+    );
+
+    app.world_mut()
+        .trigger(OpenInspectorPanel::new(InspectorPanels::DIAGNOSTICS));
+    app.update();
+    app.world_mut()
+        .resource_mut::<DiagnosticListSync>()
+        .set_dirty();
+    app.update();
+    let list = single::<With<InspectorDiagnosticList>>(&mut app);
+    let paths: Vec<String> = descendants(app.world(), list)
+        .into_iter()
+        .filter_map(|row| {
+            Some(
+                app.world()
+                    .get::<InspectorDiagnosticRow>(row)?
+                    .path
+                    .to_string(),
+            )
+        })
+        .collect();
+    assert!(paths.contains(&"frame_time".to_string()));
+    assert!(paths.contains(&"fps".to_string()));
 }
 
 #[test]

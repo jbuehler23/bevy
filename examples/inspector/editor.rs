@@ -19,6 +19,10 @@
 //! `earn_points` and `spend_points` both change the points with no order between them, so they
 //! conflict, and `announce_points` runs only every ten seconds, so its row says when it last ran.
 //!
+//! The Diagnostics tab lists the app's diagnostics: frame time, FPS and frame count from
+//! `FrameTimeDiagnosticsPlugin`, and the entity count from `EntityCountDiagnosticsPlugin`, each with
+//! a graph of its latest values. Right-click a row to disable or enable it.
+//!
 //! The editor remembers the presentation, the dock layout, the closed panels and changed key
 //! bindings between runs, in the settings file of the app name it is given. The Panel menu's
 //! "Reset Layout" restores the default layout.
@@ -31,7 +35,7 @@
 use std::time::Duration;
 
 use bevy::{
-    diagnostic::FrameTimeDiagnosticsPlugin,
+    diagnostic::{EntityCountDiagnosticsPlugin, FrameTimeDiagnosticsPlugin},
     editor::{
         EditorMenuAppExt, EditorMenuEntry, EditorMenus, EditorPlugin, EditorShellAppExt,
         EditorStatusItem,
@@ -59,6 +63,7 @@ fn main() {
                     settings_app_name: Some("org.bevy.examples.editor".into()),
                 }),
             FrameTimeDiagnosticsPlugin::default(),
+            EntityCountDiagnosticsPlugin::default(),
         ))
         .register_inspector_panel(
             "example.spin",
