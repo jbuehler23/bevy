@@ -5730,6 +5730,17 @@ category = "UI (User Interface)"
 wasm = true
 
 [[example]]
+name = "graph_canvas"
+path = "examples/ui/widgets/graph_canvas.rs"
+doc-scrape-examples = true
+
+[package.metadata.example.graph_canvas]
+name = "Graph Canvas"
+description = "Demonstrates the headless graph canvas with nodes, edges, panning, zoom and selection"
+category = "UI (User Interface)"
+wasm = true
+
+[[example]]
 name = "headless_tree"
 path = "examples/ui/widgets/headless_tree.rs"
 doc-scrape-examples = true

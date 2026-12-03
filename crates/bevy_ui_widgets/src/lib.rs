@@ -55,6 +55,7 @@ mod context_menu;
 mod dialog;
 mod dock;
 mod drag_proxy;
+pub mod graph;
 mod list;
 mod menu;
 mod modal;
@@ -99,7 +100,7 @@ use bevy_app::{PluginGroup, PluginGroupBuilder};
 use bevy_ecs::{entity::Entity, event::EntityEvent, reflect::ReflectEvent};
 use bevy_reflect::Reflect;
 
-use crate::popover::PopoverPlugin;
+use crate::{graph::GraphCanvasPlugin, popover::PopoverPlugin};
 
 /// A plugin group that registers the observers for all of the widgets in this crate. If you don't want to
 /// use all of the widgets, you can import the individual widget plugins instead.
@@ -117,6 +118,7 @@ impl PluginGroup for UiWidgetsPlugins {
             .add(DialogPlugin)
             .add(DockPlugin)
             .add(DragProxyPlugin)
+            .add(GraphCanvasPlugin)
             .add(ModalDialogPlugin)
             .add(PopoverPlugin)
             .add(RadioGroupPlugin)
