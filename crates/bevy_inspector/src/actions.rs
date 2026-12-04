@@ -2,7 +2,8 @@
 //! presentations, and the context menus that run them.
 //!
 //! [`InspectorPlugin`](crate::InspectorPlugin) registers the time, mode, entity and component
-//! actions and the context menus [`ENTITY_CONTEXT`] and [`COMPONENT_CONTEXT`], and
+//! actions and the context menus [`ENTITY_CONTEXT`], [`COMPONENT_CONTEXT`] and
+//! [`RELATIONSHIPS_CONTEXT`], and
 //! [`InspectorPresentationPlugin`](crate::presentation::InspectorPresentationPlugin) registers the
 //! panel, layout, key binding and presentation actions and the context menu [`PANEL_CONTEXT`]. The toolbar's buttons,
 //! the Panel and View menus and the context menus run them through `RunAction`.
@@ -43,6 +44,9 @@ pub const PANEL_CONTEXT: &str = "inspector.panel";
 /// The context menu of a component in the details panel. Its target argument is `component`,
 /// the component's type path.
 pub const COMPONENT_CONTEXT: &str = "inspector.component";
+/// The context menu of the Relationships card of the details panel. Its target argument is
+/// `component`, the card's key.
+pub const RELATIONSHIPS_CONTEXT: &str = "inspector.component.relationships";
 
 /// Resumes paused virtual time, raising a relative speed of zero to normal speed. Does nothing
 /// while it runs.
@@ -646,24 +650,14 @@ pub(crate) fn register_inspector_actions(app: &mut App) {
         .add_context_menu_entry(
             ENTITY_CONTEXT,
             ActionMenuEntry::action::<CollapseEntityRows>(),
-        )
-        .add_context_menu_entry(
-            COMPONENT_CONTEXT,
-            ActionMenuEntry::action::<CollapseComponent>(),
-        )
-        .add_context_menu_entry(
-            COMPONENT_CONTEXT,
-            ActionMenuEntry::action::<ExpandComponent>(),
-        )
-        .add_context_menu_entry(COMPONENT_CONTEXT, ActionMenuEntry::Separator)
-        .add_context_menu_entry(
-            COMPONENT_CONTEXT,
-            ActionMenuEntry::action::<CollapseAllComponents>(),
-        )
-        .add_context_menu_entry(
-            COMPONENT_CONTEXT,
-            ActionMenuEntry::action::<ExpandAllComponents>(),
         );
+    for context in [COMPONENT_CONTEXT, RELATIONSHIPS_CONTEXT] {
+        app.add_context_menu_entry(context, ActionMenuEntry::action::<CollapseComponent>())
+            .add_context_menu_entry(context, ActionMenuEntry::action::<ExpandComponent>())
+            .add_context_menu_entry(context, ActionMenuEntry::Separator)
+            .add_context_menu_entry(context, ActionMenuEntry::action::<CollapseAllComponents>())
+            .add_context_menu_entry(context, ActionMenuEntry::action::<ExpandAllComponents>());
+    }
 }
 
 /// Adds the entries of the context menu of a panel's tab.

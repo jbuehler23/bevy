@@ -63,6 +63,7 @@ use crate::{
     observer_list::observer_list_body,
     pane_header::CenterHeaderRow,
     query_list::query_list_body,
+    relationship_graph::relationship_graph_body,
     resource_list::resource_list_body,
     schedule_list::schedule_list_body,
 };
@@ -352,6 +353,16 @@ impl InspectorPanel {
         )
     }
 
+    /// The inspector's graph of the selected entity's relationships, placed at the bottom edge.
+    /// It has no icon.
+    pub fn relationships() -> Self {
+        Self::new(
+            "Relationships",
+            InspectorPanelPlacement::edge(DockEdge::Bottom),
+            relationship_graph_body,
+        )
+    }
+
     /// The inspector's details of the selected entity, placed at the right edge.
     pub fn details() -> Self {
         Self::new(
@@ -415,6 +426,10 @@ impl InspectorPanels {
     /// The key of the query list panel, which
     /// [`InspectorQueryPlugin`](crate::query_list::InspectorQueryPlugin) registers.
     pub const QUERY: &'static str = "inspector.query";
+    /// The key of the relationship graph panel, which
+    /// [`InspectorRelationshipGraphPlugin`](crate::relationship_graph::InspectorRelationshipGraphPlugin)
+    /// registers.
+    pub const RELATIONSHIPS: &'static str = "inspector.relationships";
     /// The key of the group in the middle that shows the app. It is not a panel, so it cannot be
     /// registered or closed.
     pub const APP: &'static str = "inspector.app";

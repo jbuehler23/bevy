@@ -46,15 +46,15 @@ mod tests;
 
 pub use canvas::{
     fit_to_content, zoom_about, GraphAutoFit, GraphCanvas, GraphCanvasLayers, GraphNode,
-    GraphNodeState, GraphSelected, GraphView, GraphZoomLimits, InGraphCanvas, FIT_FLOOR,
-    FIT_PADDING, MAX_ZOOM, MIN_ZOOM, ZOOM_WHEEL_BASE,
+    GraphNodeState, GraphNodeUnselectable, GraphSelected, GraphView, GraphZoomLimits,
+    InGraphCanvas, FIT_FLOOR, FIT_PADDING, MAX_ZOOM, MIN_ZOOM, ZOOM_WHEEL_BASE,
 };
 pub use edge::{
     EdgeAnchor, EdgeEnds, EdgeFrom, EdgeMetrics, EdgeRouting, EdgeState, EdgeTangent, EdgeTangents,
     EdgeTo, GraphEdge, GraphFlow, HoveredEdge, IncomingEdges, NodeSide, OutgoingEdges,
 };
 pub use layout::{
-    layered_layout, tree_layout, GraphLayout, GraphLayoutKind, GraphLayoutPinned,
+    layered_layout, tree_layout, GraphLayering, GraphLayout, GraphLayoutKind, GraphLayoutPinned,
     GraphLayoutPlugin, GraphLayoutSpacing, LayeredLayout,
 };
 pub use path::EdgePath;

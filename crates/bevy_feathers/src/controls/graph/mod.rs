@@ -134,7 +134,7 @@ pub const GRAPH_CARD_MAX_WIDTH: f32 = 280.0;
 
 /// A [`GraphNode`] card in the feathers style: a title above the panel's own contents.
 ///
-/// The card brightens under the pointer, takes an accent border while selected, and dims while
+/// The card brightens under the pointer, takes an accent border and outline while selected, and dims while
 /// another node is selected and this one shares no edge with it. Spawn it as a scene with
 /// optional [`FeathersGraphNodeProps`], and set its position with a [`GraphNode`]. The card is
 /// as wide as its contents, up to [`GRAPH_CARD_MAX_WIDTH`] where text wraps, and scales with the
@@ -338,6 +338,9 @@ impl GraphOverview {
 #[derive(Component, Debug)]
 pub(crate) struct HiddenInOverview;
 
+/// The width of the outline a selected card draws around its border, in canvas units.
+const SELECTED_OUTLINE_WIDTH: f32 = 2.0;
+
 /// The theme tokens of a card: background, border and text.
 fn card_tokens(
     state: &GraphNodeState,
@@ -408,6 +411,15 @@ fn style_card(
         let wanted = Outline {
             width: px(width),
             offset: px(-width),
+            color: theme.color(&wanted_border),
+        };
+        if outline != Some(&wanted) {
+            entity.insert(wanted);
+        }
+    } else if state.selected {
+        let wanted = Outline {
+            width: px(SELECTED_OUTLINE_WIDTH),
+            offset: px(0),
             color: theme.color(&wanted_border),
         };
         if outline != Some(&wanted) {

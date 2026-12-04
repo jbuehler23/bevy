@@ -50,7 +50,9 @@ use super::{
     entity_value::refresh_entity_values,
     filter::{apply_details_filter, take_filter_change},
     inspector_details_toggled,
-    relationships::{prepend_relationship_section, relationship_rows, sync_relationship_rows},
+    relationships::{
+        self, prepend_relationship_section, relationship_rows, sync_relationship_rows,
+    },
     rows::{apply_value, descendant_with, spawn_child_scene, spawn_fields},
     ticks::{
         ages_tooltip, changed_paths, rows_of, show_ticks, written_by_app, UNWRITTEN_BAR,
@@ -62,7 +64,9 @@ use super::{
     InspectorDetailsComponent, InspectorDetailsFields, RowLayout, CARD_PADDING, CARD_RADIUS,
 };
 use crate::{
-    actions::COMPONENT_CONTEXT, column_split::ColumnSplit, entity_tree::InspectorUi,
+    actions::{COMPONENT_CONTEXT, RELATIONSHIPS_CONTEXT},
+    column_split::ColumnSplit,
+    entity_tree::InspectorUi,
     InspectableEntity, InspectorSelection, InspectorSource,
 };
 
@@ -452,8 +456,12 @@ fn spawn_group(world: &mut World, body: Entity, component: &ComponentDetails, ex
     let ticks = component.ticks.is_some();
     if let Some(header) = header {
         let mut header = world.entity_mut(header);
+        let context = match &*component.key.0 == relationships::SECTION_KEY {
+            true => RELATIONSHIPS_CONTEXT,
+            false => COMPONENT_CONTEXT,
+        };
         header.insert(
-            ActionContextMenu::new(COMPONENT_CONTEXT)
+            ActionContextMenu::new(context)
                 .with_args(ActionArgs::new().with("component", component.key.0.to_string())),
         );
         if ticks {

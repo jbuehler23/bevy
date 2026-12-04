@@ -6,7 +6,8 @@
 //! [`observer_list`], a list of the local world's archetypes, see [`archetype_list`], a tree of the
 //! local world's schedules and their systems, see [`schedule_list`], a list of the local world's
 //! diagnostics with a graph of each, see [`diagnostic_list`], a list of the local world's entities
-//! with a set of components, see [`query_list`], and a details panel for the selected entity, see
+//! with a set of components, see [`query_list`], a graph of the selected entity's relationships,
+//! see [`relationship_graph`], and a details panel for the selected entity, see
 //! [`details_panel`].
 //!
 //! With the `remote` feature the same panels can inspect a separate running app over the Bevy
@@ -65,6 +66,8 @@ pub mod pane_header;
 mod picking;
 pub mod presentation;
 pub mod query_list;
+pub mod relationship_graph;
+pub mod relationships;
 #[cfg(feature = "remote")]
 pub mod remote;
 pub mod resource_list;
@@ -132,6 +135,7 @@ pub use crate::presentation::{
     InspectorPresentationPlugin, InspectorPresentationRoot, InspectorPresentations,
 };
 pub use crate::query_list::InspectorQueryPlugin;
+pub use crate::relationship_graph::InspectorRelationshipGraphPlugin;
 pub use crate::schedule_list::InspectorSchedulesPlugin;
 #[cfg(feature = "settings")]
 pub use crate::settings::InspectorSettingsPlugin;

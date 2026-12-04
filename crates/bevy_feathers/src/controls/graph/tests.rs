@@ -578,3 +578,56 @@ fn the_overview_writes_only_when_the_zoom_crosses_a_level() {
     assert_eq!(visibility(&f, label), Visibility::Inherited);
     assert!(width(&f, cards[0]).is_none());
 }
+
+#[test]
+fn a_selected_card_is_outlined_until_the_selection_moves() {
+    use bevy_ui::Outline;
+    use bevy_ui_widgets::graph::GraphSelected;
+
+    let mut f = Fixture::new();
+    let canvas = f.canvas(true);
+    let mut cards = Vec::new();
+    for i in 0..2 {
+        let card = f
+            .app
+            .world_mut()
+            .spawn((
+                FeathersGraphNode,
+                GraphNode {
+                    x: 220.0 * i as f32,
+                    y: 0.0,
+                },
+                Node {
+                    width: px(100.0),
+                    height: px(40.0),
+                    ..Default::default()
+                },
+                crate::theme::ThemeBackgroundColor(crate::tokens::GRAPH_NODE_BG),
+                crate::theme::ThemeBorderColor(crate::tokens::GRAPH_NODE_BORDER),
+                crate::theme::InheritableThemeTextColor(crate::tokens::GRAPH_NODE_TEXT),
+                bevy_picking::hover::Hovered::default(),
+                ChildOf(canvas),
+            ))
+            .id();
+        cards.push(card);
+    }
+    f.settle();
+    let outlined = |f: &Fixture, card| f.app.world().get::<Outline>(card).is_some();
+    assert!(!outlined(&f, cards[0]));
+
+    f.app
+        .world_mut()
+        .entity_mut(canvas)
+        .insert(GraphSelected { node: cards[0] });
+    f.settle();
+    assert!(outlined(&f, cards[0]));
+    assert!(!outlined(&f, cards[1]));
+
+    f.app
+        .world_mut()
+        .entity_mut(canvas)
+        .insert(GraphSelected { node: cards[1] });
+    f.settle();
+    assert!(!outlined(&f, cards[0]));
+    assert!(outlined(&f, cards[1]));
+}

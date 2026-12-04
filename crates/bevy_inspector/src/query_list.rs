@@ -675,7 +675,7 @@ fn write_row(world: &mut World, row: Entity, content: QueryRowShown) {
     world.entity_mut(row).insert(content);
 }
 
-fn show_line<C: Component>(world: &mut World, list: Entity, text: Option<&str>) {
+pub(crate) fn show_line<C: Component>(world: &mut World, list: Entity, text: Option<&str>) {
     let Some(line) = world
         .get::<ChildOf>(list)
         .and_then(|body| descendant_with::<C>(world, body.parent()))
@@ -699,7 +699,7 @@ fn show_line<C: Component>(world: &mut World, list: Entity, text: Option<&str>) 
     }
 }
 
-fn descendant_with<C: Component>(world: &World, root: Entity) -> Option<Entity> {
+pub(crate) fn descendant_with<C: Component>(world: &World, root: Entity) -> Option<Entity> {
     let mut stack = alloc::vec![root];
     while let Some(entity) = stack.pop() {
         if world.get::<C>(entity).is_some() {

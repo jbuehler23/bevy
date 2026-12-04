@@ -206,10 +206,16 @@ pub struct GraphSelected {
     pub node: Entity,
 }
 
+/// Keeps a click on a [`GraphNode`] from selecting it, or clearing the selection.
+#[derive(Component, Default, Clone, Copy, Debug, Reflect)]
+#[reflect(Component, Default, Clone, Debug)]
+pub struct GraphNodeUnselectable;
+
 /// Frames a [`GraphCanvas`]'s content when the canvas first has a size and its cards have
 /// sizes, and again whenever the canvas resizes, until the view is changed by anything else.
 ///
-/// The content is hidden until the first fit, so the unfitted view is never drawn.
+/// The content is hidden until the first fit, so the unfitted view is never drawn. Inserting it
+/// again, even on a canvas that has it, frames the content again as if it were new.
 #[derive(Component, Default, Clone, Debug, Reflect)]
 #[reflect(Component, Default, Clone, Debug)]
 pub struct GraphAutoFit;
@@ -663,7 +669,7 @@ pub(crate) fn auto_fit_graph_canvases(
         (
             &mut GraphView,
             &mut GraphCanvasState,
-            Has<GraphAutoFit>,
+            Option<Ref<GraphAutoFit>>,
             &ComputedNode,
             &GraphCanvasLayers,
             &GraphZoomLimits,
@@ -676,6 +682,10 @@ pub(crate) fn auto_fit_graph_canvases(
     q_card: Query<(&GraphNode, &ComputedNode)>,
 ) {
     for (mut view, mut state, auto_fit, node, layers, limits, routing) in &mut q_canvas {
+        if auto_fit.as_ref().is_some_and(DetectChanges::is_changed) {
+            state.auto_fit = AutoFit::Pending;
+        }
+        let auto_fit = auto_fit.is_some();
         let held = state.hold_content;
         let pending = held || (auto_fit && state.auto_fit == AutoFit::Pending);
         if let Ok(mut visibility) = q_visibility.get_mut(layers.content) {

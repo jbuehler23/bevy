@@ -27,10 +27,12 @@
 //! and the four spheres, and click a row to select its entity. Right-click a component's header in
 //! the Details tab and choose "Query Entities With This" to start from that component.
 //!
-//! Select "Shelf" in the Entities tab to see its Relationships card in the Details tab: its two
-//! children, and the "Guard" whose custom `Targets` relationship points at it. Click a row to
-//! select that entity. With the cube selected, type `mesh` in the box at the top of the Details tab
-//! to show only the components whose names match.
+//! Select "Shelf" in the Entities tab to see its Relationships card in the Details tab: its parent
+//! "Study", its two children, and the "Guard" whose custom `Targets` relationship points at it.
+//! Click a row to select that entity. The Relationships tab below the app draws the same entities
+//! as a graph, two steps out, so it also shows the "Bookmark" inside the book. Click a card to
+//! center the graph on its entity. With the cube selected, type `mesh` in the box at the top of
+//! the Details tab to show only the components whose names match.
 //!
 //! The editor remembers the presentation, the dock layout, the closed panels and changed key
 //! bindings between runs, in the settings file of the app name it is given. The Panel menu's
@@ -217,10 +219,15 @@ fn setup(
         }
     }
 
+    let study = commands.spawn(Name::new("Study")).id();
     let shelf = commands
         .spawn((
             Name::new("Shelf"),
-            children![Name::new("Book"), Name::new("Candle")],
+            ChildOf(study),
+            children![
+                (Name::new("Book"), children![Name::new("Bookmark")]),
+                Name::new("Candle")
+            ],
         ))
         .id();
     commands.spawn((Name::new("Guard"), Targets(shelf)));

@@ -7,14 +7,13 @@ use alloc::{
 };
 
 use bevy_ecs::{
-    component::{Component, ComponentId},
+    component::Component,
     entity::Entity,
     hierarchy::{ChildOf, Children},
     observer::On,
-    relationship::RelationshipAccessor,
     resource::Resource,
     system::{Query, ResMut},
-    world::{EntityRef, World},
+    world::World,
 };
 use bevy_feathers::{
     controls::FeathersDisclosureToggle,
@@ -37,7 +36,11 @@ use super::{
     ComponentDetails, ComponentKey, DetailsColumnSplits, DetailsIndex, InspectorDetailsComponent,
     InspectorDetailsFields, MAX_ITEMS,
 };
-use crate::{column_split::ColumnSplit, entity_tree::InspectorUi};
+use crate::{
+    column_split::ColumnSplit,
+    entity_tree::InspectorUi,
+    relationships::{related_entities, RelatedEntities as Related},
+};
 
 pub(super) const SECTION_KEY: &str = "#relationships";
 
@@ -45,11 +48,6 @@ pub(super) struct RelationshipRow {
     key: ComponentKey,
     name: String,
     related: Related,
-}
-
-enum Related {
-    Target(Entity),
-    Sources { shown: Vec<Entity>, total: usize },
 }
 
 pub(super) fn relationship_rows(world: &World, entity: Entity) -> Vec<RelationshipRow> {
@@ -61,7 +59,7 @@ pub(super) fn relationship_rows(world: &World, entity: Entity) -> Vec<Relationsh
         .iter_components()
         .filter_map(|id| {
             Some(RelationshipRow {
-                related: related(world, entity_ref, id)?,
+                related: related_entities(world, entity, id, MAX_ITEMS)?,
                 key: ComponentKey::of(world, id),
                 name: crate::component_short_name(world, id),
             })
@@ -405,41 +403,5 @@ fn relationship_block_toggled(
         widgets.collapsed.remove(&toggle.0);
     } else {
         widgets.collapsed.insert(toggle.0.clone());
-    }
-}
-
-#[expect(
-    unsafe_code,
-    reason = "Reads the entities of a relationship through its type-erased accessor."
-)]
-fn related(world: &World, entity: EntityRef, id: ComponentId) -> Option<Related> {
-    let accessor = world.components().get_info(id)?.relationship_accessor()?;
-    let ptr = entity.get_by_id(id).ok()?;
-    match *accessor {
-        RelationshipAccessor::Relationship {
-            entity_field_offset,
-            ..
-        } => {
-            // SAFETY: `ptr` points to the value of the component `id` and `accessor` is the one
-            // registered for `id`. Registering it requires `entity_field_offset` to be the offset
-            // of an `Entity` field of that component, so the offset pointer stays inside the value
-            // and points to an initialized `Entity` that lives as long as `ptr`. The read does not
-            // rely on that field being aligned.
-            let target = unsafe {
-                ptr.as_ptr()
-                    .add(entity_field_offset)
-                    .cast::<Entity>()
-                    .read_unaligned()
-            };
-            Some(Related::Target(target))
-        }
-        RelationshipAccessor::RelationshipTarget { iter, .. } => {
-            // SAFETY: `ptr` points to the value of the component `id`, and `iter` comes from the
-            // accessor registered for `id`, so it reads the type it was registered for.
-            let mut entities = unsafe { iter(ptr) };
-            let shown: Vec<Entity> = entities.by_ref().take(MAX_ITEMS).collect();
-            let total = shown.len() + entities.count();
-            Some(Related::Sources { shown, total })
-        }
     }
 }

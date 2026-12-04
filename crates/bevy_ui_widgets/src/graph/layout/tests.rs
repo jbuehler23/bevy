@@ -5,6 +5,8 @@ use bevy_math::Vec2;
 
 use super::*;
 
+const LAYERINGS: [GraphLayering; 2] = [GraphLayering::FromSources, GraphLayering::FromTargets];
+
 const FLOWS: [GraphFlow; 4] = [
     GraphFlow::LeftToRight,
     GraphFlow::RightToLeft,
@@ -130,13 +132,15 @@ fn no_two_cards_overlap_in_random_graphs() {
     for seed in 0..300 {
         let (sizes, edges) = random_graph(seed);
         for flow in FLOWS {
-            let layered = layered_layout(&sizes, &edges, flow, &spacing);
-            assert_eq!(layered.positions.len(), sizes.len());
-            assert_no_overlap(
-                &layered.positions,
-                &sizes,
-                &alloc::format!("layered {seed} {flow:?}"),
-            );
+            for layering in LAYERINGS {
+                let layered = layered_layout(&sizes, &edges, flow, &spacing, layering);
+                assert_eq!(layered.positions.len(), sizes.len());
+                assert_no_overlap(
+                    &layered.positions,
+                    &sizes,
+                    &alloc::format!("layered {seed} {flow:?} {layering:?}"),
+                );
+            }
             let tree = tree_layout(&sizes, &edges, flow, &spacing);
             assert_no_overlap(&tree, &sizes, &alloc::format!("tree {seed} {flow:?}"));
         }
@@ -146,14 +150,20 @@ fn no_two_cards_overlap_in_random_graphs() {
 #[test]
 fn empty_and_single_node_graphs_lay_out() {
     let spacing = GraphLayoutSpacing::default();
-    let empty = layered_layout(&[], &[], GraphFlow::LeftToRight, &spacing);
+    let empty = layered_layout(
+        &[],
+        &[],
+        GraphFlow::LeftToRight,
+        &spacing,
+        GraphLayering::FromSources,
+    );
     assert!(empty.positions.is_empty() && empty.reversed.is_empty());
     assert!(tree_layout(&[], &[], GraphFlow::TopToBottom, &spacing).is_empty());
 
     let one = [Vec2::new(100.0, 40.0)];
     let looped = [(0, 0), (0, 0)];
     for flow in FLOWS {
-        let layered = layered_layout(&one, &looped, flow, &spacing);
+        let layered = layered_layout(&one, &looped, flow, &spacing, GraphLayering::FromSources);
         assert_eq!(layered.positions, vec![Vec2::ZERO]);
         assert_eq!(layered.reversed, vec![false, false]);
         assert_eq!(tree_layout(&one, &looped, flow, &spacing), vec![Vec2::ZERO]);
@@ -168,6 +178,7 @@ fn edges_out_of_range_are_ignored() {
         &[(0, 1), (0, 7), (9, 1)],
         GraphFlow::LeftToRight,
         &GraphLayoutSpacing::default(),
+        GraphLayering::FromSources,
     );
     assert_eq!(layout.reversed, vec![false; 3]);
     assert!(layout.positions[1].x > layout.positions[0].x);
@@ -179,7 +190,7 @@ fn edges_point_along_the_flow_unless_reversed() {
     for seed in 0..300 {
         let (sizes, edges) = random_graph(seed);
         for flow in FLOWS {
-            let layout = layered_layout(&sizes, &edges, flow, &spacing);
+            let layout = layered_layout(&sizes, &edges, flow, &spacing, GraphLayering::FromSources);
             for (index, &(from, to)) in edges.iter().enumerate() {
                 if from == to {
                     assert!(!layout.reversed[index]);
@@ -217,13 +228,25 @@ fn acyclic_graphs_reverse_no_edges_and_a_cycle_reverses_one() {
                 dag.push((a.min(b), a.max(b)));
             }
         }
-        let layout = layered_layout(&sizes, &dag, GraphFlow::LeftToRight, &spacing);
+        let layout = layered_layout(
+            &sizes,
+            &dag,
+            GraphFlow::LeftToRight,
+            &spacing,
+            GraphLayering::FromSources,
+        );
         assert!(layout.reversed.iter().all(|&flip| !flip), "seed {seed}");
     }
 
     let sizes = [Vec2::new(80.0, 30.0); 5];
     let cycle = [(0, 1), (1, 2), (2, 3), (3, 4), (4, 0)];
-    let layout = layered_layout(&sizes, &cycle, GraphFlow::LeftToRight, &spacing);
+    let layout = layered_layout(
+        &sizes,
+        &cycle,
+        GraphFlow::LeftToRight,
+        &spacing,
+        GraphLayering::FromSources,
+    );
     assert_eq!(layout.reversed, vec![false, false, false, false, true]);
     assert_eq!(layout.layers, vec![0, 1, 2, 3, 4]);
 }
@@ -237,6 +260,7 @@ fn sources_sit_just_before_their_nearest_successor() {
         &edges,
         GraphFlow::LeftToRight,
         &GraphLayoutSpacing::default(),
+        GraphLayering::FromSources,
     );
     assert_eq!(layout.layers, vec![0, 1, 2, 3, 2]);
 }
@@ -250,6 +274,7 @@ fn a_crossing_is_removed_by_ordering() {
         &edges,
         GraphFlow::LeftToRight,
         &GraphLayoutSpacing::default(),
+        GraphLayering::FromSources,
     );
     let p = &layout.positions;
     assert_eq!(p[0].y < p[1].y, p[3].y < p[2].y);
@@ -314,10 +339,12 @@ fn layouts_are_deterministic() {
     for seed in 0..50 {
         let (sizes, edges) = random_graph(seed);
         let flow = FLOWS[seed as usize % 4];
-        assert_eq!(
-            layered_layout(&sizes, &edges, flow, &spacing),
-            layered_layout(&sizes, &edges, flow, &spacing)
-        );
+        for layering in LAYERINGS {
+            assert_eq!(
+                layered_layout(&sizes, &edges, flow, &spacing, layering),
+                layered_layout(&sizes, &edges, flow, &spacing, layering)
+            );
+        }
         assert_eq!(
             tree_layout(&sizes, &edges, flow, &spacing),
             tree_layout(&sizes, &edges, flow, &spacing)
@@ -348,16 +375,50 @@ fn adding_a_leaf_keeps_existing_layers() {
     let flow = GraphFlow::TopToBottom;
     for seed in 0..100 {
         let (mut sizes, mut edges) = connected_graph(seed, 30);
-        let before = layered_layout(&sizes, &edges, flow, &spacing);
+        let before = layered_layout(&sizes, &edges, flow, &spacing, GraphLayering::FromSources);
         let Some(parent) = (0..30).find(|&node| edges.iter().any(|&(_, to)| to == node)) else {
             continue;
         };
         sizes.push(Vec2::new(90.0, 40.0));
         edges.push((parent, 30));
-        let after = layered_layout(&sizes, &edges, flow, &spacing);
+        let after = layered_layout(&sizes, &edges, flow, &spacing, GraphLayering::FromSources);
         assert_eq!(after.layers[..30], before.layers[..]);
         assert_eq!(after.reversed[..edges.len() - 1], before.reversed[..]);
     }
+}
+
+#[test]
+fn adding_a_root_keeps_existing_layers_counted_from_the_targets() {
+    let spacing = GraphLayoutSpacing::default();
+    let flow = GraphFlow::TopToBottom;
+    let from_end = |layout: &LayeredLayout| -> Vec<usize> {
+        let last = layout.layers.iter().copied().max().unwrap_or(0);
+        layout.layers.iter().map(|&layer| last - layer).collect()
+    };
+    for seed in 0..100 {
+        let (mut sizes, mut edges) = connected_graph(seed, 30);
+        let before = layered_layout(&sizes, &edges, flow, &spacing, GraphLayering::FromTargets);
+        let Some(child) = (0..30).find(|&node| edges.iter().any(|&(from, _)| from == node)) else {
+            continue;
+        };
+        sizes.push(Vec2::new(90.0, 40.0));
+        edges.push((30, child));
+        let after = layered_layout(&sizes, &edges, flow, &spacing, GraphLayering::FromTargets);
+        assert_eq!(from_end(&after)[..30], from_end(&before)[..], "seed {seed}");
+        assert_eq!(after.reversed[..edges.len() - 1], before.reversed[..]);
+    }
+}
+
+#[test]
+fn layering_from_the_targets_lines_up_what_points_at_one_target() {
+    let sizes = [Vec2::new(80.0, 30.0); 8];
+    let edges = [(1, 0), (2, 0), (3, 0), (4, 1), (5, 1), (6, 2), (7, 6)];
+    let spacing = GraphLayoutSpacing::default();
+    let flow = GraphFlow::BottomToTop;
+    let sources = layered_layout(&sizes, &edges, flow, &spacing, GraphLayering::FromSources);
+    assert_ne!(sources.layers[1], sources.layers[2]);
+    let targets = layered_layout(&sizes, &edges, flow, &spacing, GraphLayering::FromTargets);
+    assert_eq!(targets.layers, vec![3, 2, 2, 2, 1, 1, 1, 0]);
 }
 
 #[test]
@@ -374,10 +435,22 @@ fn adding_a_leaf_to_a_small_graph_keeps_its_order() {
         (4, 6),
         (6, 0),
     ];
-    let before = layered_layout(&sizes, &edges, GraphFlow::TopToBottom, &spacing);
+    let before = layered_layout(
+        &sizes,
+        &edges,
+        GraphFlow::TopToBottom,
+        &spacing,
+        GraphLayering::FromSources,
+    );
     sizes.push(Vec2::new(60.0, 40.0));
     edges.push((3, 7));
-    let after = layered_layout(&sizes, &edges, GraphFlow::TopToBottom, &spacing);
+    let after = layered_layout(
+        &sizes,
+        &edges,
+        GraphFlow::TopToBottom,
+        &spacing,
+        GraphLayering::FromSources,
+    );
     assert_eq!(
         ranks_in_layers(&after, &sizes, 7),
         ranks_in_layers(&before, &sizes, 7)
@@ -435,7 +508,9 @@ fn flows_are_mirrors_and_turns_of_one_layout() {
                 assert!((up[node] - flipped).length() < EPSILON, "{seed} flip");
             }
         };
-        check(&|sizes, flow| layered_layout(sizes, &edges, flow, &spacing).positions);
+        check(&|sizes, flow| {
+            layered_layout(sizes, &edges, flow, &spacing, GraphLayering::FromSources).positions
+        });
         check(&|sizes, flow| tree_layout(sizes, &edges, flow, &spacing));
     }
 }
@@ -445,7 +520,13 @@ fn disconnected_parts_are_packed_in_order() {
     let spacing = GraphLayoutSpacing::default();
     let sizes = vec![Vec2::new(100.0, 40.0); 9];
     let edges = [(0, 1), (1, 2), (3, 4), (3, 5), (6, 7), (7, 8), (8, 6)];
-    let layout = layered_layout(&sizes, &edges, GraphFlow::LeftToRight, &spacing);
+    let layout = layered_layout(
+        &sizes,
+        &edges,
+        GraphFlow::LeftToRight,
+        &spacing,
+        GraphLayering::FromSources,
+    );
     assert_no_overlap(&layout.positions, &sizes, "parts");
     assert_eq!(layout.positions[0], Vec2::ZERO);
     let start = |nodes: core::ops::Range<usize>| {
@@ -484,6 +565,7 @@ fn a_large_schedule_graph_lays_out_in_bounded_time() {
         &edges,
         GraphFlow::LeftToRight,
         &GraphLayoutSpacing::default(),
+        GraphLayering::FromSources,
     );
     let elapsed = start.elapsed();
     assert_eq!(layout.positions.len(), 1500);
@@ -496,8 +578,11 @@ fn long_edges_get_lanes_clear_of_cards() {
     let mut lanes_seen = 0;
     for seed in 0..200 {
         let (sizes, edges) = random_graph(seed);
-        for flow in FLOWS {
-            let layout = layered_layout(&sizes, &edges, flow, &spacing);
+        for (flow, layering) in FLOWS
+            .into_iter()
+            .flat_map(|flow| LAYERINGS.map(|l| (flow, l)))
+        {
+            let layout = layered_layout(&sizes, &edges, flow, &spacing, layering);
             assert_eq!(layout.lanes.len(), edges.len());
             for (index, &(from, to)) in edges.iter().enumerate() {
                 let lane = &layout.lanes[index];
@@ -550,6 +635,7 @@ fn lanes_stay_within_their_budget() {
         &edges,
         GraphFlow::LeftToRight,
         &GraphLayoutSpacing::default(),
+        GraphLayering::FromSources,
     );
     let points: usize = layout.lanes.iter().map(Vec::len).sum();
     assert!(points <= 4 * (sizes.len() + edges.len()));
@@ -563,7 +649,13 @@ fn parts_of_similar_size_share_rows() {
         .flat_map(|part| [(3 * part, 3 * part + 1), (3 * part + 1, 3 * part + 2)])
         .collect();
     let spacing = GraphLayoutSpacing::default();
-    let layout = layered_layout(&sizes, &edges, GraphFlow::TopToBottom, &spacing);
+    let layout = layered_layout(
+        &sizes,
+        &edges,
+        GraphFlow::TopToBottom,
+        &spacing,
+        GraphLayering::FromSources,
+    );
     assert_no_overlap(&layout.positions, &sizes, "rows");
     let tops: Vec<f32> = (0..9).map(|part| layout.positions[3 * part].y).collect();
     assert_eq!(

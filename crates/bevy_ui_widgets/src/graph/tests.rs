@@ -1004,6 +1004,22 @@ fn a_pan_release_does_not_clear_the_selection() {
 }
 
 #[test]
+fn clicking_an_unselectable_node_keeps_the_selection() {
+    let mut f = Fixture::new();
+    let a = f.node(100.0, 100.0);
+    let b = f.node(300.0, 100.0);
+    f.app
+        .world_mut()
+        .entity_mut(b)
+        .insert(GraphNodeUnselectable);
+    f.settle();
+    click(&mut f, a, Vec2::new(120.0, 110.0));
+    click(&mut f, b, Vec2::new(320.0, 110.0));
+    f.app.update();
+    assert_eq!(f.selected(), Some(a));
+}
+
+#[test]
 fn a_space_pan_that_starts_on_a_card_does_not_select_it() {
     let mut f = Fixture::new();
     let a = f.node(100.0, 100.0);
@@ -1207,6 +1223,24 @@ fn auto_fit_hides_content_until_it_frames_and_follows_resizes() {
         GraphView::default(),
         "a changed view is never overridden"
     );
+}
+
+#[test]
+fn inserting_auto_fit_again_frames_a_changed_view() {
+    let mut f = Fixture::new();
+    let canvas = f.canvas;
+    f.app.world_mut().entity_mut(canvas).insert(GraphAutoFit);
+    f.node(0.0, 0.0);
+    f.node(1400.0, 900.0);
+    f.settle();
+    let fitted = f.view();
+    f.set_view(GraphView::default());
+    f.app.update();
+    assert_eq!(f.view(), GraphView::default());
+
+    f.app.world_mut().entity_mut(canvas).insert(GraphAutoFit);
+    f.settle();
+    assert_eq!(f.view(), fitted);
 }
 
 fn hover(f: &mut Fixture, at: Vec2) {

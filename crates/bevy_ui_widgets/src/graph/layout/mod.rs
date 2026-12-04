@@ -111,6 +111,17 @@ pub enum GraphLayoutKind {
     Tree,
 }
 
+/// Which end of the edges [`layered_layout`] counts layers from.
+#[derive(Default, Clone, Copy, Debug, PartialEq, Eq, Hash, Reflect)]
+#[reflect(Default, Clone, Debug, PartialEq, Hash)]
+pub enum GraphLayering {
+    /// Each node sits one layer after its furthest predecessor.
+    #[default]
+    FromSources,
+    /// Each node sits one layer before its furthest successor.
+    FromTargets,
+}
+
 /// Lays out the nodes of a [`GraphCanvas`] along its [`EdgeRouting::flow`].
 ///
 /// Layout first runs once a card has a size, and the canvas content stays hidden until then.
@@ -126,6 +137,8 @@ pub struct GraphLayout {
     pub kind: GraphLayoutKind,
     /// The gaps between cards.
     pub spacing: GraphLayoutSpacing,
+    /// Which end of the edges a [`GraphLayoutKind::Layered`] layout counts layers from.
+    pub layering: GraphLayering,
 }
 
 impl GraphLayout {
@@ -382,7 +395,14 @@ pub(crate) fn lay_out_graph_canvases(
 
         let positions = match layout.kind {
             GraphLayoutKind::Layered => {
-                layered_layout(&sizes, &edges, routing.flow, &layout.spacing).positions
+                layered_layout(
+                    &sizes,
+                    &edges,
+                    routing.flow,
+                    &layout.spacing,
+                    layout.layering,
+                )
+                .positions
             }
             GraphLayoutKind::Tree => tree_layout(&sizes, &edges, routing.flow, &layout.spacing),
         };

@@ -1790,7 +1790,7 @@ fn is_hidden(world: &World, entity: Entity) -> bool {
 
 /// Whether `entity` is left out of the tree: it is internal, part of the inspector's own UI, or a
 /// popup anchored to the inspector's UI, such as the tooltip of one of its buttons.
-fn is_excluded(world: &World, entity: Entity) -> bool {
+pub(crate) fn is_excluded(world: &World, entity: Entity) -> bool {
     let Ok(entity_ref) = world.get_entity(entity) else {
         return true;
     };

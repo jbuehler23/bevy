@@ -2,7 +2,7 @@ use bevy_ecs::{
     entity::Entity,
     hierarchy::Children,
     observer::On,
-    query::With,
+    query::{Has, With},
     system::{Commands, Query, Res},
 };
 use bevy_input::{
@@ -23,8 +23,8 @@ use bevy_window::Window;
 
 use super::{
     canvas::{fit_canvas, pointer_in_canvas, GraphCanvasState, GraphNodeCache, PanDrag},
-    zoom_about, EdgeRouting, GraphCanvas, GraphCanvasLayers, GraphNode, GraphSelected, GraphView,
-    GraphZoomLimits, HoveredEdge, InGraphCanvas, ZOOM_WHEEL_BASE,
+    zoom_about, EdgeRouting, GraphCanvas, GraphCanvasLayers, GraphNode, GraphNodeUnselectable,
+    GraphSelected, GraphView, GraphZoomLimits, HoveredEdge, InGraphCanvas, ZOOM_WHEEL_BASE,
 };
 
 fn space_held(keys: &Option<Res<ButtonInput<KeyCode>>>) -> bool {
@@ -147,7 +147,7 @@ pub(crate) fn graph_on_cancel(
 /// leaves the selection alone.
 pub(crate) fn graph_on_click(
     mut click: On<PointerClick>,
-    q_node: Query<&InGraphCanvas, With<GraphNode>>,
+    q_node: Query<(&InGraphCanvas, Has<GraphNodeUnselectable>), With<GraphNode>>,
     q_canvas: Query<(&GraphCanvasState, &GraphCanvasLayers, &HoveredEdge), With<GraphCanvas>>,
     q_selected: Query<&GraphSelected>,
     mut commands: Commands,
@@ -155,8 +155,11 @@ pub(crate) fn graph_on_click(
     if click.button != PointerButton::Primary {
         return;
     }
-    if let Ok(member) = q_node.get(click.entity) {
+    if let Ok((member, unselectable)) = q_node.get(click.entity) {
         click.propagate(false);
+        if unselectable {
+            return;
+        }
         let canvas = member.canvas();
         let Ok((state, ..)) = q_canvas.get(canvas) else {
             return;

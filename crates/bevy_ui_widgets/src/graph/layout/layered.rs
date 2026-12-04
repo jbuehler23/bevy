@@ -7,7 +7,7 @@ use alloc::{
 use bevy_math::Vec2;
 
 use super::arrange::arrange;
-use crate::graph::{GraphFlow, GraphLayoutSpacing};
+use crate::graph::{GraphFlow, GraphLayering, GraphLayoutSpacing};
 
 /// Down and up sweeps of crossing reduction.
 const ORDER_SWEEPS: usize = 4;
@@ -39,8 +39,11 @@ pub struct LayeredLayout {
 /// `sizes` holds each node's card size and `edges` links node indices; edges with an end out of
 /// range are ignored. First, cycles are broken by reversing the back edges of a depth-first
 /// search, or the edges that point back in a greedy sequence of the nodes if those are fewer.
-/// Each node then takes the layer after its furthest predecessor, and nodes with only outgoing
-/// edges move up to just before their nearest successor. Sweeps of the barycenter heuristic
+/// With [`GraphLayering::FromSources`], each node then takes the layer after its furthest
+/// predecessor, and nodes with only outgoing edges move up to just before their nearest successor.
+/// [`GraphLayering::FromTargets`] does the same from the other end: each node takes the layer
+/// before its furthest successor, and nodes with only incoming edges move down to just after their
+/// nearest predecessor. Sweeps of the barycenter heuristic
 /// order each layer to reduce crossings, keeping the order with the fewest. Last, each node is
 /// placed as close as its order allows to the mean of its neighbors. Ties keep input order.
 /// Each connected part is laid out alone and the parts are packed in rows in the order of their
@@ -58,6 +61,7 @@ pub fn layered_layout(
     edges: &[(usize, usize)],
     flow: GraphFlow,
     spacing: &GraphLayoutSpacing,
+    layering: GraphLayering,
 ) -> LayeredLayout {
     let mut reversed = vec![false; edges.len()];
     let mut layers = vec![0; sizes.len()];
@@ -92,7 +96,14 @@ pub fn layered_layout(
             .collect();
         let mut layer = {
             let (succ, pred) = adjacency(count, &dag);
-            assign_layers(&succ, &pred)
+            match layering {
+                GraphLayering::FromSources => assign_layers(&succ, &pred),
+                GraphLayering::FromTargets => {
+                    let from_targets = assign_layers(&pred, &succ);
+                    let last = from_targets.iter().copied().max().unwrap_or(0);
+                    from_targets.iter().map(|&layer| last - layer).collect()
+                }
+            }
         };
         for (&node, &layer) in nodes.iter().zip(&layer) {
             layers[node] = layer;
