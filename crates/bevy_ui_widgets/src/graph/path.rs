@@ -4,7 +4,7 @@ use bevy_curve::cubic_splines::{CubicCurve, CubicSegment};
 use bevy_ecs::component::Component;
 use bevy_math::{Dir2, Rect, Vec2};
 
-/// Flattening tolerance for [`EdgePath::distance`], in logical pixels.
+/// Flattening tolerance for [`EdgePath::distance`], in canvas units.
 const FLATTEN_TOLERANCE: f32 = 0.5;
 /// The most lines a segment is flattened into for [`EdgePath::distance`] before it is split.
 const MAX_FLATTEN_LINES: f32 = 32.0;

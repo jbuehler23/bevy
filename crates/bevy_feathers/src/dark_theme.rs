@@ -405,7 +405,9 @@ pub fn create_dark_theme() -> ThemeProps {
             (tokens::GRAPH_NODE_BG, semantic::SURFACE_GROUP),
             (tokens::GRAPH_NODE_BG_HOVER, semantic::FILL_FIELD_HOVER),
             (tokens::GRAPH_NODE_BG_DIMMED, semantic::FILL_SOLID_DISABLED),
+            (tokens::GRAPH_NODE_BG_OVERVIEW, semantic::BORDER_DEFAULT),
             (tokens::GRAPH_NODE_BORDER, semantic::BORDER_DEFAULT),
+            (tokens::GRAPH_NODE_BORDER_OVERVIEW, semantic::TEXT_DIM),
             (
                 tokens::GRAPH_NODE_BORDER_SELECTED,
                 semantic::FILL_ACCENT_DEFAULT,

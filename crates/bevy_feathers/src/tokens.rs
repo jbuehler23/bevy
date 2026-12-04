@@ -508,8 +508,14 @@ pub const GRAPH_NODE_BG_HOVER: ThemeToken = ThemeToken::new_static("feathers.gra
 /// Graph node card background (not connected to the selection)
 pub const GRAPH_NODE_BG_DIMMED: ThemeToken =
     ThemeToken::new_static("feathers.graph.node.bg.dimmed");
+/// Graph node card background while the canvas is zoomed out to an overview
+pub const GRAPH_NODE_BG_OVERVIEW: ThemeToken =
+    ThemeToken::new_static("feathers.graph.node.bg.overview");
 /// Graph node card border
 pub const GRAPH_NODE_BORDER: ThemeToken = ThemeToken::new_static("feathers.graph.node.border");
+/// Graph node card border while the canvas is zoomed out to an overview
+pub const GRAPH_NODE_BORDER_OVERVIEW: ThemeToken =
+    ThemeToken::new_static("feathers.graph.node.border.overview");
 /// Graph node card border (selected)
 pub const GRAPH_NODE_BORDER_SELECTED: ThemeToken =
     ThemeToken::new_static("feathers.graph.node.border.selected");

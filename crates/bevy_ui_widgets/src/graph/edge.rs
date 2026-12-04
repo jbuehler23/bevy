@@ -35,9 +35,11 @@ use super::{
 };
 use crate::Activate;
 
-/// Tolerance added to the stroke half width when hit testing edges under a mouse.
+/// Tolerance added to the stroke half width when hit testing edges under a mouse, in logical
+/// pixels on screen.
 const MOUSE_TOLERANCE: f32 = 4.0;
-/// Tolerance added to the stroke half width when hit testing edges under a touch.
+/// Tolerance added to the stroke half width when hit testing edges under a touch, in logical
+/// pixels on screen.
 const TOUCH_TOLERANCE: f32 = 10.0;
 
 /// A directed edge between two [`GraphNode`]s, as data.
@@ -156,8 +158,8 @@ pub enum EdgeTangent {
     Handle(Vec2),
 }
 
-/// Routing settings of a [`GraphCanvas`]. Lengths are in logical pixels and do not scale with
-/// zoom.
+/// Routing settings of a [`GraphCanvas`]. Lengths are in canvas units, so they scale with zoom
+/// like the cards.
 #[derive(Component, Clone, Debug, PartialEq, Reflect)]
 #[reflect(Component, Default, Clone, Debug, PartialEq)]
 pub struct EdgeRouting {
@@ -201,12 +203,12 @@ pub enum GraphFlow {
     BottomToTop,
 }
 
-/// Stroke metrics a styled layer sets on a [`GraphCanvas`]: the stroke half width, used by hit
-/// testing, and how far each end stops short of its anchor.
+/// Stroke metrics a styled layer sets on a [`GraphCanvas`]: the stroke half width on screen,
+/// used by hit testing, and how far each end stops short of its anchor in canvas units.
 #[derive(Component, Default, Clone, Debug, PartialEq, Reflect)]
 #[reflect(Component, Default, Clone, Debug, PartialEq)]
 pub struct EdgeMetrics {
-    /// Half the stroke width, in logical pixels.
+    /// Half the stroke width on screen, in logical pixels, at any zoom.
     pub half_width: f32,
     /// How far the source end sits in front of its anchor.
     pub from_inset: f32,
@@ -231,14 +233,15 @@ pub struct EdgeState {
 #[reflect(Component, Default, Clone, Debug, PartialEq)]
 pub struct HoveredEdge(pub Option<Entity>);
 
-/// The hit-test tolerance for a pointer.
-fn hover_tolerance(touch: bool, metrics: Option<&EdgeMetrics>) -> f32 {
-    metrics.map_or(0.0, |m| m.half_width)
+/// The hit-test tolerance for a pointer in content space, which is constant on screen.
+fn hover_tolerance(touch: bool, metrics: Option<&EdgeMetrics>, zoom: f32) -> f32 {
+    let screen = metrics.map_or(0.0, |m| m.half_width)
         + if touch {
             TOUCH_TOLERANCE
         } else {
             MOUSE_TOLERANCE
-        }
+        };
+    screen / zoom
 }
 
 /// The edges between `a` and `b` in either direction, in entity order.
@@ -275,17 +278,13 @@ fn lane_group(
     group
 }
 
-fn card(
-    node: Entity,
-    zoom: f32,
-    q_card: &Query<(&GraphNode, &ComputedNode)>,
-) -> Option<bevy_math::Rect> {
+fn card(node: Entity, q_card: &Query<(&GraphNode, &ComputedNode)>) -> Option<bevy_math::Rect> {
     let (card, computed) = q_card.get(node).ok()?;
     let size = computed.unrounded_size * computed.inverse_scale_factor();
     if !size.cmpgt(Vec2::ZERO).all() {
         return None;
     }
-    let min = zoom * card.position();
+    let min = card.position();
     Some(bevy_math::Rect::from_corners(min, min + size))
 }
 
@@ -293,7 +292,6 @@ pub(crate) fn update_edge_paths(
     mut q_canvas: Query<
         (
             Entity,
-            &GraphView,
             Ref<EdgeRouting>,
             Option<Ref<EdgeMetrics>>,
             &GraphCanvasLayers,
@@ -370,10 +368,8 @@ pub(crate) fn update_edge_paths(
     let mut dirty = EntityHashSet::default();
     let whole_canvases: EntityHashSet = q_canvas
         .iter()
-        .filter(|(_, _, routing, metrics, _, state)| {
-            state.zoom_changed
-                || routing.is_changed()
-                || metrics.as_ref().is_some_and(DetectChanges::is_changed)
+        .filter(|(_, routing, metrics, ..)| {
+            routing.is_changed() || metrics.as_ref().is_some_and(DetectChanges::is_changed)
         })
         .map(|(canvas, ..)| canvas)
         .collect();
@@ -413,7 +409,7 @@ pub(crate) fn update_edge_paths(
             continue;
         };
         let (from, to) = (from.0, to.0);
-        let Ok((_, view, routing, metrics, ..)) = q_canvas.get(canvas) else {
+        let Ok((_, routing, metrics, ..)) = q_canvas.get(canvas) else {
             continue;
         };
         let (low, high) = if from <= to { (from, to) } else { (to, from) };
@@ -424,7 +420,7 @@ pub(crate) fn update_edge_paths(
             .or_insert_with(|| lane_group(from, to, &q_links, &q_ends));
         let lanes = group.len().max(1);
         let lane = group.iter().position(|&e| e == edge).unwrap_or(0);
-        let next = match (card(from, view.zoom, &q_card), card(to, view.zoom, &q_card)) {
+        let next = match (card(from, &q_card), card(to, &q_card)) {
             (Some(from_card), Some(to_card)) => {
                 let metrics = metrics.as_deref().cloned().unwrap_or_default();
                 edge_path(&EdgeGeometry {
@@ -441,7 +437,6 @@ pub(crate) fn update_edge_paths(
                     lane_spacing: routing.lane_spacing,
                     from_inset: metrics.from_inset,
                     to_inset: metrics.to_inset,
-                    zoom: view.zoom,
                     lane,
                     lanes,
                 })
@@ -646,9 +641,11 @@ pub(crate) fn update_edge_hover(
         let next = match state.hover {
             HoverInput::None => None,
             HoverInput::Chip(edge) => state.has_edge(edge).then_some(edge),
-            HoverInput::Background { point, touch } => {
-                state.hit_test(&q_path, point - view.pan, hover_tolerance(touch, metrics))
-            }
+            HoverInput::Background { point, touch } => state.hit_test(
+                &q_path,
+                (point - view.pan) / view.zoom,
+                hover_tolerance(touch, metrics, view.zoom),
+            ),
         };
         hovered.set_if_neq(HoveredEdge(next));
     }

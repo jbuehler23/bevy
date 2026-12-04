@@ -1,6 +1,9 @@
 use bevy_app::{App, Last, PostUpdate, TaskPoolPlugin};
 use bevy_asset::{AssetApp, AssetEvent, AssetPlugin};
-use bevy_camera::{Camera, ComputedCameraValues, RenderTarget, RenderTargetInfo};
+use bevy_camera::{
+    visibility::InheritedVisibility, Camera, ComputedCameraValues, NormalizedRenderTarget,
+    RenderTarget, RenderTargetInfo,
+};
 use bevy_ecs::{
     change_detection::DetectChanges,
     entity::Entity,
@@ -12,19 +15,26 @@ use bevy_ecs::{
     world::Ref,
 };
 use bevy_input::{keyboard::KeyCode, ButtonInput};
-use bevy_math::UVec2;
-use bevy_ui::{px, Node, UiPlugin, UiSystems, UiTargetCamera};
+use bevy_math::{UVec2, Vec2};
+use bevy_picking::{
+    backend::PointerHits,
+    pointer::{Location, PointerId, PointerLocation},
+};
+use bevy_ui::{px, Node, Overflow, UiPlugin, UiSystems, UiTargetCamera, UiTransform};
 use bevy_ui_render::ui_material::MaterialNode;
 use bevy_ui_widgets::graph::{
-    EdgeFrom, EdgeTo, GraphCanvas, GraphCanvasPlugin, GraphEdge, GraphNode, HoveredEdge,
+    EdgeFrom, EdgeTo, GraphCanvas, GraphCanvasPlugin, GraphEdge, GraphNode, GraphView, HoveredEdge,
 };
 use bevy_window::{PrimaryWindow, Window, WindowResolution};
 
 use super::{
     add_graph_systems,
     backdrop::GraphBackdropMaterial,
-    edges::{EdgeClassMaterial, EdgePathMaterial, EdgeStroke, FeathersEdge, GraphEdgeDraw},
-    FeathersGraphCanvas, NoGraphDotGrid,
+    edges::{
+        EdgeClassMaterial, EdgePathMaterial, EdgeStroke, EdgeStrokeNode, FeathersEdge,
+        GraphEdgeDraw,
+    },
+    FeathersGraphCanvas, FeathersGraphNode, NoGraphDotGrid, GRAPH_OVERVIEW_ZOOM,
 };
 use crate::{dark_theme::create_dark_theme, theme::UiTheme, FeathersSystems};
 
@@ -33,8 +43,46 @@ const SIZE: UVec2 = UVec2::new(800, 600);
 #[derive(Resource, Default)]
 struct Reparents(usize);
 
+/// Writes the overview makes: outlines, visibilities and card backgrounds changed.
+#[derive(Resource, Default)]
+struct OverviewWrites(usize);
+
+fn count_overview_writes(
+    q: Query<
+        (),
+        bevy_ecs::query::Or<(
+            bevy_ecs::query::Changed<bevy_ui::Outline>,
+            bevy_ecs::query::Changed<bevy_camera::visibility::Visibility>,
+            bevy_ecs::query::Changed<crate::theme::ThemeBackgroundColor>,
+        )>,
+    >,
+    mut writes: ResMut<OverviewWrites>,
+) {
+    writes.0 += q.iter().count();
+}
+
+/// Writes to edge draw nodes: their `Node` styles and transforms.
+#[derive(Resource, Default)]
+struct StrokeWrites(usize);
+
+fn count_stroke_writes(
+    q: Query<
+        (),
+        (
+            bevy_ecs::query::With<EdgeStrokeNode>,
+            bevy_ecs::query::Or<(
+                bevy_ecs::query::Changed<Node>,
+                bevy_ecs::query::Changed<UiTransform>,
+            )>,
+        ),
+    >,
+    mut writes: ResMut<StrokeWrites>,
+) {
+    writes.0 += q.iter().count();
+}
+
 fn count_reparents(
-    q: Query<Ref<ChildOf>, bevy_ecs::query::With<super::edges::EdgeStrokeNode>>,
+    q: Query<Ref<ChildOf>, bevy_ecs::query::With<EdgeStrokeNode>>,
     mut reparents: ResMut<Reparents>,
 ) {
     reparents.0 += q
@@ -67,13 +115,18 @@ impl Fixture {
         .init_resource::<bevy_picking::hover::HoverMap>()
         .init_resource::<bevy_picking::events::PointerState>()
         .add_message::<bevy_picking::pointer::PointerInput>()
-        .add_message::<bevy_picking::backend::PointerHits>()
+        .add_message::<PointerHits>()
         .init_resource::<bevy_time::Time<bevy_time::Real>>()
         .init_resource::<ButtonInput<KeyCode>>()
         .init_resource::<Reparents>()
+        .init_resource::<StrokeWrites>()
+        .init_resource::<OverviewWrites>()
         .insert_resource(UiTheme(create_dark_theme()))
         .configure_sets(PostUpdate, FeathersSystems.in_set(UiSystems::Content))
-        .add_systems(Last, count_reparents);
+        .add_systems(
+            Last,
+            (count_reparents, count_stroke_writes, count_overview_writes),
+        );
         add_graph_systems(&mut app);
         let world = app.world_mut();
         world.spawn((
@@ -327,4 +380,201 @@ fn canvas_opted_out_of_the_dot_grid_draws_none() {
         .world()
         .get::<MaterialNode<GraphBackdropMaterial>>(canvas)
         .is_none());
+}
+
+fn modified<A: bevy_asset::Asset>(f: &Fixture) -> usize {
+    f.app
+        .world()
+        .resource::<Messages<AssetEvent<A>>>()
+        .iter_current_update_messages()
+        .filter(|event| matches!(event, AssetEvent::Modified { .. }))
+        .count()
+}
+
+#[test]
+fn a_zoom_step_writes_no_edge_material_and_no_draw_node() {
+    let mut f = Fixture::new();
+    let canvas = f.canvas(true);
+    let a = f.node(canvas, 0.0, 0.0);
+    let b = f.node(canvas, 300.0, 100.0);
+    let c = f.node(canvas, 300.0, 300.0);
+    let forward = f.edge(canvas, a, b);
+    let back = f.edge(canvas, c, a);
+    f.edge(canvas, b, c);
+    f.settle();
+    let paint = |f: &Fixture, edge| {
+        let node = f.stroke_node(edge);
+        let world = f.app.world();
+        (
+            world.get::<MaterialNode<EdgeClassMaterial>>(node).is_some(),
+            world.get::<MaterialNode<EdgePathMaterial>>(node).is_some(),
+        )
+    };
+    assert_eq!(paint(&f, forward), (true, false));
+    assert_eq!(paint(&f, back), (false, true));
+    f.app.world_mut().resource_mut::<StrokeWrites>().0 = 0;
+    for step in 1..=60 {
+        let zoom = 1.0 - 0.0155 * step as f32;
+        *f.app.world_mut().get_mut::<GraphView>(canvas).unwrap() = GraphView {
+            pan: Vec2::new(2.0 * step as f32, step as f32),
+            zoom,
+        };
+        f.app.update();
+        assert_eq!(modified::<EdgeClassMaterial>(&f), 0, "zoom {zoom}");
+        assert_eq!(modified::<EdgePathMaterial>(&f), 0, "zoom {zoom}");
+        assert_eq!(
+            modified::<GraphBackdropMaterial>(&f),
+            1,
+            "the dot grid follows the view"
+        );
+    }
+    assert_eq!(f.app.world().resource::<StrokeWrites>().0, 0);
+}
+
+/// The entities the UI picking backend hits under a pointer at `position`.
+fn picked(f: &mut Fixture, pointer: Entity, position: Vec2) -> Vec<Entity> {
+    f.app
+        .world_mut()
+        .entity_mut(pointer)
+        .insert(PointerLocation::new(Location {
+            target: NormalizedRenderTarget::None {
+                width: SIZE.x,
+                height: SIZE.y,
+            },
+            position,
+        }));
+    f.app.update();
+    f.app
+        .world()
+        .resource::<Messages<PointerHits>>()
+        .iter_current_update_messages()
+        .flat_map(|hits| hits.picks.iter().map(|(entity, _)| *entity))
+        .collect()
+}
+
+#[test]
+fn zoomed_cards_are_picked_where_they_show_and_clipped_at_the_canvas_edge() {
+    let mut f = Fixture::new();
+    let canvas = f.canvas(true);
+    {
+        let mut node = f.app.world_mut().get_mut::<Node>(canvas).unwrap();
+        node.width = px(400.0);
+        node.height = px(300.0);
+        node.overflow = Overflow::clip();
+    }
+    let card = f.node(canvas, 440.0, 100.0);
+    f.app.world_mut().entity_mut(canvas).insert(GraphView {
+        pan: Vec2::new(160.0, 0.0),
+        zoom: 0.5,
+    });
+    f.settle();
+    let world = f.app.world_mut();
+    let nodes: Vec<Entity> = world
+        .query_filtered::<Entity, bevy_ecs::query::With<Node>>()
+        .iter(world)
+        .collect();
+    for node in nodes {
+        world.entity_mut(node).insert(InheritedVisibility::VISIBLE);
+    }
+    world.init_resource::<bevy_picking::pointer::PointerMap>();
+    let pointer = f.app.world_mut().spawn(PointerId::Mouse).id();
+    assert!(picked(&mut f, pointer, Vec2::new(390.0, 60.0)).contains(&card));
+    assert!(
+        !picked(&mut f, pointer, Vec2::new(420.0, 60.0)).contains(&card),
+        "the part past the canvas edge is clipped"
+    );
+    assert!(
+        !picked(&mut f, pointer, Vec2::new(390.0, 80.0)).contains(&card),
+        "the card is half as tall on screen"
+    );
+    assert!(!picked(&mut f, pointer, Vec2::new(370.0, 60.0)).contains(&card));
+}
+
+/// Reads and clears the overview writes counted in the last update.
+fn overview_writes(f: &mut Fixture) -> usize {
+    core::mem::take(&mut f.app.world_mut().resource_mut::<OverviewWrites>().0)
+}
+
+#[test]
+fn the_overview_writes_only_when_the_zoom_crosses_a_level() {
+    use bevy_camera::visibility::Visibility;
+    use bevy_text::TextSpan;
+    use bevy_ui::{widget::Text, Outline};
+
+    let mut f = Fixture::new();
+    let canvas = f.canvas(true);
+    let mut cards = Vec::new();
+    let mut titles = Vec::new();
+    for i in 0..3 {
+        let title = f
+            .app
+            .world_mut()
+            .spawn((Node::default(), TextSpan::default()))
+            .id();
+        let card = f
+            .app
+            .world_mut()
+            .spawn((
+                FeathersGraphNode,
+                GraphNode {
+                    x: 220.0 * i as f32,
+                    y: 0.0,
+                },
+                Node {
+                    width: px(100.0),
+                    height: px(40.0),
+                    ..Default::default()
+                },
+                crate::theme::ThemeBackgroundColor(crate::tokens::GRAPH_NODE_BG),
+                crate::theme::ThemeBorderColor(crate::tokens::GRAPH_NODE_BORDER),
+                crate::theme::InheritableThemeTextColor(crate::tokens::GRAPH_NODE_TEXT),
+                bevy_picking::hover::Hovered::default(),
+                ChildOf(canvas),
+            ))
+            .add_child(title)
+            .id();
+        cards.push(card);
+        titles.push(title);
+    }
+    let label = f.edge(canvas, cards[0], cards[1]);
+    f.app
+        .world_mut()
+        .entity_mut(label)
+        .insert(Text::new("label"));
+    f.settle();
+    overview_writes(&mut f);
+    let zoom_to = |f: &mut Fixture, zoom: f32| {
+        f.app.world_mut().get_mut::<GraphView>(canvas).unwrap().zoom = zoom;
+        f.app.update();
+        overview_writes(f)
+    };
+    for zoom in [0.9, 0.7, 0.5, GRAPH_OVERVIEW_ZOOM + 0.01] {
+        assert_eq!(zoom_to(&mut f, zoom), 0, "above the overview at {zoom}");
+    }
+    assert!(zoom_to(&mut f, 0.3) > 0, "crossing in writes once");
+    let visibility = |f: &Fixture, entity| *f.app.world().get::<Visibility>(entity).unwrap();
+    for &title in &titles {
+        assert_eq!(visibility(&f, title), Visibility::Hidden);
+    }
+    assert_eq!(visibility(&f, label), Visibility::Hidden);
+    let width = |f: &Fixture, card| f.app.world().get::<Outline>(card).map(|o| o.width);
+    assert!(width(&f, cards[0]).is_some());
+    for zoom in [0.3, 0.25, 0.2, 0.18] {
+        assert_eq!(zoom_to(&mut f, zoom), 0, "within the first level at {zoom}");
+    }
+    let first = width(&f, cards[0]);
+    assert_eq!(
+        zoom_to(&mut f, 0.15),
+        cards.len(),
+        "a deeper level rewrites only outlines"
+    );
+    assert_ne!(width(&f, cards[0]), first);
+    assert_eq!(zoom_to(&mut f, 0.15), 0);
+    assert!(zoom_to(&mut f, 0.6) > 0, "crossing out writes once");
+    assert_eq!(zoom_to(&mut f, 0.8), 0);
+    for &title in &titles {
+        assert_eq!(visibility(&f, title), Visibility::Inherited);
+    }
+    assert_eq!(visibility(&f, label), Visibility::Inherited);
+    assert!(width(&f, cards[0]).is_none());
 }

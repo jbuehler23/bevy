@@ -31,7 +31,10 @@ use bevy_picking::{
     hover::Hovered,
     pointer::{Location, PointerButton, PointerId},
 };
-use bevy_ui::{px, Node, PositionType, UiPlugin, UiTargetCamera, UiTransform, Val2};
+use bevy_ui::{
+    percent, px, ComputedNode, FlexWrap, Node, PositionType, UiGlobalTransform, UiPlugin,
+    UiTargetCamera, UiTransform, Val2,
+};
 use bevy_window::{PrimaryWindow, Window, WindowResolution};
 
 use super::{canvas::GraphCanvasState, *};
@@ -43,11 +46,27 @@ const CARD: Vec2 = Vec2::new(100.0, 40.0);
 #[derive(Resource, Default)]
 struct PathChanges(usize);
 
+/// Changes to layout inputs and outputs: `Node` styles anywhere, and card sizes.
+#[derive(Resource, Default)]
+struct LayoutChanges {
+    styles: usize,
+    sizes: usize,
+}
+
 #[derive(Resource, Default)]
 struct Activated(Vec<Entity>);
 
 fn count_path_changes(q: Query<(), Changed<EdgePath>>, mut changes: ResMut<PathChanges>) {
     changes.0 += q.iter().count();
+}
+
+fn count_layout_changes(
+    q_style: Query<(), Changed<Node>>,
+    q_size: Query<(), (bevy_ecs::query::With<GraphNode>, Changed<ComputedNode>)>,
+    mut changes: ResMut<LayoutChanges>,
+) {
+    changes.styles += q_style.iter().count();
+    changes.sizes += q_size.iter().count();
 }
 
 struct Fixture {
@@ -77,8 +96,9 @@ impl Fixture {
         .init_resource::<bevy_time::Time<bevy_time::Real>>()
         .init_resource::<ButtonInput<KeyCode>>()
         .init_resource::<PathChanges>()
+        .init_resource::<LayoutChanges>()
         .init_resource::<Activated>()
-        .add_systems(Last, count_path_changes)
+        .add_systems(Last, (count_path_changes, count_layout_changes))
         .add_observer(|activate: On<Activate>, mut activated: ResMut<Activated>| {
             activated.0.push(activate.entity);
         });
@@ -161,6 +181,36 @@ impl Fixture {
         self.app.world_mut().resource_mut::<PathChanges>().0 = 0;
         self.app.update();
         self.app.world().resource::<PathChanges>().0
+    }
+
+    /// Updates once and returns how many `Node` styles and card sizes changed.
+    fn layout_changes_after_update(&mut self) -> (usize, usize) {
+        *self.app.world_mut().resource_mut::<LayoutChanges>() = LayoutChanges::default();
+        self.app.update();
+        let changes = self.app.world().resource::<LayoutChanges>();
+        (changes.styles, changes.sizes)
+    }
+
+    /// The rectangle a UI node covers on screen, from its layout size and global transform.
+    fn screen_rect(&self, entity: Entity) -> Rect {
+        let world = self.app.world();
+        let computed = world.get::<ComputedNode>(entity).unwrap();
+        let transform = world.get::<UiGlobalTransform>(entity).unwrap();
+        let half = computed.size() / 2.0;
+        Rect::from_corners(
+            transform.transform_point2(-half),
+            transform.transform_point2(half),
+        )
+    }
+
+    /// Sets the camera's scale factor, keeping the window's size in logical pixels.
+    fn set_scale_factor(&mut self, scale: f32) {
+        let camera = self.camera;
+        let mut camera = self.app.world_mut().get_mut::<Camera>(camera).unwrap();
+        camera.computed.target_info = Some(RenderTargetInfo {
+            physical_size: (SIZE.as_vec2() * scale).as_uvec2(),
+            scale_factor: scale,
+        });
     }
 
     fn view(&self) -> GraphView {
@@ -275,79 +325,317 @@ fn assert_near(a: Vec2, b: Vec2) {
 fn zoom_about_keeps_the_point_under_the_cursor() {
     let view = GraphView {
         pan: Vec2::new(30.0, -20.0),
-        zoom: 1.2,
+        zoom: 0.3,
     };
     let cursor = Vec2::new(250.0, 140.0);
     let content = (cursor - view.pan) / view.zoom;
-    let zoomed = zoom_about(view, cursor, 2.0);
-    assert_eq!(zoomed.zoom, 2.0);
+    let zoomed = zoom_about(view, cursor, 0.8, &GraphZoomLimits::default());
+    assert_eq!(zoomed.zoom, 0.8);
     assert_near(zoomed.pan + content * zoomed.zoom, cursor);
 }
 
 #[test]
 fn zoom_about_clamps_to_the_zoom_range() {
     let view = GraphView::default();
-    assert_eq!(zoom_about(view, Vec2::ZERO, 10.0).zoom, MAX_ZOOM);
-    assert_eq!(zoom_about(view, Vec2::ZERO, 0.01).zoom, MIN_ZOOM);
+    let limits = GraphZoomLimits::default();
+    assert_eq!(zoom_about(view, Vec2::ZERO, 10.0, &limits).zoom, MAX_ZOOM);
+    assert_eq!(zoom_about(view, Vec2::ZERO, 0.001, &limits).zoom, MIN_ZOOM);
+    let wider = GraphZoomLimits { max: 2.0, ..limits };
+    assert_eq!(zoom_about(view, Vec2::ZERO, 10.0, &wider).zoom, 2.0);
+}
+
+fn fit(bounds: Rect, panel: Vec2, flow: GraphFlow) -> GraphView {
+    fit_to_content(
+        bounds,
+        panel,
+        FIT_PADDING,
+        &GraphZoomLimits::default(),
+        flow,
+    )
 }
 
 #[test]
 fn fit_to_content_frames_and_centers_bounds() {
-    let view = fit_to_content(
-        Rect::new(0.0, 0.0, 400.0, 100.0),
+    let view = fit(
+        Rect::new(0.0, 0.0, 840.0, 100.0),
         Vec2::new(500.0, 400.0),
-        FIT_PADDING,
+        GraphFlow::LeftToRight,
     );
-    assert_eq!(view.zoom, 420.0 / 400.0);
+    assert_eq!(view.zoom, 420.0 / 840.0);
     assert_near(
-        view.pan + view.zoom * Vec2::new(200.0, 50.0),
+        view.pan + view.zoom * Vec2::new(420.0, 50.0),
         Vec2::new(250.0, 200.0),
     );
 
-    let point = fit_to_content(Rect::new(10.0, 10.0, 10.0, 10.0), Vec2::splat(300.0), 40.0);
-    assert_eq!(point.zoom, 1.0);
-    let huge = fit_to_content(Rect::new(0.0, 0.0, 1e5, 10.0), Vec2::splat(300.0), 40.0);
-    assert_eq!(huge.zoom, MIN_ZOOM);
-}
-
-#[test]
-fn fit_cards_holds_cards_at_their_size() {
-    let cards = [
-        (Vec2::ZERO, CARD),
-        (Vec2::new(600.0, 0.0), CARD),
-        (Vec2::new(300.0, 400.0), CARD),
-    ];
-    let panel = Vec2::new(500.0, 400.0);
-    let view = fit_cards(&cards, panel, FIT_PADDING);
-    let screen = |zoom: f32, pan: Vec2| {
-        cards.iter().fold(
-            Rect {
-                min: Vec2::INFINITY,
-                max: Vec2::NEG_INFINITY,
-            },
-            |rect, &(position, size)| Rect {
-                min: rect.min.min(pan + zoom * position),
-                max: rect.max.max(pan + zoom * position + size),
-            },
-        )
-    };
-    let framed = screen(view.zoom, view.pan);
-    assert!(framed.min.x >= FIT_PADDING - 1e-3 && framed.min.y >= FIT_PADDING - 1e-3);
-    assert!(framed.max.x <= panel.x - FIT_PADDING + 1e-3);
-    assert!(framed.max.y <= panel.y - FIT_PADDING + 1e-3);
-    let tighter = screen(view.zoom * 1.01, Vec2::ZERO);
-    assert!(
-        tighter.width() > panel.x - 2.0 * FIT_PADDING
-            || tighter.height() > panel.y - 2.0 * FIT_PADDING
+    let point = fit(
+        Rect::new(10.0, 10.0, 10.0, 10.0),
+        Vec2::splat(300.0),
+        GraphFlow::LeftToRight,
     );
-    assert_near(framed.center(), panel / 2.0);
+    assert_eq!(point.zoom, 1.0);
 }
 
 #[test]
-fn fit_cards_of_one_position_uses_unit_zoom() {
-    let view = fit_cards(&[(Vec2::new(50.0, 50.0), CARD)], Vec2::splat(400.0), 40.0);
-    assert_eq!(view.zoom, 1.0);
-    assert_near(view.pan, Vec2::new(100.0, 130.0));
+fn content_too_large_for_the_fit_floor_shows_its_start_along_the_flow() {
+    let panel = Vec2::new(500.0, 400.0);
+    let wide = Rect::new(-100.0, 50.0, 1e5, 250.0);
+    let tall = Rect::new(30.0, -60.0, 230.0, 1e5);
+    let start = FIT_PADDING;
+    let screen = |view: GraphView, point: Vec2| view.pan + view.zoom * point;
+    for (flow, bounds, along_start, along_end) in [
+        (GraphFlow::LeftToRight, wide, Some(start), None),
+        (GraphFlow::RightToLeft, wide, None, Some(panel.x - start)),
+        (GraphFlow::TopToBottom, tall, Some(start), None),
+        (GraphFlow::BottomToTop, tall, None, Some(panel.y - start)),
+    ] {
+        let view = fit(bounds, panel, flow);
+        assert_eq!(view.zoom, FIT_FLOOR, "{flow:?}");
+        let min = screen(view, bounds.min);
+        let max = screen(view, bounds.max);
+        let horizontal = matches!(flow, GraphFlow::LeftToRight | GraphFlow::RightToLeft);
+        let (along_min, along_max, across) = if horizontal {
+            (min.x, max.x, (min.y + max.y) / 2.0 - panel.y / 2.0)
+        } else {
+            (min.y, max.y, (min.x + max.x) / 2.0 - panel.x / 2.0)
+        };
+        if let Some(start) = along_start {
+            assert!(
+                (along_min - start).abs() < 1e-2,
+                "{flow:?} starts at the start"
+            );
+        }
+        if let Some(end) = along_end {
+            assert!((along_max - end).abs() < 1e-2, "{flow:?} starts at the end");
+        }
+        assert!(across.abs() < 1e-2, "{flow:?} is centered across the flow");
+    }
+
+    let wide_but_short_flow = fit(wide, panel, GraphFlow::TopToBottom);
+    assert_eq!(wide_but_short_flow.zoom, FIT_FLOOR);
+    assert_near(screen(wide_but_short_flow, wide.center()), panel / 2.0);
+
+    let limits = GraphZoomLimits {
+        fit_floor: 0.0,
+        ..Default::default()
+    };
+    let lowest = fit_to_content(wide, panel, FIT_PADDING, &limits, GraphFlow::LeftToRight);
+    assert_eq!(
+        lowest.zoom, MIN_ZOOM,
+        "without a floor the fit stops at the minimum"
+    );
+}
+
+#[test]
+fn a_canvas_with_a_higher_maximum_zooms_past_one() {
+    let mut f = Fixture::new();
+    let a = f.node(0.0, 0.0);
+    let canvas = f.canvas;
+    f.app
+        .world_mut()
+        .entity_mut(canvas)
+        .insert(GraphZoomLimits {
+            max: 2.0,
+            ..Default::default()
+        });
+    f.settle();
+    f.set_view(GraphView {
+        pan: Vec2::ZERO,
+        zoom: 1.8,
+    });
+    f.app.update();
+    assert_eq!(f.view().zoom, 1.8);
+    assert_near(f.screen_rect(a).size(), CARD * 1.8);
+    f.set_view(GraphView {
+        pan: Vec2::ZERO,
+        zoom: 3.0,
+    });
+    f.app.update();
+    assert_eq!(f.view().zoom, 2.0);
+    let cursor = Vec2::new(100.0, 100.0);
+    f.set_view(GraphView {
+        pan: Vec2::ZERO,
+        zoom: 1.5,
+    });
+    f.app.world_mut().trigger(PointerScroll {
+        entity: canvas,
+        pointer: pointer(cursor),
+        unit: MouseScrollUnit::Line,
+        x: 0.0,
+        y: 1.0,
+        hit: hit(),
+        phase: TouchPhase::Moved,
+    });
+    assert!((f.view().zoom - 1.5 * ZOOM_WHEEL_BASE).abs() < 1e-5);
+}
+
+#[test]
+fn cards_and_pan_land_on_whole_physical_pixels() {
+    for scale in [1.0, 1.5, 2.0] {
+        let mut f = Fixture::new();
+        f.set_scale_factor(scale);
+        let a = f.node(123.4, 20.3);
+        let b = f.node(-61.7, 300.45);
+        f.settle();
+        f.set_view(GraphView {
+            pan: Vec2::new(10.37, -4.81),
+            zoom: 1.0,
+        });
+        f.app.update();
+        for card in [a, b] {
+            let min = f.screen_rect(card).min;
+            assert_near(min, min.round());
+        }
+        f.set_view(GraphView {
+            pan: Vec2::new(10.37, -4.81),
+            zoom: 0.37,
+        });
+        f.app.update();
+        let content = f.layers().content();
+        let origin = f
+            .app
+            .world()
+            .get::<UiGlobalTransform>(content)
+            .unwrap()
+            .translation;
+        assert_near(origin, origin.round());
+        assert_eq!(
+            f.position(a),
+            Vec2::new(123.4, 20.3),
+            "positions stay unrounded"
+        );
+    }
+}
+
+#[test]
+fn dragging_by_fractions_never_drifts() {
+    let mut f = Fixture::new();
+    let a = f.node(100.0, 100.0);
+    f.settle();
+    f.set_view(GraphView {
+        pan: Vec2::ZERO,
+        zoom: 0.7,
+    });
+    f.app.update();
+    let start = Vec2::new(80.0, 80.0);
+    let world = f.app.world_mut();
+    world.trigger(PointerDragStart {
+        entity: a,
+        pointer: pointer(start),
+        button: PointerButton::Primary,
+        hit: hit(),
+    });
+    let mut distance = Vec2::ZERO;
+    for _ in 0..50 {
+        distance += Vec2::new(0.33, -0.27);
+        world.trigger(PointerDrag {
+            entity: a,
+            pointer: pointer(start + distance),
+            button: PointerButton::Primary,
+            distance,
+            delta: Vec2::new(0.33, -0.27),
+        });
+    }
+    world.flush();
+    f.app.update();
+    assert_near(f.position(a), Vec2::new(100.0, 100.0) + distance / 0.7);
+    let translation = f.app.world().get::<UiTransform>(a).unwrap().translation;
+    let expected = (Vec2::new(100.0, 100.0) + distance / 0.7).round();
+    assert_eq!(translation, Val2::px(expected.x, expected.y));
+}
+
+#[test]
+fn a_replaced_card_transform_gets_its_translation_back() {
+    let mut f = Fixture::new();
+    let a = f.node(140.0, 60.0);
+    f.settle();
+    let turn = bevy_math::Rot2::degrees(10.0);
+    f.app
+        .world_mut()
+        .entity_mut(a)
+        .insert(UiTransform::from_rotation(turn));
+    f.app.update();
+    let transform = *f.app.world().get::<UiTransform>(a).unwrap();
+    assert_eq!(transform.translation, Val2::px(140.0, 60.0));
+    assert_eq!(transform.rotation, turn);
+    f.app.world_mut().get_mut::<Node>(a).unwrap().left = px(5.0);
+    f.app.update();
+    assert_eq!(f.app.world().get::<Node>(a).unwrap().left, percent(50));
+}
+
+#[test]
+fn the_canvas_clips_and_adds_nothing_to_a_scroll_container() {
+    let mut f = Fixture::new();
+    let camera = f.camera;
+    let world = f.app.world_mut();
+    let scroller = world
+        .spawn((
+            UiTargetCamera(camera),
+            Node {
+                width: px(500.0),
+                height: px(400.0),
+                overflow: bevy_ui::Overflow::scroll(),
+                ..Default::default()
+            },
+        ))
+        .id();
+    let canvas = world
+        .spawn((
+            GraphCanvas,
+            Node {
+                width: px(400.0),
+                height: px(300.0),
+                ..Default::default()
+            },
+            ChildOf(scroller),
+        ))
+        .id();
+    world.spawn((
+        GraphNode { x: 900.0, y: 700.0 },
+        Node {
+            width: px(CARD.x),
+            height: px(CARD.y),
+            ..Default::default()
+        },
+        ChildOf(canvas),
+    ));
+    f.settle();
+    let world = f.app.world();
+    assert_eq!(
+        world.get::<Node>(canvas).unwrap().overflow,
+        bevy_ui::Overflow::clip()
+    );
+    let content = world.get::<ComputedNode>(scroller).unwrap().content_size;
+    assert!(
+        content.cmple(Vec2::new(400.0, 300.0)).all(),
+        "scrollable size {content}"
+    );
+}
+
+#[test]
+fn fit_frames_scaled_cards_inside_the_padding() {
+    let mut f = Fixture::new();
+    let nodes = [f.node(0.0, 0.0), f.node(1500.0, 0.0), f.node(700.0, 1100.0)];
+    let canvas = f.canvas;
+    f.app.world_mut().entity_mut(canvas).insert(GraphAutoFit);
+    f.settle();
+    f.app.update();
+    let view = f.view();
+    assert!(view.zoom < 1.0);
+    let framed = nodes
+        .iter()
+        .map(|&node| f.screen_rect(node))
+        .reduce(|a, b| a.union(b))
+        .unwrap();
+    let panel = SIZE.as_vec2();
+    assert!(framed.min.cmpge(Vec2::splat(FIT_PADDING - 0.5)).all());
+    assert!(framed.max.cmple(panel - FIT_PADDING + 0.5).all());
+    assert!(
+        framed.center().distance(panel / 2.0) <= 0.75,
+        "centered to the pixel"
+    );
+    let filled = framed.size().cmpge(panel - 2.0 * FIT_PADDING - 0.01);
+    assert!(filled.any(), "one axis fills the panel");
+    assert_near(f.screen_rect(nodes[1]).size(), CARD * view.zoom);
 }
 
 #[test]
@@ -386,7 +674,12 @@ fn canvas_moves_nodes_and_edges_into_its_layers() {
     );
     let node = world.get::<Node>(a).unwrap();
     assert_eq!(node.position_type, PositionType::Absolute);
-    assert_eq!((node.left, node.top), (px(10.0), px(20.0)));
+    assert_eq!((node.left, node.top), (percent(50), percent(50)));
+    assert_eq!(
+        world.get::<UiTransform>(a).unwrap().translation,
+        Val2::px(10.0, 20.0)
+    );
+    assert_eq!(f.screen_rect(a).min, Vec2::new(10.0, 20.0));
 
     let label_node = world.get::<Node>(label).unwrap();
     let point = f.path(label).label_point().unwrap();
@@ -401,21 +694,71 @@ fn canvas_moves_nodes_and_edges_into_its_layers() {
 }
 
 #[test]
-fn zoom_scales_positions_but_not_cards() {
+fn zoom_scales_the_content_about_its_origin() {
     let mut f = Fixture::new();
     let a = f.node(100.0, 40.0);
+    let b = f.node(-60.0, 300.0);
     f.settle();
-    f.set_view(GraphView {
-        pan: Vec2::ZERO,
-        zoom: 2.0,
-    });
+    let view = GraphView {
+        pan: Vec2::new(30.0, 20.0),
+        zoom: 0.5,
+    };
+    f.set_view(view);
     f.app.update();
-    f.app.update();
-    let world = f.app.world();
-    let node = world.get::<Node>(a).unwrap();
-    assert_eq!((node.left, node.top), (px(200.0), px(80.0)));
-    let computed = world.get::<bevy_ui::ComputedNode>(a).unwrap();
-    assert_eq!(computed.size(), CARD);
+    for (node, position) in [(a, Vec2::new(100.0, 40.0)), (b, Vec2::new(-60.0, 300.0))] {
+        let rect = f.screen_rect(node);
+        assert_near(rect.min, view.pan + view.zoom * position);
+        assert_near(rect.max, view.pan + view.zoom * (position + CARD));
+        let computed = f.app.world().get::<ComputedNode>(node).unwrap();
+        assert_eq!(
+            computed.size(),
+            CARD,
+            "the card's layout size does not change"
+        );
+    }
+}
+
+#[test]
+fn card_size_depends_on_neither_its_position_nor_the_canvas_width() {
+    let mut f = Fixture::new();
+    let canvas = f.canvas;
+    let wrapping_card = |f: &mut Fixture, x: f32| {
+        f.app
+            .world_mut()
+            .spawn((
+                GraphNode { x, y: 0.0 },
+                Node {
+                    flex_wrap: FlexWrap::Wrap,
+                    ..Default::default()
+                },
+                ChildOf(canvas),
+                bevy_ecs::children![
+                    Node {
+                        width: px(150.0),
+                        height: px(20.0),
+                        ..Default::default()
+                    },
+                    Node {
+                        width: px(150.0),
+                        height: px(20.0),
+                        ..Default::default()
+                    },
+                ],
+            ))
+            .id()
+    };
+    let left = wrapping_card(&mut f, 10.0);
+    let right = wrapping_card(&mut f, SIZE.x as f32 - 40.0);
+    f.settle();
+    let size = |f: &Fixture, card: Entity| f.app.world().get::<ComputedNode>(card).unwrap().size();
+    assert_eq!(size(&f, left), Vec2::new(300.0, 20.0));
+    assert_eq!(size(&f, right), Vec2::new(300.0, 20.0));
+
+    f.app.world_mut().get_mut::<GraphNode>(left).unwrap().x = 5000.0;
+    f.app.world_mut().get_mut::<Node>(canvas).unwrap().width = px(120.0);
+    f.settle();
+    assert_eq!(size(&f, left), Vec2::new(300.0, 20.0));
+    assert_eq!(size(&f, right), Vec2::new(300.0, 20.0));
 }
 
 #[test]
@@ -428,7 +771,7 @@ fn pan_moves_the_content_parent_and_recomputes_no_edge() {
     f.edge(a, c);
     f.edge(b, c);
     f.settle();
-    let left_before = f.app.world().get::<Node>(a).unwrap().left;
+    let translation_before = f.app.world().get::<UiTransform>(a).unwrap().translation;
     f.set_view(GraphView {
         pan: Vec2::new(70.0, -30.0),
         zoom: 1.0,
@@ -438,14 +781,20 @@ fn pan_moves_the_content_parent_and_recomputes_no_edge() {
     let content = f.layers().content();
     let world = f.app.world();
     assert_eq!(
-        world.get::<UiTransform>(content).unwrap().translation,
-        Val2::px(70.0, -30.0)
+        *world.get::<UiTransform>(content).unwrap(),
+        UiTransform {
+            translation: Val2::px(70.0, -30.0),
+            ..UiTransform::IDENTITY
+        }
     );
-    assert_eq!(world.get::<Node>(a).unwrap().left, left_before);
+    assert_eq!(
+        world.get::<UiTransform>(a).unwrap().translation,
+        translation_before
+    );
 }
 
 #[test]
-fn zoom_recomputes_every_edge_and_a_drag_only_the_dragged_nodes() {
+fn zoom_recomputes_no_edge_or_layout_and_a_drag_only_the_dragged_nodes() {
     let mut f = Fixture::new();
     let a = f.node(0.0, 0.0);
     let b = f.node(300.0, 100.0);
@@ -458,12 +807,22 @@ fn zoom_recomputes_every_edge_and_a_drag_only_the_dragged_nodes() {
     f.edge(b, d);
     f.settle();
 
-    f.set_view(GraphView {
-        pan: Vec2::ZERO,
-        zoom: 1.5,
-    });
-    assert_eq!(f.changes_after_update(), 5);
-    assert_eq!(f.changes_after_update(), 0);
+    let content = f.layers().content();
+    let before = f.screen_rect(d);
+    for step in 1..=60 {
+        let zoom = 1.0 - 0.015 * step as f32;
+        f.set_view(GraphView {
+            pan: Vec2::new(3.0 * step as f32, 0.0),
+            zoom,
+        });
+        assert_eq!(f.layout_changes_after_update(), (0, 0), "zoom {zoom}");
+        assert_eq!(f.app.world().resource::<PathChanges>().0, 0, "zoom {zoom}");
+        assert_eq!(
+            f.app.world().get::<UiTransform>(content).unwrap().scale,
+            Vec2::splat(zoom)
+        );
+    }
+    assert_ne!(f.screen_rect(d), before, "the cards moved on screen");
 
     f.app.world_mut().get_mut::<GraphNode>(a).unwrap().x = 12.0;
     assert_eq!(f.changes_after_update(), 2);
@@ -500,12 +859,12 @@ fn edge_paths_live_in_content_space() {
     );
     f.set_view(GraphView {
         pan: Vec2::new(40.0, 40.0),
-        zoom: 2.0,
+        zoom: 0.5,
     });
     f.app.update();
     assert_eq!(
         f.path(edge).tips(),
-        [Vec2::new(100.0, 20.0), Vec2::new(600.0, 220.0)]
+        [Vec2::new(100.0, 20.0), Vec2::new(300.0, 120.0)]
     );
 }
 
@@ -544,27 +903,28 @@ fn left_drag_moves_a_node_by_the_delta_over_zoom() {
     f.settle();
     f.set_view(GraphView {
         pan: Vec2::ZERO,
-        zoom: 2.0,
+        zoom: 0.5,
     });
     f.app.update();
     drag(
         &mut f,
         a,
         PointerButton::Primary,
-        Vec2::new(210.0, 210.0),
+        Vec2::new(60.0, 60.0),
         Vec2::new(60.6, -30.2),
     );
-    assert_near(f.position(a), Vec2::new(130.3, 84.9));
+    assert_near(f.position(a), Vec2::new(221.2, 39.6));
     release(
         &mut f,
         a,
         PointerButton::Primary,
-        Vec2::new(270.6, 179.8),
+        Vec2::new(120.6, 29.8),
         Vec2::new(60.6, -30.2),
     );
     assert_eq!(f.selected(), Some(a));
     f.app.update();
-    assert_near(f.position(a), Vec2::new(130.3, 84.9));
+    assert_near(f.position(a), Vec2::new(221.2, 39.6));
+    assert_near(f.screen_rect(a).min, 0.5 * Vec2::new(221.2, 39.6).round());
 }
 
 #[test]
@@ -739,6 +1099,10 @@ fn wheel_zooms_about_the_cursor() {
     f.node(0.0, 0.0);
     f.settle();
     let canvas = f.canvas;
+    f.set_view(GraphView {
+        pan: Vec2::ZERO,
+        zoom: 0.5,
+    });
     let cursor = Vec2::new(200.0, 150.0);
     f.app.world_mut().trigger(PointerScroll {
         entity: canvas,
@@ -750,8 +1114,9 @@ fn wheel_zooms_about_the_cursor() {
         phase: TouchPhase::Moved,
     });
     let view = f.view();
-    assert!((view.zoom - ZOOM_WHEEL_BASE * ZOOM_WHEEL_BASE).abs() < 1e-5);
-    assert_near(view.pan, cursor - cursor * view.zoom);
+    let factor = ZOOM_WHEEL_BASE * ZOOM_WHEEL_BASE;
+    assert!((view.zoom - 0.5 * factor).abs() < 1e-5);
+    assert_near(view.pan, cursor - cursor * factor);
 }
 
 fn press_f(f: &mut Fixture, focused: Entity) {
@@ -914,6 +1279,27 @@ fn pointer_over_an_edge_hovers_it_and_a_click_activates_it() {
     click(&mut f, canvas, Vec2::new(200.0, 60.0));
     assert_eq!(f.app.world().resource::<Activated>().0.len(), 1);
     assert_eq!(f.selected(), None);
+}
+
+#[test]
+fn edge_hit_tolerance_is_constant_on_screen() {
+    let mut f = Fixture::new();
+    let a = f.node(0.0, 0.0);
+    let b = f.node(300.0, 0.0);
+    let edge = f.edge(a, b);
+    f.settle();
+    for zoom in [1.0, 0.25, 0.05] {
+        f.set_view(GraphView {
+            pan: Vec2::new(10.0, 30.0),
+            zoom,
+        });
+        f.app.update();
+        let on_screen = Vec2::new(10.0, 30.0) + zoom * Vec2::new(200.0, 20.0);
+        hover(&mut f, on_screen + Vec2::new(0.0, 3.5));
+        assert_eq!(hovered(&f), Some(edge), "3.5 px away at zoom {zoom}");
+        hover(&mut f, on_screen + Vec2::new(0.0, 4.5));
+        assert_eq!(hovered(&f), None, "4.5 px away at zoom {zoom}");
+    }
 }
 
 #[test]
@@ -1112,10 +1498,10 @@ fn layout_waits_for_card_sizes_and_skips_view_and_pointer_changes() {
 
     f.set_view(GraphView {
         pan: Vec2::new(40.0, -30.0),
-        zoom: 1.6,
+        zoom: 0.6,
     });
     f.settle();
-    let at = f.position(a) * 1.6 + Vec2::new(40.0, -30.0) + CARD / 2.0;
+    let at = (f.position(a) + CARD / 2.0) * 0.6 + Vec2::new(40.0, -30.0);
     click(&mut f, a, at);
     f.settle();
     assert_eq!(f.selected(), Some(a));
@@ -1216,22 +1602,34 @@ fn auto_fit_frames_the_first_layout() {
     }
     f.settle();
     assert_eq!(layout_runs(&f), 1);
-    let cards: Vec<(Vec2, Vec2)> = nodes.iter().map(|&n| (f.position(n), CARD)).collect();
-    let fitted = fit_cards(&cards, SIZE.as_vec2(), FIT_PADDING);
+    let bounds = |f: &Fixture, nodes: &[Entity]| {
+        nodes
+            .iter()
+            .map(|&n| Rect::from_corners(f.position(n), f.position(n) + CARD))
+            .reduce(|a, b| a.union(b))
+            .unwrap()
+    };
+    let fitted = fit(bounds(&f, &nodes), SIZE.as_vec2(), GraphFlow::LeftToRight);
     assert!(fitted.zoom < 1.0);
     assert_eq!(f.view(), fitted);
+    f.app.update();
+    let rects: Vec<Rect> = nodes.iter().map(|&n| f.screen_rect(n)).collect();
+    for (index, a) in rects.iter().enumerate() {
+        for b in &rects[index + 1..] {
+            assert!(
+                a.intersect(*b).is_empty(),
+                "{a:?} and {b:?} overlap on screen"
+            );
+        }
+    }
 
     let extra = f.node(0.0, 0.0);
     f.edge(nodes[11], extra);
     f.settle();
-    let cards: Vec<(Vec2, Vec2)> = nodes
-        .iter()
-        .chain([&extra])
-        .map(|&n| (f.position(n), CARD))
-        .collect();
+    let all: Vec<Entity> = nodes.iter().copied().chain([extra]).collect();
     assert_eq!(
         f.view(),
-        fit_cards(&cards, SIZE.as_vec2(), FIT_PADDING),
+        fit(bounds(&f, &all), SIZE.as_vec2(), GraphFlow::LeftToRight),
         "an untouched view follows later layouts"
     );
 }
@@ -1283,7 +1681,7 @@ fn an_empty_laid_out_canvas_is_not_hidden() {
 }
 
 #[test]
-fn small_or_endless_size_changes_are_bounded() {
+fn size_changes_under_half_a_pixel_are_ignored_and_larger_ones_lay_out() {
     let mut f = laid_out(GraphLayout::default());
     let a = f.node(0.0, 0.0);
     let b = f.node(0.0, 0.0);
@@ -1295,20 +1693,17 @@ fn small_or_endless_size_changes_are_bounded() {
     f.settle();
     assert_eq!(layout_runs(&f), 1, "a change under half a pixel is ignored");
 
-    for step in 0..8 {
+    for step in 1..=4 {
         f.app.world_mut().get_mut::<Node>(a).unwrap().width = px(CARD.x + 10.0 * step as f32);
-        f.app.update();
+        f.settle();
+        assert_eq!(layout_runs(&f), 1 + step, "each real size change lays out");
     }
     f.settle();
-    let runs = layout_runs(&f);
-    assert!(
-        runs <= 1 + MAX_SIZE_LAYOUTS,
-        "size changes alone stop laying out, ran {runs}"
+    assert_eq!(
+        layout_runs(&f),
+        5,
+        "a layout moves cards without resizing them"
     );
-
-    f.node(0.0, 0.0);
-    f.settle();
-    assert_eq!(layout_runs(&f), runs + 1, "a new node lays out again");
 }
 
 #[test]
@@ -1364,7 +1759,7 @@ fn a_view_change_in_the_frame_of_a_layout_wins_over_the_fit() {
     f.settle();
     let chosen = GraphView {
         pan: Vec2::new(12.0, 34.0),
-        zoom: 1.3,
+        zoom: 0.7,
     };
     f.node(0.0, 0.0);
     f.settle();

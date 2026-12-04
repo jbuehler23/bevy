@@ -5,12 +5,13 @@ mod edges;
 
 use bevy_app::{Plugin, PostUpdate};
 use bevy_asset::{AssetEventSystems, AssetServer};
+use bevy_camera::visibility::Visibility;
 use bevy_ecs::{
     change_detection::DetectChanges,
     component::Component,
-    entity::Entity,
+    entity::{Entity, EntityHashMap},
     hierarchy::Children,
-    query::{Added, Changed, Or, With},
+    query::{Added, Changed, Has, Or, With},
     reflect::ReflectComponent,
     schedule::IntoScheduleConfigs,
     system::{Commands, Query, Res},
@@ -20,12 +21,13 @@ use bevy_reflect::{prelude::ReflectDefault, Reflect};
 use bevy_scene::prelude::*;
 use bevy_text::{FontSource, FontSourceTemplate, FontWeight, TextColor, TextFont};
 use bevy_ui::{
-    percent, px, widget::Text, BorderRadius, FlexDirection, Node, Overflow, UiRect, UiSystems, Val,
+    percent, px, widget::Text, BorderRadius, FlexDirection, Node, Outline, Overflow, UiRect,
+    UiSystems,
 };
 use bevy_ui_render::UiMaterialPlugin;
 use bevy_ui_widgets::graph::{
-    EdgeMetrics, EdgeState, GraphCanvas, GraphCanvasSystems, GraphNode, GraphNodeState,
-    InGraphCanvas,
+    EdgeMetrics, EdgeState, GraphCanvas, GraphCanvasLayers, GraphCanvasSystems, GraphNode,
+    GraphNodeState, GraphView, InGraphCanvas,
 };
 
 use edges::FeathersEdge;
@@ -34,7 +36,8 @@ use crate::{
     constants::{fonts, size},
     font_styles::InheritableFont,
     theme::{
-        InheritableThemeTextColor, ThemeBackgroundColor, ThemeBorderColor, ThemedText, UiTheme,
+        InheritableThemeTextColor, ThemeBackgroundColor, ThemeBorderColor, ThemeToken, ThemedText,
+        UiTheme,
     },
     tokens, FeathersSystems,
 };
@@ -58,7 +61,7 @@ use edges::{EdgeClassMaterial, EdgePathMaterial};
 /// material keeps its choice. Add [`NoGraphDotGrid`] to draw no grid.
 #[derive(SceneComponent, Default, Clone, Reflect)]
 #[reflect(Component, Default, Clone)]
-#[require(GraphCanvas, GraphEdgeStyle)]
+#[require(GraphCanvas, GraphEdgeStyle, GraphOverview)]
 pub struct FeathersGraphCanvas;
 
 impl FeathersGraphCanvas {
@@ -84,7 +87,8 @@ pub struct NoGraphDotGrid;
 #[derive(Component, Clone, Debug, PartialEq, Reflect)]
 #[reflect(Component, Default, Clone, Debug, PartialEq)]
 pub struct GraphEdgeStyle {
-    /// Stroke width in logical pixels.
+    /// Stroke width on screen, in logical pixels. It holds down to zoom 0.4 and narrows with the
+    /// content below that; between zoom 0.1 and 0.05 edges fade out.
     pub width: f32,
     /// Opacity of an edge at rest.
     pub alpha: f32,
@@ -133,8 +137,8 @@ pub const GRAPH_CARD_MAX_WIDTH: f32 = 280.0;
 /// The card brightens under the pointer, takes an accent border while selected, and dims while
 /// another node is selected and this one shares no edge with it. Spawn it as a scene with
 /// optional [`FeathersGraphNodeProps`], and set its position with a [`GraphNode`]. The card is
-/// as wide as its contents, up to [`GRAPH_CARD_MAX_WIDTH`] where text wraps, wherever it sits, so
-/// zooming never changes its size.
+/// as wide as its contents, up to [`GRAPH_CARD_MAX_WIDTH`] where text wraps, and scales with the
+/// canvas's zoom like the rest of its content.
 #[derive(SceneComponent, Default, Clone)]
 #[scene(FeathersGraphNodeProps)]
 #[derive(Reflect)]
@@ -163,7 +167,6 @@ impl FeathersGraphNode {
     fn scene(props: FeathersGraphNodeProps) -> impl Scene {
         bsn! {
             Node {
-                width: Val::MaxContent,
                 max_width: px(GRAPH_CARD_MAX_WIDTH),
                 flex_direction: FlexDirection::Column,
                 row_gap: px(4),
@@ -299,54 +302,241 @@ fn color_edge_labels(
     }
 }
 
+/// Below this zoom a [`FeathersGraphCanvas`] shows an overview: card contents and edge labels
+/// are hidden, and cards are drawn as lighter blocks with an outline at least one screen pixel
+/// wide.
+pub const GRAPH_OVERVIEW_ZOOM: f32 = 0.35;
+
+/// The overview level of a feathers canvas: 0 above [`GRAPH_OVERVIEW_ZOOM`], and below it one
+/// more for each halving of the zoom, which picks the card outline width.
+#[derive(Component, Default, Debug, PartialEq, Eq, Clone, Copy)]
+pub(crate) struct GraphOverview(u32);
+
+impl GraphOverview {
+    const DEEPEST: u32 = 8;
+
+    fn at(zoom: f32) -> Self {
+        if zoom.is_nan() || zoom >= GRAPH_OVERVIEW_ZOOM {
+            return Self(0);
+        }
+        let halvings = bevy_math::ops::log2(GRAPH_OVERVIEW_ZOOM / zoom.max(f32::EPSILON));
+        Self((halvings.floor() as u32 + 1).min(Self::DEEPEST))
+    }
+
+    fn active(self) -> bool {
+        self.0 > 0
+    }
+
+    /// The outline width, in canvas units, that is at least one screen pixel at every zoom of
+    /// this level.
+    fn outline_width(self) -> f32 {
+        bevy_math::ops::powf(2.0, self.0 as f32) / GRAPH_OVERVIEW_ZOOM
+    }
+}
+
+/// A child of a card, or an edge label, that the overview hid and will show again.
+#[derive(Component, Debug)]
+pub(crate) struct HiddenInOverview;
+
+/// The theme tokens of a card: background, border and text.
+fn card_tokens(
+    state: &GraphNodeState,
+    hovered: bool,
+    overview: GraphOverview,
+) -> (ThemeToken, ThemeToken, ThemeToken) {
+    let dimmed = !state.connected && !state.selected;
+    let background = if dimmed {
+        tokens::GRAPH_NODE_BG_DIMMED
+    } else if overview.active() {
+        tokens::GRAPH_NODE_BG_OVERVIEW
+    } else if hovered {
+        tokens::GRAPH_NODE_BG_HOVER
+    } else {
+        tokens::GRAPH_NODE_BG
+    };
+    let border = if state.selected {
+        tokens::GRAPH_NODE_BORDER_SELECTED
+    } else if dimmed && overview.active() {
+        tokens::GRAPH_NODE_BORDER
+    } else if dimmed {
+        tokens::GRAPH_NODE_BORDER_DIMMED
+    } else if overview.active() {
+        tokens::GRAPH_NODE_BORDER_OVERVIEW
+    } else {
+        tokens::GRAPH_NODE_BORDER
+    };
+    let text = if dimmed {
+        tokens::GRAPH_NODE_TEXT_DIMMED
+    } else {
+        tokens::GRAPH_NODE_TEXT
+    };
+    (background, border, text)
+}
+
+type CardStyle<'a> = (
+    &'a GraphNodeState,
+    &'a Hovered,
+    &'a ThemeBackgroundColor,
+    &'a ThemeBorderColor,
+    &'a InheritableThemeTextColor,
+    Option<&'a Outline>,
+    &'a InGraphCanvas,
+);
+
+/// Gives a card the tokens and outline of its state at `overview`, writing only what differs.
+fn style_card(
+    card: Entity,
+    style: CardStyle,
+    overview: GraphOverview,
+    theme: &UiTheme,
+    commands: &mut Commands,
+) {
+    let (state, hovered, background, border, text, outline, _) = style;
+    let (wanted_background, wanted_border, wanted_text) = card_tokens(state, hovered.0, overview);
+    let mut entity = commands.entity(card);
+    if background.0 != wanted_background {
+        entity.insert(ThemeBackgroundColor(wanted_background));
+    }
+    if border.0 != wanted_border {
+        entity.insert(ThemeBorderColor(wanted_border.clone()));
+    }
+    if text.0 != wanted_text {
+        entity.insert(InheritableThemeTextColor(wanted_text));
+    }
+    if overview.active() {
+        let width = overview.outline_width();
+        let wanted = Outline {
+            width: px(width),
+            offset: px(-width),
+            color: theme.color(&wanted_border),
+        };
+        if outline != Some(&wanted) {
+            entity.insert(wanted);
+        }
+    } else if outline.is_some() {
+        entity.remove::<Outline>();
+    }
+}
+
+/// Hides or shows again a card's children or an edge label for the overview.
+fn show_in_overview(
+    entity: Entity,
+    hide: bool,
+    q_visibility: &mut Query<(&mut Visibility, Has<HiddenInOverview>)>,
+    commands: &mut Commands,
+) {
+    let Ok((mut visibility, hidden)) = q_visibility.get_mut(entity) else {
+        return;
+    };
+    if hide && !hidden && *visibility == Visibility::Inherited {
+        *visibility = Visibility::Hidden;
+        commands.entity(entity).insert(HiddenInOverview);
+    } else if !hide && hidden {
+        *visibility = Visibility::Inherited;
+        commands.entity(entity).remove::<HiddenInOverview>();
+    }
+}
+
+/// Switches feathers canvases into and out of the overview as their zoom crosses
+/// [`GRAPH_OVERVIEW_ZOOM`], and steps the card outline width at each halving below it. Cards and
+/// labels are only written in the frame the level changes, and when they join a canvas or get
+/// new children.
+fn update_graph_overviews(
+    mut q_canvas: Query<
+        (Entity, &GraphView, &GraphCanvasLayers, &mut GraphOverview),
+        With<FeathersGraphCanvas>,
+    >,
+    q_children: Query<&Children>,
+    q_card: Query<CardStyle, With<FeathersGraphNode>>,
+    q_new_card: Query<
+        Entity,
+        (
+            With<FeathersGraphNode>,
+            Or<(Changed<InGraphCanvas>, Changed<Children>)>,
+        ),
+    >,
+    q_label: Query<(), (With<FeathersEdge>, With<Text>)>,
+    q_new_label: Query<
+        (Entity, &InGraphCanvas),
+        (
+            With<FeathersEdge>,
+            With<Text>,
+            Or<(Changed<InGraphCanvas>, Added<Text>, Added<FeathersEdge>)>,
+        ),
+    >,
+    mut q_visibility: Query<(&mut Visibility, Has<HiddenInOverview>)>,
+    theme: Res<UiTheme>,
+    mut commands: Commands,
+) {
+    let mut cards: Vec<(Entity, GraphOverview, bool)> = Vec::new();
+    let mut levels: EntityHashMap<GraphOverview> = EntityHashMap::default();
+    for (canvas, view, layers, mut overview) in &mut q_canvas {
+        let level = GraphOverview::at(view.zoom);
+        levels.insert(canvas, level);
+        if *overview == level {
+            continue;
+        }
+        let toggled = overview.active() != level.active();
+        *overview = level;
+        for &card in q_children.get(layers.content()).into_iter().flatten() {
+            cards.push((card, level, toggled));
+        }
+        if toggled {
+            for &edge in q_children.get(layers.edges()).into_iter().flatten() {
+                if q_label.contains(edge) {
+                    show_in_overview(edge, level.active(), &mut q_visibility, &mut commands);
+                }
+            }
+        }
+    }
+    for card in &q_new_card {
+        if let Ok(style) = q_card.get(card)
+            && let Some(overview) = levels.get(&style.6.canvas())
+        {
+            cards.push((card, *overview, true));
+        }
+    }
+    for (edge, member) in &q_new_label {
+        let overview = levels.get(&member.canvas()).copied().unwrap_or_default();
+        show_in_overview(edge, overview.active(), &mut q_visibility, &mut commands);
+    }
+    for (card, overview, toggled) in cards {
+        let Ok(style) = q_card.get(card) else {
+            continue;
+        };
+        style_card(card, style, overview, &theme, &mut commands);
+        if toggled {
+            for &child in q_children.get(card).into_iter().flatten() {
+                show_in_overview(child, overview.active(), &mut q_visibility, &mut commands);
+            }
+        }
+    }
+}
+
 fn update_graph_node_styles(
     q_card: Query<
-        (
-            Entity,
-            &GraphNodeState,
-            &Hovered,
-            &ThemeBackgroundColor,
-            &ThemeBorderColor,
-            &InheritableThemeTextColor,
-        ),
+        (Entity, CardStyle),
         (
             With<FeathersGraphNode>,
             Or<(Changed<GraphNodeState>, Changed<Hovered>)>,
         ),
     >,
+    q_all: Query<(Entity, CardStyle), With<FeathersGraphNode>>,
+    q_overview: Query<&GraphOverview>,
+    theme: Res<UiTheme>,
     mut commands: Commands,
 ) {
-    for (card, state, hovered, background, border, text) in &q_card {
-        let dimmed = !state.connected && !state.selected;
-        let wanted_background = if dimmed {
-            tokens::GRAPH_NODE_BG_DIMMED
-        } else if hovered.0 {
-            tokens::GRAPH_NODE_BG_HOVER
-        } else {
-            tokens::GRAPH_NODE_BG
-        };
-        let wanted_border = if state.selected {
-            tokens::GRAPH_NODE_BORDER_SELECTED
-        } else if dimmed {
-            tokens::GRAPH_NODE_BORDER_DIMMED
-        } else {
-            tokens::GRAPH_NODE_BORDER
-        };
-        let wanted_text = if dimmed {
-            tokens::GRAPH_NODE_TEXT_DIMMED
-        } else {
-            tokens::GRAPH_NODE_TEXT
-        };
-        let mut entity = commands.entity(card);
-        if background.0 != wanted_background {
-            entity.insert(ThemeBackgroundColor(wanted_background));
-        }
-        if border.0 != wanted_border {
-            entity.insert(ThemeBorderColor(wanted_border));
-        }
-        if text.0 != wanted_text {
-            entity.insert(InheritableThemeTextColor(wanted_text));
-        }
+    let cards: Vec<(Entity, CardStyle)> = if theme.is_changed() {
+        q_all.iter().collect()
+    } else {
+        q_card.iter().collect()
+    };
+    for (card, style) in cards {
+        let overview = q_overview
+            .get(style.6.canvas())
+            .copied()
+            .unwrap_or_default();
+        style_card(card, style, overview, &theme, &mut commands);
     }
 }
 
@@ -385,7 +575,11 @@ fn add_graph_systems(app: &mut bevy_app::App) {
         )
         .add_systems(
             PostUpdate,
-            (style_edge_labels, update_graph_node_styles).in_set(FeathersSystems),
+            (
+                style_edge_labels,
+                (update_graph_overviews, update_graph_node_styles).chain(),
+            )
+                .in_set(FeathersSystems),
         )
         .add_systems(
             PostUpdate,

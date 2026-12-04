@@ -23,8 +23,8 @@ use bevy_window::Window;
 
 use super::{
     canvas::{fit_canvas, pointer_in_canvas, GraphCanvasState, GraphNodeCache, PanDrag},
-    zoom_about, GraphCanvas, GraphCanvasLayers, GraphNode, GraphSelected, GraphView, HoveredEdge,
-    InGraphCanvas, ZOOM_WHEEL_BASE,
+    zoom_about, EdgeRouting, GraphCanvas, GraphCanvasLayers, GraphNode, GraphSelected, GraphView,
+    GraphZoomLimits, HoveredEdge, InGraphCanvas, ZOOM_WHEEL_BASE,
 };
 
 fn space_held(keys: &Option<Res<ButtonInput<KeyCode>>>) -> bool {
@@ -186,6 +186,7 @@ pub(crate) fn graph_on_scroll(
     mut q_canvas: Query<
         (
             &mut GraphView,
+            &GraphZoomLimits,
             &ComputedNode,
             &UiGlobalTransform,
             &ComputedUiRenderTargetInfo,
@@ -195,7 +196,7 @@ pub(crate) fn graph_on_scroll(
     ui_scale: Res<UiScale>,
     pixels_per_line: Option<Res<MouseScrollPixelsPerLine>>,
 ) {
-    let Ok((mut view, node, transform, target)) = q_canvas.get_mut(scroll.entity) else {
+    let Ok((mut view, limits, node, transform, target)) = q_canvas.get_mut(scroll.entity) else {
         return;
     };
     scroll.propagate(false);
@@ -213,6 +214,7 @@ pub(crate) fn graph_on_scroll(
         *view,
         cursor,
         view.zoom * bevy_math::ops::powf(ZOOM_WHEEL_BASE, notches),
+        limits,
     );
     if *view != zoomed {
         *view = zoomed;
@@ -233,6 +235,8 @@ pub(crate) fn graph_on_key(
             &Hovered,
             &ComputedNode,
             &GraphCanvasLayers,
+            &GraphZoomLimits,
+            &EdgeRouting,
         ),
         With<GraphCanvas>,
     >,
@@ -248,11 +252,12 @@ pub(crate) fn graph_on_key(
         return;
     }
     let to_window = q_window.contains(focused);
-    for (canvas, mut view, hovered, node, layers) in &mut q_canvas {
+    for (canvas, mut view, hovered, node, layers, limits, routing) in &mut q_canvas {
         if !hovered.get() || (!to_window && canvas != focused) {
             continue;
         }
-        if let Some((fitted, _)) = fit_canvas(layers, node, &q_children, &q_card)
+        if let Some((fitted, _)) =
+            fit_canvas(layers, node, limits, routing.flow, &q_children, &q_card)
             && *view != fitted
         {
             *view = fitted;

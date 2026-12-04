@@ -67,7 +67,6 @@ use bevy_ecs::{
     system::{Commands, ParamSet, Query},
     world::Ref,
 };
-use bevy_log::warn_once;
 use bevy_math::Vec2;
 use bevy_reflect::{prelude::ReflectDefault, Reflect};
 use bevy_ui::ComputedNode;
@@ -119,11 +118,6 @@ pub enum GraphLayoutKind {
 /// later stays hidden until the layout that places it. With
 /// [`GraphAutoFit`](super::GraphAutoFit), the view is fitted after each layout until it is
 /// changed by anything else.
-///
-/// A card whose size depends on where it sits, such as an auto-width card squeezed at the right
-/// edge of the canvas, is laid out again as it moves, so give cards a content width such as
-/// `Val::MaxContent` or a fixed one. After [`MAX_SIZE_LAYOUTS`] layouts in a row from size
-/// changes alone, a canvas waits for a change to its nodes or edges.
 #[derive(Component, Default, Clone, Debug, PartialEq, Reflect)]
 #[require(GraphLayoutState)]
 #[reflect(Component, Default, Clone, Debug, PartialEq)]
@@ -150,9 +144,6 @@ impl GraphLayout {
 #[reflect(Component, Default, Clone, Debug)]
 pub struct GraphLayoutPinned;
 
-/// Layouts a canvas may run in consecutive frames from card size changes alone.
-pub const MAX_SIZE_LAYOUTS: u32 = 3;
-
 /// Card size changes smaller than this, in logical pixels, do not lay a canvas out again.
 const SIZE_TOLERANCE: f32 = 0.5;
 
@@ -161,8 +152,6 @@ const SIZE_TOLERANCE: f32 = 0.5;
 pub(crate) struct GraphLayoutState {
     pub(crate) runs: u32,
     dirty: bool,
-    size_streak: u32,
-    size_frozen: bool,
     flow: Option<GraphFlow>,
     sizes: EntityHashMap<Vec2>,
     edges: EntityHashSet,
@@ -338,29 +327,13 @@ pub(crate) fn lay_out_graph_canvases(
             || touched
                 .iter()
                 .any(|entity| state.sizes.contains_key(entity) || state.edges.contains(entity));
-        let mut for_size = false;
-        if restructured {
+        if restructured || resized.contains(&canvas) {
             state.dirty = true;
-            state.size_frozen = false;
-            state.size_streak = 0;
-        } else if resized.contains(&canvas) && !state.size_frozen {
-            if state.size_streak >= MAX_SIZE_LAYOUTS {
-                state.size_frozen = true;
-                warn_once!(
-                    "A graph canvas laid out {MAX_SIZE_LAYOUTS} frames in a row because its cards \
-                     changed size; it now waits for a change to its nodes or edges. Give cards a \
-                     size that does not depend on where they sit."
-                );
-            } else {
-                for_size = !state.dirty;
-                state.dirty = true;
-            }
         }
         for entity in &pinned_now {
             state.placed.remove(entity);
         }
         if !state.dirty && state.runs > 0 {
-            state.size_streak = 0;
             continue;
         }
 
@@ -435,7 +408,6 @@ pub(crate) fn lay_out_graph_canvases(
         state.flow = Some(routing.flow);
         state.runs += 1;
         state.dirty = false;
-        state.size_streak = if for_size { state.size_streak + 1 } else { 0 };
         canvas_state.refit(view);
     }
 }

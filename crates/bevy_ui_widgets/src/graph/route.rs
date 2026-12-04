@@ -46,7 +46,6 @@ pub(crate) struct EdgeGeometry {
     pub lane_spacing: f32,
     pub from_inset: f32,
     pub to_inset: f32,
-    pub zoom: f32,
     pub lane: usize,
     pub lanes: usize,
 }
@@ -67,7 +66,6 @@ impl Default for EdgeGeometry {
             lane_spacing: 8.0,
             from_inset: 0.0,
             to_inset: 0.0,
-            zoom: 1.0,
             lane: 0,
             lanes: 1,
         }
@@ -265,7 +263,6 @@ pub(crate) fn edge_path(geometry: &EdgeGeometry) -> EdgePath {
     let g = geometry;
     if !finite_rect(g.from_card)
         || !finite_rect(g.to_card)
-        || !g.zoom.is_finite()
         || !finite_anchor(g.from_anchor)
         || !finite_anchor(g.to_anchor)
         || !finite_tangent(g.from_tangent)
@@ -308,8 +305,8 @@ pub(crate) fn edge_path(geometry: &EdgeGeometry) -> EdgePath {
     let overridden =
         !matches!(g.from_tangent, EdgeTangent::Auto) || !matches!(g.to_tangent, EdgeTangent::Auto);
     if overridden {
-        let h0 = override_handle(g.from_tangent, n0, p3 - p0, e0, min_handle, g.zoom);
-        let h3 = override_handle(g.to_tangent, n3, p0 - p3, e3, min_handle, g.zoom);
+        let h0 = override_handle(g.from_tangent, n0, p3 - p0, e0, min_handle);
+        let h3 = override_handle(g.to_tangent, n3, p0 - p3, e3, min_handle);
         return one_cubic(p0, p0 + h0, p3 + h3, p3, fallback);
     }
     if !g.same_node && e0 >= 0.0 && e3 >= 0.0 {
@@ -413,10 +410,9 @@ fn override_handle(
     toward_other: Vec2,
     extent: f32,
     min_handle: f32,
-    zoom: f32,
 ) -> Vec2 {
     match tangent {
-        EdgeTangent::Handle(handle) => handle * zoom,
+        EdgeTangent::Handle(handle) => handle,
         EdgeTangent::Direction(direction) => {
             let length = (toward_other.dot(*direction).abs() / 2.0).max(min_handle);
             *direction * length
@@ -1152,16 +1148,15 @@ mod tests {
     }
 
     #[test]
-    fn handle_override_scales_with_zoom() {
+    fn handle_override_is_in_canvas_units() {
         let g = EdgeGeometry {
             from_card: card(0.0, 0.0, 100.0, 40.0),
             to_card: card(300.0, 0.0, 400.0, 40.0),
             from_tangent: EdgeTangent::Handle(Vec2::new(0.0, 50.0)),
-            zoom: 2.0,
             ..Default::default()
         };
         let [p0, p1, p2, p3] = edge_path(&g).segments()[0];
-        assert_eq!(p1, p0 + Vec2::new(0.0, 100.0));
+        assert_eq!(p1, p0 + Vec2::new(0.0, 50.0));
         assert_eq!(p2, p3 + Vec2::new(-100.0, 0.0));
     }
 
@@ -1305,9 +1300,9 @@ mod tests {
             card(300.0, 0.0, 400.0, 40.0),
             EdgeAnchor::Auto,
         );
-        g.zoom = f32::NAN;
-        assert!(edge_path(&g).is_empty());
-        g.zoom = 1.0;
+        g.from_inset = f32::NAN;
+        assert!(!edge_path(&g).is_empty(), "a non-finite inset is ignored");
+        g.from_inset = 0.0;
         g.to_card.max.x = f32::INFINITY;
         assert!(edge_path(&g).is_empty());
     }

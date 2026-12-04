@@ -28,6 +28,7 @@ const DOT_RADIUS: f32 = 1.0;
 struct GraphBackdropUniform {
     dot: Vec4,
     lattice: Vec4,
+    fade: Vec4,
 }
 
 /// Draws the dot grid of a graph canvas over its background.
@@ -48,12 +49,22 @@ impl UiMaterial for GraphBackdropMaterial {
 pub(crate) struct GraphDotGrid(Handle<GraphBackdropMaterial>);
 
 /// The on-screen distance between grid dots at `zoom`, in logical pixels.
+///
+/// The grid doubles its spacing in canvas units whenever dots would come closer than
+/// [`MIN_GRID_SPACING`], so at any zoom dots stay at least that far apart.
 pub(crate) fn grid_spacing(zoom: f32) -> f32 {
     let mut spacing = GRID_SPACING * zoom.max(f32::EPSILON);
     while spacing < MIN_GRID_SPACING {
         spacing *= 2.0;
     }
     spacing
+}
+
+/// The opacity of dots on odd rows or columns at a dot `spacing` on screen: 1 at twice
+/// [`MIN_GRID_SPACING`] and above, falling to 0 at the spacing where the grid doubles, so the
+/// dots a doubling drops have already faded out.
+pub(crate) fn grid_fade(spacing: f32) -> f32 {
+    ((spacing - MIN_GRID_SPACING) / MIN_GRID_SPACING).clamp(0.0, 1.0)
 }
 
 /// Gives each feathers canvas its dot grid once, keeps the grid in step with the theme and the
@@ -92,12 +103,15 @@ pub(crate) fn update_graph_backdrops(
         } else {
             1.0
         };
-        let spacing = grid_spacing(view.zoom) * scale;
+        let logical_spacing = grid_spacing(view.zoom);
+        let spacing = logical_spacing * scale;
         let origin = computed.border.min_inset + view.pan * scale;
-        let origin = Vec2::new(origin.x.rem_euclid(spacing), origin.y.rem_euclid(spacing));
+        let period = 2.0 * spacing;
+        let origin = Vec2::new(origin.x.rem_euclid(period), origin.y.rem_euclid(period));
         let uniform = GraphBackdropUniform {
             dot: LinearRgba::from(theme.color(&tokens::GRAPH_CANVAS_DOT)).to_vec4(),
             lattice: Vec4::new(origin.x, origin.y, spacing, DOT_RADIUS * scale),
+            fade: Vec4::new(grid_fade(logical_spacing), 0.0, 0.0, 0.0),
         };
         match grid {
             Some(grid) => {
@@ -137,5 +151,24 @@ mod tests {
             let doublings = bevy_math::ops::log2(canvas_units / GRID_SPACING);
             assert!((doublings - doublings.round()).abs() < 1e-4);
         }
+    }
+
+    #[test]
+    fn grid_shows_the_same_dots_on_both_sides_of_a_doubling() {
+        let mut zoom = 1.0;
+        while zoom > 0.01 {
+            let fine = grid_spacing(zoom);
+            let coarse = grid_spacing(zoom * 0.999);
+            if coarse > fine * 1.5 {
+                assert!(
+                    grid_fade(fine) < 0.01,
+                    "odd dots are gone before a doubling"
+                );
+                assert!(grid_fade(coarse) > 0.99, "and every dot shows after it");
+                assert!((coarse - 2.0 * fine).abs() < 0.1);
+            }
+            zoom *= 0.999;
+        }
+        assert_eq!(grid_fade(GRID_SPACING), 1.0, "zoom 1 shows every dot");
     }
 }

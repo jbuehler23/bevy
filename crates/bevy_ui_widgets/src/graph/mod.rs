@@ -2,8 +2,11 @@
 //!
 //! A [`GraphCanvas`] holds [`GraphNode`] cards placed by canvas-space positions, and
 //! [`GraphEdge`]s, which are plain data linking two nodes through [`EdgeFrom`] and [`EdgeTo`].
-//! The canvas pans and zooms through its [`GraphView`]. Zoom scales positions but not cards, so
-//! text stays readable. For each edge the canvas computes an [`EdgePath`]: cubic Bezier segments
+//! The canvas pans and zooms through its [`GraphView`]. Zoom scales the whole content, cards,
+//! edges and labels alike, through one transform, so a zoom step lays nothing out and routes no
+//! edge again. Node positions and edge paths live in canvas space. Each canvas has its own
+//! [`GraphZoomLimits`]: a fit never goes below their fit floor, and shows the start of a graph
+//! too large to read whole. For each edge the canvas computes an [`EdgePath`]: cubic Bezier segments
 //! that never enter the edge's own two cards, with queries for points, directions and distance.
 //! It also keeps [`GraphNodeState`] and [`EdgeState`] up to date for the selection and hover, so a
 //! styled layer can dim and highlight. The canvas draws nothing itself. Nodes stay where they are
@@ -42,9 +45,9 @@ mod route;
 mod tests;
 
 pub use canvas::{
-    fit_cards, fit_to_content, zoom_about, GraphAutoFit, GraphCanvas, GraphCanvasLayers, GraphNode,
-    GraphNodeState, GraphSelected, GraphView, InGraphCanvas, FIT_PADDING, MAX_ZOOM, MIN_ZOOM,
-    ZOOM_WHEEL_BASE,
+    fit_to_content, zoom_about, GraphAutoFit, GraphCanvas, GraphCanvasLayers, GraphNode,
+    GraphNodeState, GraphSelected, GraphView, GraphZoomLimits, InGraphCanvas, FIT_FLOOR,
+    FIT_PADDING, MAX_ZOOM, MIN_ZOOM, ZOOM_WHEEL_BASE,
 };
 pub use edge::{
     EdgeAnchor, EdgeEnds, EdgeFrom, EdgeMetrics, EdgeRouting, EdgeState, EdgeTangent, EdgeTangents,
@@ -52,7 +55,7 @@ pub use edge::{
 };
 pub use layout::{
     layered_layout, tree_layout, GraphLayout, GraphLayoutKind, GraphLayoutPinned,
-    GraphLayoutPlugin, GraphLayoutSpacing, LayeredLayout, MAX_SIZE_LAYOUTS,
+    GraphLayoutPlugin, GraphLayoutSpacing, LayeredLayout,
 };
 pub use path::EdgePath;
 pub use route::MAX_EDGE_SEGMENTS;

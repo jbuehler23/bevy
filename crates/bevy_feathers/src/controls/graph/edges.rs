@@ -28,11 +28,21 @@ use bevy_ui_widgets::graph::{
 use super::{FeathersGraphCanvas, GraphEdgeStyle, GraphEdgeTone};
 use crate::{theme::UiTheme, tokens};
 
-/// Length of each arrowhead wing, in logical pixels.
+/// Length of each arrowhead wing, in canvas units, so the arrowhead scales with the content.
 pub(crate) const ARROW_LENGTH: f32 = 8.0;
+/// The shortest an arrowhead wing gets on screen, in logical pixels, down to [`HOLD_ZOOM`].
+const MIN_ARROW_LENGTH: f32 = 5.0;
 /// Angle between each arrowhead wing and the edge, in radians.
 pub(crate) const ARROW_SPREAD: f32 = 0.42;
-/// How far a path's control points may lie from the rebuilt class curve, in logical pixels.
+/// Down to this zoom, strokes keep their width on screen and arrowheads their smallest screen
+/// size. Below it both shrink with the content, so parallel lanes, which scale, stay apart.
+const HOLD_ZOOM: f32 = 0.4;
+/// Below this zoom edges fade out.
+const FADE_ZOOM: f32 = 0.1;
+/// The zoom at which edges have faded out. Down to it a stroke and its antialiasing fit inside
+/// the edge's draw node, so no edge is ever drawn cut by its box.
+const BOX_ZOOM: f32 = 0.05;
+/// How far a path's control points may lie from the rebuilt class curve, in canvas units.
 const CLASS_TOLERANCE: f32 = 0.01;
 /// Control points of the longest path: three per segment and the last end point.
 const PATH_POINTS: usize = 3 * MAX_EDGE_SEGMENTS + 1;
@@ -53,6 +63,12 @@ struct EdgeClassUniform {
     color: Vec4,
     params: Vec4,
     arrow: Vec4,
+    fade: Vec4,
+}
+
+/// Where edges fade: local units per screen pixel at which the fade starts and at which it ends.
+fn fade_range() -> Vec4 {
+    Vec4::new(FADE_ZOOM.recip(), BOX_ZOOM.recip(), 0.0, 0.0)
 }
 
 /// Draws every forward edge of one tone on one canvas, rebuilding the curve from the node size.
@@ -82,6 +98,7 @@ struct EdgePathUniform {
     params: Vec4,
     tip: Vec4,
     info: Vec4,
+    fade: Vec4,
     points: [Vec4; PATH_VECTORS],
 }
 
@@ -175,10 +192,17 @@ impl EdgeStroke {
 #[derive(Component, Debug)]
 pub(crate) struct EdgeStrokeNode;
 
-/// Stroke sizes of one canvas, in logical pixels.
+/// Stroke sizes of one canvas. The half width is in logical pixels on screen; the rest are in
+/// canvas units.
 #[derive(Clone, Copy, Debug)]
 struct EdgeLook {
     half_width: f32,
+    /// How far a stroke and its antialiasing reach from the path at any zoom down to
+    /// [`BOX_ZOOM`].
+    reach: f32,
+    /// The longest an arrowhead wing gets.
+    arrow: f32,
+    /// The margin around a class curve that holds its stroke and arrowhead.
     pad: f32,
     min_handle: f32,
     scale: f32,
@@ -187,9 +211,14 @@ struct EdgeLook {
 impl EdgeLook {
     fn new(style: &GraphEdgeStyle, routing: &EdgeRouting, scale: f32) -> Self {
         let half_width = setting(style.width) / 2.0;
+        let held = BOX_ZOOM.max(HOLD_ZOOM);
+        let reach = half_width / held + 0.5 / BOX_ZOOM + 1.0;
+        let arrow = ARROW_LENGTH.max(MIN_ARROW_LENGTH / held);
         Self {
             half_width,
-            pad: half_width + ARROW_LENGTH * ops::sin(ARROW_SPREAD) + 1.0,
+            reach,
+            arrow,
+            pad: reach + arrow * ops::sin(ARROW_SPREAD),
             min_handle: setting(routing.min_handle),
             scale,
         }
@@ -262,9 +291,10 @@ pub(crate) fn class_fit(
     })
 }
 
-/// The two wing ends of an arrowhead at `tip`, pointing along `direction`.
-fn wings(tip: Vec2, direction: Dir2) -> [Vec2; 2] {
-    let back = -direction.as_vec2() * ARROW_LENGTH;
+/// The two wing ends of an arrowhead at `tip`, pointing along `direction`, with wings `length`
+/// long.
+fn wings(tip: Vec2, direction: Dir2, length: f32) -> [Vec2; 2] {
+    let back = -direction.as_vec2() * length;
     [
         tip + Rot2::radians(ARROW_SPREAD) * back,
         tip + Rot2::radians(-ARROW_SPREAD) * back,
@@ -273,11 +303,11 @@ fn wings(tip: Vec2, direction: Dir2) -> [Vec2; 2] {
 
 /// The content-space box of an edge drawn with its own material.
 fn path_rect(path: &EdgePath, look: &EdgeLook) -> Rect {
-    let [left, right] = wings(path.tips()[1], path.directions()[1]);
+    let [left, right] = wings(path.tips()[1], path.directions()[1], look.arrow);
     path.bounds()
         .union_point(left)
         .union_point(right)
-        .inflate(look.half_width + 1.0)
+        .inflate(look.reach)
 }
 
 fn path_uniform(
@@ -315,7 +345,13 @@ fn path_uniform(
             ops::sin(ARROW_SPREAD),
         ),
         tip: Vec4::new(tip.x, tip.y, direction.x, direction.y),
-        info: Vec4::new(segments.len() as f32, 0.0, 0.0, 0.0),
+        info: Vec4::new(
+            segments.len() as f32,
+            MIN_ARROW_LENGTH * look.scale,
+            HOLD_ZOOM.recip(),
+            0.0,
+        ),
+        fade: fade_range(),
         points,
     }
 }
@@ -330,7 +366,13 @@ fn class_uniform(look: &EdgeLook, color: Vec4) -> EdgeClassUniform {
             look.min_handle * s,
             ARROW_LENGTH * s,
         ),
-        arrow: Vec4::new(ops::cos(ARROW_SPREAD), ops::sin(ARROW_SPREAD), 0.0, 0.0),
+        arrow: Vec4::new(
+            ops::cos(ARROW_SPREAD),
+            ops::sin(ARROW_SPREAD),
+            MIN_ARROW_LENGTH * s,
+            HOLD_ZOOM.recip(),
+        ),
+        fade: fade_range(),
     }
 }
 
@@ -947,7 +989,7 @@ mod tests {
     #[test]
     fn arrowhead_wings_point_back_from_the_tip() {
         let tip = Vec2::new(100.0, 0.0);
-        let [left, right] = wings(tip, Dir2::X);
+        let [left, right] = wings(tip, Dir2::X, ARROW_LENGTH);
         assert!(left.x < tip.x && right.x < tip.x);
         assert!((left.y + right.y).abs() < 1e-4);
         assert!((left.distance(tip) - ARROW_LENGTH).abs() < 1e-4);
