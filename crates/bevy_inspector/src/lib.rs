@@ -29,7 +29,7 @@
 //! instead. In Edit mode the selected entity is also outlined with a gizmo box.
 //! [`InspectorMode::Preview`] leaves the pointer to the app and draws no outline.
 //!
-//! The inspector's controls run editor actions, such as [`PlayTime`] and [`TogglePanel`], which
+//! The inspector's controls run operations, such as [`PlayTime`] and [`TogglePanel`], which
 //! other tools can run by id too.
 //!
 //! With the `settings` cargo feature, an app that adds `InspectorSettingsPlugin` and
@@ -39,9 +39,6 @@
 
 extern crate alloc;
 
-pub mod action_menu;
-pub mod action_tooltip;
-mod actions;
 pub mod archetype_list;
 pub mod archetypes;
 pub mod column_split;
@@ -59,6 +56,9 @@ pub mod icons;
 pub mod mode_toggle;
 pub mod observer_list;
 pub mod observers;
+pub mod operation_menu;
+pub mod operation_tooltip;
+mod operations;
 mod outline;
 pub mod overlay;
 mod palette;
@@ -100,8 +100,8 @@ use bevy_ecs::{
     system::{In, IntoSystem, Local, Query, Res, ResMut},
     world::World,
 };
-use bevy_editor_actions::{EditorActionsAppExt, EditorActionsPlugin, RunActionSystems};
 use bevy_feathers::FeathersSystems;
+use bevy_operations::{OperationsAppExt, OperationsPlugin, RunOperationSystems};
 use bevy_picking::{backend::PointerHits, pointer::PointerInput};
 use bevy_platform::collections::HashSet;
 use bevy_reflect::{prelude::ReflectDefault, Reflect};
@@ -110,7 +110,6 @@ use bevy_time::{Real, Time, TimeSystems, Timer, TimerMode};
 use bevy_ui::{Display as NodeDisplay, Node, UiSystems};
 use bevy_ui_widgets::{DockSystems, SelectedTreeItem};
 
-pub use crate::actions::*;
 pub use crate::archetype_list::InspectorArchetypesPlugin;
 pub use crate::diagnostic_list::InspectorDiagnosticsPlugin;
 pub use crate::dock::{
@@ -124,6 +123,7 @@ pub use crate::floating::{
 };
 pub use crate::mode_toggle::mode_toggle;
 pub use crate::observer_list::InspectorObserversPlugin;
+pub use crate::operations::*;
 pub use crate::overlay::{InspectorOverlay, InspectorOverlayPlugin};
 pub use crate::pane_header::{
     CenterHeaderRow, InspectorCenterHeader, PaneAddButton, PaneGrip, PaneHeader, PaneHeaderSlot,
@@ -532,7 +532,7 @@ fn show_selection_in_lists(
 /// This plugin does not add the widget plugins the inspector renders with; the app is expected to
 /// add `bevy_feathers::FeathersPlugins` as well. Adding this plugin again has no effect.
 ///
-/// It adds [`EditorActionsPlugin`] if needed and registers the time and mode actions.
+/// It adds [`OperationsPlugin`] if needed and registers the time and mode operations.
 ///
 /// The local tree, resource list and details synchronization systems only run while
 /// [`entity_tree_visible`], [`resource_list_visible`] and [`details_panel_visible`] are `true`.
@@ -563,15 +563,15 @@ impl Plugin for InspectorPlugin {
         if !app.is_plugin_added::<ColumnSplitPlugin>() {
             app.add_plugins(ColumnSplitPlugin);
         }
-        if !app.is_plugin_added::<EditorActionsPlugin>() {
-            app.add_plugins(EditorActionsPlugin);
+        if !app.is_plugin_added::<OperationsPlugin>() {
+            app.add_plugins(OperationsPlugin);
         }
-        app.register_editor_action::<PlayTime>()
-            .register_editor_action::<PauseTime>()
-            .register_editor_action::<StepTime>()
-            .register_editor_action::<SetInspectorMode>();
-        register_inspector_actions(app);
-        archetype_list::actions::add_entity_section_jump(app);
+        app.register_operation::<PlayTime>()
+            .register_operation::<PauseTime>()
+            .register_operation::<StepTime>()
+            .register_operation::<SetInspectorMode>();
+        register_inspector_operations(app);
+        archetype_list::operations::add_entity_section_jump(app);
 
         embedded_asset!(app, "assets/icons/eye.png");
         embedded_asset!(app, "assets/icons/eye-closed.png");
@@ -610,7 +610,7 @@ impl Plugin for InspectorPlugin {
             .add_message::<PointerHits>()
             .add_message::<PointerInput>()
             .add_observer(apply_field_edit)
-            .add_observer(action_menu::show_action_context_menu)
+            .add_observer(operation_menu::show_operation_context_menu)
             .add_systems(
                 First,
                 record_tick_time
@@ -672,17 +672,17 @@ impl Plugin for InspectorPlugin {
             )
             .add_systems(
                 PostUpdate,
-                action_menu::place_submenu_item_tooltips.after(UiSystems::PostLayout),
+                operation_menu::place_submenu_item_tooltips.after(UiSystems::PostLayout),
             )
             .add_systems(
                 PostUpdate,
-                action_tooltip::sync_action_tooltip_content
-                    .after(RunActionSystems)
+                operation_tooltip::sync_operation_tooltip_content
+                    .after(RunOperationSystems)
                     .before(UiSystems::Prepare),
             )
             .add_systems(
                 PostUpdate,
-                action_menu::sync_action_shortcuts
+                operation_menu::sync_operation_shortcuts
                     .in_set(FeathersSystems)
                     .before(bevy_text::detect_text_needs_rerender),
             )

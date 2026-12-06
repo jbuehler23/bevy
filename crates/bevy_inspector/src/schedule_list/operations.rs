@@ -1,4 +1,4 @@
-//! The row tooltips and the system row context menu of the schedule list, its actions, and the
+//! The row tooltips and the system row context menu of the schedule list, its operations, and the
 //! links from a conflict row to the system it names.
 
 use alloc::{
@@ -19,17 +19,17 @@ use bevy_ecs::{
     system::{Commands, In, Res},
     world::World,
 };
-use bevy_editor_actions::{
-    action_system, availability_system, reason_system, ActionArgs, ActionContextMenu,
-    ActionContextMenuAppExt, ActionMenuEntry, ActionParam, ActionResult, ActionSystem,
-    ActionValueKind, AvailabilitySystem, EditorAction, EditorActionsAppExt, ReasonSystem,
-    RunAction,
-};
 use bevy_feathers::{
     controls::{FeathersTooltipContent, FeathersTreeItemChildren, FeathersTreeItemHeader},
     theme::ThemedText,
 };
 use bevy_log::warn;
+use bevy_operations::{
+    availability_system, operation_system, reason_system, AvailabilitySystem, Operation,
+    OperationArgs, OperationContextMenu, OperationContextMenuAppExt, OperationMenuEntry,
+    OperationParam, OperationResult, OperationSystem, OperationUndo, OperationValueKind,
+    OperationsAppExt, ReasonSystem, RunOperation,
+};
 use bevy_scene::{bsn, Scene};
 use bevy_text::{LineBreak, TextLayout};
 use bevy_ui::{widget::Text, ComputedNode, ScrollIntoView, UiSystems};
@@ -50,26 +50,26 @@ use crate::{
 /// `schedule`, `system` and `occurrence` arguments of [`system_args`].
 pub const SYSTEM_CONTEXT: &str = "inspector.system";
 
-/// The reason the schedule list actions give when the app has no schedule list.
+/// The reason the schedule list operations give when the app has no schedule list.
 pub const NO_SCHEDULE_PANEL: &str = "The Schedules panel is not added";
 
-const SCHEDULE_PARAM: ActionParam = ActionParam::new(
+const SCHEDULE_PARAM: OperationParam = OperationParam::new(
     "schedule",
-    ActionValueKind::Int,
+    OperationValueKind::Int,
     "The number the schedule list gives a schedule, which stays the same while the app runs",
 )
 .required();
 
-const SYSTEM_PARAM: ActionParam = ActionParam::new(
+const SYSTEM_PARAM: OperationParam = OperationParam::new(
     "system",
-    ActionValueKind::String,
+    OperationValueKind::String,
     "The full name of a system",
 )
 .required();
 
-const OCCURRENCE_PARAM: ActionParam = ActionParam::new(
+const OCCURRENCE_PARAM: OperationParam = OperationParam::new(
     "occurrence",
-    ActionValueKind::Int,
+    OperationValueKind::Int,
     "Which of the systems of that name in the schedule, from 0 in run order",
 );
 
@@ -78,13 +78,16 @@ struct SystemReveal(Option<(InternedScheduleLabel, SystemKey)>);
 
 pub(super) fn build(app: &mut App) {
     app.init_resource::<SystemReveal>()
-        .register_editor_action::<CopySystemName>()
-        .register_editor_action::<ShowSystemConflicts>()
-        .register_editor_action::<ShowSystem>()
-        .add_context_menu_entry(SYSTEM_CONTEXT, ActionMenuEntry::action::<CopySystemName>())
+        .register_operation::<CopySystemName>()
+        .register_operation::<ShowSystemConflicts>()
+        .register_operation::<ShowSystem>()
         .add_context_menu_entry(
             SYSTEM_CONTEXT,
-            ActionMenuEntry::action::<ShowSystemConflicts>(),
+            OperationMenuEntry::operation::<CopySystemName>(),
+        )
+        .add_context_menu_entry(
+            SYSTEM_CONTEXT,
+            OperationMenuEntry::operation::<ShowSystemConflicts>(),
         )
         .add_observer(show_tick_in_tooltip)
         .add_systems(
@@ -108,7 +111,7 @@ pub fn system_args(
     world: &World,
     schedule: InternedScheduleLabel,
     system: SystemKey,
-) -> Option<ActionArgs> {
+) -> Option<OperationArgs> {
     let cached = world.get_resource::<ScheduleCatalog>()?.get(schedule)?;
     let index = *cached.index.get(&system)?;
     let path = &cached.record.systems[index].path;
@@ -117,7 +120,7 @@ pub fn system_args(
         .filter(|earlier| earlier.path == *path)
         .count();
     Some(
-        ActionArgs::new()
+        OperationArgs::new()
             .with("schedule", cached.slot as i64)
             .with("system", path.clone())
             .with("occurrence", occurrence as i64),
@@ -126,7 +129,7 @@ pub fn system_args(
 
 fn system_arg<'w>(
     world: &'w World,
-    args: &ActionArgs,
+    args: &OperationArgs,
 ) -> Result<(&'w CachedSchedule, usize), &'static str> {
     let slot = args.get_i64("schedule").ok_or("No schedule given")?;
     let path = args.get_str("system").ok_or("No system given")?;
@@ -182,12 +185,12 @@ fn describe_system_row(world: &mut World, row: Entity, system: InspectorSystemRo
         return;
     };
     if world
-        .get::<ActionContextMenu>(header)
+        .get::<OperationContextMenu>(header)
         .is_none_or(|menu| menu.args != args)
     {
         world
             .entity_mut(header)
-            .insert(ActionContextMenu::new(SYSTEM_CONTEXT).with_args(args));
+            .insert(OperationContextMenu::new(SYSTEM_CONTEXT).with_args(args));
     }
 }
 
@@ -306,7 +309,11 @@ fn link_conflict_rows(
         ) else {
             continue;
         };
-        bind_value_link(world, name, RunAction::new::<ShowSystem>().with_args(args));
+        bind_value_link(
+            world,
+            name,
+            RunOperation::new::<ShowSystem>().with_args(args),
+        );
     }
 }
 
@@ -343,50 +350,51 @@ fn tooltip_line(text: String) -> impl Scene {
 /// the clipboard. Unavailable without a [`Clipboard`].
 pub struct CopySystemName;
 
-impl EditorAction for CopySystemName {
+impl Operation for CopySystemName {
     const ID: &'static str = "inspector.system.copy_name";
     const LABEL: &'static str = "Copy System Name";
     const DESCRIPTION: &'static str = "Copies the full name of a system";
-    const PARAMETERS: &'static [ActionParam] = &[SCHEDULE_PARAM, SYSTEM_PARAM, OCCURRENCE_PARAM];
+    const PARAMETERS: &'static [OperationParam] = &[SCHEDULE_PARAM, SYSTEM_PARAM, OCCURRENCE_PARAM];
+    const UNDO: OperationUndo = OperationUndo::Skipped;
 
-    fn run() -> impl ActionSystem {
-        action_system(copy_system_name)
+    fn run() -> impl OperationSystem {
+        operation_system(copy_system_name)
     }
 
     fn availability() -> impl AvailabilitySystem {
-        availability_system(|In(args): In<ActionArgs>, world: &World| {
+        availability_system(|In(args): In<OperationArgs>, world: &World| {
             copy_blocker(world, &args).is_none()
         })
     }
 
     fn unavailable_reason() -> impl ReasonSystem {
-        reason_system(|In(args): In<ActionArgs>, world: &World| {
+        reason_system(|In(args): In<OperationArgs>, world: &World| {
             copy_blocker(world, &args).map(Into::into)
         })
     }
 }
 
-fn copy_blocker(world: &World, args: &ActionArgs) -> Option<&'static str> {
+fn copy_blocker(world: &World, args: &OperationArgs) -> Option<&'static str> {
     if let Err(reason) = system_arg(world, args) {
         return Some(reason);
     }
     (!world.contains_resource::<Clipboard>()).then_some("No clipboard")
 }
 
-fn copy_system_name(In(args): In<ActionArgs>, world: &mut World) -> ActionResult {
+fn copy_system_name(In(args): In<OperationArgs>, world: &mut World) -> OperationResult {
     if copy_blocker(world, &args).is_some() {
-        return ActionResult::Canceled;
+        return OperationResult::Canceled;
     }
     let Ok(path) =
         system_arg(world, &args).map(|(cached, index)| cached.record.systems[index].path.clone())
     else {
-        return ActionResult::Canceled;
+        return OperationResult::Canceled;
     };
     match world.resource_mut::<Clipboard>().set_text(path) {
-        Ok(()) => ActionResult::Finished,
+        Ok(()) => OperationResult::Finished,
         Err(error) => {
             warn!("failed to copy the name of a system: {error:?}");
-            ActionResult::Canceled
+            OperationResult::Canceled
         }
     }
 }
@@ -397,30 +405,31 @@ fn copy_system_name(In(args): In<ActionArgs>, world: &mut World) -> ActionResult
 /// system without conflicts.
 pub struct ShowSystemConflicts;
 
-impl EditorAction for ShowSystemConflicts {
+impl Operation for ShowSystemConflicts {
     const ID: &'static str = "inspector.system.show_conflicts";
     const LABEL: &'static str = "Show Conflicts";
     const DESCRIPTION: &'static str = "Lists a system and the systems it conflicts with";
-    const PARAMETERS: &'static [ActionParam] = &[SCHEDULE_PARAM, SYSTEM_PARAM, OCCURRENCE_PARAM];
+    const PARAMETERS: &'static [OperationParam] = &[SCHEDULE_PARAM, SYSTEM_PARAM, OCCURRENCE_PARAM];
+    const UNDO: OperationUndo = OperationUndo::Skipped;
 
-    fn run() -> impl ActionSystem {
-        action_system(show_system_conflicts)
+    fn run() -> impl OperationSystem {
+        operation_system(show_system_conflicts)
     }
 
     fn availability() -> impl AvailabilitySystem {
-        availability_system(|In(args): In<ActionArgs>, world: &World| {
+        availability_system(|In(args): In<OperationArgs>, world: &World| {
             conflicts_blocker(world, &args).is_none()
         })
     }
 
     fn unavailable_reason() -> impl ReasonSystem {
-        reason_system(|In(args): In<ActionArgs>, world: &World| {
+        reason_system(|In(args): In<OperationArgs>, world: &World| {
             conflicts_blocker(world, &args).map(Into::into)
         })
     }
 }
 
-fn conflicts_blocker(world: &World, args: &ActionArgs) -> Option<&'static str> {
+fn conflicts_blocker(world: &World, args: &OperationArgs) -> Option<&'static str> {
     match system_arg(world, args) {
         Err(reason) => Some(reason),
         Ok((cached, index)) if cached.record.conflicts_of(index).next().is_none() => {
@@ -430,15 +439,15 @@ fn conflicts_blocker(world: &World, args: &ActionArgs) -> Option<&'static str> {
     }
 }
 
-fn show_system_conflicts(In(args): In<ActionArgs>, world: &mut World) -> ActionResult {
+fn show_system_conflicts(In(args): In<OperationArgs>, world: &mut World) -> OperationResult {
     if conflicts_blocker(world, &args).is_some() {
-        return ActionResult::Canceled;
+        return OperationResult::Canceled;
     }
     let Ok((name, engine)) = system_arg(world, &args).map(|(cached, index)| {
         let system = &cached.record.systems[index];
         (system.name.clone(), system.engine)
     }) else {
-        return ActionResult::Canceled;
+        return OperationResult::Canceled;
     };
     for list in lists(world) {
         let Some(mut filter) = world.get_mut::<ScheduleListFilter>(list) else {
@@ -452,7 +461,7 @@ fn show_system_conflicts(In(args): In<ActionArgs>, world: &mut World) -> ActionR
     }
     world.resource_mut::<ScheduleListSync>().set_dirty();
     world.trigger(OpenInspectorPanel::new(InspectorPanels::SCHEDULES));
-    ActionResult::Finished
+    OperationResult::Finished
 }
 
 /// Scrolls the schedule list to the system of the `schedule`, `system` and `occurrence`
@@ -460,39 +469,40 @@ fn show_system_conflicts(In(args): In<ActionArgs>, world: &mut World) -> ActionR
 /// whatever its filter and row limit, until the filter changes.
 pub struct ShowSystem;
 
-impl EditorAction for ShowSystem {
+impl Operation for ShowSystem {
     const ID: &'static str = "inspector.system.show";
     const LABEL: &'static str = "Show System";
     const DESCRIPTION: &'static str = "Shows a system in the schedule list";
-    const PARAMETERS: &'static [ActionParam] = &[SCHEDULE_PARAM, SYSTEM_PARAM, OCCURRENCE_PARAM];
+    const PARAMETERS: &'static [OperationParam] = &[SCHEDULE_PARAM, SYSTEM_PARAM, OCCURRENCE_PARAM];
+    const UNDO: OperationUndo = OperationUndo::Skipped;
 
-    fn run() -> impl ActionSystem {
-        action_system(show_system)
+    fn run() -> impl OperationSystem {
+        operation_system(show_system)
     }
 
     fn availability() -> impl AvailabilitySystem {
-        availability_system(|In(args): In<ActionArgs>, world: &World| {
+        availability_system(|In(args): In<OperationArgs>, world: &World| {
             system_arg(world, &args).is_ok()
         })
     }
 
     fn unavailable_reason() -> impl ReasonSystem {
-        reason_system(|In(args): In<ActionArgs>, world: &World| {
+        reason_system(|In(args): In<OperationArgs>, world: &World| {
             system_arg(world, &args).err().map(Into::into)
         })
     }
 }
 
-fn show_system(In(args): In<ActionArgs>, world: &mut World) -> ActionResult {
+fn show_system(In(args): In<OperationArgs>, world: &mut World) -> OperationResult {
     let Ok(target) = system_arg(world, &args)
         .map(|(cached, index)| (cached.record.label, cached.record.systems[index].key))
     else {
-        return ActionResult::Canceled;
+        return OperationResult::Canceled;
     };
     world.resource_mut::<SystemReveal>().0 = Some(target);
     world.resource_mut::<ScheduleListSync>().set_dirty();
     world.trigger(OpenInspectorPanel::new(InspectorPanels::SCHEDULES));
-    ActionResult::Finished
+    OperationResult::Finished
 }
 
 fn lists(world: &mut World) -> Vec<Entity> {

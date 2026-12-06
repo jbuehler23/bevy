@@ -9,8 +9,8 @@ use bevy_ecs::{
     lifecycle::Add,
     name::Name,
 };
-use bevy_editor_actions::{ActionMenuItem, EditorActionsWorldExt};
 use bevy_math::Vec2;
+use bevy_operations::{OperationMenuItem, OperationsWorldExt};
 use bevy_ui_widgets::DockEdge;
 
 #[derive(Event)]
@@ -408,11 +408,11 @@ fn select_target_selects_the_watched_entity_and_explains_a_global_observer() {
     let world = app.world_mut();
 
     let result = world
-        .run_editor_action_with::<SelectObserverTarget>(
-            ActionArgs::new().with("entity", observed.health),
+        .run_operation_with::<SelectObserverTarget>(
+            OperationArgs::new().with("entity", observed.health),
         )
         .unwrap();
-    assert_eq!(result, ActionResult::Finished);
+    assert_eq!(result, OperationResult::Finished);
     assert_eq!(
         world.resource::<InspectorSelection>().0,
         Some(InspectableEntity::new(
@@ -421,23 +421,23 @@ fn select_target_selects_the_watched_entity_and_explains_a_global_observer() {
         ))
     );
 
-    let global = ActionArgs::new().with("entity", observed.explode);
+    let global = OperationArgs::new().with("entity", observed.explode);
     assert!(!world
-        .is_editor_action_available_with(SelectObserverTarget::ID, global.clone())
+        .is_operation_available_with(SelectObserverTarget::ID, global.clone())
         .unwrap());
     assert_eq!(
         world
-            .editor_action_unavailable_reason(SelectObserverTarget::ID, global)
+            .operation_unavailable_reason(SelectObserverTarget::ID, global)
             .unwrap(),
         Some(GLOBAL_OBSERVER_REASON.into())
     );
 
-    let several = ActionArgs::new().with("entity", observed.pings);
+    let several = OperationArgs::new().with("entity", observed.pings);
     assert!(!world
-        .is_editor_action_available_with(SelectObserverTarget::ID, several)
+        .is_operation_available_with(SelectObserverTarget::ID, several)
         .unwrap());
     world
-        .run_editor_action_with::<SelectObserverTarget>(SelectObserverTarget::args(
+        .run_operation_with::<SelectObserverTarget>(SelectObserverTarget::args(
             observed.pings,
             observed.bells[2],
         ))
@@ -452,9 +452,9 @@ fn select_target_selects_the_watched_entity_and_explains_a_global_observer() {
 }
 
 #[derive(Resource, Default)]
-struct Menus(Vec<Vec<ActionMenuItem>>);
+struct Menus(Vec<Vec<OperationMenuItem>>);
 
-fn menu_items(app: &mut App, header: Entity) -> Vec<ActionMenuItem> {
+fn menu_items(app: &mut App, header: Entity) -> Vec<OperationMenuItem> {
     app.world_mut().trigger(ContextMenuRequest {
         entity: header,
         position: Vec2::ZERO,
@@ -468,13 +468,13 @@ fn menu_items(app: &mut App, header: Entity) -> Vec<ActionMenuItem> {
         .unwrap_or_default()
 }
 
-fn labels(items: &[ActionMenuItem]) -> Vec<String> {
+fn labels(items: &[OperationMenuItem]) -> Vec<String> {
     items
         .iter()
         .map(|item| match item {
-            ActionMenuItem::Action { label, .. } => label.clone(),
-            ActionMenuItem::Separator => "-".into(),
-            ActionMenuItem::Submenu { title, items } => {
+            OperationMenuItem::Operation { label, .. } => label.clone(),
+            OperationMenuItem::Separator => "-".into(),
+            OperationMenuItem::Submenu { title, items } => {
                 format!("{title} [{}]", labels(items).join(", "))
             }
         })
@@ -486,7 +486,7 @@ fn the_row_menu_selects_the_observer_or_one_of_its_targets() {
     let mut app = test_app();
     app.init_resource::<Menus>();
     app.add_observer(
-        |show: On<ShowActionContextMenu>, mut menus: ResMut<Menus>| {
+        |show: On<ShowOperationContextMenu>, mut menus: ResMut<Menus>| {
             menus.0.push(show.items.clone());
         },
     );
@@ -516,10 +516,10 @@ fn the_row_menu_selects_the_observer_or_one_of_its_targets() {
             format!("Select Target [{}]", bells.join(", "))
         ]
     );
-    let ActionMenuItem::Submenu { items, .. } = &items[1] else {
+    let OperationMenuItem::Submenu { items, .. } = &items[1] else {
         unreachable!();
     };
-    let ActionMenuItem::Action { run, .. } = &items[1] else {
+    let OperationMenuItem::Operation { run, .. } = &items[1] else {
         unreachable!();
     };
     assert_eq!(run.id, SelectEntity::ID);
@@ -527,13 +527,13 @@ fn the_row_menu_selects_the_observer_or_one_of_its_targets() {
 
     let header = row_header(app.world(), row_of(&app, list, observed.explode)).unwrap();
     let items = menu_items(&mut app, header);
-    let ActionMenuItem::Action { run, .. } = &items[1] else {
+    let OperationMenuItem::Operation { run, .. } = &items[1] else {
         unreachable!();
     };
     assert_eq!(run.id, SelectObserverTarget::ID);
     assert_eq!(
         app.world_mut()
-            .editor_action_unavailable_reason(SelectObserverTarget::ID, run.args.clone())
+            .operation_unavailable_reason(SelectObserverTarget::ID, run.args.clone())
             .unwrap(),
         Some(GLOBAL_OBSERVER_REASON.into())
     );
@@ -553,9 +553,9 @@ fn show_observers_opens_the_panel_filtered_to_a_watched_entity() {
     let world = app.world_mut();
 
     let result = world
-        .run_editor_action_with::<ShowObservers>(ShowObservers::args(observed.bells[0]))
+        .run_operation_with::<ShowObservers>(ShowObservers::args(observed.bells[0]))
         .unwrap();
-    assert_eq!(result, ActionResult::Finished);
+    assert_eq!(result, OperationResult::Finished);
     assert_eq!(
         world.resource::<ObserverListFilter>().query,
         format!("watches:{}", observed.bells[0])
@@ -565,11 +565,11 @@ fn show_observers_opens_the_panel_filtered_to_a_watched_entity() {
     let unwatched = world.spawn_empty().id();
     let args = ShowObservers::args(unwatched);
     assert!(!world
-        .is_editor_action_available_with(ShowObservers::ID, args.clone())
+        .is_operation_available_with(ShowObservers::ID, args.clone())
         .unwrap());
     assert_eq!(
         world
-            .editor_action_unavailable_reason(ShowObservers::ID, args)
+            .operation_unavailable_reason(ShowObservers::ID, args)
             .unwrap(),
         Some("No observer watches this entity".into())
     );
@@ -588,11 +588,11 @@ fn the_plugin_registers_the_panel_and_the_entity_menu_entry() {
     assert!(panel.icon().is_none());
     let entries = app
         .world()
-        .resource::<ActionContextMenus>()
+        .resource::<OperationContextMenus>()
         .entries(ENTITY_CONTEXT);
     assert_eq!(
         entries.last(),
-        Some(&ActionMenuEntry::action::<ShowObservers>())
+        Some(&OperationMenuEntry::operation::<ShowObservers>())
     );
 }
 
@@ -612,9 +612,9 @@ fn an_app_without_the_plugin_has_no_observer_panel() {
         .is_none());
     let entries = app
         .world()
-        .resource::<ActionContextMenus>()
+        .resource::<OperationContextMenus>()
         .entries(ENTITY_CONTEXT);
-    assert!(!entries.contains(&ActionMenuEntry::action::<ShowObservers>()));
+    assert!(!entries.contains(&OperationMenuEntry::operation::<ShowObservers>()));
     let observer = app.world_mut().add_observer(on_explode).id();
     assert!(observer_record(app.world(), observer).is_some());
     assert!(observer_record(app.world(), Entity::PLACEHOLDER).is_none());
@@ -699,7 +699,7 @@ fn the_panel_shows_in_the_overlay() {
     assert!(app.world().entity(toggle).contains::<Checked>());
 
     let palette = |app: &App| -> Vec<String> {
-        bevy_editor_actions::ActionPalette::list(app.world())
+        bevy_operations::OperationPalette::list(app.world())
             .into_iter()
             .map(|entry| entry.label)
             .collect()
@@ -865,7 +865,7 @@ fn select_target_on_a_target_despawned_after_the_menu_opened_is_unavailable() {
     let mut app = test_app();
     app.init_resource::<Menus>();
     app.add_observer(
-        |show: On<ShowActionContextMenu>, mut menus: ResMut<Menus>| {
+        |show: On<ShowOperationContextMenu>, mut menus: ResMut<Menus>| {
             menus.0.push(show.items.clone());
         },
     );
@@ -874,10 +874,10 @@ fn select_target_on_a_target_despawned_after_the_menu_opened_is_unavailable() {
     sync(&mut app);
     let header = row_header(app.world(), row_of(&app, list, observed.pings)).unwrap();
     let items = menu_items(&mut app, header);
-    let ActionMenuItem::Submenu { items, .. } = &items[1] else {
+    let OperationMenuItem::Submenu { items, .. } = &items[1] else {
         unreachable!();
     };
-    let ActionMenuItem::Action { run, .. } = &items[1] else {
+    let OperationMenuItem::Operation { run, .. } = &items[1] else {
         unreachable!();
     };
     let run = run.clone();
@@ -885,18 +885,18 @@ fn select_target_on_a_target_despawned_after_the_menu_opened_is_unavailable() {
     app.world_mut().despawn(observed.bells[1]);
     let world = app.world_mut();
     assert!(!world
-        .is_editor_action_available_with(&run.id, run.args.clone())
+        .is_operation_available_with(&run.id, run.args.clone())
         .unwrap());
     assert_eq!(
         world
-            .editor_action_unavailable_reason(&run.id, run.args.clone())
+            .operation_unavailable_reason(&run.id, run.args.clone())
             .unwrap(),
         Some("The entity no longer exists".into())
     );
     let args = SelectObserverTarget::args(observed.pings, observed.bells[1]);
     assert_eq!(
         world
-            .editor_action_unavailable_reason(SelectObserverTarget::ID, args)
+            .operation_unavailable_reason(SelectObserverTarget::ID, args)
             .unwrap(),
         Some("The entity no longer exists".into())
     );
@@ -907,7 +907,7 @@ fn an_observer_of_a_thousand_entities_has_a_bounded_tooltip_and_menu() {
     let mut app = test_app();
     app.init_resource::<Menus>();
     app.add_observer(
-        |show: On<ShowActionContextMenu>, mut menus: ResMut<Menus>| {
+        |show: On<ShowOperationContextMenu>, mut menus: ResMut<Menus>| {
             menus.0.push(show.items.clone());
         },
     );
@@ -936,17 +936,17 @@ fn an_observer_of_a_thousand_entities_has_a_bounded_tooltip_and_menu() {
     );
     assert!(tooltip.contains("Target: and 990 more"));
     let items = menu_items(&mut app, header);
-    let ActionMenuItem::Submenu { items, .. } = &items[1] else {
+    let OperationMenuItem::Submenu { items, .. } = &items[1] else {
         unreachable!();
     };
     assert_eq!(items.len(), 11);
-    let ActionMenuItem::Action { label, run } = items.last().unwrap() else {
+    let OperationMenuItem::Operation { label, run } = items.last().unwrap() else {
         unreachable!();
     };
     assert_eq!(label, "and 990 more");
     assert_eq!(
         app.world_mut()
-            .editor_action_unavailable_reason(&run.id, run.args.clone())
+            .operation_unavailable_reason(&run.id, run.args.clone())
             .unwrap(),
         Some("Choose one of the entities it watches".into())
     );

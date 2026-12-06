@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
-    actions::{ENTITY_CONTEXT, RELATIONSHIPS_CONTEXT},
     entity_tree::InspectorUi,
+    operations::{ENTITY_CONTEXT, RELATIONSHIPS_CONTEXT},
     InspectorPanelPlacement, OpenInspectorPanel,
 };
 use alloc::vec;
@@ -9,10 +9,10 @@ use bevy_app::{App, TaskPoolPlugin};
 use bevy_asset::{AssetApp, AssetPlugin};
 use bevy_camera::{visibility::Visibility, NormalizedRenderTarget};
 use bevy_ecs::{component::ComponentInfo, name::Name, resource::Resource, system::ResMut};
-use bevy_editor_actions::{
-    ActionContextMenus, ActionMenuEntry, ActionResult, EditorAction, EditorActionsWorldExt,
-};
 use bevy_math::Vec2;
+use bevy_operations::{
+    Operation, OperationContextMenus, OperationMenuEntry, OperationResult, OperationsWorldExt,
+};
 use bevy_picking::{
     backend::HitData,
     events::Pointer,
@@ -20,7 +20,7 @@ use bevy_picking::{
 };
 use bevy_ui_widgets::DockEdge;
 
-use super::actions::ShowInRelationshipsGraph;
+use super::operations::ShowInRelationshipsGraph;
 
 #[derive(Component)]
 #[relationship(relationship_target = TargetedBy)]
@@ -516,28 +516,26 @@ fn show_in_relationships_graph_selects_the_entity_and_opens_the_panel() {
         opened.0.push(open.key.clone());
     });
     let s = spawn_scene(&mut app);
-    let menus = app.world().resource::<ActionContextMenus>();
+    let menus = app.world().resource::<OperationContextMenus>();
     for context in [ENTITY_CONTEXT, RELATIONSHIPS_CONTEXT] {
         assert!(menus.entries(context).iter().any(|entry| matches!(
             entry,
-            ActionMenuEntry::Action { id, .. } if id == ShowInRelationshipsGraph::ID
+            OperationMenuEntry::Operation { id, .. } if id == ShowInRelationshipsGraph::ID
         )));
     }
 
     let world = app.world_mut();
     assert_eq!(
         world
-            .editor_action_unavailable_reason(ShowInRelationshipsGraph::ID, ActionArgs::new())
+            .operation_unavailable_reason(ShowInRelationshipsGraph::ID, OperationArgs::new())
             .unwrap(),
         Some("No entity is selected".into())
     );
     assert_eq!(
         world
-            .run_editor_action_with::<ShowInRelationshipsGraph>(ShowInRelationshipsGraph::args(
-                s.guard
-            ))
+            .run_operation_with::<ShowInRelationshipsGraph>(ShowInRelationshipsGraph::args(s.guard))
             .unwrap(),
-        ActionResult::Finished
+        OperationResult::Finished
     );
     assert_eq!(
         world.resource::<InspectorSelection>().0,
@@ -756,17 +754,15 @@ fn show_in_relationships_graph_acts_on_a_local_row_while_a_remote_entity_is_sele
     let world = app.world_mut();
     assert_eq!(
         world
-            .editor_action_unavailable_reason(ShowInRelationshipsGraph::ID, ActionArgs::new())
+            .operation_unavailable_reason(ShowInRelationshipsGraph::ID, OperationArgs::new())
             .unwrap(),
         Some(LOCAL_ONLY_NOTE.into())
     );
     assert_eq!(
         world
-            .run_editor_action_with::<ShowInRelationshipsGraph>(ShowInRelationshipsGraph::args(
-                s.shelf
-            ))
+            .run_operation_with::<ShowInRelationshipsGraph>(ShowInRelationshipsGraph::args(s.shelf))
             .unwrap(),
-        ActionResult::Finished
+        OperationResult::Finished
     );
     assert_eq!(
         world.resource::<InspectorSelection>().0,

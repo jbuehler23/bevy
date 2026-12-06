@@ -443,8 +443,8 @@ bevy_settings = ["bevy_internal/bevy_settings"]
 # Feathers widget collection.
 bevy_feathers = ["bevy_internal/bevy_feathers", "bevy_ui_widgets"]
 
-# Named editor actions that buttons, menus and other tools can run.
-bevy_editor_actions = ["bevy_internal/bevy_editor_actions"]
+# Named editor operations that buttons, menus and other tools can run.
+bevy_operations = ["bevy_internal/bevy_operations"]
 
 # Entity inspector built on bevy_ui and bevy_feathers.
 bevy_inspector = ["bevy_internal/bevy_inspector", "bevy_feathers"]
@@ -4969,14 +4969,14 @@ category = "Dev tools"
 wasm = false
 
 [[example]]
-name = "editor_actions"
-path = "examples/dev_tools/editor_actions.rs"
+name = "editor_operations"
+path = "examples/dev_tools/editor_operations.rs"
 doc-scrape-examples = true
-required-features = ["bevy_editor_actions", "bevy_feathers"]
+required-features = ["bevy_operations", "bevy_feathers"]
 
-[package.metadata.example.editor_actions]
-name = "Editor Actions"
-description = "Binds buttons to editor actions that enable and disable with the app's state"
+[package.metadata.example.editor_operations]
+name = "Editor Operations"
+description = "Binds buttons to operations that enable and disable with the app's state"
 category = "Dev tools"
 wasm = true
 

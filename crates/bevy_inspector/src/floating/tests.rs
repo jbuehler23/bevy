@@ -1,8 +1,8 @@
 use super::*;
 use crate::{
-    actions::{MovePanel, OpenPanel, ResetLayout, SetPresentation},
     details_panel::InspectorDetailsBody,
     entity_tree::InspectorTreeView,
+    operations::{MovePanel, OpenPanel, ResetLayout, SetPresentation},
     overlay::tests::{
         click, close_panel, is_open, open_panel, press, row_count, send_key, shows, single,
         test_app, DETAILS, ENTITIES, RESOURCES,
@@ -14,9 +14,9 @@ use crate::{
 use bevy_camera::{ComputedCameraValues, NormalizedRenderTarget, RenderTarget, RenderTargetInfo};
 use bevy_ecs::query::Without;
 use bevy_ecs::{query::QueryFilter, world::World};
-use bevy_editor_actions::{ActionResult, EditorAction, EditorActionsWorldExt};
 use bevy_input::keyboard::{Key, KeyCode};
 use bevy_math::UVec2;
+use bevy_operations::{Operation, OperationResult, OperationsWorldExt};
 use bevy_picking::{
     backend::HitData,
     events::{Pointer, PointerDrag, PointerDragEnd, PointerDragStart, PointerPress},
@@ -218,7 +218,7 @@ fn press_on(app: &mut App, target: Entity) {
 
 fn set_presentation(app: &mut App, key: &str) {
     app.world_mut()
-        .run_editor_action_by_id_with(SetPresentation::ID, SetPresentation::args(key))
+        .run_operation_by_id_with(SetPresentation::ID, SetPresentation::args(key))
         .unwrap();
     app.update();
     app.update();
@@ -391,7 +391,7 @@ fn bottom_panels_share_the_bottom_edge_between_the_sides() {
 }
 
 #[test]
-fn the_close_button_and_the_close_action_despawn_the_box() {
+fn the_close_button_and_the_close_operation_despawn_the_box() {
     let mut app = shown_app();
     let close = in_box::<With<FloatingPanelClose>>(&mut app, RESOURCES);
     click(&mut app, close);
@@ -400,7 +400,7 @@ fn the_close_button_and_the_close_action_despawn_the_box() {
     assert_eq!(keys(&mut app), [ENTITIES, DETAILS]);
 
     app.world_mut()
-        .run_editor_action_by_id_with(ClosePanel::ID, ClosePanel::args(DETAILS))
+        .run_operation_by_id_with(ClosePanel::ID, ClosePanel::args(DETAILS))
         .unwrap();
     app.update();
     assert_eq!(keys(&mut app), [ENTITIES]);
@@ -505,8 +505,8 @@ fn reset_layout_restores_the_default_boxes_and_reopens_closed_panels() {
     assert_eq!(keys(&mut app), [RESOURCES, ENTITIES]);
     assert_ne!(rect_of(&mut app, ENTITIES), defaults[0].1);
 
-    let result = app.world_mut().run_editor_action::<ResetLayout>();
-    assert_eq!(result.unwrap(), ActionResult::Finished);
+    let result = app.world_mut().run_operation::<ResetLayout>();
+    assert_eq!(result.unwrap(), OperationResult::Finished);
     app.update();
     app.update();
     assert!(is_open(&mut app, DETAILS));
@@ -660,15 +660,15 @@ fn moving_a_panel_and_opening_it_in_a_group_are_unavailable() {
     for edge in [DockEdge::Left, DockEdge::Right, DockEdge::Bottom] {
         let args = MovePanel::args(ENTITIES, edge);
         assert!(!world
-            .is_editor_action_available_with(MovePanel::ID, args)
+            .is_operation_available_with(MovePanel::ID, args)
             .unwrap());
     }
     let in_group = OpenPanel::args_in_group(DETAILS, body);
     assert!(!world
-        .is_editor_action_available_with(OpenPanel::ID, in_group)
+        .is_operation_available_with(OpenPanel::ID, in_group)
         .unwrap());
     assert!(world
-        .is_editor_action_available_with(OpenPanel::ID, OpenPanel::args(DETAILS))
+        .is_operation_available_with(OpenPanel::ID, OpenPanel::args(DETAILS))
         .unwrap());
 }
 
@@ -682,12 +682,12 @@ fn the_title_bar_context_menu_closes_its_panel() {
         camera: None,
     });
     app.update();
-    let wanted = RunAction::new::<ClosePanel>()
+    let wanted = RunOperation::new::<ClosePanel>()
         .with_args(ClosePanel::args(DETAILS))
         .with_label("Close");
     let world = app.world_mut();
     let close = world
-        .query_filtered::<(Entity, &RunAction), Without<FloatingPanelClose>>()
+        .query_filtered::<(Entity, &RunOperation), Without<FloatingPanelClose>>()
         .iter(world)
         .find(|(_, run)| **run == wanted)
         .map(|(entity, _)| entity);

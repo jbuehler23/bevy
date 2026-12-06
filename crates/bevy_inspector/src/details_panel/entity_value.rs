@@ -2,8 +2,8 @@ use alloc::{format, string::String, vec::Vec};
 
 use bevy_dev_tools::inspection::label_resolution::LabelResolutionRegistry;
 use bevy_ecs::{component::Component, entity::Entity, world::World};
-use bevy_editor_actions::{ActionArgs, RunAction};
 use bevy_feathers::{theme::ThemeTextColor, tokens};
+use bevy_operations::{OperationArgs, RunOperation};
 
 use super::{
     link::{bind_value_link, unbind_value_link},
@@ -11,8 +11,8 @@ use super::{
     DetailsIndex, FieldValue,
 };
 use crate::{
-    actions::SelectEntity,
     entity_tree::{entity_label, is_inspector_ui},
+    operations::SelectEntity,
     InspectableEntity, InspectorSource,
 };
 
@@ -38,8 +38,8 @@ pub(super) fn show_entity_value(world: &mut World, value: Entity, target: Entity
     set_text(world, Some(value), shown.text.clone());
     match shown.state {
         TargetState::Selectable => {
-            let run = RunAction::new::<SelectEntity>()
-                .with_args(ActionArgs::new().with("entity", target));
+            let run = RunOperation::new::<SelectEntity>()
+                .with_args(OperationArgs::new().with("entity", target));
             bind_value_link(world, value, run);
         }
         TargetState::Plain | TargetState::Despawned => {

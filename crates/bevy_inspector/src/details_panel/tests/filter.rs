@@ -10,12 +10,12 @@ use crate::entity_tree::InspectorRowLabel;
 use bevy_app::PostUpdate;
 use bevy_camera::visibility::Visibility;
 use bevy_ecs::schedule::IntoScheduleConfigs;
-use bevy_editor_actions::EditorActionsWorldExt;
 use bevy_input::keyboard::{Key, KeyCode};
 use bevy_input_focus::{
     tab_navigation::{handle_tab_navigation, TabGroup},
     FocusCause, InputDispatchPlugin, InputFocusVisible,
 };
+use bevy_operations::OperationsWorldExt;
 use bevy_ui::widget::Text;
 use bevy_window::{PrimaryWindow, Window};
 
@@ -334,7 +334,7 @@ fn collapse_all_while_filtered_leaves_the_hidden_cards_alone() {
     let (mut app, _) = filtered_app();
     set_filter(&mut app, "stage");
     app.world_mut()
-        .run_editor_action::<crate::actions::CollapseAllComponents>()
+        .run_operation::<crate::operations::CollapseAllComponents>()
         .unwrap();
     refresh(&mut app);
     set_filter(&mut app, "");

@@ -8,7 +8,7 @@
 //! in a dock, and rows such as a status bar below it.
 //!
 //! [`EditorPlugin`] registers the presentation [`EditorPlugin::KEY`] with the inspector. The
-//! inspector's presentation list or the `inspector.presentation.set` action switches to it, and the
+//! inspector's presentation list or the `inspector.presentation.set` operation switches to it, and the
 //! inspector's toggle key shows and hides it. To start with it, set the `presentation` of
 //! [`InspectorPresentationPlugin`] to [`EditorPlugin::KEY`]. Its dock shows the same panels as the
 //! overlay in a layout of its own, and the group in the middle shows the app.
@@ -16,8 +16,8 @@
 //! The rows come from [`EditorRows`], where the plugin registers the menu bar and the status bar
 //! like an app registers a row of its own. The menu bar holds, from left to right, the Bevy logo,
 //! the menus of [`EditorMenus`], the Edit and Preview toggle, a dropdown with the current
-//! presentation, and the time controls. Each menu entry runs an editor action, is disabled while
-//! the action is unavailable and shows the chord bound to it. Its tooltip shows the action's
+//! presentation, and the time controls. Each menu entry runs an operation, is disabled while
+//! the operation is unavailable and shows the chord bound to it. Its tooltip shows the operation's
 //! description and why it is unavailable. While the editor is shown, the key
 //! bindings of [`EditorPlugin::KEY_CONTEXT`] are active. The status bar shows the items of
 //! [`EditorStatusItems`]: the [`InspectorMode`], and the frame rate and frame time when
@@ -36,6 +36,7 @@ mod status;
 #[cfg(test)]
 mod tests;
 
+pub use bevy_operations as operations;
 pub use menu::*;
 pub use rows::{
     EditorRow, EditorRowPosition, EditorRows, EditorShellAppExt, EditorStatusItem,
@@ -58,11 +59,6 @@ use bevy_ecs::{
     system::{In, Query, ResMut},
     template::template,
 };
-use bevy_editor_actions::{
-    action_system, ActionArgs, ActionContextSystems, ActionKeymapAppExt, ActionResult,
-    ActionSystem, ActionTooltip, ActiveActionContexts, EditorAction, EditorActionsAppExt,
-    KeyBinding, KeyChord,
-};
 use bevy_feathers::{
     constants::{fonts, size},
     containers::flex_spacer,
@@ -73,15 +69,20 @@ use bevy_feathers::{
     tokens,
 };
 use bevy_inspector::{
-    action_tooltip::described_tooltip,
     entity_tree::InspectorUi,
     icons, inspector_dock, mode_toggle,
+    operation_tooltip::described_tooltip,
     pane_header::{PANE_ICON_SIZE, PANE_SELECTOR_HEIGHT},
     presentation_dropdown,
     time_controls::time_controls,
     InspectorCenterHeader, InspectorMode, InspectorPresentation, InspectorPresentationAppExt,
     InspectorPresentationPlugin, InspectorPresentationRoot, PauseTime, PlayTime, SetInspectorMode,
     StepTime, ToggleCommandPalette,
+};
+use bevy_operations::{
+    operation_system, ActiveOperationContexts, KeyBinding, KeyChord, Operation, OperationArgs,
+    OperationContextSystems, OperationKeymapAppExt, OperationResult, OperationSystem,
+    OperationTooltip, OperationUndo, OperationsAppExt,
 };
 use bevy_picking::Pickable;
 use bevy_scene::prelude::*;
@@ -96,7 +97,7 @@ use bevy_ui_widgets::{popover::PopoverSide, DragOverlayRoot};
 ///
 /// It adds [`InspectorPresentationPlugin`] if needed, registers [`Quit`] and binds it to `Ctrl+Q`
 /// in [`KEY_CONTEXT`](Self::KEY_CONTEXT), and fills the standard menus: File with Quit, Debug with
-/// the inspector's play, pause and step actions and the Edit and Preview modes, and Help with the
+/// the inspector's play, pause and step operations and the Edit and Preview modes, and Help with the
 /// command palette. It registers the menu bar and the status bar in [`EditorRows`] and the mode
 /// and frame time items in [`EditorStatusItems`]. The presentation renders with
 /// `bevy_feathers`, so the app also needs `FeathersPlugins`, which the inspector overlay in
@@ -145,33 +146,39 @@ impl Plugin for EditorPlugin {
                 Self::KEY,
                 InspectorPresentation::new("Editor", editor_scene),
             )
-            .register_editor_action::<Quit>()
+            .register_operation::<Quit>()
             .add_key_binding(
                 KeyBinding::of::<Quit>(KeyChord::character('q').with_ctrl())
                     .in_context(Self::KEY_CONTEXT),
             )
-            .add_editor_menu_entry(EditorMenus::FILE, EditorMenuEntry::action::<Quit>())
-            .add_editor_menu_entry(EditorMenus::DEBUG, EditorMenuEntry::action::<PlayTime>())
-            .add_editor_menu_entry(EditorMenus::DEBUG, EditorMenuEntry::action::<PauseTime>())
-            .add_editor_menu_entry(EditorMenus::DEBUG, EditorMenuEntry::action::<StepTime>())
+            .add_editor_menu_entry(EditorMenus::FILE, EditorMenuEntry::operation::<Quit>())
+            .add_editor_menu_entry(EditorMenus::DEBUG, EditorMenuEntry::operation::<PlayTime>())
+            .add_editor_menu_entry(
+                EditorMenus::DEBUG,
+                EditorMenuEntry::operation::<PauseTime>(),
+            )
+            .add_editor_menu_entry(EditorMenus::DEBUG, EditorMenuEntry::operation::<StepTime>())
             .add_editor_menu_entry(EditorMenus::DEBUG, EditorMenuEntry::Separator)
             .add_editor_menu_entry(
                 EditorMenus::DEBUG,
-                EditorMenuEntry::action::<SetInspectorMode>()
+                EditorMenuEntry::operation::<SetInspectorMode>()
                     .with_args(SetInspectorMode::args(InspectorMode::Edit))
                     .with_label("Edit Mode"),
             )
             .add_editor_menu_entry(
                 EditorMenus::DEBUG,
-                EditorMenuEntry::action::<SetInspectorMode>()
+                EditorMenuEntry::operation::<SetInspectorMode>()
                     .with_args(SetInspectorMode::args(InspectorMode::Preview))
                     .with_label("Preview Mode"),
             )
             .add_editor_menu_entry(
                 EditorMenus::HELP,
-                EditorMenuEntry::action::<ToggleCommandPalette>(),
+                EditorMenuEntry::operation::<ToggleCommandPalette>(),
             )
-            .add_systems(PreUpdate, activate_key_context.in_set(ActionContextSystems))
+            .add_systems(
+                PreUpdate,
+                activate_key_context.in_set(OperationContextSystems),
+            )
             .add_systems(
                 PostUpdate,
                 (
@@ -222,7 +229,7 @@ impl EditorPlugin {
 
 fn activate_key_context(
     roots: Query<(&InspectorPresentationRoot, &Visibility)>,
-    mut contexts: ResMut<ActiveActionContexts>,
+    mut contexts: ResMut<ActiveOperationContexts>,
 ) {
     let shown = roots.iter().any(|(root, visibility)| {
         root.key() == EditorPlugin::KEY && *visibility != Visibility::Hidden
@@ -235,16 +242,19 @@ fn activate_key_context(
 /// Quits the app by writing [`AppExit::Success`].
 pub struct Quit;
 
-impl EditorAction for Quit {
+impl Operation for Quit {
     const ID: &'static str = "editor.quit";
     const LABEL: &'static str = "Quit";
     const DESCRIPTION: &'static str = "Quits the app";
+    const UNDO: OperationUndo = OperationUndo::Skipped;
 
-    fn run() -> impl ActionSystem {
-        action_system(|In(_): In<ActionArgs>, mut exit: MessageWriter<AppExit>| {
-            exit.write(AppExit::Success);
-            ActionResult::Finished
-        })
+    fn run() -> impl OperationSystem {
+        operation_system(
+            |In(_): In<OperationArgs>, mut exit: MessageWriter<AppExit>| {
+                exit.write(AppExit::Success);
+                OperationResult::Finished
+            },
+        )
     }
 }
 
@@ -376,7 +386,7 @@ fn menu_bar() -> impl Scene {
 
 fn scene_pane_header() -> impl Scene {
     let (tooltip, parts) = described_tooltip(
-        ActionTooltip {
+        OperationTooltip {
             label: Some("Choose View".into()),
             reason: Some("The scene view is the only view".into()),
             ..Default::default()

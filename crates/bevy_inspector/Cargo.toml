@@ -20,10 +20,6 @@ bevy_color = { path = "../bevy_color", version = "0.20.0-dev" }
 bevy_dev_tools = { path = "../bevy_dev_tools", version = "0.20.0-dev" }
 bevy_diagnostic = { path = "../bevy_diagnostic", version = "0.20.0-dev" }
 bevy_ecs = { path = "../bevy_ecs", version = "0.20.0-dev" }
-bevy_editor_actions = { path = "../bevy_editor_actions", version = "0.20.0-dev", features = [
-  "ui",
-  "keys",
-] }
 bevy_feathers = { path = "../bevy_feathers", version = "0.20.0-dev" }
 bevy_fuzzy = { path = "../bevy_fuzzy", version = "0.20.0-dev" }
 bevy_gizmos = { path = "../bevy_gizmos", version = "0.20.0-dev" }
@@ -31,6 +27,10 @@ bevy_input = { path = "../bevy_input", version = "0.20.0-dev" }
 bevy_input_focus = { path = "../bevy_input_focus", version = "0.20.0-dev" }
 bevy_log = { path = "../bevy_log", version = "0.20.0-dev" }
 bevy_math = { path = "../bevy_math", version = "0.20.0-dev" }
+bevy_operations = { path = "../bevy_operations", version = "0.20.0-dev", features = [
+  "ui",
+  "keys",
+] }
 bevy_picking = { path = "../bevy_picking", version = "0.20.0-dev", features = [
   "mesh_picking",
 ] }
@@ -82,7 +82,7 @@ settings = [
   "dep:bevy-settings",
   "dep:serde",
   "dep:toml",
-  "bevy_editor_actions/settings",
+  "bevy_operations/settings",
   "bevy_ui_widgets/serialize",
 ]
 

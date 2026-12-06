@@ -21,7 +21,6 @@ use bevy_ecs::{
     resource::IsResource,
     world::World,
 };
-use bevy_editor_actions::{ActionArgs, ActionContextMenu};
 use bevy_feathers::{
     constants::{fonts, size},
     controls::FeathersDisclosureToggle,
@@ -34,6 +33,7 @@ use bevy_feathers::{
     tokens,
 };
 use bevy_input_focus::InputFocus;
+use bevy_operations::{OperationArgs, OperationContextMenu};
 use bevy_platform::collections::{HashMap, HashSet};
 use bevy_reflect::PartialReflect;
 use bevy_scene::{bsn, on, Scene};
@@ -64,9 +64,9 @@ use super::{
     InspectorDetailsComponent, InspectorDetailsFields, RowLayout, CARD_PADDING, CARD_RADIUS,
 };
 use crate::{
-    actions::{COMPONENT_CONTEXT, RELATIONSHIPS_CONTEXT},
     column_split::ColumnSplit,
     entity_tree::InspectorUi,
+    operations::{COMPONENT_CONTEXT, RELATIONSHIPS_CONTEXT},
     InspectableEntity, InspectorSelection, InspectorSource,
 };
 
@@ -461,8 +461,8 @@ fn spawn_group(world: &mut World, body: Entity, component: &ComponentDetails, ex
             false => COMPONENT_CONTEXT,
         };
         header.insert(
-            ActionContextMenu::new(context)
-                .with_args(ActionArgs::new().with("component", component.key.0.to_string())),
+            OperationContextMenu::new(context)
+                .with_args(OperationArgs::new().with("component", component.key.0.to_string())),
         );
         if ticks {
             header.insert(ages_tooltip());

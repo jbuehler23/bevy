@@ -8,19 +8,19 @@ use bevy_asset::{AssetApp, AssetPlugin};
 use bevy_camera::visibility::Visibility;
 use bevy_clipboard::{Clipboard, ClipboardRead};
 use bevy_ecs::{name::Name, resource::Resource, world::Mut};
-use bevy_editor_actions::{
-    ActionArgs, ActionContextMenu, ActionContextMenus, ActionMenuEntry, ActionResult, EditorAction,
-    EditorActionsWorldExt,
-};
 use bevy_input::{
     keyboard::{Key, KeyCode, KeyboardInput},
     ButtonState,
 };
 use bevy_input_focus::{FocusedInput, InputFocus, InputFocusVisible};
+use bevy_operations::{
+    Operation, OperationArgs, OperationContextMenu, OperationContextMenus, OperationMenuEntry,
+    OperationResult, OperationsWorldExt,
+};
 use bevy_ui_widgets::DockEdge;
 use bevy_ui_widgets::{Tooltip, TreeView};
 
-use super::actions::{
+use super::operations::{
     CopyArchetypeComponents, ShowArchetype, ShowArchetypeEntities, ARCHETYPE_CONTEXT,
     ARCHETYPE_FIELD_CONTEXT, NO_ARCHETYPE_PANEL,
 };
@@ -739,11 +739,11 @@ fn show_entities_narrows_the_tree_and_copy_puts_the_names_on_the_clipboard() {
     let stored = spawn_stored(&mut app);
     let world = app.world_mut();
 
-    let args = actions::archetype_args(stored.stunned);
+    let args = operations::archetype_args(stored.stunned);
     let result = world
-        .run_editor_action_with::<ShowArchetypeEntities>(args.clone())
+        .run_operation_with::<ShowArchetypeEntities>(args.clone())
         .unwrap();
-    assert_eq!(result, ActionResult::Finished);
+    assert_eq!(result, OperationResult::Finished);
     assert_eq!(
         world.resource::<EntityTreeFilter>().0,
         format!("archetype:{}", stored.stunned.index())
@@ -751,27 +751,27 @@ fn show_entities_narrows_the_tree_and_copy_puts_the_names_on_the_clipboard() {
     assert_eq!(world.resource::<Opened>().0, [InspectorPanels::ENTITIES]);
 
     let result = world
-        .run_editor_action_with::<CopyArchetypeComponents>(args)
+        .run_operation_with::<CopyArchetypeComponents>(args)
         .unwrap();
-    assert_eq!(result, ActionResult::Finished);
+    assert_eq!(result, OperationResult::Finished);
     let ClipboardRead::Ready(Ok(text)) = world.resource_mut::<Clipboard>().fetch_text() else {
         panic!("the clipboard holds no text");
     };
     assert_eq!(text, "Health, Stunned");
 
-    let missing = ActionArgs::new().with("archetype", i64::MAX);
+    let missing = OperationArgs::new().with("archetype", i64::MAX);
     assert_eq!(
         world
-            .editor_action_unavailable_reason(ShowArchetypeEntities::ID, missing)
+            .operation_unavailable_reason(ShowArchetypeEntities::ID, missing)
             .unwrap(),
         Some("No archetype with this id".into())
     );
     world.remove_resource::<Clipboard>();
     assert_eq!(
         world
-            .editor_action_unavailable_reason(
+            .operation_unavailable_reason(
                 CopyArchetypeComponents::ID,
-                actions::archetype_args(stored.health)
+                operations::archetype_args(stored.health)
             )
             .unwrap(),
         Some("No clipboard".into())
@@ -786,7 +786,7 @@ fn the_row_menu_shows_entities_and_copies_component_names() {
     sync(&mut app);
     let row = row_of(&app, list, stored.health);
     let header = descendant_with::<FeathersTreeItemHeader>(app.world(), row).unwrap();
-    let menu = app.world().get::<ActionContextMenu>(header).unwrap();
+    let menu = app.world().get::<OperationContextMenu>(header).unwrap();
     assert_eq!(menu.context, ARCHETYPE_CONTEXT);
     assert_eq!(
         menu.args.get_i64("archetype"),
@@ -794,13 +794,13 @@ fn the_row_menu_shows_entities_and_copies_component_names() {
     );
     let entries = app
         .world()
-        .resource::<ActionContextMenus>()
+        .resource::<OperationContextMenus>()
         .entries(ARCHETYPE_CONTEXT);
     assert_eq!(
         entries,
         [
-            ActionMenuEntry::action::<ShowArchetypeEntities>(),
-            ActionMenuEntry::action::<CopyArchetypeComponents>()
+            OperationMenuEntry::operation::<ShowArchetypeEntities>(),
+            OperationMenuEntry::operation::<CopyArchetypeComponents>()
         ]
     );
 }
@@ -815,7 +815,7 @@ fn show_in_archetypes_lists_the_selected_entitys_archetype() {
     let world = app.world_mut();
     assert_eq!(
         world
-            .editor_action_unavailable_reason(ShowArchetype::ID, ActionArgs::new())
+            .operation_unavailable_reason(ShowArchetype::ID, OperationArgs::new())
             .unwrap(),
         Some("No entity is selected".into())
     );
@@ -823,8 +823,8 @@ fn show_in_archetypes_lists_the_selected_entitys_archetype() {
         stored.first_health,
         InspectorSource::Local,
     ));
-    let result = world.run_editor_action::<ShowArchetype>().unwrap();
-    assert_eq!(result, ActionResult::Finished);
+    let result = world.run_operation::<ShowArchetype>().unwrap();
+    assert_eq!(result, OperationResult::Finished);
     assert_eq!(world.resource::<Opened>().0, [InspectorPanels::ARCHETYPES]);
     app.update();
     assert_eq!(
@@ -849,9 +849,7 @@ fn show_in_archetypes_turns_off_hide_internal_for_an_internal_archetype() {
 
     app.world_mut().resource_mut::<InspectorSelection>().0 =
         Some(InspectableEntity::new(observer, InspectorSource::Local));
-    app.world_mut()
-        .run_editor_action::<ShowArchetype>()
-        .unwrap();
+    app.world_mut().run_operation::<ShowArchetype>().unwrap();
     app.update();
     let filter = app.world().get::<ArchetypeListFilter>(list).unwrap();
     assert!(!filter.hide_internal);
@@ -871,9 +869,7 @@ fn show_in_archetypes_turns_off_hide_empty_for_an_archetype_of_the_inspectors_ui
 
     app.world_mut().resource_mut::<InspectorSelection>().0 =
         Some(InspectableEntity::new(widget, InspectorSource::Local));
-    app.world_mut()
-        .run_editor_action::<ShowArchetype>()
-        .unwrap();
+    app.world_mut().run_operation::<ShowArchetype>().unwrap();
     app.update();
     let filter = app.world().get::<ArchetypeListFilter>(list).unwrap();
     assert!(!filter.hide_empty);
@@ -922,18 +918,18 @@ fn without_the_plugin_show_in_archetypes_says_the_panel_is_not_added() {
     let world = app.world_mut();
     world.resource_mut::<InspectorSelection>().0 =
         Some(InspectableEntity::new(entity, InspectorSource::Local));
-    assert!(!world.is_editor_action_available(ShowArchetype::ID).unwrap());
+    assert!(!world.is_operation_available(ShowArchetype::ID).unwrap());
     assert_eq!(
         world
-            .editor_action_unavailable_reason(ShowArchetype::ID, ActionArgs::new())
+            .operation_unavailable_reason(ShowArchetype::ID, OperationArgs::new())
             .unwrap(),
         Some(NO_ARCHETYPE_PANEL.into())
     );
     assert_eq!(
         world
-            .resource::<ActionContextMenus>()
+            .resource::<OperationContextMenus>()
             .entries(ARCHETYPE_FIELD_CONTEXT),
-        [ActionMenuEntry::action::<ShowArchetype>()]
+        [OperationMenuEntry::operation::<ShowArchetype>()]
     );
 }
 

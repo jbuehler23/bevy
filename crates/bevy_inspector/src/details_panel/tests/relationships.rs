@@ -7,8 +7,8 @@ use bevy_ecs::{
     hierarchy::{ChildOf, Children},
     relationship::RelationshipHookMode,
 };
-use bevy_editor_actions::RunAction;
 use bevy_feathers::{controls::FeathersDisclosureToggle, theme::ThemeTextColor, tokens};
+use bevy_operations::RunOperation;
 
 #[derive(Component)]
 #[relationship(relationship_target = TargetedBy)]
@@ -62,7 +62,7 @@ fn text_of(app: &App, entity: Entity) -> String {
 
 fn link_target(app: &App, value: Entity) -> Option<Entity> {
     app.world()
-        .get::<RunAction>(value)
+        .get::<RunOperation>(value)
         .and_then(|run| run.args.get_entity("entity"))
 }
 
@@ -158,7 +158,7 @@ fn a_despawned_target_reads_dim_and_is_not_a_link() {
     let targets = key_of::<Targets>(&mut app);
     let value = link(&app, &targets, None);
     assert_eq!(text_of(&app, value), format!("{ghost} (despawned)"));
-    assert!(app.world().get::<RunAction>(value).is_none());
+    assert!(app.world().get::<RunOperation>(value).is_none());
     assert_eq!(
         app.world()
             .get::<ThemeTextColor>(value)

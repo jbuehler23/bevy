@@ -2,7 +2,7 @@
 //! dock around the app, and a status bar along the bottom. F12 hides and shows it, and the
 //! dropdown at the right of the menu bar switches between the editor and the overlay.
 //!
-//! The app adds a "Spin" panel below the app, an entry to the Debug menu that runs an action of
+//! The app adds a "Spin" panel below the app, an entry to the Debug menu that runs an operation of
 //! the app's own that resets the cube's rotation, and an item at the right of the status bar that
 //! shows the cube's angle.
 //!
@@ -48,10 +48,9 @@ use std::time::Duration;
 use bevy::{
     diagnostic::{EntityCountDiagnosticsPlugin, FrameTimeDiagnosticsPlugin},
     editor::{
-        EditorMenuAppExt, EditorMenuEntry, EditorMenus, EditorPlugin, EditorShellAppExt,
-        EditorStatusItem,
+        operations::prelude::*, EditorMenuAppExt, EditorMenuEntry, EditorMenus, EditorPlugin,
+        EditorShellAppExt, EditorStatusItem,
     },
-    editor_actions::prelude::*,
     feathers::display::{caption, label},
     inspector::{
         InspectorPanel, InspectorPanelAppExt, InspectorPanelPlacement, InspectorPresentationPlugin,
@@ -84,9 +83,12 @@ fn main() {
                 spin_panel,
             ),
         )
-        .register_editor_action::<ResetCube>()
+        .register_operation::<ResetCube>()
         .add_editor_menu_entry(EditorMenus::DEBUG, EditorMenuEntry::Separator)
-        .add_editor_menu_entry(EditorMenus::DEBUG, EditorMenuEntry::action::<ResetCube>())
+        .add_editor_menu_entry(
+            EditorMenus::DEBUG,
+            EditorMenuEntry::operation::<ResetCube>(),
+        )
         .add_editor_status_item("example.angle", EditorStatusItem::right(0, angle_status))
         .add_observer(log_cube_reset)
         .add_systems(Startup, setup)
@@ -138,21 +140,22 @@ struct AngleText;
 /// Turns the spinning cube back to its starting rotation.
 struct ResetCube;
 
-impl EditorAction for ResetCube {
+impl Operation for ResetCube {
     const ID: &'static str = "example.cube.reset";
     const LABEL: &'static str = "Reset Rotation";
     const DESCRIPTION: &'static str = "Turns the cube back to its starting rotation";
+    const UNDO: OperationUndo = OperationUndo::Recorded;
 
-    fn run() -> impl ActionSystem {
-        action_system(
-            |In(_): In<ActionArgs>,
+    fn run() -> impl OperationSystem {
+        operation_system(
+            |In(_): In<OperationArgs>,
              mut cubes: Query<&mut Transform, With<Spinner>>,
              mut commands: Commands| {
                 for mut transform in &mut cubes {
                     transform.rotation = Quat::IDENTITY;
                 }
                 commands.trigger(CubeReset);
-                ActionResult::Finished
+                OperationResult::Finished
             },
         )
     }

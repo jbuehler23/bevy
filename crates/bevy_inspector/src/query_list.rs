@@ -58,7 +58,6 @@ use bevy_ecs::{
     template::template,
     world::World,
 };
-use bevy_editor_actions::{ActionArgs, EditorActionsCommandsExt};
 use bevy_feathers::{
     constants::size,
     containers::subpane_body,
@@ -68,6 +67,7 @@ use bevy_feathers::{
     tokens,
 };
 use bevy_log::warn;
+use bevy_operations::{OperationArgs, OperationsCommandsExt};
 use bevy_platform::collections::HashMap;
 use bevy_reflect::{prelude::ReflectDefault, Reflect};
 use bevy_scene::{bsn, bsn_list, on, Scene, WorldSceneExt};
@@ -78,7 +78,6 @@ use bevy_ui::{px, widget::Text, Display, Node, UiRect, UiSystems};
 use bevy_ui_widgets::{tree_view_self_update, DockSystems, SelectedTreeItem, ValueChange};
 
 use crate::{
-    actions::SelectEntity,
     entity_icons::EntityIcons,
     entity_query::{
         matching_entities, ComponentNames, EntityMatches, QueryComponents, ResolvedQuery,
@@ -88,13 +87,14 @@ use crate::{
         InspectorRowIcon, InspectorRowLabel, FILTER_ICON,
     },
     observer_list::status_text,
+    operations::SelectEntity,
     panel_visible,
     resource_list::sync_resource_filter_input,
     shown_in_world, sync_when_shown, InspectorPanel, InspectorPanelAppExt, InspectorPanels,
     InspectorPlugin, InspectorSelection, InspectorSource, InspectorSources, PanelSync,
 };
 
-pub mod actions;
+pub mod operations;
 
 /// The default number of rows a query list shows. The count line says how many entities match.
 pub const MAX_QUERY_ROWS: usize = 500;
@@ -205,7 +205,7 @@ struct ListedQuery {
 }
 
 /// Registers the query list panel, its synchronization systems, the row context menu, its
-/// actions, and the "Query Entities With This" entry of the details panel's component menu. It
+/// operations, and the "Query Entities With This" entry of the details panel's component menu. It
 /// adds [`InspectorPlugin`] if needed.
 #[derive(Default)]
 pub struct InspectorQueryPlugin;
@@ -241,7 +241,7 @@ impl Plugin for InspectorQueryPlugin {
                     .before(EditableTextSystems)
                     .before(UiSystems::Prepare),
             );
-        actions::build(app);
+        operations::build(app);
     }
 }
 
@@ -368,7 +368,7 @@ fn query_row_selected(
     let Some(row) = change.value.and_then(|row| rows.get(row).ok()) else {
         return;
     };
-    commands.run_editor_action_with::<SelectEntity>(ActionArgs::new().with("entity", row.entity));
+    commands.run_operation_with::<SelectEntity>(OperationArgs::new().with("entity", row.entity));
 }
 
 fn show_selection_in_query_list(

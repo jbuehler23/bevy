@@ -16,10 +16,6 @@ use bevy_ecs::{
     hierarchy::{ChildOf, Children},
     prelude::*,
 };
-use bevy_editor_actions::{
-    ActionArgs, ActionInfo, ActionKeymap, ActionRegistration, ActionResult, ActiveActionContexts,
-    EditorAction, EditorActionsAppExt, EditorActionsWorldExt, KeyBinding, KeyChord,
-};
 use bevy_feathers::{
     controls::{
         Dimensionless, FeathersDockPlugin, FeathersMenuButton, FeathersMenuDivider,
@@ -35,13 +31,13 @@ use bevy_input::{
 };
 use bevy_input_focus::{tab_navigation::NavAction, FocusedInput, InputFocus, InputFocusVisible};
 use bevy_inspector::{
-    action_menu::ActionShortcut,
     archetype_list::{ArchetypeListSync, InspectorArchetypeList, InspectorArchetypeRow},
     diagnostic_list::{DiagnosticListSync, InspectorDiagnosticList, InspectorDiagnosticRow},
     entity_tree::InspectorUi,
     observer_list::{
         InspectorObserverList, InspectorObserverRow, ObserverListFilter, ObserverListSync,
     },
+    operation_menu::OperationShortcut,
     query_list::{InspectorQueryList, InspectorQueryRow, QueryListSync, QueryListText},
     schedule_list::{InspectorScheduleList, InspectorScheduleRow, ScheduleListSync},
     time_controls::TimeControls,
@@ -52,6 +48,10 @@ use bevy_inspector::{
     InspectorPresentations, InspectorQueryPlugin, InspectorSchedulesPlugin, MovePanel,
     OpenInspectorPanel, PauseTime, PlayTime, SetInspectorMode, SetPresentation, StepTime,
     ToggleInspector,
+};
+use bevy_operations::{
+    ActiveOperationContexts, KeyBinding, KeyChord, Operation, OperationArgs, OperationInfo,
+    OperationKeymap, OperationRegistration, OperationResult, OperationsAppExt, OperationsWorldExt,
 };
 use bevy_picking::Pickable;
 use bevy_scene::prelude::*;
@@ -147,12 +147,12 @@ fn show_editor(app: &mut App) {
     app.update();
     let world = app.world_mut();
     world
-        .run_editor_action_by_id_with(
+        .run_operation_by_id_with(
             SetPresentation::ID,
             SetPresentation::args(EditorPlugin::KEY),
         )
         .unwrap();
-    world.run_editor_action::<ToggleInspector>().unwrap();
+    world.run_operation::<ToggleInspector>().unwrap();
     app.update();
     app.update();
 }
@@ -254,29 +254,29 @@ struct Resets {
 }
 
 fn register_reset(app: &mut App) {
-    app.init_resource::<Resets>().register_editor_action_with(
-        ActionRegistration::new(
-            ActionInfo::new("test.reset", "Reset Scene"),
-            |In(_): In<ActionArgs>, mut resets: ResMut<Resets>| {
+    app.init_resource::<Resets>().register_operation_with(
+        OperationRegistration::new(
+            OperationInfo::new("test.reset", "Reset Scene"),
+            |In(_): In<OperationArgs>, mut resets: ResMut<Resets>| {
                 resets.count += 1;
-                ActionResult::Finished
+                OperationResult::Finished
             },
         )
-        .with_availability(|_: In<ActionArgs>, resets: Res<Resets>| resets.allowed),
+        .with_availability(|_: In<OperationArgs>, resets: Res<Resets>| resets.allowed),
     );
 }
 
 #[test]
-fn the_menu_bar_lists_the_standard_menus_with_labels_from_the_actions() {
+fn the_menu_bar_lists_the_standard_menus_with_labels_from_the_operations() {
     let mut app = test_app_with(register_reset);
     app.add_editor_menu_entry(
         EditorMenus::PROJECT,
-        EditorMenuEntry::action_by_id("test.reset"),
+        EditorMenuEntry::operation_by_id("test.reset"),
     )
     .add_editor_menu_entry(EditorMenus::PROJECT, EditorMenuEntry::Separator)
     .add_editor_menu_entry(
         EditorMenus::PROJECT,
-        EditorMenuEntry::action_by_id("test.reset").with_label("Reset Again"),
+        EditorMenuEntry::operation_by_id("test.reset").with_label("Reset Again"),
     );
     show_editor(&mut app);
     assert_eq!(
@@ -295,11 +295,11 @@ fn the_menu_bar_lists_the_standard_menus_with_labels_from_the_actions() {
 }
 
 #[test]
-fn a_menu_entry_runs_its_action_and_is_disabled_while_unavailable() {
+fn a_menu_entry_runs_its_operation_and_is_disabled_while_unavailable() {
     let mut app = test_app_with(register_reset);
     app.add_editor_menu_entry(
         EditorMenus::PROJECT,
-        EditorMenuEntry::action_by_id("test.reset"),
+        EditorMenuEntry::operation_by_id("test.reset"),
     );
     show_editor(&mut app);
     let reset = menu_item(&mut app, "Reset Scene");
@@ -318,11 +318,11 @@ fn a_menu_entry_runs_its_action_and_is_disabled_while_unavailable() {
 }
 
 #[test]
-fn a_submenu_entry_holds_items_that_run_their_actions() {
+fn a_submenu_entry_holds_items_that_run_their_operations() {
     let mut app = test_app_with(register_reset);
     app.add_editor_menu_entry(
         EditorMenus::PROJECT,
-        EditorMenuEntry::submenu("Scene", [EditorMenuEntry::action_by_id("test.reset")]),
+        EditorMenuEntry::submenu("Scene", [EditorMenuEntry::operation_by_id("test.reset")]),
     );
     app.world_mut().resource_mut::<Resets>().allowed = true;
     show_editor(&mut app);
@@ -349,7 +349,7 @@ fn an_entry_added_later_appears_in_the_menu_bar() {
     app.add_editor_menu_entry(EditorMenus::DEBUG, EditorMenuEntry::Separator)
         .add_editor_menu_entry(
             EditorMenus::EDIT,
-            EditorMenuEntry::action_by_id("test.reset"),
+            EditorMenuEntry::operation_by_id("test.reset"),
         );
     app.update();
     let menus = menu_bar_menus(&mut app);
@@ -360,11 +360,11 @@ fn an_entry_added_later_appears_in_the_menu_bar() {
 }
 
 #[test]
-fn an_entry_for_an_action_registered_later_takes_its_label() {
+fn an_entry_for_an_operation_registered_later_takes_its_label() {
     let mut app = test_app();
     app.add_editor_menu_entry(
         EditorMenus::EDIT,
-        EditorMenuEntry::action_by_id("test.reset"),
+        EditorMenuEntry::operation_by_id("test.reset"),
     );
     show_editor(&mut app);
     assert_eq!(menu_bar_menus(&mut app)[1].1, [item("test.reset")]);
@@ -423,7 +423,7 @@ fn an_app_menu_sits_between_project_and_help_and_is_hidden_while_empty() {
     };
     assert!(!titles(&mut app).contains(&"Scene".to_string()));
 
-    app.add_editor_menu_entry("Scene", EditorMenuEntry::action_by_id("test.reset"));
+    app.add_editor_menu_entry("Scene", EditorMenuEntry::operation_by_id("test.reset"));
     app.update();
     assert_eq!(
         titles(&mut app),
@@ -470,7 +470,7 @@ fn an_empty_standard_menu_is_disabled_until_it_gains_an_entry() {
 
     app.add_editor_menu_entry(
         EditorMenus::EDIT,
-        EditorMenuEntry::action_by_id("test.reset"),
+        EditorMenuEntry::operation_by_id("test.reset"),
     );
     app.update();
     let edit = button(&mut app, "Edit");
@@ -947,19 +947,19 @@ fn the_editor_is_registered_as_a_presentation_with_the_standard_menus() {
     );
     assert_eq!(
         menus.get(EditorMenus::FILE).unwrap().entries(),
-        [EditorMenuEntry::action::<Quit>()]
+        [EditorMenuEntry::operation::<Quit>()]
     );
     assert_eq!(
         menus.get(EditorMenus::DEBUG).unwrap().entries(),
         [
-            EditorMenuEntry::action::<PlayTime>(),
-            EditorMenuEntry::action::<PauseTime>(),
-            EditorMenuEntry::action::<StepTime>(),
+            EditorMenuEntry::operation::<PlayTime>(),
+            EditorMenuEntry::operation::<PauseTime>(),
+            EditorMenuEntry::operation::<StepTime>(),
             EditorMenuEntry::Separator,
-            EditorMenuEntry::action::<SetInspectorMode>()
+            EditorMenuEntry::operation::<SetInspectorMode>()
                 .with_args(SetInspectorMode::args(InspectorMode::Edit))
                 .with_label("Edit Mode"),
-            EditorMenuEntry::action::<SetInspectorMode>()
+            EditorMenuEntry::operation::<SetInspectorMode>()
                 .with_args(SetInspectorMode::args(InspectorMode::Preview))
                 .with_label("Preview Mode"),
         ]
@@ -971,16 +971,12 @@ fn toggling_hides_and_shows_the_editor() {
     let mut app = test_app();
     show_editor(&mut app);
     let root = single::<With<EditorRoot>>(&mut app);
-    app.world_mut()
-        .run_editor_action::<ToggleInspector>()
-        .unwrap();
+    app.world_mut().run_operation::<ToggleInspector>().unwrap();
     assert_eq!(
         app.world().get::<Visibility>(root),
         Some(&Visibility::Hidden)
     );
-    app.world_mut()
-        .run_editor_action::<ToggleInspector>()
-        .unwrap();
+    app.world_mut().run_operation::<ToggleInspector>().unwrap();
     assert_eq!(
         app.world().get::<Visibility>(root),
         Some(&Visibility::Inherited)
@@ -1037,7 +1033,7 @@ fn an_open_menu_stays_open_when_another_menu_gains_an_entry() {
     let mut app = test_app_with(register_reset);
     app.add_editor_menu_entry(
         EditorMenus::EDIT,
-        EditorMenuEntry::action_by_id("test.reset"),
+        EditorMenuEntry::operation_by_id("test.reset"),
     );
     show_editor(&mut app);
     let debug = open_menu(&mut app, "Debug");
@@ -1281,12 +1277,12 @@ fn the_scene_pane_header_catches_the_pointer_only_over_its_row() {
 }
 
 #[test]
-fn a_scene_pane_menu_enables_when_it_gains_an_entry_that_runs_its_action() {
+fn a_scene_pane_menu_enables_when_it_gains_an_entry_that_runs_its_operation() {
     let mut app = test_app_with(register_reset);
     show_editor(&mut app);
     app.add_scene_pane_menu_entry(
         ScenePaneMenus::ADD,
-        EditorMenuEntry::action_by_id("test.reset"),
+        EditorMenuEntry::operation_by_id("test.reset"),
     );
     app.world_mut().resource_mut::<Resets>().allowed = true;
     app.update();
@@ -1311,7 +1307,7 @@ fn shortcut_of(app: &mut App, label: &str) -> Option<String> {
     let item = menu_item(app, label);
     let world = app.world();
     descendants(world, item).into_iter().find_map(|entity| {
-        world.get::<ActionShortcut>(entity)?;
+        world.get::<OperationShortcut>(entity)?;
         let shown = world.get::<Node>(entity)?.display != Display::None;
         shown.then(|| world.get::<Text>(entity).unwrap().0.clone())
     })
@@ -1329,10 +1325,10 @@ fn menu_items_show_their_bound_chord_and_follow_a_rebind() {
     );
     assert_eq!(shortcut_of(&mut app, "Play"), None);
 
-    let mut keymap = app.world_mut().resource_mut::<ActionKeymap>();
+    let mut keymap = app.world_mut().resource_mut::<OperationKeymap>();
     keymap.replace(
         StepTime::ID,
-        &ActionArgs::new(),
+        &OperationArgs::new(),
         KeyChord::code(KeyCode::F8).with_shift(),
     );
     keymap.insert(KeyBinding::of::<PlayTime>(KeyChord::code(KeyCode::F7)));
@@ -1341,8 +1337,8 @@ fn menu_items_show_their_bound_chord_and_follow_a_rebind() {
     assert_eq!(shortcut_of(&mut app, "Play").as_deref(), Some("F7"));
 
     app.world_mut()
-        .resource_mut::<ActionKeymap>()
-        .remove(StepTime::ID, &ActionArgs::new());
+        .resource_mut::<OperationKeymap>()
+        .remove(StepTime::ID, &OperationArgs::new());
     app.update();
     assert_eq!(shortcut_of(&mut app, "Step"), None);
 }
@@ -1373,13 +1369,13 @@ fn ctrl_q_quits_only_while_the_editor_is_shown() {
     assert_eq!(app.should_exit(), None);
     assert!(!app
         .world()
-        .resource::<ActiveActionContexts>()
+        .resource::<ActiveOperationContexts>()
         .is_active(EditorPlugin::KEY_CONTEXT));
 
     show_editor(&mut app);
     assert!(app
         .world()
-        .resource::<ActiveActionContexts>()
+        .resource::<ActiveOperationContexts>()
         .is_active(EditorPlugin::KEY_CONTEXT));
     press_ctrl_q(&mut app);
     assert_eq!(app.should_exit(), Some(AppExit::Success));
@@ -1641,8 +1637,8 @@ fn the_editor_panel_menu_ends_with_reset_layout_after_a_separator() {
     let reset = descendants(world, panel)
         .into_iter()
         .find(|&entity| {
-            world.get::<bevy_editor_actions::RunAction>(entity)
-                == Some(&bevy_editor_actions::RunAction::new::<
+            world.get::<bevy_operations::RunOperation>(entity)
+                == Some(&bevy_operations::RunOperation::new::<
                     bevy_inspector::ResetLayout,
                 >())
         })
@@ -1681,7 +1677,7 @@ fn a_settings_app_name_adds_the_settings_plugin_after_the_inspector() {
         .contains_resource::<bevy_inspector::settings::SavedLayouts>());
     assert!(app
         .world()
-        .contains_resource::<bevy_editor_actions::SavedKeyBindings>());
+        .contains_resource::<bevy_operations::SavedKeyBindings>());
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -1722,21 +1718,19 @@ fn moving_a_panel_to_the_edge_of_its_own_default_group_is_unavailable_and_change
         let args = MovePanel::args(key, edge);
         assert!(
             !world
-                .is_editor_action_available_with(MovePanel::ID, args.clone())
+                .is_operation_available_with(MovePanel::ID, args.clone())
                 .unwrap(),
             "{key}"
         );
         assert_eq!(
             world
-                .editor_action_unavailable_reason(MovePanel::ID, args.clone())
+                .operation_unavailable_reason(MovePanel::ID, args.clone())
                 .unwrap()
                 .as_deref(),
             Some("Already there"),
             "{key}"
         );
-        assert!(world
-            .run_editor_action_by_id_with(MovePanel::ID, args)
-            .is_err());
+        assert!(world.run_operation_by_id_with(MovePanel::ID, args).is_err());
         app.update();
         assert_eq!(app.world().get::<DockTree>(dock), Some(&tree), "{key}");
     }

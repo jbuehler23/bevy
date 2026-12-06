@@ -1,6 +1,6 @@
 //! Builds an editor from parts: the inspector's entity tree and details without its resource and
 //! observer lists, a panel of the app's own, a toolbar row under the menu bar with two buttons that run the app's
-//! actions, a menu bar without the Project menu, and a status bar item that shows whether the cube
+//! operations, a menu bar without the Project menu, and a status bar item that shows whether the cube
 //! spins.
 //!
 //! Run with the `inspector` and `bevy_editor` features enabled:
@@ -10,9 +10,9 @@
 
 use bevy::{
     editor::{
-        EditorMenuAppExt, EditorMenus, EditorPlugin, EditorRow, EditorShellAppExt, EditorStatusItem,
+        operations::prelude::*, EditorMenuAppExt, EditorMenus, EditorPlugin, EditorRow,
+        EditorShellAppExt, EditorStatusItem,
     },
-    editor_actions::prelude::*,
     feathers::{
         controls::{ButtonVariant, FeathersButton},
         display::{caption, label},
@@ -57,8 +57,8 @@ fn main() {
                 notes_panel,
             ),
         )
-        .register_editor_action::<ToggleSpin>()
-        .register_editor_action::<ResetCube>()
+        .register_operation::<ToggleSpin>()
+        .register_operation::<ResetCube>()
         .add_editor_row("example.toolbar", EditorRow::above(10, toolbar))
         .remove_editor_menu(EditorMenus::PROJECT)
         .add_editor_status_item("example.spin", EditorStatusItem::left(5, spin_status))
@@ -85,15 +85,16 @@ struct SpinStatus;
 /// Starts or stops the cube's spin.
 struct ToggleSpin;
 
-impl EditorAction for ToggleSpin {
+impl Operation for ToggleSpin {
     const ID: &'static str = "example.spin.toggle";
     const LABEL: &'static str = "Start or Stop";
     const DESCRIPTION: &'static str = "Starts or stops the cube's spin";
+    const UNDO: OperationUndo = OperationUndo::Skipped;
 
-    fn run() -> impl ActionSystem {
-        action_system(|In(_): In<ActionArgs>, mut spinning: ResMut<Spinning>| {
+    fn run() -> impl OperationSystem {
+        operation_system(|In(_): In<OperationArgs>, mut spinning: ResMut<Spinning>| {
             spinning.0 = !spinning.0;
-            ActionResult::Finished
+            OperationResult::Finished
         })
     }
 }
@@ -101,26 +102,27 @@ impl EditorAction for ToggleSpin {
 /// Turns the cube back to its starting rotation.
 struct ResetCube;
 
-impl EditorAction for ResetCube {
+impl Operation for ResetCube {
     const ID: &'static str = "example.cube.reset";
     const LABEL: &'static str = "Reset Rotation";
     const DESCRIPTION: &'static str = "Turns the cube back to its starting rotation";
+    const UNDO: OperationUndo = OperationUndo::Recorded;
 
-    fn run() -> impl ActionSystem {
-        action_system(
-            |In(_): In<ActionArgs>, mut cubes: Query<&mut Transform, With<Spinner>>| {
+    fn run() -> impl OperationSystem {
+        operation_system(
+            |In(_): In<OperationArgs>, mut cubes: Query<&mut Transform, With<Spinner>>| {
                 for mut transform in &mut cubes {
                     transform.rotation = Quat::IDENTITY;
                 }
-                ActionResult::Finished
+                OperationResult::Finished
             },
         )
     }
 }
 
 fn toolbar() -> impl Scene {
-    let toggle = RunAction::new::<ToggleSpin>();
-    let reset = RunAction::new::<ResetCube>();
+    let toggle = RunOperation::new::<ToggleSpin>();
+    let reset = RunOperation::new::<ResetCube>();
     bsn! {
         Node {
             flex_direction: FlexDirection::Row,
@@ -145,7 +147,7 @@ fn notes_panel() -> impl Scene {
             padding: UiRect::all(px(8)),
         }
         Children [
-            @label("The toolbar above the dock runs this app's actions.")
+            @label("The toolbar above the dock runs this app's operations.")
         ]
     }
 }

@@ -22,7 +22,6 @@ use bevy_ecs::{
     query::{Added, Has, With, Without},
     system::{Commands, Query, Res},
 };
-use bevy_editor_actions::{ActionTooltip, ActionTooltipOptions, RunAction};
 use bevy_feathers::{
     constants::{fonts, icons, size},
     controls::{
@@ -34,6 +33,7 @@ use bevy_feathers::{
     theme::{InheritableThemeTextColor, ThemeBackgroundColor},
     tokens,
 };
+use bevy_operations::{OperationTooltip, OperationTooltipOptions, RunOperation};
 use bevy_picking::{
     cursor::EntityCursor,
     events::{PointerDrag, PointerDragEnd, PointerDragStart},
@@ -52,11 +52,11 @@ use bevy_ui_widgets::{
 use bevy_window::SystemCursorIcon;
 
 use crate::{
-    action_tooltip::described_tooltip,
-    actions::OpenPanel,
     dock::{
         any_icon, center_group, check_menu_item, menu_icon, set_checked, InspectorDock, PanelEntry,
     },
+    operation_tooltip::described_tooltip,
+    operations::OpenPanel,
     InspectorPanel, InspectorPanels,
 };
 
@@ -163,9 +163,9 @@ fn header_tooltip(
     label: &str,
     description: &str,
     reason: Option<&str>,
-) -> (bevy_ui_widgets::Tooltip, ActionTooltip) {
+) -> (bevy_ui_widgets::Tooltip, OperationTooltip) {
     described_tooltip(
-        ActionTooltip {
+        OperationTooltip {
             label: Some(label.into()),
             description: Some(description.into()),
             shortcut: None,
@@ -175,7 +175,7 @@ fn header_tooltip(
     )
 }
 
-fn add_button_tooltip(all_open: bool) -> (bevy_ui_widgets::Tooltip, ActionTooltip) {
+fn add_button_tooltip(all_open: bool) -> (bevy_ui_widgets::Tooltip, OperationTooltip) {
     header_tooltip(
         "Add Panel",
         "Opens a closed panel in this pane",
@@ -499,8 +499,8 @@ pub(crate) fn build_pane_menus(
         let items: Vec<_> = all
             .iter()
             .map(|(key, title, icon)| {
-                let run =
-                    RunAction::new::<OpenPanel>().with_args(OpenPanel::args_in_group(key, group));
+                let run = RunOperation::new::<OpenPanel>()
+                    .with_args(OpenPanel::args_in_group(key, group));
                 check_menu_item(
                     title.clone(),
                     menu_icon(icon.clone(), reserve),
@@ -533,11 +533,11 @@ pub(crate) fn build_pane_menus(
         let items: Vec<_> = closed
             .iter()
             .map(|(key, title, icon)| {
-                let run =
-                    RunAction::new::<OpenPanel>().with_args(OpenPanel::args_in_group(key, group));
+                let run = RunOperation::new::<OpenPanel>()
+                    .with_args(OpenPanel::args_in_group(key, group));
                 let title = title.clone();
                 let icon = menu_icon(icon.clone(), reserve);
-                let tooltip = ActionTooltipOptions::MENU_ITEM;
+                let tooltip = OperationTooltipOptions::MENU_ITEM;
                 bsn! {
                     @FeathersMenuItem {
                         @caption: bsn_list! {
@@ -960,7 +960,7 @@ mod tests {
         app.world_mut()
             .run_system_once(
                 move |menus: Query<(&PaneAddMenu, Option<&Children>)>,
-                      items: Query<&RunAction, With<PaneAddItem>>| {
+                      items: Query<&RunOperation, With<PaneAddItem>>| {
                     let (_, children) = menus.iter().find(|(menu, _)| menu.group == group).unwrap();
                     children
                         .into_iter()
@@ -1006,7 +1006,7 @@ mod tests {
 
         let world = app.world_mut();
         let item = world
-            .query_filtered::<(Entity, &RunAction), With<PaneAddItem>>()
+            .query_filtered::<(Entity, &RunOperation), With<PaneAddItem>>()
             .iter(world)
             .find(|(_, run)| run.args.get_str("key") == Some(DETAILS))
             .unwrap()

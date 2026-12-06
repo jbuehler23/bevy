@@ -20,7 +20,7 @@ use bevy_reflect::{
 };
 use thiserror::Error;
 
-use crate::{run::run_queued, ActionArgs, ActionError, EditorAction, EditorActionsWorldExt};
+use crate::{run::run_queued, Operation, OperationArgs, OperationError, OperationsWorldExt};
 
 /// The modifier keys of a [`KeyChord`]. A left and a right key count as the same modifier.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
@@ -84,7 +84,7 @@ pub enum ChordKey {
 /// and parses as `Unidentified(Xkb(42))`, with its native code.
 ///
 /// ```
-/// # use bevy_editor_actions::KeyChord;
+/// # use bevy_operations::KeyChord;
 /// # use bevy_input::keyboard::KeyCode;
 /// let chord: KeyChord = "ctrl+shift+p".parse().unwrap();
 /// assert_eq!(chord, KeyChord::character('p').with_ctrl().with_shift());
@@ -441,39 +441,39 @@ impl fmt::Display for KeyChord {
     }
 }
 
-/// One binding of an [`ActionKeymap`]: a chord that runs an action with fixed arguments while
+/// One binding of an [`OperationKeymap`]: a chord that runs an operation with fixed arguments while
 /// its context is active.
 #[derive(Clone, Debug, PartialEq)]
 pub struct KeyBinding {
-    /// The chord that runs the action.
+    /// The chord that runs the operation.
     pub chord: KeyChord,
-    /// The id of the action.
-    pub action: Cow<'static, str>,
+    /// The id of the operation.
+    pub operation: Cow<'static, str>,
     /// The arguments to run it with.
-    pub args: ActionArgs,
-    /// The context the binding belongs to, see [`ActiveActionContexts`].
+    pub args: OperationArgs,
+    /// The context the binding belongs to, see [`ActiveOperationContexts`].
     pub context: Cow<'static, str>,
 }
 
 impl KeyBinding {
-    /// Binds `chord` to the action registered under `action`, with no arguments, in the
-    /// [`GLOBAL`](ActiveActionContexts::GLOBAL) context.
-    pub fn new(chord: KeyChord, action: impl Into<Cow<'static, str>>) -> Self {
+    /// Binds `chord` to the operation registered under `operation`, with no arguments, in the
+    /// [`GLOBAL`](ActiveOperationContexts::GLOBAL) context.
+    pub fn new(chord: KeyChord, operation: impl Into<Cow<'static, str>>) -> Self {
         Self {
             chord,
-            action: action.into(),
-            args: ActionArgs::new(),
-            context: Cow::Borrowed(ActiveActionContexts::GLOBAL),
+            operation: operation.into(),
+            args: OperationArgs::new(),
+            context: Cow::Borrowed(ActiveOperationContexts::GLOBAL),
         }
     }
 
     /// Binds `chord` to `A`, with no arguments, in the global context.
-    pub fn of<A: EditorAction>(chord: KeyChord) -> Self {
+    pub fn of<A: Operation>(chord: KeyChord) -> Self {
         Self::new(chord, A::ID)
     }
 
-    /// Sets the arguments the action runs with.
-    pub fn with_args(mut self, args: ActionArgs) -> Self {
+    /// Sets the arguments the operation runs with.
+    pub fn with_args(mut self, args: OperationArgs) -> Self {
         self.args = args;
         self
     }
@@ -484,30 +484,30 @@ impl KeyBinding {
         self
     }
 
-    fn runs(&self, action: &str, args: &ActionArgs) -> bool {
-        self.action == action && self.args == *args
+    fn runs(&self, operation: &str, args: &OperationArgs) -> bool {
+        self.operation == operation && self.args == *args
     }
 
     fn same_target(&self, other: &KeyBinding) -> bool {
-        self.runs(&other.action, &other.args) && self.context == other.context
+        self.runs(&other.operation, &other.args) && self.context == other.context
     }
 }
 
-/// A default binding of an [`ActionKeymap`] that is bound to another chord or removed, from
-/// [`ActionKeymap::overrides`].
+/// A default binding of an [`OperationKeymap`] that is bound to another chord or removed, from
+/// [`OperationKeymap::overrides`].
 #[derive(Clone, Debug, PartialEq)]
 pub struct KeyBindingOverride {
     /// The default binding.
     pub default: KeyBinding,
-    /// The chord its action is bound to instead, or `None` when the binding was removed.
+    /// The chord its operation is bound to instead, or `None` when the binding was removed.
     pub chord: Option<KeyChord>,
 }
 
-/// The key bindings that run editor actions, in registration order.
+/// The key bindings that run operations, in registration order.
 ///
 /// Presses are read from [`KeyboardInput`] messages, without repeats, and the modifier keys from
 /// [`ButtonInput<KeyCode>`]. For each press, the bindings whose chord matches and whose context is
-/// active are tried from the last registered to the first, and the first whose action is available
+/// active are tried from the last registered to the first, and the first whose operation is available
 /// with its arguments runs. The press is then taken from [`ButtonInput<KeyCode>`], so systems from
 /// `Update` on do not see it. While [`TextInputFocus`] is set, presses that a text input uses, see
 /// [`KeyChord::edits_text`], do not fire.
@@ -515,12 +515,12 @@ pub struct KeyBindingOverride {
 /// Bindings added with [`add_default`](Self::add_default) are the defaults that
 /// [`reset`](Self::reset) restores.
 #[derive(Resource, Clone, Debug, Default)]
-pub struct ActionKeymap {
+pub struct OperationKeymap {
     bindings: Vec<KeyBinding>,
     defaults: Vec<KeyBinding>,
 }
 
-impl ActionKeymap {
+impl OperationKeymap {
     /// Adds `binding` as the last binding, and as a default binding.
     pub fn add_default(&mut self, binding: KeyBinding) -> &mut Self {
         self.defaults.push(binding.clone());
@@ -534,21 +534,22 @@ impl ActionKeymap {
         self
     }
 
-    /// Binds every binding of `action` with `args` to `chord` instead. Returns whether there was
+    /// Binds every binding of `operation` with `args` to `chord` instead. Returns whether there was
     /// one.
-    pub fn replace(&mut self, action: &str, args: &ActionArgs, chord: KeyChord) -> bool {
+    pub fn replace(&mut self, operation: &str, args: &OperationArgs, chord: KeyChord) -> bool {
         let mut found = false;
-        for binding in self.bindings.iter_mut().filter(|b| b.runs(action, args)) {
+        for binding in self.bindings.iter_mut().filter(|b| b.runs(operation, args)) {
             binding.chord = chord;
             found = true;
         }
         found
     }
 
-    /// Removes every binding of `action` with `args`. Returns whether there was one.
-    pub fn remove(&mut self, action: &str, args: &ActionArgs) -> bool {
+    /// Removes every binding of `operation` with `args`. Returns whether there was one.
+    pub fn remove(&mut self, operation: &str, args: &OperationArgs) -> bool {
         let before = self.bindings.len();
-        self.bindings.retain(|binding| !binding.runs(action, args));
+        self.bindings
+            .retain(|binding| !binding.runs(operation, args));
         self.bindings.len() != before
     }
 
@@ -557,22 +558,25 @@ impl ActionKeymap {
         self.bindings.clone_from(&self.defaults);
     }
 
-    /// Changes the chord of the default bindings of `action` with `args`, and of the current
+    /// Changes the chord of the default bindings of `operation` with `args`, and of the current
     /// bindings that still use their old chord. Returns whether anything changed.
-    pub fn set_default_chord(&mut self, action: &str, args: &ActionArgs, chord: KeyChord) -> bool {
+    pub fn set_default_chord(
+        &mut self,
+        operation: &str,
+        args: &OperationArgs,
+        chord: KeyChord,
+    ) -> bool {
         let mut changed = false;
-        for default in self.defaults.iter_mut().filter(|b| b.runs(action, args)) {
+        for default in self.defaults.iter_mut().filter(|b| b.runs(operation, args)) {
             let old = default.chord;
             if old == chord {
                 continue;
             }
             default.chord = chord;
             changed = true;
-            for binding in self
-                .bindings
-                .iter_mut()
-                .filter(|b| b.runs(action, args) && b.chord == old && b.context == default.context)
-            {
+            for binding in self.bindings.iter_mut().filter(|b| {
+                b.runs(operation, args) && b.chord == old && b.context == default.context
+            }) {
                 binding.chord = chord;
             }
         }
@@ -590,7 +594,7 @@ impl ActionKeymap {
     }
 
     /// The default bindings that are no longer bound as added: each with the chord a binding of
-    /// the same action, arguments and context uses instead, or with `None` when there is none.
+    /// the same operation, arguments and context uses instead, or with `None` when there is none.
     /// Bindings added with [`insert`](Self::insert) that take no default's place are left out.
     pub fn overrides(&self) -> Vec<KeyBindingOverride> {
         let mut used = alloc::vec![false; self.bindings.len()];
@@ -631,13 +635,13 @@ impl ActionKeymap {
         true
     }
 
-    /// The chord that runs `action` with `args`, for display. When several bindings do, it is
+    /// The chord that runs `operation` with `args`, for display. When several bindings do, it is
     /// the chord of the last registered one.
-    pub fn chord_for(&self, action: &str, args: &ActionArgs) -> Option<KeyChord> {
+    pub fn chord_for(&self, operation: &str, args: &OperationArgs) -> Option<KeyChord> {
         self.bindings
             .iter()
             .rev()
-            .find(|binding| binding.runs(action, args))
+            .find(|binding| binding.runs(operation, args))
             .map(|binding| binding.chord)
     }
 }
@@ -647,11 +651,11 @@ impl ActionKeymap {
 /// [`GLOBAL`](Self::GLOBAL) is always active. Other crates activate and deactivate contexts of
 /// their own, such as one that is active while a tool is shown.
 #[derive(Resource, Clone, Debug, Default)]
-pub struct ActiveActionContexts {
+pub struct ActiveOperationContexts {
     active: Vec<Cow<'static, str>>,
 }
 
-impl ActiveActionContexts {
+impl ActiveOperationContexts {
     /// The context of bindings that fire everywhere.
     pub const GLOBAL: &'static str = "global";
 
@@ -686,30 +690,30 @@ impl ActiveActionContexts {
 #[derive(Resource, Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct TextInputFocus(pub bool);
 
-/// The system set in [`PreUpdate`], after [`InputSystems`], that runs the actions of pressed
+/// The system set in [`PreUpdate`], after [`InputSystems`], that runs the operations of pressed
 /// chords. Systems that change [`TextInputFocus`] for this frame run before it.
 #[derive(SystemSet, Clone, Debug, PartialEq, Eq, Hash)]
-pub struct ActionKeymapSystems;
+pub struct OperationKeymapSystems;
 
-/// The system set in [`PreUpdate`], before [`ActionKeymapSystems`], for systems that activate and
-/// deactivate their own contexts in [`ActiveActionContexts`].
+/// The system set in [`PreUpdate`], before [`OperationKeymapSystems`], for systems that activate and
+/// deactivate their own contexts in [`ActiveOperationContexts`].
 ///
 /// The systems in it run in any order relative to each other, so each changes only the contexts
 /// it owns.
 #[derive(SystemSet, Clone, Debug, PartialEq, Eq, Hash)]
-pub struct ActionContextSystems;
+pub struct OperationContextSystems;
 
-/// Binds key chords to editor actions on an [`App`]. The bindings are defaults of the
-/// [`ActionKeymap`].
-pub trait ActionKeymapAppExt {
+/// Binds key chords to operations on an [`App`]. The bindings are defaults of the
+/// [`OperationKeymap`].
+pub trait OperationKeymapAppExt {
     /// Binds `chord` to `A`, with no arguments, in the global context.
-    fn bind_editor_action<A: EditorAction>(&mut self, chord: KeyChord) -> &mut Self;
+    fn bind_operation<A: Operation>(&mut self, chord: KeyChord) -> &mut Self;
 
-    /// Binds `chord` to the action registered under `id`, with `args`, in the global context.
-    fn bind_editor_action_by_id(
+    /// Binds `chord` to the operation registered under `id`, with `args`, in the global context.
+    fn bind_operation_by_id(
         &mut self,
         id: impl Into<Cow<'static, str>>,
-        args: ActionArgs,
+        args: OperationArgs,
         chord: KeyChord,
     ) -> &mut Self;
 
@@ -717,15 +721,15 @@ pub trait ActionKeymapAppExt {
     fn add_key_binding(&mut self, binding: KeyBinding) -> &mut Self;
 }
 
-impl ActionKeymapAppExt for App {
-    fn bind_editor_action<A: EditorAction>(&mut self, chord: KeyChord) -> &mut Self {
+impl OperationKeymapAppExt for App {
+    fn bind_operation<A: Operation>(&mut self, chord: KeyChord) -> &mut Self {
         self.add_key_binding(KeyBinding::of::<A>(chord))
     }
 
-    fn bind_editor_action_by_id(
+    fn bind_operation_by_id(
         &mut self,
         id: impl Into<Cow<'static, str>>,
-        args: ActionArgs,
+        args: OperationArgs,
         chord: KeyChord,
     ) -> &mut Self {
         self.add_key_binding(KeyBinding::new(chord, id).with_args(args))
@@ -733,33 +737,33 @@ impl ActionKeymapAppExt for App {
 
     fn add_key_binding(&mut self, binding: KeyBinding) -> &mut Self {
         self.world_mut()
-            .get_resource_or_init::<ActionKeymap>()
+            .get_resource_or_init::<OperationKeymap>()
             .add_default(binding);
         self
     }
 }
 
 pub(crate) fn build(app: &mut App) {
-    app.init_resource::<ActionKeymap>()
-        .init_resource::<ActiveActionContexts>()
+    app.init_resource::<OperationKeymap>()
+        .init_resource::<ActiveOperationContexts>()
         .init_resource::<TextInputFocus>()
         .add_message::<KeyboardInput>()
         .configure_sets(
             PreUpdate,
             (
-                ActionContextSystems.ambiguous_with(ActionContextSystems),
-                ActionKeymapSystems.after(InputSystems),
-                ActionContextSystems.before(ActionKeymapSystems),
+                OperationContextSystems.ambiguous_with(OperationContextSystems),
+                OperationKeymapSystems.after(InputSystems),
+                OperationContextSystems.before(OperationKeymapSystems),
             ),
         )
-        .add_systems(PreUpdate, run_pressed_chords.in_set(ActionKeymapSystems));
+        .add_systems(PreUpdate, run_pressed_chords.in_set(OperationKeymapSystems));
 }
 
 fn run_pressed_chords(
     mut presses: MessageReader<KeyboardInput>,
     keys: Option<Res<ButtonInput<KeyCode>>>,
-    keymap: Res<ActionKeymap>,
-    contexts: Res<ActiveActionContexts>,
+    keymap: Res<OperationKeymap>,
+    contexts: Res<ActiveOperationContexts>,
     text_focus: Res<TextInputFocus>,
     mut commands: Commands,
 ) {
@@ -778,7 +782,7 @@ fn run_pressed_chords(
         if text_focus.0 && edits_text && !modifiers.has_command() {
             continue;
         }
-        let candidates: Vec<(Cow<'static, str>, ActionArgs)> = keymap
+        let candidates: Vec<(Cow<'static, str>, OperationArgs)> = keymap
             .bindings
             .iter()
             .rev()
@@ -786,7 +790,7 @@ fn run_pressed_chords(
                 binding.chord.matches(press.key_code, character, modifiers)
                     && contexts.is_active(&binding.context)
             })
-            .map(|binding| (binding.action.clone(), binding.args.clone()))
+            .map(|binding| (binding.operation.clone(), binding.args.clone()))
             .collect();
         if !candidates.is_empty() {
             let key = press.key_code;
@@ -798,10 +802,10 @@ fn run_pressed_chords(
 fn run_first_available(
     world: &mut World,
     key: KeyCode,
-    candidates: Vec<(Cow<'static, str>, ActionArgs)>,
-) -> Result<(), ActionError> {
+    candidates: Vec<(Cow<'static, str>, OperationArgs)>,
+) -> Result<(), OperationError> {
     for (id, args) in candidates {
-        match world.is_editor_action_available_with(&id, args.clone()) {
+        match world.is_operation_available_with(&id, args.clone()) {
             Ok(true) => {
                 if let Some(mut keys) = world.get_resource_mut::<ButtonInput<KeyCode>>() {
                     keys.clear_just_pressed(key);
@@ -822,7 +826,7 @@ pub(crate) fn build_text_focus(app: &mut App) {
         follow_text_input_focus
             .after(InputSystems)
             .before(bevy_input_focus::InputFocusSystems::Dispatch)
-            .before(ActionKeymapSystems),
+            .before(OperationKeymapSystems),
     );
 }
 
@@ -847,7 +851,7 @@ mod tests {
     use bevy_ecs::prelude::*;
 
     use super::*;
-    use crate::{prelude::*, ActionParam, ActionValueKind};
+    use crate::{prelude::*, OperationParam, OperationValueKind};
 
     #[derive(Resource, Default)]
     struct Log(Vec<String>);
@@ -857,51 +861,51 @@ mod tests {
 
     struct Say;
 
-    impl EditorAction for Say {
+    impl Operation for Say {
         const ID: &'static str = "test.say";
         const LABEL: &'static str = "Say";
-        const PARAMETERS: &'static [ActionParam] =
-            &[ActionParam::new("word", ActionValueKind::String, "")];
+        const PARAMETERS: &'static [OperationParam] =
+            &[OperationParam::new("word", OperationValueKind::String, "")];
 
-        fn run() -> impl ActionSystem {
-            action_system(|In(args): In<ActionArgs>, mut log: ResMut<Log>| {
+        fn run() -> impl OperationSystem {
+            operation_system(|In(args): In<OperationArgs>, mut log: ResMut<Log>| {
                 log.0.push(args.get_str("word").unwrap_or("say").into());
-                ActionResult::Finished
+                OperationResult::Finished
             })
         }
     }
 
     struct Gated;
 
-    impl EditorAction for Gated {
+    impl Operation for Gated {
         const ID: &'static str = "test.gated";
         const LABEL: &'static str = "Gated";
 
-        fn run() -> impl ActionSystem {
-            action_system(|In(_): In<ActionArgs>, mut log: ResMut<Log>| {
+        fn run() -> impl OperationSystem {
+            operation_system(|In(_): In<OperationArgs>, mut log: ResMut<Log>| {
                 log.0.push("gated".into());
-                ActionResult::Finished
+                OperationResult::Finished
             })
         }
 
         fn availability() -> impl AvailabilitySystem {
-            availability_system(|_: In<ActionArgs>, allowed: Res<Allowed>| allowed.0)
+            availability_system(|_: In<OperationArgs>, allowed: Res<Allowed>| allowed.0)
         }
     }
 
     fn test_app() -> App {
         let mut app = App::new();
-        app.add_plugins(EditorActionsPlugin)
+        app.add_plugins(OperationsPlugin)
             .init_resource::<Log>()
             .insert_resource(Allowed(true))
             .init_resource::<ButtonInput<KeyCode>>()
-            .register_editor_action::<Say>()
-            .register_editor_action::<Gated>();
+            .register_operation::<Say>()
+            .register_operation::<Gated>();
         app
     }
 
-    fn say(word: &str) -> ActionArgs {
-        ActionArgs::new().with("word", word.to_string())
+    fn say(word: &str) -> OperationArgs {
+        OperationArgs::new().with("word", word.to_string())
     }
 
     /// The logical key of `code` on a US layout.
@@ -1039,9 +1043,9 @@ mod tests {
     }
 
     #[test]
-    fn a_binding_runs_its_action_with_its_arguments() {
+    fn a_binding_runs_its_operation_with_its_arguments() {
         let mut app = test_app();
-        app.bind_editor_action_by_id(Say::ID, say("hello"), CTRL_P);
+        app.bind_operation_by_id(Say::ID, say("hello"), CTRL_P);
         press(&mut app, &[KeyCode::ControlLeft, KeyCode::KeyP]);
         assert_eq!(log(&app), ["hello"]);
     }
@@ -1049,7 +1053,7 @@ mod tests {
     #[test]
     fn a_character_chord_follows_the_logical_key() {
         let mut app = test_app();
-        app.bind_editor_action::<Say>(KeyChord::character('q').with_ctrl());
+        app.bind_operation::<Say>(KeyChord::character('q').with_ctrl());
         press_key(
             &mut app,
             &[KeyCode::ControlLeft],
@@ -1076,7 +1080,7 @@ mod tests {
     #[test]
     fn a_character_without_case_ignores_shift() {
         let mut app = test_app();
-        app.bind_editor_action::<Say>(KeyChord::character('+').with_ctrl());
+        app.bind_operation::<Say>(KeyChord::character('+').with_ctrl());
         press_key(
             &mut app,
             &[KeyCode::ControlLeft, KeyCode::ShiftLeft],
@@ -1096,7 +1100,7 @@ mod tests {
     #[test]
     fn a_code_chord_follows_the_physical_key() {
         let mut app = test_app();
-        app.bind_editor_action::<Say>(KeyChord::code(KeyCode::KeyQ));
+        app.bind_operation::<Say>(KeyChord::code(KeyCode::KeyQ));
         press_key(&mut app, &[], KeyCode::KeyQ, Key::Character("a".into()));
         assert_eq!(log(&app), ["say"]);
     }
@@ -1104,7 +1108,7 @@ mod tests {
     #[test]
     fn a_chord_fires_only_when_the_held_modifiers_match() {
         let mut app = test_app();
-        app.bind_editor_action::<Say>(CTRL_P);
+        app.bind_operation::<Say>(CTRL_P);
         press(&mut app, &[KeyCode::KeyP]);
         press(
             &mut app,
@@ -1122,7 +1126,7 @@ mod tests {
     #[test]
     fn left_and_right_modifiers_are_the_same() {
         let mut app = test_app();
-        app.bind_editor_action::<Say>(CTRL_P.with_shift());
+        app.bind_operation::<Say>(CTRL_P.with_shift());
         press(
             &mut app,
             &[KeyCode::ControlRight, KeyCode::ShiftLeft, KeyCode::KeyP],
@@ -1137,7 +1141,7 @@ mod tests {
     #[test]
     fn repeats_of_a_held_key_do_not_fire() {
         let mut app = test_app();
-        app.bind_editor_action::<Say>(KeyChord::code(KeyCode::F5));
+        app.bind_operation::<Say>(KeyChord::code(KeyCode::F5));
         press(&mut app, &[KeyCode::F5]);
         for _ in 0..3 {
             app.world_mut().write_message(KeyboardInput {
@@ -1158,7 +1162,7 @@ mod tests {
     #[test]
     fn a_fired_chord_is_taken_from_the_key_input() {
         let mut app = test_app();
-        app.bind_editor_action::<Say>(KeyChord::code(KeyCode::F5));
+        app.bind_operation::<Say>(KeyChord::code(KeyCode::F5));
         let mut input = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
         input.press(KeyCode::F5);
         input.press(KeyCode::F6);
@@ -1182,8 +1186,8 @@ mod tests {
     #[test]
     fn an_unavailable_binding_lets_an_earlier_one_take_the_chord() {
         let mut app = test_app();
-        app.bind_editor_action::<Say>(CTRL_P)
-            .bind_editor_action::<Gated>(CTRL_P);
+        app.bind_operation::<Say>(CTRL_P)
+            .bind_operation::<Gated>(CTRL_P);
         press(&mut app, &[KeyCode::ControlLeft, KeyCode::KeyP]);
         app.world_mut().resource_mut::<Allowed>().0 = false;
         press(&mut app, &[KeyCode::ControlLeft, KeyCode::KeyP]);
@@ -1193,9 +1197,9 @@ mod tests {
     #[test]
     fn a_binding_that_cannot_be_checked_lets_an_earlier_one_take_the_chord() {
         let mut app = test_app();
-        app.bind_editor_action::<Say>(CTRL_P)
-            .bind_editor_action_by_id("test.missing", ActionArgs::new(), CTRL_P)
-            .bind_editor_action_by_id(Say::ID, ActionArgs::new().with("word", 5), CTRL_P);
+        app.bind_operation::<Say>(CTRL_P)
+            .bind_operation_by_id("test.missing", OperationArgs::new(), CTRL_P)
+            .bind_operation_by_id(Say::ID, OperationArgs::new().with("word", 5), CTRL_P);
         press(&mut app, &[KeyCode::ControlLeft, KeyCode::KeyP]);
         assert_eq!(log(&app), ["say"]);
     }
@@ -1204,7 +1208,7 @@ mod tests {
     fn an_unavailable_binding_alone_leaves_the_key_input() {
         let mut app = test_app();
         app.insert_resource(Allowed(false))
-            .bind_editor_action::<Gated>(KeyChord::code(KeyCode::F5));
+            .bind_operation::<Gated>(KeyChord::code(KeyCode::F5));
         app.world_mut()
             .resource_mut::<ButtonInput<KeyCode>>()
             .press(KeyCode::F5);
@@ -1227,14 +1231,14 @@ mod tests {
     #[test]
     fn the_last_registered_binding_wins() {
         let mut app = test_app();
-        app.bind_editor_action_by_id(Say::ID, say("first"), CTRL_P)
+        app.bind_operation_by_id(Say::ID, say("first"), CTRL_P)
             .add_key_binding(
                 KeyBinding::of::<Say>(CTRL_P)
                     .with_args(say("second"))
                     .in_context("tool"),
             );
         app.world_mut()
-            .resource_mut::<ActiveActionContexts>()
+            .resource_mut::<ActiveOperationContexts>()
             .set("tool", true);
         press(&mut app, &[KeyCode::ControlLeft, KeyCode::KeyP]);
         assert_eq!(log(&app), ["second"]);
@@ -1248,15 +1252,15 @@ mod tests {
         assert!(log(&app).is_empty());
 
         app.world_mut()
-            .resource_mut::<ActiveActionContexts>()
+            .resource_mut::<ActiveOperationContexts>()
             .set("tool", true);
         press(&mut app, &[KeyCode::ControlLeft, KeyCode::KeyP]);
         assert_eq!(log(&app), ["say"]);
 
-        let mut contexts = app.world_mut().resource_mut::<ActiveActionContexts>();
+        let mut contexts = app.world_mut().resource_mut::<ActiveOperationContexts>();
         contexts.set("tool", false);
-        contexts.set(ActiveActionContexts::GLOBAL, false);
-        assert!(contexts.is_active(ActiveActionContexts::GLOBAL));
+        contexts.set(ActiveOperationContexts::GLOBAL, false);
+        assert!(contexts.is_active(ActiveOperationContexts::GLOBAL));
         press(&mut app, &[KeyCode::ControlLeft, KeyCode::KeyP]);
         assert_eq!(log(&app), ["say"]);
     }
@@ -1264,31 +1268,31 @@ mod tests {
     #[test]
     fn bindings_can_be_replaced_removed_and_reset() {
         let mut app = test_app();
-        app.bind_editor_action::<Say>(CTRL_P);
+        app.bind_operation::<Say>(CTRL_P);
         let f5 = KeyChord::code(KeyCode::F5);
-        let mut keymap = app.world_mut().resource_mut::<ActionKeymap>();
-        assert!(keymap.replace(Say::ID, &ActionArgs::new(), f5));
-        assert!(!keymap.replace(Gated::ID, &ActionArgs::new(), f5));
-        assert_eq!(keymap.chord_for(Say::ID, &ActionArgs::new()), Some(f5));
+        let mut keymap = app.world_mut().resource_mut::<OperationKeymap>();
+        assert!(keymap.replace(Say::ID, &OperationArgs::new(), f5));
+        assert!(!keymap.replace(Gated::ID, &OperationArgs::new(), f5));
+        assert_eq!(keymap.chord_for(Say::ID, &OperationArgs::new()), Some(f5));
         press(&mut app, &[KeyCode::ControlLeft, KeyCode::KeyP]);
         press(&mut app, &[KeyCode::F5]);
         assert_eq!(log(&app), ["say"]);
 
-        let mut keymap = app.world_mut().resource_mut::<ActionKeymap>();
-        assert!(keymap.remove(Say::ID, &ActionArgs::new()));
-        assert_eq!(keymap.chord_for(Say::ID, &ActionArgs::new()), None);
+        let mut keymap = app.world_mut().resource_mut::<OperationKeymap>();
+        assert!(keymap.remove(Say::ID, &OperationArgs::new()));
+        assert_eq!(keymap.chord_for(Say::ID, &OperationArgs::new()), None);
         keymap.insert(KeyBinding::of::<Gated>(f5));
         press(&mut app, &[KeyCode::F5]);
         assert_eq!(log(&app), ["say", "gated"]);
 
-        app.world_mut().resource_mut::<ActionKeymap>().reset();
+        app.world_mut().resource_mut::<OperationKeymap>().reset();
         press(&mut app, &[KeyCode::F5]);
         press(&mut app, &[KeyCode::ControlLeft, KeyCode::KeyP]);
         assert_eq!(log(&app), ["say", "gated", "say"]);
         assert_eq!(
             app.world()
-                .resource::<ActionKeymap>()
-                .chord_for(Gated::ID, &ActionArgs::new()),
+                .resource::<OperationKeymap>()
+                .chord_for(Gated::ID, &OperationArgs::new()),
             None
         );
     }
@@ -1296,11 +1300,15 @@ mod tests {
     #[test]
     fn changing_a_default_chord_moves_bindings_that_still_use_it() {
         let mut app = test_app();
-        app.bind_editor_action::<Say>(KeyChord::code(KeyCode::F5))
-            .bind_editor_action::<Gated>(KeyChord::code(KeyCode::F6));
-        let mut keymap = app.world_mut().resource_mut::<ActionKeymap>();
-        keymap.replace(Gated::ID, &ActionArgs::new(), KeyChord::code(KeyCode::F7));
-        let none = ActionArgs::new();
+        app.bind_operation::<Say>(KeyChord::code(KeyCode::F5))
+            .bind_operation::<Gated>(KeyChord::code(KeyCode::F6));
+        let mut keymap = app.world_mut().resource_mut::<OperationKeymap>();
+        keymap.replace(
+            Gated::ID,
+            &OperationArgs::new(),
+            KeyChord::code(KeyCode::F7),
+        );
+        let none = OperationArgs::new();
         assert!(keymap.set_default_chord(Say::ID, &none, KeyChord::code(KeyCode::F8)));
         assert!(keymap.set_default_chord(Gated::ID, &none, KeyChord::code(KeyCode::F9)));
         assert!(!keymap.set_default_chord(Gated::ID, &none, KeyChord::code(KeyCode::F9)));
@@ -1322,17 +1330,17 @@ mod tests {
     #[test]
     fn only_text_keys_are_held_back_while_a_text_input_has_focus() {
         let mut app = test_app();
-        app.bind_editor_action_by_id(Say::ID, say("plain"), KeyChord::character('p'))
-            .bind_editor_action_by_id(
+        app.bind_operation_by_id(Say::ID, say("plain"), KeyChord::character('p'))
+            .bind_operation_by_id(
                 Say::ID,
                 say("shifted"),
                 KeyChord::character('p').with_shift(),
             )
-            .bind_editor_action_by_id(Say::ID, say("escape"), KeyChord::code(KeyCode::Escape))
-            .bind_editor_action_by_id(Say::ID, say("up"), KeyChord::code(KeyCode::ArrowUp))
-            .bind_editor_action_by_id(Say::ID, say("f5"), KeyChord::code(KeyCode::F5))
-            .bind_editor_action_by_id(Say::ID, say("ctrl"), CTRL_P)
-            .bind_editor_action_by_id(Say::ID, say("alt"), KeyChord::character('p').with_alt());
+            .bind_operation_by_id(Say::ID, say("escape"), KeyChord::code(KeyCode::Escape))
+            .bind_operation_by_id(Say::ID, say("up"), KeyChord::code(KeyCode::ArrowUp))
+            .bind_operation_by_id(Say::ID, say("f5"), KeyChord::code(KeyCode::F5))
+            .bind_operation_by_id(Say::ID, say("ctrl"), CTRL_P)
+            .bind_operation_by_id(Say::ID, say("alt"), KeyChord::character('p').with_alt());
         focus_text_input(&mut app, true);
         for keys in [
             &[KeyCode::KeyP][..],
@@ -1439,8 +1447,8 @@ mod tests {
         assert_eq!(KeyChord::character(' ').to_string(), "SpaceChar");
     }
 
-    fn sample_keymap() -> ActionKeymap {
-        let mut keymap = ActionKeymap::default();
+    fn sample_keymap() -> OperationKeymap {
+        let mut keymap = OperationKeymap::default();
         keymap
             .add_default(KeyBinding::of::<Say>(KeyChord::character('a')))
             .add_default(KeyBinding::of::<Say>(KeyChord::character('a')).in_context("panel"))
@@ -1453,7 +1461,11 @@ mod tests {
     fn overrides_list_replaced_and_removed_defaults_only() {
         let mut keymap = sample_keymap();
         assert!(keymap.overrides().is_empty());
-        keymap.replace(Gated::ID, &ActionArgs::new(), KeyChord::code(KeyCode::F6));
+        keymap.replace(
+            Gated::ID,
+            &OperationArgs::new(),
+            KeyChord::code(KeyCode::F6),
+        );
         keymap.remove(Say::ID, &say("p"));
         keymap.insert(KeyBinding::of::<Say>(KeyChord::character('q')).in_context("other"));
         assert_eq!(
@@ -1474,8 +1486,8 @@ mod tests {
     #[test]
     fn applying_overrides_to_fresh_defaults_restores_the_changed_keymap() {
         let mut keymap = sample_keymap();
-        keymap.replace(Say::ID, &ActionArgs::new(), KeyChord::character('b'));
-        keymap.remove(Gated::ID, &ActionArgs::new());
+        keymap.replace(Say::ID, &OperationArgs::new(), KeyChord::character('b'));
+        keymap.remove(Gated::ID, &OperationArgs::new());
         let overrides = keymap.overrides();
         assert_eq!(overrides.len(), 3);
 
@@ -1486,7 +1498,7 @@ mod tests {
         }
         assert_eq!(fresh.overrides(), overrides);
         assert_eq!(
-            fresh.chord_for(Gated::ID, &ActionArgs::new()),
+            fresh.chord_for(Gated::ID, &OperationArgs::new()),
             Some(KeyChord::code(KeyCode::F7))
         );
         assert!(!fresh.apply_override(&overrides[0]));

@@ -1,8 +1,8 @@
 [package]
-name = "bevy_editor_actions"
+name = "bevy_operations"
 version = "0.20.0-dev"
 edition = "2024"
-description = "Named editor actions that buttons, menus and other tools can run"
+description = "The editor's named operations, which menus, buttons and editor extensions run"
 homepage = "https://bevy.org"
 repository = "https://github.com/bevyengine/bevy"
 license = "MIT OR Apache-2.0"
@@ -10,9 +10,9 @@ keywords = ["bevy", "editor"]
 
 [features]
 default = []
-# Run actions from widgets and disable widgets whose action is unavailable
+# Run operations from widgets and disable widgets whose operation is unavailable
 ui = ["dep:bevy_ui", "dep:bevy_ui_widgets", "dep:bevy_input_focus"]
-# Run actions from key chords bound in a keymap
+# Run operations from key chords bound in a keymap
 keys = ["dep:bevy_input", "dep:bevy_reflect"]
 # Save the key bindings that differ from the defaults when the app adds SettingsPlugin
 settings = ["keys", "dep:bevy-settings"]

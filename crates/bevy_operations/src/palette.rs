@@ -3,36 +3,36 @@ use alloc::{borrow::Cow, boxed::Box, string::String, vec::Vec};
 use bevy_app::App;
 use bevy_ecs::{resource::Resource, world::World};
 
-use crate::{ActionArgs, EditorAction, EditorActions};
+use crate::{Operation, OperationArgs, Operations};
 
-/// An entry of a command palette: a label and the action it runs with fixed arguments.
+/// An entry of a command palette: a label and the operation it runs with fixed arguments.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PaletteEntry {
     /// The text shown and searched.
     pub label: String,
-    /// The id of the action.
-    pub action: Cow<'static, str>,
+    /// The id of the operation.
+    pub operation: Cow<'static, str>,
     /// The arguments to run it with.
-    pub args: ActionArgs,
+    pub args: OperationArgs,
 }
 
 impl PaletteEntry {
-    /// An entry labeled `label` that runs the action registered under `action` with no arguments.
-    pub fn new(label: impl Into<String>, action: impl Into<Cow<'static, str>>) -> Self {
+    /// An entry labeled `label` that runs the operation registered under `operation` with no arguments.
+    pub fn new(label: impl Into<String>, operation: impl Into<Cow<'static, str>>) -> Self {
         Self {
             label: label.into(),
-            action: action.into(),
-            args: ActionArgs::new(),
+            operation: operation.into(),
+            args: OperationArgs::new(),
         }
     }
 
     /// An entry labeled `label` that runs `A` with no arguments.
-    pub fn of<A: EditorAction>(label: impl Into<String>) -> Self {
+    pub fn of<A: Operation>(label: impl Into<String>) -> Self {
         Self::new(label, A::ID)
     }
 
-    /// Sets the arguments the action runs with.
-    pub fn with_args(mut self, args: ActionArgs) -> Self {
+    /// Sets the arguments the operation runs with.
+    pub fn with_args(mut self, args: OperationArgs) -> Self {
         self.args = args;
         self
     }
@@ -40,17 +40,17 @@ impl PaletteEntry {
 
 type PaletteProvider = Box<dyn Fn(&World) -> Vec<PaletteEntry> + Send + Sync>;
 
-/// The entries a command palette lists besides the actions that need no arguments.
+/// The entries a command palette lists besides the operations that need no arguments.
 ///
 /// Static entries are fixed when added. A provider is called with the world each time the list is
 /// built, so its entries can follow the state of the app.
 #[derive(Resource, Default)]
-pub struct ActionPalette {
+pub struct OperationPalette {
     entries: Vec<PaletteEntry>,
     providers: Vec<PaletteProvider>,
 }
 
-impl ActionPalette {
+impl OperationPalette {
     /// Adds a static entry.
     pub fn push(&mut self, entry: PaletteEntry) -> &mut Self {
         self.entries.push(entry);
@@ -66,13 +66,13 @@ impl ActionPalette {
         self
     }
 
-    /// The entries to list now: each registered action that has no required parameters, labeled
+    /// The entries to list now: each registered operation that has no required parameters, labeled
     /// with its label, then the static entries, then the entries of each provider.
     pub fn list(world: &World) -> Vec<PaletteEntry> {
         let mut entries: Vec<PaletteEntry> = world
-            .get_resource::<EditorActions>()
+            .get_resource::<Operations>()
             .into_iter()
-            .flat_map(EditorActions::iter)
+            .flat_map(Operations::iter)
             .filter(|info| info.parameters().iter().all(|param| !param.is_required()))
             .map(|info| PaletteEntry::new(info.label(), info.id_cow().clone()))
             .collect();
@@ -86,8 +86,8 @@ impl ActionPalette {
     }
 }
 
-/// Adds entries to the [`ActionPalette`] on an [`App`].
-pub trait ActionPaletteAppExt {
+/// Adds entries to the [`OperationPalette`] on an [`App`].
+pub trait OperationPaletteAppExt {
     /// Adds a static entry.
     fn add_palette_entry(&mut self, entry: PaletteEntry) -> &mut Self;
 
@@ -98,10 +98,10 @@ pub trait ActionPaletteAppExt {
     ) -> &mut Self;
 }
 
-impl ActionPaletteAppExt for App {
+impl OperationPaletteAppExt for App {
     fn add_palette_entry(&mut self, entry: PaletteEntry) -> &mut Self {
         self.world_mut()
-            .get_resource_or_init::<ActionPalette>()
+            .get_resource_or_init::<OperationPalette>()
             .push(entry);
         self
     }
@@ -111,7 +111,7 @@ impl ActionPaletteAppExt for App {
         provider: impl Fn(&World) -> Vec<PaletteEntry> + Send + Sync + 'static,
     ) -> &mut Self {
         self.world_mut()
-            .get_resource_or_init::<ActionPalette>()
+            .get_resource_or_init::<OperationPalette>()
             .add_provider(provider);
         self
     }
@@ -124,50 +124,50 @@ mod tests {
     use bevy_ecs::prelude::*;
 
     use super::*;
-    use crate::{prelude::*, ActionInfo};
+    use crate::{prelude::*, OperationInfo};
 
     #[derive(Resource)]
     struct Count(i64);
 
-    fn noop(In(_): In<ActionArgs>) -> ActionResult {
-        ActionResult::Finished
+    fn noop(In(_): In<OperationArgs>) -> OperationResult {
+        OperationResult::Finished
     }
 
     #[test]
-    fn the_palette_lists_actions_without_required_parameters_then_its_entries() {
+    fn the_palette_lists_operations_without_required_parameters_then_its_entries() {
         let mut app = App::new();
-        app.add_plugins(EditorActionsPlugin)
+        app.add_plugins(OperationsPlugin)
             .insert_resource(Count(1))
-            .register_editor_action_with(ActionRegistration::new(
-                ActionInfo::new("test.plain", "Plain"),
+            .register_operation_with(OperationRegistration::new(
+                OperationInfo::new("test.plain", "Plain"),
                 noop,
             ))
-            .register_editor_action_with(ActionRegistration::new(
-                ActionInfo::new("test.optional", "Optional")
-                    .with_parameters(vec![ActionParam::new("n", ActionValueKind::Int, "")]),
+            .register_operation_with(OperationRegistration::new(
+                OperationInfo::new("test.optional", "Optional")
+                    .with_parameters(vec![OperationParam::new("n", OperationValueKind::Int, "")]),
                 noop,
             ))
-            .register_editor_action_with(ActionRegistration::new(
-                ActionInfo::new("test.required", "Required").with_parameters(vec![
-                    ActionParam::new("n", ActionValueKind::Int, "").required(),
+            .register_operation_with(OperationRegistration::new(
+                OperationInfo::new("test.required", "Required").with_parameters(vec![
+                    OperationParam::new("n", OperationValueKind::Int, "").required(),
                 ]),
                 noop,
             ))
             .add_palette_entry(
                 PaletteEntry::new("Required: Two", "test.required")
-                    .with_args(ActionArgs::new().with("n", 2)),
+                    .with_args(OperationArgs::new().with("n", 2)),
             )
             .add_palette_provider(|world: &World| {
                 let count = world.resource::<Count>().0;
                 (0..count)
                     .map(|n| {
                         PaletteEntry::new(format!("Required: {n}"), "test.required")
-                            .with_args(ActionArgs::new().with("n", n))
+                            .with_args(OperationArgs::new().with("n", n))
                     })
                     .collect()
             });
         let labels = |app: &App| -> Vec<String> {
-            ActionPalette::list(app.world())
+            OperationPalette::list(app.world())
                 .into_iter()
                 .map(|entry| entry.label)
                 .collect()

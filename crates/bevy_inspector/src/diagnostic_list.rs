@@ -16,7 +16,7 @@
 //! most diagnostics have a single segment, and sorting by path keeps the others together.
 //!
 //! The panel only reads. It adds no diagnostics plugin, and a diagnostic is only enabled or
-//! disabled by [`ToggleDiagnostic`](actions::ToggleDiagnostic), as from a row's context menu. An
+//! disabled by [`ToggleDiagnostic`](operations::ToggleDiagnostic), as from a row's context menu. An
 //! app without the frame time diagnostic, including one
 //! with no diagnostics at all, shows [`NO_FRAME_TIME_NOTE`].
 //!
@@ -85,7 +85,7 @@ use crate::{
     InspectorPlugin, InspectorSelection, InspectorSource, InspectorSources, PanelSync,
 };
 
-pub mod actions;
+pub mod operations;
 
 /// The default number of rows a diagnostic list shows. The count line says how many more match.
 pub const MAX_DIAGNOSTIC_ROWS: usize = 100;
@@ -249,7 +249,7 @@ struct ListedDiagnostics {
 }
 
 /// Registers the diagnostic list panel, its synchronization systems, the row context menu and its
-/// actions. It adds [`InspectorPlugin`] if needed, and no diagnostics plugin.
+/// operations. It adds [`InspectorPlugin`] if needed, and no diagnostics plugin.
 #[derive(Default)]
 pub struct InspectorDiagnosticsPlugin;
 
@@ -279,7 +279,7 @@ impl Plugin for InspectorDiagnosticsPlugin {
                     .before(EditableTextSystems)
                     .before(UiSystems::Prepare),
             );
-        actions::build(app);
+        operations::build(app);
     }
 }
 

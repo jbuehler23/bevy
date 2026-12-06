@@ -50,13 +50,13 @@ use bevy_ecs::{
     system::{Query, ResMut},
     world::World,
 };
-use bevy_editor_actions::{ActionArgs, ActionResult};
 use bevy_feathers::{
     containers::{subpane, subpane_body, subpane_header},
     controls::{FeathersScrollbar, ScrollbarGutter},
     display::caption,
     theme::ThemedText,
 };
+use bevy_operations::{OperationArgs, OperationResult};
 use bevy_platform::{
     collections::{HashMap, HashSet},
     sync::Arc,
@@ -473,25 +473,25 @@ impl DetailsCollapsed {
 /// Collapses or expands the component of the `component` argument, a type path. Canceled when it
 /// is already in that state.
 pub(crate) fn set_component_collapsed(
-    args: &ActionArgs,
+    args: &OperationArgs,
     collapsed: bool,
     details: &mut DetailsCollapsed,
     sync: &mut DetailsPanelSync,
-) -> ActionResult {
+) -> OperationResult {
     let Some(component) = args.get_str("component") else {
-        return ActionResult::Canceled;
+        return OperationResult::Canceled;
     };
     if details.set_collapsed(&ComponentKey::from(component), collapsed) {
         sync.set_dirty();
-        ActionResult::Finished
+        OperationResult::Finished
     } else {
-        ActionResult::Canceled
+        OperationResult::Canceled
     }
 }
 
 /// Whether the component of the `component` argument is in the other state than `collapsed`.
 pub(crate) fn component_collapse_available(
-    args: &ActionArgs,
+    args: &OperationArgs,
     collapsed: bool,
     details: &DetailsCollapsed,
 ) -> bool {
@@ -501,7 +501,7 @@ pub(crate) fn component_collapse_available(
 /// Why the component of the `component` argument cannot be set to `collapsed`, or `None` when it
 /// can.
 pub(crate) fn component_collapse_blocker(
-    args: &ActionArgs,
+    args: &OperationArgs,
     collapsed: bool,
     details: &DetailsCollapsed,
 ) -> Option<&'static str> {
@@ -546,16 +546,16 @@ pub(crate) fn set_all_collapsed(
     index: &DetailsIndex,
     details: &mut DetailsCollapsed,
     sync: &mut DetailsPanelSync,
-) -> ActionResult {
+) -> OperationResult {
     let mut changed = false;
     for key in index.shown_groups() {
         changed |= details.set_collapsed(key, collapsed);
     }
     if changed {
         sync.set_dirty();
-        ActionResult::Finished
+        OperationResult::Finished
     } else {
-        ActionResult::Canceled
+        OperationResult::Canceled
     }
 }
 

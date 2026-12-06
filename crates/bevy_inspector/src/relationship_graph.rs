@@ -59,7 +59,6 @@ use bevy_ecs::{
     system::{Commands, IntoSystem, Query, Res, ResMut},
     world::World,
 };
-use bevy_editor_actions::{ActionArgs, EditorActionsCommandsExt};
 use bevy_feathers::{
     constants::{fonts, size},
     containers::subpane_body,
@@ -72,6 +71,7 @@ use bevy_feathers::{
     tokens,
 };
 use bevy_log::warn;
+use bevy_operations::{OperationArgs, OperationsCommandsExt};
 use bevy_picking::{
     events::{PointerCancel, PointerClick, PointerDrag, PointerDragEnd, PointerPress},
     pointer::PointerButton,
@@ -94,10 +94,10 @@ use bevy_ui_widgets::{
 };
 
 use crate::{
-    actions::SelectEntity,
     entity_icons::EntityIcons,
     entity_tree::{entity_label, row_icon, show_row_icon, InspectorRowIcon},
     observer_list::status_text,
+    operations::SelectEntity,
     panel_visible,
     query_list::{descendant_with, show_line},
     relationships::{
@@ -109,7 +109,7 @@ use crate::{
     PanelSync,
 };
 
-pub mod actions;
+pub mod operations;
 
 /// The deepest graph the panel's depth control offers.
 pub(crate) const MAX_PANEL_DEPTH: usize = 4;
@@ -267,7 +267,7 @@ impl Plugin for InspectorRelationshipGraphPlugin {
                     .before(UiSystems::Stack)
                     .before(VisibilitySystems::VisibilityPropagate),
             );
-        actions::build(app);
+        operations::build(app);
     }
 }
 
@@ -511,7 +511,7 @@ fn card_clicked(
     let Ok(&RelationshipCard::Entity(entity)) = cards.get(click.entity) else {
         return;
     };
-    commands.run_editor_action_with::<SelectEntity>(ActionArgs::new().with("entity", entity));
+    commands.run_operation_with::<SelectEntity>(OperationArgs::new().with("entity", entity));
 }
 
 fn sync_relationship_graph(

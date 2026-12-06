@@ -12,19 +12,19 @@ use bevy_log::debug;
 use bevy_platform::collections::HashMap;
 use bevy_ui_widgets::{ContextMenuRequest, HasContextMenu};
 
-use crate::{ActionArgs, ActionInfo, ActionParam, EditorAction, EditorActions, RunAction};
+use crate::{Operation, OperationArgs, OperationInfo, OperationParam, Operations, RunOperation};
 
-/// One entry of a menu whose items run editor actions, such as a menu of the menu bar or a
+/// One entry of a menu whose items run operations, such as a menu of the menu bar or a
 /// context menu.
 #[derive(Clone, Debug, PartialEq)]
-pub enum ActionMenuEntry {
-    /// An item that runs an editor action.
-    Action {
-        /// The id of the action to run.
+pub enum OperationMenuEntry {
+    /// An item that runs an operation.
+    Operation {
+        /// The id of the operation to run.
         id: Cow<'static, str>,
         /// The arguments to run it with.
-        args: ActionArgs,
-        /// The text shown instead of the action's label.
+        args: OperationArgs,
+        /// The text shown instead of the operation's label.
         label: Option<String>,
     },
     /// A line between items.
@@ -34,22 +34,22 @@ pub enum ActionMenuEntry {
         /// The text shown on the item.
         title: String,
         /// The entries of the nested menu.
-        entries: Vec<ActionMenuEntry>,
+        entries: Vec<OperationMenuEntry>,
     },
 }
 
-impl ActionMenuEntry {
+impl OperationMenuEntry {
     /// An item that runs `A` with no arguments, labeled with its label.
-    pub fn action<A: EditorAction>() -> Self {
-        Self::action_by_id(A::ID)
+    pub fn operation<A: Operation>() -> Self {
+        Self::operation_by_id(A::ID)
     }
 
-    /// An item that runs the action registered under `id` with no arguments, labeled with its
+    /// An item that runs the operation registered under `id` with no arguments, labeled with its
     /// label.
-    pub fn action_by_id(id: impl Into<Cow<'static, str>>) -> Self {
-        Self::Action {
+    pub fn operation_by_id(id: impl Into<Cow<'static, str>>) -> Self {
+        Self::Operation {
             id: id.into(),
-            args: ActionArgs::new(),
+            args: OperationArgs::new(),
             label: None,
         }
     }
@@ -57,7 +57,7 @@ impl ActionMenuEntry {
     /// An item titled `title` that opens a nested menu of `entries`.
     pub fn submenu(
         title: impl Into<String>,
-        entries: impl IntoIterator<Item = ActionMenuEntry>,
+        entries: impl IntoIterator<Item = OperationMenuEntry>,
     ) -> Self {
         Self::Submenu {
             title: title.into(),
@@ -65,33 +65,33 @@ impl ActionMenuEntry {
         }
     }
 
-    /// Sets the arguments an item runs its action with. Other entries are returned unchanged.
-    pub fn with_args(mut self, args: ActionArgs) -> Self {
-        if let Self::Action { args: old, .. } = &mut self {
+    /// Sets the arguments an item runs its operation with. Other entries are returned unchanged.
+    pub fn with_args(mut self, args: OperationArgs) -> Self {
+        if let Self::Operation { args: old, .. } = &mut self {
             *old = args;
         }
         self
     }
 
-    /// Sets the text an item shows instead of its action's label. Other entries are returned
+    /// Sets the text an item shows instead of its operation's label. Other entries are returned
     /// unchanged.
     pub fn with_label(mut self, label: impl Into<String>) -> Self {
-        if let Self::Action { label: old, .. } = &mut self {
+        if let Self::Operation { label: old, .. } = &mut self {
             *old = Some(label.into());
         }
         self
     }
 }
 
-/// An [`ActionMenuEntry`] with its label and arguments filled in, ready to be shown.
+/// An [`OperationMenuEntry`] with its label and arguments filled in, ready to be shown.
 #[derive(Clone, Debug, PartialEq)]
-pub enum ActionMenuItem {
-    /// An item that runs an action when activated.
-    Action {
+pub enum OperationMenuItem {
+    /// An item that runs an operation when activated.
+    Operation {
         /// The text shown on the item.
         label: String,
-        /// The binding the item runs, which also disables it while the action is unavailable.
-        run: RunAction,
+        /// The binding the item runs, which also disables it while the operation is unavailable.
+        run: RunOperation,
     },
     /// A line between items.
     Separator,
@@ -100,47 +100,47 @@ pub enum ActionMenuItem {
         /// The text shown on the item.
         title: String,
         /// The items of the nested menu.
-        items: Vec<ActionMenuItem>,
+        items: Vec<OperationMenuItem>,
     },
 }
 
 /// Fills in the labels and arguments of `entries`.
 ///
-/// An item without its own label shows the label of its action, or its id when no action is
-/// registered under it. An item's own label is also set on its [`RunAction`]. An argument of
-/// `target` is added to an item when its action declares a parameter of that name and kind and
-/// the item does not set it already. An item whose action still lacks a required argument is left
+/// An item without its own label shows the label of its operation, or its id when no operation is
+/// registered under it. An item's own label is also set on its [`RunOperation`]. An argument of
+/// `target` is added to an item when its operation declares a parameter of that name and kind and
+/// the item does not set it already. An item whose operation still lacks a required argument is left
 /// out and logged at debug level, as is a submenu with no items.
-pub fn action_menu_items(
-    entries: &[ActionMenuEntry],
-    actions: &EditorActions,
-    target: &ActionArgs,
-) -> Vec<ActionMenuItem> {
+pub fn operation_menu_items(
+    entries: &[OperationMenuEntry],
+    operations: &Operations,
+    target: &OperationArgs,
+) -> Vec<OperationMenuItem> {
     entries
         .iter()
         .filter_map(|entry| match entry {
-            ActionMenuEntry::Action { id, args, label } => {
-                let info = actions.get(id);
+            OperationMenuEntry::Operation { id, args, label } => {
+                let info = operations.get(id);
                 let args = merged_args(args, target, info);
                 if let Some(missing) = info.and_then(|info| missing_parameter(info, &args)) {
                     debug!("left out menu item `{id}`: no argument for its parameter `{missing}`");
                     return None;
                 }
-                let mut run = RunAction::by_id(id.clone()).with_args(args);
+                let mut run = RunOperation::by_id(id.clone()).with_args(args);
                 if let Some(label) = label {
                     run = run.with_label(label.clone());
                 }
-                Some(ActionMenuItem::Action {
+                Some(OperationMenuItem::Operation {
                     label: label.clone().unwrap_or_else(|| {
                         info.map_or_else(|| id.clone().into_owned(), |info| info.label().into())
                     }),
                     run,
                 })
             }
-            ActionMenuEntry::Separator => Some(ActionMenuItem::Separator),
-            ActionMenuEntry::Submenu { title, entries } => {
-                let items = action_menu_items(entries, actions, target);
-                (!items.is_empty()).then(|| ActionMenuItem::Submenu {
+            OperationMenuEntry::Separator => Some(OperationMenuItem::Separator),
+            OperationMenuEntry::Submenu { title, entries } => {
+                let items = operation_menu_items(entries, operations, target);
+                (!items.is_empty()).then(|| OperationMenuItem::Submenu {
                     title: title.clone(),
                     items,
                 })
@@ -149,7 +149,11 @@ pub fn action_menu_items(
         .collect()
 }
 
-fn merged_args(args: &ActionArgs, target: &ActionArgs, info: Option<&ActionInfo>) -> ActionArgs {
+fn merged_args(
+    args: &OperationArgs,
+    target: &OperationArgs,
+    info: Option<&OperationInfo>,
+) -> OperationArgs {
     let mut merged = args.clone();
     let Some(info) = info else {
         return merged;
@@ -166,119 +170,119 @@ fn merged_args(args: &ActionArgs, target: &ActionArgs, info: Option<&ActionInfo>
     merged
 }
 
-fn missing_parameter<'a>(info: &'a ActionInfo, args: &ActionArgs) -> Option<&'a str> {
+fn missing_parameter<'a>(info: &'a OperationInfo, args: &OperationArgs) -> Option<&'a str> {
     info.parameters()
         .iter()
         .find(|param| param.is_required() && args.get(param.name()).is_none())
-        .map(ActionParam::name)
+        .map(OperationParam::name)
 }
 
-/// The context menus whose items run editor actions, by context name, such as
+/// The context menus whose items run operations, by context name, such as
 /// `"inspector.entity"`.
 ///
 /// Add entries with
-/// [`add_context_menu_entry`](ActionContextMenuAppExt::add_context_menu_entry). An
-/// [`ActionContextMenu`] opens the menu of its context.
+/// [`add_context_menu_entry`](OperationContextMenuAppExt::add_context_menu_entry). An
+/// [`OperationContextMenu`] opens the menu of its context.
 #[derive(Resource, Debug, Default)]
-pub struct ActionContextMenus {
-    contexts: HashMap<String, Vec<ActionMenuEntry>>,
+pub struct OperationContextMenus {
+    contexts: HashMap<String, Vec<OperationMenuEntry>>,
 }
 
-impl ActionContextMenus {
+impl OperationContextMenus {
     /// The entries of `context`, in the order they are shown.
-    pub fn entries(&self, context: &str) -> &[ActionMenuEntry] {
+    pub fn entries(&self, context: &str) -> &[OperationMenuEntry] {
         self.contexts.get(context).map_or(&[], Vec::as_slice)
     }
 
     /// Adds `entry` as the last entry of `context`.
-    pub fn push(&mut self, context: impl Into<String>, entry: ActionMenuEntry) -> &mut Self {
+    pub fn push(&mut self, context: impl Into<String>, entry: OperationMenuEntry) -> &mut Self {
         self.contexts.entry(context.into()).or_default().push(entry);
         self
     }
 }
 
-/// Adds entries to [`ActionContextMenus`] on an [`App`].
-pub trait ActionContextMenuAppExt {
+/// Adds entries to [`OperationContextMenus`] on an [`App`].
+pub trait OperationContextMenuAppExt {
     /// Adds `entry` as the last entry of the context menu `context`.
     fn add_context_menu_entry(
         &mut self,
         context: impl Into<String>,
-        entry: ActionMenuEntry,
+        entry: OperationMenuEntry,
     ) -> &mut Self;
 }
 
-impl ActionContextMenuAppExt for App {
+impl OperationContextMenuAppExt for App {
     fn add_context_menu_entry(
         &mut self,
         context: impl Into<String>,
-        entry: ActionMenuEntry,
+        entry: OperationMenuEntry,
     ) -> &mut Self {
         self.world_mut()
-            .get_resource_or_init::<ActionContextMenus>()
+            .get_resource_or_init::<OperationContextMenus>()
             .push(context, entry);
         self
     }
 }
 
 /// Opens the context menu registered under [`context`](Self::context) in
-/// [`ActionContextMenus`] for the entity it is on, with [`args`](Self::args) as the target
+/// [`OperationContextMenus`] for the entity it is on, with [`args`](Self::args) as the target
 /// arguments of its items.
 #[derive(Component, Clone, Debug, PartialEq)]
 #[require(HasContextMenu)]
-pub struct ActionContextMenu {
+pub struct OperationContextMenu {
     /// The name of the context menu.
     pub context: Cow<'static, str>,
     /// The arguments that describe what the menu is for, such as `entity` or `key`.
-    pub args: ActionArgs,
+    pub args: OperationArgs,
 }
 
-impl ActionContextMenu {
+impl OperationContextMenu {
     /// Opens the menu of `context` with no target arguments.
     pub fn new(context: impl Into<Cow<'static, str>>) -> Self {
         Self {
             context: context.into(),
-            args: ActionArgs::new(),
+            args: OperationArgs::new(),
         }
     }
 
     /// Sets the target arguments.
-    pub fn with_args(mut self, args: ActionArgs) -> Self {
+    pub fn with_args(mut self, args: OperationArgs) -> Self {
         self.args = args;
         self
     }
 }
 
-/// Triggered when an [`ActionContextMenu`] asks for its menu and its context has items to show.
+/// Triggered when an [`OperationContextMenu`] asks for its menu and its context has items to show.
 ///
 /// The code that draws menus observes it and spawns the popup.
 #[derive(Event, Clone, Debug, PartialEq)]
-pub struct ShowActionContextMenu {
-    /// The request from the entity with the [`ActionContextMenu`].
+pub struct ShowOperationContextMenu {
+    /// The request from the entity with the [`OperationContextMenu`].
     pub request: ContextMenuRequest,
     /// The items of the menu.
-    pub items: Vec<ActionMenuItem>,
+    pub items: Vec<OperationMenuItem>,
 }
 
 pub(crate) fn build(app: &mut App) {
-    app.init_resource::<ActionContextMenus>()
-        .add_observer(request_action_context_menu);
+    app.init_resource::<OperationContextMenus>()
+        .add_observer(request_operation_context_menu);
 }
 
-fn request_action_context_menu(
+fn request_operation_context_menu(
     request: On<ContextMenuRequest>,
-    targets: Query<&ActionContextMenu>,
-    menus: Res<ActionContextMenus>,
-    actions: Res<EditorActions>,
+    targets: Query<&OperationContextMenu>,
+    menus: Res<OperationContextMenus>,
+    operations: Res<Operations>,
     mut commands: Commands,
 ) {
     let Ok(target) = targets.get(request.entity) else {
         return;
     };
-    let items = action_menu_items(menus.entries(&target.context), &actions, &target.args);
+    let items = operation_menu_items(menus.entries(&target.context), &operations, &target.args);
     if items.is_empty() {
         return;
     }
-    commands.trigger(ShowActionContextMenu {
+    commands.trigger(ShowOperationContextMenu {
         request: request.event().clone(),
         items,
     });

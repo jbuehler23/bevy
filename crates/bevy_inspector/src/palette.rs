@@ -1,8 +1,8 @@
-//! The command palette: a search box over the editor actions.
+//! The command palette: a search box over the operations.
 //!
 //! [`ToggleCommandPalette`] opens a popup near the top of the window with a text input and a list
-//! of the entries of [`ActionPalette::list`], leaving out itself. Typing filters the entries by
-//! label with [`FuzzyPattern`], best match first, and entries whose action is unavailable follow
+//! of the entries of [`OperationPalette::list`], leaving out itself. Typing filters the entries by
+//! label with [`FuzzyPattern`], best match first, and entries whose operation is unavailable follow
 //! the others, dimmed. Up and Down move the highlight, Enter or a click runs the highlighted entry
 //! and closes the palette, and Escape or a click outside closes it. Enter acts on the text as it is
 //! once the frame's edits are applied.
@@ -31,10 +31,6 @@ use bevy_ecs::{
     template::template,
     world::World,
 };
-use bevy_editor_actions::{
-    ActionArgs, ActionPalette, ActionPaletteAppExt, ActionResult, EditorAction, EditorActions,
-    EditorActionsAppExt, EditorActionsCommandsExt, EditorActionsWorldExt, PaletteEntry,
-};
 use bevy_feathers::{
     controls::{FeathersListRow, FeathersListView, FeathersTextInput, FeathersTextInputContainer},
     display::caption,
@@ -45,6 +41,10 @@ use bevy_fuzzy::FuzzyPattern;
 use bevy_input::keyboard::{KeyCode, KeyboardInput};
 use bevy_input_focus::{AutoFocus, FocusCause, FocusedInput, InputFocus};
 use bevy_log::warn;
+use bevy_operations::{
+    Operation, OperationArgs, OperationPalette, OperationPaletteAppExt, OperationResult,
+    Operations, OperationsAppExt, OperationsCommandsExt, OperationsWorldExt, PaletteEntry,
+};
 use bevy_picking::events::PointerPress;
 use bevy_scene::prelude::*;
 use bevy_text::{EditableText, EditableTextSystems, LineBreak, Placeholder, TextLayout};
@@ -57,10 +57,10 @@ use bevy_ui_widgets::{ReselectListRow, ScrollArea, ValueChange};
 use bevy_window::Window;
 
 use crate::{
-    action_menu::{shortcut_label, ActionShortcut},
-    actions::{ClosePanel, OpenPanel, SetInspectorMode, SetPresentation, ToggleCommandPalette},
     dock::InspectorPanels,
     entity_tree::InspectorUi,
+    operation_menu::{shortcut_label, OperationShortcut},
+    operations::{ClosePanel, OpenPanel, SetInspectorMode, SetPresentation, ToggleCommandPalette},
     presentation::{CurrentPresentation, InspectorPresentationRoot, InspectorPresentations},
     InspectorMode,
 };
@@ -82,8 +82,8 @@ pub(crate) struct CommandPalette {
 struct PaletteItem {
     label: String,
     description: String,
-    action: Cow<'static, str>,
-    args: ActionArgs,
+    operation: Cow<'static, str>,
+    args: OperationArgs,
     available: bool,
     reason: Option<String>,
 }
@@ -137,7 +137,7 @@ impl CommandPalette {
 }
 
 pub(crate) fn build(app: &mut App) {
-    app.register_editor_action::<ToggleCommandPalette>()
+    app.register_operation::<ToggleCommandPalette>()
         .add_palette_entry(
             PaletteEntry::of::<SetInspectorMode>("Set Mode: Edit")
                 .with_args(SetInspectorMode::args(InspectorMode::Edit)),
@@ -204,7 +204,7 @@ fn presentation_entries(world: &World) -> Vec<PaletteEntry> {
 }
 
 pub(crate) fn palette_available(
-    In(_): In<ActionArgs>,
+    In(_): In<OperationArgs>,
     roots: Query<&Visibility, With<InspectorPresentationRoot>>,
 ) -> bool {
     roots
@@ -212,11 +212,11 @@ pub(crate) fn palette_available(
         .any(|visibility| *visibility != Visibility::Hidden)
 }
 
-pub(crate) fn palette_unavailable_reason(_: In<ActionArgs>) -> Option<String> {
+pub(crate) fn palette_unavailable_reason(_: In<OperationArgs>) -> Option<String> {
     Some("The inspector is hidden".into())
 }
 
-pub(crate) fn toggle_palette(In(_): In<ActionArgs>, world: &mut World) -> ActionResult {
+pub(crate) fn toggle_palette(In(_): In<OperationArgs>, world: &mut World) -> OperationResult {
     let open = world
         .query::<(Entity, &CommandPalette)>()
         .iter(world)
@@ -226,23 +226,23 @@ pub(crate) fn toggle_palette(In(_): In<ActionArgs>, world: &mut World) -> Action
         Some((root, restore_focus)) => close_palette(world, root, restore_focus),
         None => open_palette(world),
     }
-    ActionResult::Finished
+    OperationResult::Finished
 }
 
 fn open_palette(world: &mut World) {
-    let entries = ActionPalette::list(world);
+    let entries = OperationPalette::list(world);
     let mut items: Vec<PaletteItem> = {
-        let actions = world.resource::<EditorActions>();
+        let operations = world.resource::<Operations>();
         entries
             .into_iter()
-            .filter(|entry| entry.action != ToggleCommandPalette::ID)
+            .filter(|entry| entry.operation != ToggleCommandPalette::ID)
             .map(|entry| PaletteItem {
-                description: actions
-                    .get(&entry.action)
+                description: operations
+                    .get(&entry.operation)
                     .map(|info| info.description().into())
                     .unwrap_or_default(),
                 label: entry.label,
-                action: entry.action,
+                operation: entry.operation,
                 args: entry.args,
                 available: false,
                 reason: None,
@@ -251,11 +251,11 @@ fn open_palette(world: &mut World) {
     };
     for item in &mut items {
         item.available = world
-            .is_editor_action_available_with(&item.action, item.args.clone())
+            .is_operation_available_with(&item.operation, item.args.clone())
             .unwrap_or(false);
         if !item.available {
             item.reason = world
-                .editor_action_unavailable_reason(&item.action, item.args.clone())
+                .operation_unavailable_reason(&item.operation, item.args.clone())
                 .ok()
                 .flatten();
         }
@@ -299,7 +299,7 @@ fn run_row(commands: &mut Commands, root: Entity, palette: &CommandPalette, row:
         return;
     };
     queue_close(commands, root, palette.restore_focus);
-    commands.run_editor_action_by_id_with(item.action.clone(), item.args.clone());
+    commands.run_operation_by_id_with(item.operation.clone(), item.args.clone());
 }
 
 fn palette_scene() -> impl Scene {
@@ -350,7 +350,7 @@ fn palette_scene() -> impl Scene {
                     PaletteInput
                     @FeathersTextInput
                     AutoFocus
-                    template(|_| Ok(Placeholder::new("Search actions...")))
+                    template(|_| Ok(Placeholder::new("Search operations...")))
                     on(palette_keys)
                 ]
                 --
@@ -372,7 +372,7 @@ fn palette_row(row: usize, item: &PaletteItem, highlighted: bool) -> impl Scene 
         Some(reason) if !item.available => (reason.clone(), tokens::TEXT_ACCENT),
         _ => (item.description.clone(), tokens::TEXT_DIM),
     };
-    let shortcut = ActionShortcut::new(item.action.clone(), item.args.clone());
+    let shortcut = OperationShortcut::new(item.operation.clone(), item.args.clone());
     let disabled = (!item.available).then_some(bsn! { InteractionDisabled });
     let selected = highlighted.then_some(bsn! { Selected });
     bsn! {
@@ -585,10 +585,6 @@ mod tests {
 
     use bevy_app::App;
     use bevy_ecs::{observer::On, prelude::*};
-    use bevy_editor_actions::{
-        ActionArgs, ActionKeymap, ActionKeymapAppExt, ActionRan, EditorAction,
-        EditorActionsWorldExt, KeyChord,
-    };
     use bevy_input::{
         keyboard::{Key, KeyCode, KeyboardInput},
         ButtonState,
@@ -598,6 +594,10 @@ mod tests {
         InputDispatchPlugin, InputFocus,
     };
     use bevy_math::Vec2;
+    use bevy_operations::{
+        KeyChord, Operation, OperationArgs, OperationKeymap, OperationKeymapAppExt, OperationRan,
+        OperationsWorldExt,
+    };
     use bevy_picking::{
         backend::HitData,
         events::PointerPress,
@@ -615,8 +615,8 @@ mod tests {
 
     use super::{CommandPalette, PaletteInput, PaletteRow};
     use crate::{
-        actions::{SetPresentation, StepTime, ToggleInspector},
         dock::InspectorPanels,
+        operations::{SetPresentation, StepTime, ToggleInspector},
         overlay::tests::{
             close_panel, press, release_keys, send_key, test_app, write_key, DETAILS,
         },
@@ -629,7 +629,7 @@ mod tests {
 
     fn record_runs(app: &mut App) {
         app.init_resource::<Ran>()
-            .add_observer(|ran: On<ActionRan>, mut log: ResMut<Ran>| {
+            .add_observer(|ran: On<OperationRan>, mut log: ResMut<Ran>| {
                 log.0.push(ran.id.to_string());
             });
     }
@@ -754,8 +754,8 @@ mod tests {
         assert_eq!(ran(&app, ToggleInspector::ID), 2);
         assert_eq!(
             app.world()
-                .resource::<ActionKeymap>()
-                .chord_for(ToggleInspector::ID, &ActionArgs::new()),
+                .resource::<OperationKeymap>()
+                .chord_for(ToggleInspector::ID, &OperationArgs::new()),
             Some(KeyChord::code(KeyCode::F12))
         );
 
@@ -800,7 +800,7 @@ mod tests {
     }
 
     #[test]
-    fn the_palette_lists_parameterless_actions_and_registered_entries_but_not_itself() {
+    fn the_palette_lists_parameterless_operations_and_registered_entries_but_not_itself() {
         let mut app = shown_app();
         open_palette(&mut app);
         let listed = labels(&mut app);
@@ -986,23 +986,19 @@ mod tests {
     fn hiding_the_inspector_or_switching_presentation_closes_the_palette() {
         let mut app = shown_app();
         open_palette(&mut app);
-        app.world_mut()
-            .run_editor_action::<ToggleInspector>()
-            .unwrap();
+        app.world_mut().run_operation::<ToggleInspector>().unwrap();
         app.update();
         assert!(palette(&mut app).is_none());
         assert_eq!(app.world().resource::<InputFocus>().get(), None);
 
-        app.world_mut()
-            .run_editor_action::<ToggleInspector>()
-            .unwrap();
+        app.world_mut().run_operation::<ToggleInspector>().unwrap();
         app.register_inspector_presentation(
             "second",
             InspectorPresentation::new("Second", || bevy_scene::prelude::bsn! { Node }),
         );
         open_palette(&mut app);
         app.world_mut()
-            .run_editor_action_by_id_with(SetPresentation::ID, SetPresentation::args("second"))
+            .run_operation_by_id_with(SetPresentation::ID, SetPresentation::args("second"))
             .unwrap();
         app.update();
         assert!(palette(&mut app).is_none());
@@ -1015,7 +1011,7 @@ mod tests {
     #[test]
     fn function_keys_fire_while_a_text_input_has_focus_but_letters_do_not() {
         let mut app = shown_app();
-        app.bind_editor_action::<StepTime>(KeyChord::character('k'));
+        app.bind_operation::<StepTime>(KeyChord::character('k'));
         app.world_mut().resource_mut::<Time<Virtual>>().pause();
         open_palette(&mut app);
         assert_eq!(focused(&app), Some(input(&mut app)));

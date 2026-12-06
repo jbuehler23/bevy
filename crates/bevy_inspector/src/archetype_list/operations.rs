@@ -1,4 +1,4 @@
-//! The row tooltips and row context menu of the archetype list, its actions, and the action that
+//! The row tooltips and row context menu of the archetype list, its operations, and the operation that
 //! shows the selected entity's archetype from the details panel.
 
 use alloc::{format, string::String, vec::Vec};
@@ -16,13 +16,14 @@ use bevy_ecs::{
     system::{In, Res},
     world::World,
 };
-use bevy_editor_actions::{
-    action_system, availability_system, reason_system, ActionArgs, ActionContextMenu,
-    ActionContextMenuAppExt, ActionMenuEntry, ActionParam, ActionResult, ActionSystem,
-    ActionValueKind, AvailabilitySystem, EditorAction, EditorActionsAppExt, ReasonSystem,
-};
 use bevy_feathers::{controls::FeathersTooltipContent, theme::ThemedText};
 use bevy_log::warn;
+use bevy_operations::{
+    availability_system, operation_system, reason_system, AvailabilitySystem, Operation,
+    OperationArgs, OperationContextMenu, OperationContextMenuAppExt, OperationMenuEntry,
+    OperationParam, OperationResult, OperationSystem, OperationUndo, OperationValueKind,
+    OperationsAppExt, ReasonSystem,
+};
 use bevy_scene::{bsn, Scene};
 use bevy_text::{LineBreak, TextLayout};
 use bevy_ui::widget::Text;
@@ -43,12 +44,12 @@ use crate::{
 pub const ARCHETYPE_CONTEXT: &str = "inspector.archetype";
 
 /// The context menu of the archetype row of the details panel's Entity section. It has no target
-/// arguments: its actions read the [`InspectorSelection`].
+/// arguments: its operations read the [`InspectorSelection`].
 pub const ARCHETYPE_FIELD_CONTEXT: &str = "inspector.entity.archetype";
 
-const ARCHETYPE_PARAM: ActionParam = ActionParam::new(
+const ARCHETYPE_PARAM: OperationParam = OperationParam::new(
     "archetype",
-    ActionValueKind::Int,
+    OperationValueKind::Int,
     "The id of an archetype of the world the inspector runs in",
 )
 .required();
@@ -57,15 +58,15 @@ const ARCHETYPE_PARAM: ActionParam = ActionParam::new(
 pub(crate) struct ArchetypeReveal(Option<ArchetypeId>);
 
 pub(super) fn build(app: &mut App) {
-    app.register_editor_action::<ShowArchetypeEntities>()
-        .register_editor_action::<CopyArchetypeComponents>()
+    app.register_operation::<ShowArchetypeEntities>()
+        .register_operation::<CopyArchetypeComponents>()
         .add_context_menu_entry(
             ARCHETYPE_CONTEXT,
-            ActionMenuEntry::action::<ShowArchetypeEntities>(),
+            OperationMenuEntry::operation::<ShowArchetypeEntities>(),
         )
         .add_context_menu_entry(
             ARCHETYPE_CONTEXT,
-            ActionMenuEntry::action::<CopyArchetypeComponents>(),
+            OperationMenuEntry::operation::<CopyArchetypeComponents>(),
         )
         .add_systems(
             PostUpdate,
@@ -78,10 +79,10 @@ pub(super) fn build(app: &mut App) {
 
 pub(crate) fn add_entity_section_jump(app: &mut App) {
     app.init_resource::<ArchetypeReveal>()
-        .register_editor_action::<ShowArchetype>()
+        .register_operation::<ShowArchetype>()
         .add_context_menu_entry(
             ARCHETYPE_FIELD_CONTEXT,
-            ActionMenuEntry::action::<ShowArchetype>(),
+            OperationMenuEntry::operation::<ShowArchetype>(),
         );
 }
 
@@ -99,7 +100,8 @@ pub(super) fn describe_row(world: &mut World, header: Entity, content: &RowConte
     ));
     if new_row {
         header.insert(
-            ActionContextMenu::new(ARCHETYPE_CONTEXT).with_args(archetype_args(content.archetype)),
+            OperationContextMenu::new(ARCHETYPE_CONTEXT)
+                .with_args(archetype_args(content.archetype)),
         );
     }
 }
@@ -198,7 +200,10 @@ fn apply_archetype_reveal(world: &mut World) {
     }
 }
 
-fn archetype_arg<'w>(world: &'w World, args: &ActionArgs) -> Result<&'w Archetype, &'static str> {
+fn archetype_arg<'w>(
+    world: &'w World,
+    args: &OperationArgs,
+) -> Result<&'w Archetype, &'static str> {
     let id = args.get_i64("archetype").ok_or("No archetype given")?;
     usize::try_from(id)
         .ok()
@@ -207,74 +212,76 @@ fn archetype_arg<'w>(world: &'w World, args: &ActionArgs) -> Result<&'w Archetyp
         .ok_or("No archetype with this id")
 }
 
-pub(super) fn archetype_args(id: ArchetypeId) -> ActionArgs {
-    ActionArgs::new().with("archetype", id.index() as i64)
+pub(super) fn archetype_args(id: ArchetypeId) -> OperationArgs {
+    OperationArgs::new().with("archetype", id.index() as i64)
 }
 
 /// Narrows the entity tree to the entities of the archetype of the `archetype` argument, with the
 /// query [`EntityTreeQuery::archetype`], and brings the entity tree to the front.
 pub struct ShowArchetypeEntities;
 
-impl EditorAction for ShowArchetypeEntities {
+impl Operation for ShowArchetypeEntities {
     const ID: &'static str = "inspector.archetype.show_entities";
     const LABEL: &'static str = "Show Entities";
     const DESCRIPTION: &'static str = "Narrows the entity tree to the entities of an archetype";
-    const PARAMETERS: &'static [ActionParam] = &[ARCHETYPE_PARAM];
+    const PARAMETERS: &'static [OperationParam] = &[ARCHETYPE_PARAM];
+    const UNDO: OperationUndo = OperationUndo::Skipped;
 
-    fn run() -> impl ActionSystem {
-        action_system(show_archetype_entities)
+    fn run() -> impl OperationSystem {
+        operation_system(show_archetype_entities)
     }
 
     fn availability() -> impl AvailabilitySystem {
-        availability_system(|In(args): In<ActionArgs>, world: &World| {
+        availability_system(|In(args): In<OperationArgs>, world: &World| {
             archetype_arg(world, &args).is_ok()
         })
     }
 
     fn unavailable_reason() -> impl ReasonSystem {
-        reason_system(|In(args): In<ActionArgs>, world: &World| {
+        reason_system(|In(args): In<OperationArgs>, world: &World| {
             archetype_arg(world, &args).err().map(Into::into)
         })
     }
 }
 
-fn show_archetype_entities(In(args): In<ActionArgs>, world: &mut World) -> ActionResult {
+fn show_archetype_entities(In(args): In<OperationArgs>, world: &mut World) -> OperationResult {
     let Ok(id) = archetype_arg(world, &args).map(Archetype::id) else {
-        return ActionResult::Canceled;
+        return OperationResult::Canceled;
     };
     world.resource_mut::<EntityTreeFilter>().0 = EntityTreeQuery::archetype(id);
     world.trigger(OpenInspectorPanel::new(InspectorPanels::ENTITIES));
-    ActionResult::Finished
+    OperationResult::Finished
 }
 
 /// Copies the short names of the components of the archetype of the `archetype` argument to the
 /// clipboard, separated by commas. Unavailable without a [`Clipboard`].
 pub struct CopyArchetypeComponents;
 
-impl EditorAction for CopyArchetypeComponents {
+impl Operation for CopyArchetypeComponents {
     const ID: &'static str = "inspector.archetype.copy_components";
     const LABEL: &'static str = "Copy Component Names";
     const DESCRIPTION: &'static str = "Copies the component names of an archetype";
-    const PARAMETERS: &'static [ActionParam] = &[ARCHETYPE_PARAM];
+    const PARAMETERS: &'static [OperationParam] = &[ARCHETYPE_PARAM];
+    const UNDO: OperationUndo = OperationUndo::Skipped;
 
-    fn run() -> impl ActionSystem {
-        action_system(copy_archetype_components)
+    fn run() -> impl OperationSystem {
+        operation_system(copy_archetype_components)
     }
 
     fn availability() -> impl AvailabilitySystem {
-        availability_system(|In(args): In<ActionArgs>, world: &World| {
+        availability_system(|In(args): In<OperationArgs>, world: &World| {
             copy_blocker(world, &args).is_none()
         })
     }
 
     fn unavailable_reason() -> impl ReasonSystem {
-        reason_system(|In(args): In<ActionArgs>, world: &World| {
+        reason_system(|In(args): In<OperationArgs>, world: &World| {
             copy_blocker(world, &args).map(Into::into)
         })
     }
 }
 
-fn copy_blocker(world: &World, args: &ActionArgs) -> Option<&'static str> {
+fn copy_blocker(world: &World, args: &OperationArgs) -> Option<&'static str> {
     if let Err(reason) = archetype_arg(world, args) {
         return Some(reason);
     }
@@ -289,19 +296,19 @@ fn component_names(world: &World, archetype: &Archetype) -> String {
         .join(", ")
 }
 
-fn copy_archetype_components(In(args): In<ActionArgs>, world: &mut World) -> ActionResult {
+fn copy_archetype_components(In(args): In<OperationArgs>, world: &mut World) -> OperationResult {
     if copy_blocker(world, &args).is_some() {
-        return ActionResult::Canceled;
+        return OperationResult::Canceled;
     }
     let Ok(names) = archetype_arg(world, &args).map(|archetype| component_names(world, archetype))
     else {
-        return ActionResult::Canceled;
+        return OperationResult::Canceled;
     };
     match world.resource_mut::<Clipboard>().set_text(names) {
-        Ok(()) => ActionResult::Finished,
+        Ok(()) => OperationResult::Finished,
         Err(error) => {
             warn!("failed to copy the component names of an archetype: {error:?}");
-            ActionResult::Canceled
+            OperationResult::Canceled
         }
     }
 }
@@ -309,23 +316,24 @@ fn copy_archetype_components(In(args): In<ActionArgs>, world: &mut World) -> Act
 /// Opens the archetype list filtered to the archetype of the selected entity.
 pub struct ShowArchetype;
 
-impl EditorAction for ShowArchetype {
+impl Operation for ShowArchetype {
     const ID: &'static str = "inspector.archetypes.show";
     const LABEL: &'static str = "Show in Archetypes";
     const DESCRIPTION: &'static str = "Lists the archetype of the selected entity";
+    const UNDO: OperationUndo = OperationUndo::Skipped;
 
-    fn run() -> impl ActionSystem {
-        action_system(show_archetype)
+    fn run() -> impl OperationSystem {
+        operation_system(show_archetype)
     }
 
     fn availability() -> impl AvailabilitySystem {
-        availability_system(|In(_): In<ActionArgs>, world: &World| {
+        availability_system(|In(_): In<OperationArgs>, world: &World| {
             selected_archetype(world).is_ok()
         })
     }
 
     fn unavailable_reason() -> impl ReasonSystem {
-        reason_system(|In(_): In<ActionArgs>, world: &World| {
+        reason_system(|In(_): In<OperationArgs>, world: &World| {
             selected_archetype(world).err().map(Into::into)
         })
     }
@@ -356,11 +364,11 @@ fn selected_archetype(world: &World) -> Result<ArchetypeId, &'static str> {
         .map_err(|_| "The entity no longer exists")
 }
 
-fn show_archetype(In(_): In<ActionArgs>, world: &mut World) -> ActionResult {
+fn show_archetype(In(_): In<OperationArgs>, world: &mut World) -> OperationResult {
     let Ok(id) = selected_archetype(world) else {
-        return ActionResult::Canceled;
+        return OperationResult::Canceled;
     };
     world.resource_mut::<ArchetypeReveal>().0 = Some(id);
     world.trigger(OpenInspectorPanel::new(InspectorPanels::ARCHETYPES));
-    ActionResult::Finished
+    OperationResult::Finished
 }

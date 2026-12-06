@@ -1,4 +1,4 @@
-//! A panel listing the observers of the local world, the plugin that adds it, and the actions
+//! A panel listing the observers of the local world, the plugin that adds it, and the operations
 //! that select observers and the entities they watch.
 //!
 //! [`InspectorObserversPlugin`] registers [`InspectorPanel::observers`] under
@@ -52,12 +52,6 @@ use bevy_ecs::{
     template::template,
     world::World,
 };
-use bevy_editor_actions::{
-    action_menu_items, action_system, availability_system, reason_system, ActionArgs,
-    ActionContextMenuAppExt, ActionContextMenus, ActionMenuEntry, ActionParam, ActionResult,
-    ActionSystem, ActionValueKind, AvailabilitySystem, EditorAction, EditorActions,
-    EditorActionsAppExt, ReasonSystem, ShowActionContextMenu,
-};
 use bevy_feathers::{
     constants::{fonts, size},
     containers::subpane_body,
@@ -71,6 +65,12 @@ use bevy_feathers::{
 };
 use bevy_fuzzy::FuzzyPattern;
 use bevy_log::warn;
+use bevy_operations::{
+    availability_system, operation_menu_items, operation_system, reason_system, AvailabilitySystem,
+    Operation, OperationArgs, OperationContextMenuAppExt, OperationContextMenus,
+    OperationMenuEntry, OperationParam, OperationResult, OperationSystem, OperationUndo,
+    OperationValueKind, Operations, OperationsAppExt, ReasonSystem, ShowOperationContextMenu,
+};
 use bevy_platform::collections::HashMap;
 use bevy_reflect::{prelude::ReflectDefault, Reflect};
 use bevy_scene::{bsn, bsn_list, on, Scene, WorldSceneExt};
@@ -89,7 +89,6 @@ use bevy_ui_widgets::{
 use bevy_utils::DebugName;
 
 use crate::{
-    actions::{SelectEntity, ENTITY_CONTEXT},
     entity_tree::{
         row_label, row_label_entity, rows_container, write_label, InspectorRowLabel, TreeReveal,
         FILTER_ICON,
@@ -98,6 +97,7 @@ use crate::{
         live_targets, observer_origin, ObserverOrigin, ObserverReader, ObserverRecord,
         ObserverSortKey,
     },
+    operations::{SelectEntity, ENTITY_CONTEXT},
     panel_visible,
     resource_list::sync_resource_filter_input,
     shown_in_world, sync_when_shown, InspectableEntity, InspectorPanel, InspectorPanelAppExt,
@@ -344,7 +344,7 @@ impl Default for ObserverNames {
 pub type ObserverListSync = PanelSync<InspectorObserverList>;
 
 /// Registers the observer list panel, its synchronization systems, its context menu and the
-/// [`ShowObservers`] and [`SelectObserverTarget`] actions. It adds
+/// [`ShowObservers`] and [`SelectObserverTarget`] operations. It adds
 /// [`InspectorPlugin`] if needed.
 #[derive(Default)]
 pub struct InspectorObserversPlugin;
@@ -356,18 +356,21 @@ impl Plugin for InspectorObserversPlugin {
             .init_resource::<ObserverListSync>()
             .init_resource::<ObserverListFilter>()
             .init_resource::<ObserverNames>()
-            .register_editor_action::<ShowObservers>()
-            .register_editor_action::<SelectObserverTarget>()
+            .register_operation::<ShowObservers>()
+            .register_operation::<SelectObserverTarget>()
             .add_context_menu_entry(
                 OBSERVER_CONTEXT,
-                ActionMenuEntry::action::<SelectEntity>().with_label("Select Observer"),
+                OperationMenuEntry::operation::<SelectEntity>().with_label("Select Observer"),
             )
             .add_context_menu_entry(
                 OBSERVER_CONTEXT,
-                ActionMenuEntry::action::<SelectObserverTarget>(),
+                OperationMenuEntry::operation::<SelectObserverTarget>(),
             )
-            .add_context_menu_entry(ENTITY_CONTEXT, ActionMenuEntry::Separator)
-            .add_context_menu_entry(ENTITY_CONTEXT, ActionMenuEntry::action::<ShowObservers>())
+            .add_context_menu_entry(ENTITY_CONTEXT, OperationMenuEntry::Separator)
+            .add_context_menu_entry(
+                ENTITY_CONTEXT,
+                OperationMenuEntry::operation::<ShowObservers>(),
+            )
             .add_observer(open_observer_row_menu)
             .add_systems(
                 PostUpdate,
@@ -1068,33 +1071,33 @@ fn observer_row() -> impl Scene {
 /// [`SelectObserverTarget`] without a `target` argument becomes a submenu of [`SelectEntity`]
 /// entries, one per target, when there are several.
 fn observer_menu_entries(
-    entries: &[ActionMenuEntry],
+    entries: &[OperationMenuEntry],
     targets: &[(Entity, String)],
     more: usize,
-) -> Vec<ActionMenuEntry> {
+) -> Vec<OperationMenuEntry> {
     entries
         .iter()
         .map(|entry| match entry {
-            ActionMenuEntry::Action { id, args, label }
+            OperationMenuEntry::Operation { id, args, label }
                 if id == SelectObserverTarget::ID
                     && args.get("target").is_none()
                     && targets.len() + more > 1 =>
             {
                 let listed = targets.iter().map(|(target, name)| {
-                    ActionMenuEntry::action::<SelectEntity>()
-                        .with_args(ActionArgs::new().with("entity", *target))
+                    OperationMenuEntry::operation::<SelectEntity>()
+                        .with_args(OperationArgs::new().with("entity", *target))
                         .with_label(format!("{name} ({target})"))
                 });
                 let rest = (more > 0).then(|| {
-                    ActionMenuEntry::action::<SelectObserverTarget>()
+                    OperationMenuEntry::operation::<SelectObserverTarget>()
                         .with_label(format!("and {more} more"))
                 });
-                ActionMenuEntry::submenu(
+                OperationMenuEntry::submenu(
                     label.clone().unwrap_or(SelectObserverTarget::LABEL.into()),
                     listed.chain(rest),
                 )
             }
-            ActionMenuEntry::Submenu { title, entries } => ActionMenuEntry::submenu(
+            OperationMenuEntry::Submenu { title, entries } => OperationMenuEntry::submenu(
                 title.clone(),
                 observer_menu_entries(entries, targets, more),
             ),
@@ -1106,20 +1109,20 @@ fn observer_menu_entries(
 fn open_observer_row_menu(
     request: On<ContextMenuRequest>,
     headers: Query<&ObserverRowMenu>,
-    menus: Res<ActionContextMenus>,
-    actions: Res<EditorActions>,
+    menus: Res<OperationContextMenus>,
+    operations: Res<Operations>,
     mut commands: Commands,
 ) {
     let Ok(menu) = headers.get(request.entity) else {
         return;
     };
     let entries = observer_menu_entries(menus.entries(OBSERVER_CONTEXT), &menu.targets, menu.more);
-    let target = ActionArgs::new().with("entity", menu.observer);
-    let items = action_menu_items(&entries, &actions, &target);
+    let target = OperationArgs::new().with("entity", menu.observer);
+    let items = operation_menu_items(&entries, &operations, &target);
     if items.is_empty() {
         return;
     }
-    commands.trigger(ShowActionContextMenu {
+    commands.trigger(ShowOperationContextMenu {
         request: request.event().clone(),
         items,
     });
@@ -1128,9 +1131,9 @@ fn open_observer_row_menu(
 const NO_ENTITY: &str = "No entity given";
 const ENTITY_GONE: &str = "The entity no longer exists";
 
-const ENTITY_PARAM: ActionParam = ActionParam::new(
+const ENTITY_PARAM: OperationParam = OperationParam::new(
     "entity",
-    ActionValueKind::Entity,
+    OperationValueKind::Entity,
     "An entity of the world the inspector runs in",
 )
 .required();
@@ -1142,35 +1145,36 @@ pub struct ShowObservers;
 
 impl ShowObservers {
     /// The arguments that show the observers of `entity`.
-    pub fn args(entity: Entity) -> ActionArgs {
-        ActionArgs::new().with("entity", entity)
+    pub fn args(entity: Entity) -> OperationArgs {
+        OperationArgs::new().with("entity", entity)
     }
 }
 
-impl EditorAction for ShowObservers {
+impl Operation for ShowObservers {
     const ID: &'static str = "inspector.observers.show";
     const LABEL: &'static str = "Show Observers";
     const DESCRIPTION: &'static str = "Lists the observers watching an entity";
-    const PARAMETERS: &'static [ActionParam] = &[ENTITY_PARAM];
+    const PARAMETERS: &'static [OperationParam] = &[ENTITY_PARAM];
+    const UNDO: OperationUndo = OperationUndo::Skipped;
 
-    fn run() -> impl ActionSystem {
-        action_system(show_observers)
+    fn run() -> impl OperationSystem {
+        operation_system(show_observers)
     }
 
     fn availability() -> impl AvailabilitySystem {
-        availability_system(|In(args): In<ActionArgs>, world: &World| {
+        availability_system(|In(args): In<OperationArgs>, world: &World| {
             show_observers_blocker(world, &args).is_none()
         })
     }
 
     fn unavailable_reason() -> impl ReasonSystem {
-        reason_system(|In(args): In<ActionArgs>, world: &World| {
+        reason_system(|In(args): In<OperationArgs>, world: &World| {
             show_observers_blocker(world, &args).map(Into::into)
         })
     }
 }
 
-fn show_observers_blocker(world: &World, args: &ActionArgs) -> Option<&'static str> {
+fn show_observers_blocker(world: &World, args: &OperationArgs) -> Option<&'static str> {
     let Some(entity) = args.get_entity("entity") else {
         return Some(NO_ENTITY);
     };
@@ -1187,17 +1191,17 @@ fn show_observers_blocker(world: &World, args: &ActionArgs) -> Option<&'static s
     (!watched).then_some("No observer watches this entity")
 }
 
-fn show_observers(In(args): In<ActionArgs>, world: &mut World) -> ActionResult {
+fn show_observers(In(args): In<OperationArgs>, world: &mut World) -> OperationResult {
     if show_observers_blocker(world, &args).is_some() {
-        return ActionResult::Canceled;
+        return OperationResult::Canceled;
     }
     let Some(entity) = args.get_entity("entity") else {
-        return ActionResult::Canceled;
+        return OperationResult::Canceled;
     };
     world.resource_mut::<ObserverListFilter>().query = ObserverQuery::watching(entity);
     world.resource_mut::<ObserverListSync>().set_dirty();
     world.trigger(OpenInspectorPanel::new(InspectorPanels::OBSERVERS));
-    ActionResult::Finished
+    OperationResult::Finished
 }
 
 /// Selects an entity the observer of the `entity` argument watches: the one of the `target`
@@ -1207,38 +1211,39 @@ pub struct SelectObserverTarget;
 
 impl SelectObserverTarget {
     /// The arguments that select `target`, watched by `observer`.
-    pub fn args(observer: Entity, target: Entity) -> ActionArgs {
-        ActionArgs::new()
+    pub fn args(observer: Entity, target: Entity) -> OperationArgs {
+        OperationArgs::new()
             .with("entity", observer)
             .with("target", target)
     }
 }
 
-impl EditorAction for SelectObserverTarget {
+impl Operation for SelectObserverTarget {
     const ID: &'static str = "inspector.observer.select_target";
     const LABEL: &'static str = "Select Target";
     const DESCRIPTION: &'static str = "Selects an entity an observer watches";
-    const PARAMETERS: &'static [ActionParam] = &[
-        ActionParam::new("entity", ActionValueKind::Entity, "An observer entity").required(),
-        ActionParam::new(
+    const PARAMETERS: &'static [OperationParam] = &[
+        OperationParam::new("entity", OperationValueKind::Entity, "An observer entity").required(),
+        OperationParam::new(
             "target",
-            ActionValueKind::Entity,
+            OperationValueKind::Entity,
             "One of the entities the observer watches",
         ),
     ];
+    const UNDO: OperationUndo = OperationUndo::Skipped;
 
-    fn run() -> impl ActionSystem {
-        action_system(select_observer_target)
+    fn run() -> impl OperationSystem {
+        operation_system(select_observer_target)
     }
 
     fn availability() -> impl AvailabilitySystem {
-        availability_system(|In(args): In<ActionArgs>, world: &World| {
+        availability_system(|In(args): In<OperationArgs>, world: &World| {
             observer_target(world, &args).is_ok()
         })
     }
 
     fn unavailable_reason() -> impl ReasonSystem {
-        reason_system(|In(args): In<ActionArgs>, world: &World| {
+        reason_system(|In(args): In<OperationArgs>, world: &World| {
             observer_target(world, &args).err().map(Into::into)
         })
     }
@@ -1247,7 +1252,7 @@ impl EditorAction for SelectObserverTarget {
 /// The reason given by [`SelectObserverTarget`] for a global observer.
 pub const GLOBAL_OBSERVER_REASON: &str = "A global observer watches no entity";
 
-fn observer_target(world: &World, args: &ActionArgs) -> Result<Entity, &'static str> {
+fn observer_target(world: &World, args: &OperationArgs) -> Result<Entity, &'static str> {
     let observer = args.get_entity("entity").ok_or(NO_ENTITY)?;
     let observer = world
         .get::<Observer>(observer)
@@ -1278,14 +1283,14 @@ fn observer_target(world: &World, args: &ActionArgs) -> Result<Entity, &'static 
     Ok(target)
 }
 
-fn select_observer_target(In(args): In<ActionArgs>, world: &mut World) -> ActionResult {
+fn select_observer_target(In(args): In<OperationArgs>, world: &mut World) -> OperationResult {
     let Ok(target) = observer_target(world, &args) else {
-        return ActionResult::Canceled;
+        return OperationResult::Canceled;
     };
     world.resource_mut::<InspectorSelection>().0 =
         Some(InspectableEntity::new(target, InspectorSource::Local));
     world.resource_mut::<TreeReveal>().0 = Some(target);
-    ActionResult::Finished
+    OperationResult::Finished
 }
 
 #[cfg(test)]

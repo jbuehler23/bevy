@@ -40,11 +40,6 @@ use bevy_ecs::{
     schedule::{common_conditions::resource_changed, IntoScheduleConfigs},
     system::{Commands, In, Query, Res, ResMut, SystemParam},
 };
-use bevy_editor_actions::{
-    ActionArgs, ActionContextSystems, ActionKeymap, ActionKeymapAppExt, ActionKeymapSystems,
-    ActionResult, ActiveActionContexts, EditorAction, EditorActionsAppExt, KeyBinding, KeyChord,
-    RunAction,
-};
 use bevy_feathers::{
     controls::{ButtonVariant, FeathersMenu, FeathersMenuButton, FeathersMenuPopup},
     dark_theme::create_dark_theme,
@@ -54,16 +49,17 @@ use bevy_feathers::{
 use bevy_input::keyboard::KeyCode;
 use bevy_input_focus::{set_initial_focus, InputFocus};
 use bevy_log::warn;
+use bevy_operations::{
+    ActiveOperationContexts, KeyBinding, KeyChord, Operation, OperationArgs,
+    OperationContextSystems, OperationKeymap, OperationKeymapAppExt, OperationKeymapSystems,
+    OperationResult, OperationsAppExt, RunOperation,
+};
 use bevy_platform::collections::HashMap;
 use bevy_scene::prelude::*;
 use bevy_ui::{widget::Text, Checked, DefaultUiCamera, Display, Node, UiSystems};
 use bevy_ui_widgets::{ContextMenu, DockSystems, DockTree, MenuAction, MenuEvent, MenuPopup};
 
 use crate::{
-    actions::{
-        add_panel_context_menu, ClosePanel, MovePanel, OpenPanel, ResetKeyBindings, ResetLayout,
-        SetPresentation, StepTime, ToggleCommandPalette, ToggleInspector, TogglePanel,
-    },
     details_panel::DetailsCollapsed,
     dock::{
         build_inspector_panels, build_panel_menu, check_menu_item, close_inspector_panel,
@@ -73,6 +69,10 @@ use crate::{
     },
     entity_tree::InspectorUi,
     mode_toggle::sync_mode_toggles,
+    operations::{
+        add_panel_context_menu, ClosePanel, MovePanel, OpenPanel, ResetKeyBindings, ResetLayout,
+        SetPresentation, StepTime, ToggleCommandPalette, ToggleInspector, TogglePanel,
+    },
     palette::{self, CommandPalette},
     pane_header::{
         attach_center_headers, attach_pane_headers, build_pane_menus, sync_pane_header_slots,
@@ -86,10 +86,10 @@ use crate::{
 /// It adds [`InspectorPlugin`], keeps every [`InspectorDock`] in step with [`InspectorPanels`],
 /// fills the Panel and View menus, the presentation dropdown and the mode toggles, and registers
 /// the [`ToggleInspector`], [`SetPresentation`], [`OpenPanel`], [`ClosePanel`], [`TogglePanel`]
-/// and [`ToggleCommandPalette`] actions with the entries of the command palette.
+/// and [`ToggleCommandPalette`] operations with the entries of the command palette.
 ///
 /// It binds [`toggle_key`](Self::toggle_key) to [`ToggleInspector`] in the global context of the
-/// [`ActionKeymap`], following [`InspectorOverlayKey`]. In [`KEY_CONTEXT`](Self::KEY_CONTEXT) it
+/// [`OperationKeymap`], following [`InspectorOverlayKey`]. In [`KEY_CONTEXT`](Self::KEY_CONTEXT) it
 /// binds `Ctrl+Shift+P` to [`ToggleCommandPalette`] and `F10` to [`StepTime`].
 ///
 /// It also registers [`ResetLayout`] and [`ResetKeyBindings`]. With the `settings` cargo feature,
@@ -144,15 +144,15 @@ impl Plugin for InspectorPresentationPlugin {
             )
             .configure_sets(
                 PreUpdate,
-                ActionKeymapSystems.before(bevy_picking::hover::generate_hovermap),
+                OperationKeymapSystems.before(bevy_picking::hover::generate_hovermap),
             )
             .add_systems(
                 PreUpdate,
                 (
                     follow_overlay_key
                         .run_if(resource_changed::<InspectorOverlayKey>)
-                        .before(ActionKeymapSystems),
-                    activate_key_context.in_set(ActionContextSystems),
+                        .before(OperationKeymapSystems),
+                    activate_key_context.in_set(OperationContextSystems),
                 ),
             )
             .add_systems(Update, sync_mode_toggles)
@@ -215,19 +215,19 @@ impl Plugin for InspectorPresentationPlugin {
         app.world_mut()
             .resource_mut::<DetailsCollapsed>()
             .by_default = true;
-        register_presentation_actions(app);
+        register_presentation_operations(app);
     }
 }
 
-pub(crate) fn register_presentation_actions(app: &mut App) {
-    app.register_editor_action::<ToggleInspector>()
-        .register_editor_action::<SetPresentation>()
-        .register_editor_action::<OpenPanel>()
-        .register_editor_action::<ClosePanel>()
-        .register_editor_action::<TogglePanel>()
-        .register_editor_action::<MovePanel>()
-        .register_editor_action::<ResetLayout>()
-        .register_editor_action::<ResetKeyBindings>();
+pub(crate) fn register_presentation_operations(app: &mut App) {
+    app.register_operation::<ToggleInspector>()
+        .register_operation::<SetPresentation>()
+        .register_operation::<OpenPanel>()
+        .register_operation::<ClosePanel>()
+        .register_operation::<TogglePanel>()
+        .register_operation::<MovePanel>()
+        .register_operation::<ResetLayout>()
+        .register_operation::<ResetKeyBindings>();
     add_panel_context_menu(app);
     palette::build(app);
 }
@@ -237,11 +237,11 @@ pub(crate) fn register_presentation_actions(app: &mut App) {
 #[derive(Resource, Clone, Copy, Debug, PartialEq, Eq)]
 pub struct InspectorOverlayKey(pub KeyCode);
 
-fn follow_overlay_key(key: Res<InspectorOverlayKey>, mut keymap: ResMut<ActionKeymap>) {
+fn follow_overlay_key(key: Res<InspectorOverlayKey>, mut keymap: ResMut<OperationKeymap>) {
     let chord = KeyChord::code(key.0);
     if keymap.bypass_change_detection().set_default_chord(
         ToggleInspector::ID,
-        &ActionArgs::new(),
+        &OperationArgs::new(),
         chord,
     ) {
         keymap.set_changed();
@@ -250,7 +250,7 @@ fn follow_overlay_key(key: Res<InspectorOverlayKey>, mut keymap: ResMut<ActionKe
 
 fn activate_key_context(
     roots: Query<&Visibility, With<InspectorPresentationRoot>>,
-    mut contexts: ResMut<ActiveActionContexts>,
+    mut contexts: ResMut<ActiveOperationContexts>,
 ) {
     let context = InspectorPresentationPlugin::KEY_CONTEXT;
     let shown = roots
@@ -544,35 +544,35 @@ impl PresentationRoots<'_, '_> {
 }
 
 pub(crate) fn toggle_presentation(
-    In(_): In<ActionArgs>,
+    In(_): In<OperationArgs>,
     current: Res<CurrentPresentation>,
     mut roots: PresentationRoots,
-) -> ActionResult {
+) -> OperationResult {
     if roots.is_shown() {
         roots.hide();
-        return ActionResult::Finished;
+        return OperationResult::Finished;
     }
     if roots.show(current.key()) {
-        ActionResult::Finished
+        OperationResult::Finished
     } else {
-        ActionResult::Canceled
+        OperationResult::Canceled
     }
 }
 
 pub(crate) fn set_presentation(
-    In(args): In<ActionArgs>,
+    In(args): In<OperationArgs>,
     mut current: ResMut<CurrentPresentation>,
     mut roots: PresentationRoots,
-) -> ActionResult {
+) -> OperationResult {
     let Some(key) = args.get_str("key") else {
-        return ActionResult::Canceled;
+        return OperationResult::Canceled;
     };
     if roots.presentations.get(key).is_none() {
         warn!("Unknown inspector presentation {key:?}");
-        return ActionResult::Canceled;
+        return OperationResult::Canceled;
     }
     if current.key() == key {
-        return ActionResult::Canceled;
+        return OperationResult::Canceled;
     }
     let shown = roots.is_shown();
     roots.despawn_all();
@@ -580,7 +580,7 @@ pub(crate) fn set_presentation(
         roots.spawn(key);
     }
     current.0 = key.to_string();
-    ActionResult::Finished
+    OperationResult::Finished
 }
 
 pub(crate) fn show_current_presentation(
@@ -603,7 +603,7 @@ pub struct InspectorLayoutReset {
 }
 
 pub(crate) fn reset_layout(
-    In(_): In<ActionArgs>,
+    In(_): In<OperationArgs>,
     mut commands: Commands,
     current: Res<CurrentPresentation>,
     mut panels: ResMut<InspectorPanels>,
@@ -611,7 +611,7 @@ pub(crate) fn reset_layout(
     mut docks: Query<(Entity, &mut DockTree, &mut EdgeGroupPanels), With<InspectorDock>>,
     roots: Query<&InspectorPresentationRoot>,
     parents: Query<&ChildOf>,
-) -> ActionResult {
+) -> OperationResult {
     if !panels.closed.is_empty() {
         panels.closed.clear();
     }
@@ -620,7 +620,7 @@ pub(crate) fn reset_layout(
         Ok(layout) => layout,
         Err(error) => {
             warn!("failed to build the default inspector layout: {error}");
-            return ActionResult::Canceled;
+            return OperationResult::Canceled;
         }
     };
     for (dock, mut tree, mut edge_panels) in &mut docks {
@@ -636,7 +636,7 @@ pub(crate) fn reset_layout(
     commands.trigger(InspectorLayoutReset {
         key: current.key().to_string(),
     });
-    ActionResult::Finished
+    OperationResult::Finished
 }
 
 pub(crate) fn restore_dock_layouts(
@@ -762,7 +762,7 @@ pub(crate) fn build_presentation_menu(
                     label.clone(),
                     menu_icon(None, false),
                     PresentationMenuItem(key.clone()),
-                    RunAction::new::<SetPresentation>().with_args(SetPresentation::args(key)),
+                    RunOperation::new::<SetPresentation>().with_args(SetPresentation::args(key)),
                 )
             })
             .collect();
@@ -799,7 +799,7 @@ mod tests {
         },
     };
     use bevy_ecs::name::Name;
-    use bevy_editor_actions::{ActionError, EditorAction, EditorActions, EditorActionsWorldExt};
+    use bevy_operations::{Operation, OperationError, Operations, OperationsWorldExt};
     use bevy_picking::Pickable;
     use bevy_ui::{percent, PositionType};
     use bevy_ui_widgets::MenuItemCheckbox;
@@ -857,9 +857,9 @@ mod tests {
         app.world().get::<DockTree>(dock).unwrap().clone()
     }
 
-    fn set_presentation(app: &mut App, key: &str) -> ActionResult {
+    fn set_presentation(app: &mut App, key: &str) -> OperationResult {
         app.world_mut()
-            .run_editor_action_by_id_with(SetPresentation::ID, SetPresentation::args(key))
+            .run_operation_by_id_with(SetPresentation::ID, SetPresentation::args(key))
             .unwrap()
     }
 
@@ -899,7 +899,7 @@ mod tests {
         assert_eq!(current_presentation(&app), InspectorPresentations::OVERLAY);
         assert!(app
             .world()
-            .resource::<EditorActions>()
+            .resource::<Operations>()
             .contains(SetPresentation::ID));
         press(&mut app);
         let (root, key, shown) = only_root(&mut app);
@@ -914,12 +914,12 @@ mod tests {
         press(&mut app);
         assert_eq!(
             set_presentation(&mut app, "missing"),
-            ActionResult::Canceled
+            OperationResult::Canceled
         );
         assert_eq!(current_presentation(&app), InspectorPresentations::OVERLAY);
         assert_eq!(only_root(&mut app).1, InspectorPresentations::OVERLAY);
-        let result = app.world_mut().run_editor_action::<SetPresentation>();
-        assert!(matches!(result, Err(ActionError::Argument { .. })));
+        let result = app.world_mut().run_operation::<SetPresentation>();
+        assert!(matches!(result, Err(OperationError::Argument { .. })));
     }
 
     #[test]
@@ -929,7 +929,7 @@ mod tests {
         let overlay = overlays(&mut app)[0];
         assert_eq!(
             set_presentation(&mut app, TEST_PRESENTATION),
-            ActionResult::Finished
+            OperationResult::Finished
         );
         let (root, key, shown) = only_root(&mut app);
         assert_eq!(key, TEST_PRESENTATION);
@@ -944,7 +944,7 @@ mod tests {
         assert_eq!(only_root(&mut app).1, InspectorPresentations::OVERLAY);
         assert_eq!(
             set_presentation(&mut app, InspectorPresentations::OVERLAY),
-            ActionResult::Canceled
+            OperationResult::Canceled
         );
 
         press(&mut app);
@@ -961,7 +961,7 @@ mod tests {
         press(&mut app);
         assert_eq!(
             set_presentation(&mut app, TEST_PRESENTATION),
-            ActionResult::Finished
+            OperationResult::Finished
         );
         app.update();
         assert!(roots(&mut app).is_empty());
@@ -1140,9 +1140,9 @@ mod tests {
         );
         let item = view_item(&mut app, TEST_PRESENTATION);
         assert_eq!(
-            app.world().get::<RunAction>(item),
+            app.world().get::<RunOperation>(item),
             Some(
-                &RunAction::new::<SetPresentation>()
+                &RunOperation::new::<SetPresentation>()
                     .with_args(SetPresentation::args(TEST_PRESENTATION))
             )
         );

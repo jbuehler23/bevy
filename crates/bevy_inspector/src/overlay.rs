@@ -12,7 +12,7 @@
 //! picks for the inspector there, depending on the [`InspectorMode`](crate::InspectorMode). Tabs
 //! can be dragged between groups or to the edge of one, and a draggable toolbar holds the
 //! [`mode_toggle`], the [`time_controls`], the Panel menu and the View menu of presentations. The
-//! toolbar's controls run editor actions.
+//! toolbar's controls run operations.
 
 use bevy_app::{App, Plugin};
 use bevy_ecs::{component::Component, hierarchy::Children, name::Name};
@@ -144,14 +144,14 @@ pub(crate) fn toolbar() -> impl Scene {
 pub(crate) mod tests {
     use super::*;
     use crate::{
-        actions::*, dock::*, mode_toggle::*, presentation::*, InspectorMode, InspectorPlugin,
-    };
-    use crate::{
         details_panel_visible,
         entity_tree::{EntityTreeSync, InspectorEntityRow, InspectorHeaderRow, InspectorTreeView},
         entity_tree_visible,
         resource_list::{InspectorResourceList, InspectorResourceRow, ResourceListSync},
         resource_list_visible, InspectableEntity, InspectorSelection, InspectorSource,
+    };
+    use crate::{
+        dock::*, mode_toggle::*, operations::*, presentation::*, InspectorMode, InspectorPlugin,
     };
     use accesskit::Role;
     use bevy_a11y::AccessibilityNode;
@@ -161,8 +161,6 @@ pub(crate) mod tests {
     use bevy_ecs::{
         entity::Entity, hierarchy::ChildOf, name::Name, prelude::*, system::RunSystemOnce,
     };
-    use bevy_editor_actions::{ActionError, EditorAction, EditorActions, EditorActionsWorldExt};
-    use bevy_editor_actions::{ActionResult, RunAction};
     use bevy_feathers::controls::FeathersMenuButton;
     use bevy_feathers::{
         controls::{FeathersDockPlugin, FeathersTabsPlugin, SplitPanePlugin},
@@ -178,6 +176,8 @@ pub(crate) mod tests {
     use bevy_input_focus::{
         tab_navigation::NavAction, FocusedInput, InputFocus, InputFocusVisible,
     };
+    use bevy_operations::{Operation, OperationError, Operations, OperationsWorldExt};
+    use bevy_operations::{OperationResult, RunOperation};
     use bevy_ui::UiSystems;
     use bevy_ui::{BackgroundColor, Checkable, Checked, Display};
     use bevy_ui_widgets::{
@@ -993,7 +993,7 @@ pub(crate) mod tests {
             .spawn((Name::new("Subject"), ChildOf(root)))
             .id();
         let camera = app.world_mut().spawn_empty().id();
-        for action in [
+        for operation in [
             PointerAction::Press(PointerButton::Primary),
             PointerAction::Release(PointerButton::Primary),
         ] {
@@ -1011,7 +1011,7 @@ pub(crate) mod tests {
                     },
                     position: bevy_math::Vec2::ZERO,
                 },
-                action,
+                operation,
             ));
             app.update();
         }
@@ -1488,7 +1488,7 @@ pub(crate) mod tests {
 
     fn move_to(app: &mut App, key: &str, edge: DockEdge) {
         app.world_mut()
-            .run_editor_action_by_id_with(MovePanel::ID, MovePanel::args(key, edge))
+            .run_operation_by_id_with(MovePanel::ID, MovePanel::args(key, edge))
             .unwrap();
         app.update();
     }
@@ -1596,7 +1596,7 @@ pub(crate) mod tests {
         press(&mut app);
         move_to(&mut app, DETAILS, DockEdge::Bottom);
         move_to(&mut app, ENTITIES, DockEdge::Right);
-        app.world_mut().run_editor_action::<ResetLayout>().unwrap();
+        app.world_mut().run_operation::<ResetLayout>().unwrap();
         app.update();
         assert_sides_and_middle(
             &dock_tree(&mut app),
@@ -2319,34 +2319,32 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn the_overlay_registers_the_panel_and_overlay_actions() {
+    fn the_overlay_registers_the_panel_and_overlay_operations() {
         let app = test_app();
-        let actions = app.world().resource::<EditorActions>();
+        let operations = app.world().resource::<Operations>();
         for id in [
             ToggleInspector::ID,
             OpenPanel::ID,
             ClosePanel::ID,
             TogglePanel::ID,
         ] {
-            assert!(actions.contains(id), "{id} is not registered");
+            assert!(operations.contains(id), "{id} is not registered");
         }
     }
 
     #[test]
-    fn running_the_toggle_overlay_action_shows_and_hides_the_overlay() {
+    fn running_the_toggle_overlay_operation_shows_and_hides_the_overlay() {
         let mut app = test_app();
         app.update();
         assert!(overlays(&mut app).is_empty());
 
-        let result = app.world_mut().run_editor_action_by_id(ToggleInspector::ID);
-        assert_eq!(result.unwrap(), ActionResult::Finished);
+        let result = app.world_mut().run_operation_by_id(ToggleInspector::ID);
+        assert_eq!(result.unwrap(), OperationResult::Finished);
         app.update();
         let overlay = overlays(&mut app)[0];
         assert!(shows(&mut app, ENTITIES));
 
-        app.world_mut()
-            .run_editor_action::<ToggleInspector>()
-            .unwrap();
+        app.world_mut().run_operation::<ToggleInspector>().unwrap();
         app.update();
         assert_eq!(
             app.world().get::<Visibility>(overlay),
@@ -2354,9 +2352,7 @@ pub(crate) mod tests {
         );
         assert!(!shows(&mut app, ENTITIES));
 
-        app.world_mut()
-            .run_editor_action::<ToggleInspector>()
-            .unwrap();
+        app.world_mut().run_operation::<ToggleInspector>().unwrap();
         app.update();
         assert_eq!(overlays(&mut app), [overlay]);
         assert!(shows(&mut app, ENTITIES));
@@ -2368,8 +2364,8 @@ pub(crate) mod tests {
         press(&mut app);
         let item = menu_item(&mut app, RESOURCES);
         assert_eq!(
-            app.world().get::<RunAction>(item),
-            Some(&RunAction::new::<TogglePanel>().with_args(TogglePanel::args(RESOURCES)))
+            app.world().get::<RunOperation>(item),
+            Some(&RunOperation::new::<TogglePanel>().with_args(TogglePanel::args(RESOURCES)))
         );
 
         click(&mut app, item);
@@ -2394,15 +2390,15 @@ pub(crate) mod tests {
         app.update();
         let world = app.world_mut();
         world
-            .run_editor_action_by_id_with(ClosePanel::ID, ClosePanel::args("app.stats"))
+            .run_operation_by_id_with(ClosePanel::ID, ClosePanel::args("app.stats"))
             .unwrap();
         world
-            .run_editor_action_by_id_with(ClosePanel::ID, ClosePanel::args(RESOURCES))
+            .run_operation_by_id_with(ClosePanel::ID, ClosePanel::args(RESOURCES))
             .unwrap();
         assert!(!is_open(&mut app, "app.stats"));
 
         app.world_mut()
-            .run_editor_action_by_id_with(OpenPanel::ID, OpenPanel::args("app.stats"))
+            .run_operation_by_id_with(OpenPanel::ID, OpenPanel::args("app.stats"))
             .unwrap();
         assert!(is_open(&mut app, "app.stats"));
         assert!(overlays(&mut app).is_empty());
@@ -2415,10 +2411,10 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn the_panel_actions_require_a_key() {
+    fn the_panel_operations_require_a_key() {
         let mut app = test_app();
-        let result = app.world_mut().run_editor_action::<OpenPanel>();
-        assert!(matches!(result, Err(ActionError::Argument { .. })));
+        let result = app.world_mut().run_operation::<OpenPanel>();
+        assert!(matches!(result, Err(OperationError::Argument { .. })));
     }
 
     fn panel_menu_children(app: &mut App) -> Vec<Entity> {
@@ -2475,8 +2471,8 @@ pub(crate) mod tests {
         close_panel(&mut app, RESOURCES);
         assert_ne!(dock_tree(&mut app), default);
 
-        let result = app.world_mut().run_editor_action::<ResetLayout>();
-        assert_eq!(result.unwrap(), ActionResult::Finished);
+        let result = app.world_mut().run_operation::<ResetLayout>();
+        assert_eq!(result.unwrap(), OperationResult::Finished);
         app.update();
         assert!(is_open(&mut app, RESOURCES));
         assert_eq!(dock_tree(&mut app), default);
@@ -2497,8 +2493,8 @@ pub(crate) mod tests {
             .get::<bevy_feathers::controls::FeathersMenuDivider>(divider)
             .is_some());
         assert_eq!(
-            world.get::<RunAction>(reset),
-            Some(&RunAction::new::<ResetLayout>())
+            world.get::<RunOperation>(reset),
+            Some(&RunOperation::new::<ResetLayout>())
         );
         assert_eq!(menu_entries(&mut app).len(), 3);
     }
@@ -2506,22 +2502,20 @@ pub(crate) mod tests {
     #[test]
     fn reset_key_bindings_restores_the_default_chords() {
         let mut app = test_app();
-        let args = bevy_editor_actions::ActionArgs::new();
+        let args = bevy_operations::OperationArgs::new();
         app.world_mut()
-            .resource_mut::<bevy_editor_actions::ActionKeymap>()
+            .resource_mut::<bevy_operations::OperationKeymap>()
             .replace(
                 ToggleInspector::ID,
                 &args,
-                bevy_editor_actions::KeyChord::code(KeyCode::F11),
+                bevy_operations::KeyChord::code(KeyCode::F11),
             );
-        app.world_mut()
-            .run_editor_action::<ResetKeyBindings>()
-            .unwrap();
-        let keymap = app.world().resource::<bevy_editor_actions::ActionKeymap>();
+        app.world_mut().run_operation::<ResetKeyBindings>().unwrap();
+        let keymap = app.world().resource::<bevy_operations::OperationKeymap>();
         assert!(keymap.overrides().is_empty());
         assert_eq!(
             keymap.chord_for(ToggleInspector::ID, &args),
-            Some(bevy_editor_actions::KeyChord::code(KeyCode::F12))
+            Some(bevy_operations::KeyChord::code(KeyCode::F12))
         );
     }
 }

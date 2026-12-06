@@ -15,20 +15,20 @@ use bevy_diagnostic::{
 use bevy_ecs::lifecycle::Insert;
 use bevy_ecs::resource::Resource;
 use bevy_ecs::system::ResMut;
-use bevy_editor_actions::{
-    ActionArgs, ActionMenuItem, ActionResult, EditorAction, EditorActionsWorldExt,
-    ShowActionContextMenu,
-};
 use bevy_feathers::controls::FeathersTooltipContent;
 use bevy_feathers::controls::FeathersTreeItemHeader;
 use bevy_math::Vec2;
+use bevy_operations::{
+    Operation, OperationArgs, OperationMenuItem, OperationResult, OperationsWorldExt,
+    ShowOperationContextMenu,
+};
 use bevy_platform::time::Instant;
 use bevy_ui::Val;
 use bevy_ui_widgets::{
     popover::PopoverAnchor, ContextMenuRequest, DockEdge, HideTooltip, ShowTooltip, Tooltip,
 };
 
-use super::actions::{
+use super::operations::{
     diagnostic_args, CopyDiagnosticPath, DiagnosticRowMenu, ToggleDiagnostic, DIAGNOSTIC_CONTEXT,
 };
 
@@ -685,7 +685,7 @@ fn a_row_spawns_its_bars_when_it_first_has_a_value_and_drops_them_when_dim() {
 }
 
 #[derive(Resource, Default)]
-struct Menus(Vec<Vec<ActionMenuItem>>);
+struct Menus(Vec<Vec<OperationMenuItem>>);
 
 fn menu_labels(app: &mut App, header: Entity) -> Vec<String> {
     app.world_mut().trigger(ContextMenuRequest {
@@ -701,9 +701,9 @@ fn menu_labels(app: &mut App, header: Entity) -> Vec<String> {
         .unwrap_or_default()
         .into_iter()
         .map(|item| match item {
-            ActionMenuItem::Action { label, .. } => label,
-            ActionMenuItem::Separator => "-".into(),
-            ActionMenuItem::Submenu { title, .. } => title,
+            OperationMenuItem::Operation { label, .. } => label,
+            OperationMenuItem::Separator => "-".into(),
+            OperationMenuItem::Submenu { title, .. } => title,
         })
         .collect()
 }
@@ -713,7 +713,7 @@ fn the_row_menu_offers_disable_or_enable_by_state_and_copy_path() {
     let mut app = diagnostics_app();
     app.init_resource::<Menus>();
     app.add_observer(
-        |show: On<ShowActionContextMenu>, mut menus: ResMut<Menus>| {
+        |show: On<ShowOperationContextMenu>, mut menus: ResMut<Menus>| {
             menus.0.push(show.items.clone());
         },
     );
@@ -730,7 +730,7 @@ fn the_row_menu_offers_disable_or_enable_by_state_and_copy_path() {
     assert_eq!(menu_labels(&mut app, header), ["Enable", "Copy Path"]);
     assert_eq!(
         app.world()
-            .resource::<bevy_editor_actions::ActionContextMenus>()
+            .resource::<bevy_operations::OperationContextMenus>()
             .entries(DIAGNOSTIC_CONTEXT)
             .len(),
         2
@@ -750,9 +750,9 @@ fn toggle_flips_the_diagnostic_and_copy_puts_its_path_on_the_clipboard() {
     let args = diagnostic_args(&FRAME_TIME);
     assert_eq!(
         world
-            .run_editor_action_with::<ToggleDiagnostic>(args.clone())
+            .run_operation_with::<ToggleDiagnostic>(args.clone())
             .unwrap(),
-        ActionResult::Finished
+        OperationResult::Finished
     );
     assert!(
         !world
@@ -766,7 +766,7 @@ fn toggle_flips_the_diagnostic_and_copy_puts_its_path_on_the_clipboard() {
 
     let world = app.world_mut();
     world
-        .run_editor_action_with::<ToggleDiagnostic>(args.clone())
+        .run_operation_with::<ToggleDiagnostic>(args.clone())
         .unwrap();
     assert!(
         world
@@ -778,26 +778,26 @@ fn toggle_flips_the_diagnostic_and_copy_puts_its_path_on_the_clipboard() {
 
     assert_eq!(
         world
-            .run_editor_action_with::<CopyDiagnosticPath>(diagnostic_args(&CPU))
+            .run_operation_with::<CopyDiagnosticPath>(diagnostic_args(&CPU))
             .unwrap(),
-        ActionResult::Finished
+        OperationResult::Finished
     );
     let ClipboardRead::Ready(Ok(text)) = world.resource_mut::<Clipboard>().fetch_text() else {
         panic!("the clipboard holds no text");
     };
     assert_eq!(text, "system/cpu_usage");
 
-    let missing = ActionArgs::new().with("path", "/".to_string());
+    let missing = OperationArgs::new().with("path", "/".to_string());
     assert_eq!(
         world
-            .editor_action_unavailable_reason(ToggleDiagnostic::ID, missing)
+            .operation_unavailable_reason(ToggleDiagnostic::ID, missing)
             .unwrap(),
         Some("No diagnostic has this path".into())
     );
     world.remove_resource::<Clipboard>();
     assert_eq!(
         world
-            .editor_action_unavailable_reason(CopyDiagnosticPath::ID, args)
+            .operation_unavailable_reason(CopyDiagnosticPath::ID, args)
             .unwrap(),
         Some("No clipboard".into())
     );

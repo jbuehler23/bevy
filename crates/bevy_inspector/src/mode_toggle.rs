@@ -6,16 +6,16 @@ use bevy_ecs::{
     hierarchy::Children,
     system::{Query, Res},
 };
-use bevy_editor_actions::RunAction;
 use bevy_feathers::{
     controls::{ButtonVariant, FeathersButton},
     display::caption,
     rounded_corners::RoundedCorners,
 };
+use bevy_operations::RunOperation;
 use bevy_scene::prelude::*;
 use bevy_ui::{px, AlignItems, FlexDirection, Node};
 
-use crate::{actions::SetInspectorMode, InspectorMode};
+use crate::{operations::SetInspectorMode, InspectorMode};
 
 #[derive(Component, Clone, Copy, Debug, Default)]
 pub(crate) struct ModeToggle(pub(crate) InspectorMode);
@@ -32,10 +32,10 @@ pub(crate) fn sync_mode_toggles(
 /// A pair of buttons that run [`SetInspectorMode`] for Edit and Preview, with the button of the
 /// current [`InspectorMode`] selected.
 pub fn mode_toggle() -> impl Scene {
-    let edit = RunAction::new::<SetInspectorMode>()
+    let edit = RunOperation::new::<SetInspectorMode>()
         .with_args(SetInspectorMode::args(InspectorMode::Edit))
         .with_label("Edit Mode");
-    let preview = RunAction::new::<SetInspectorMode>()
+    let preview = RunOperation::new::<SetInspectorMode>()
         .with_args(SetInspectorMode::args(InspectorMode::Preview))
         .with_label("Preview Mode");
     bsn! {

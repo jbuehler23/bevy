@@ -14,13 +14,13 @@ use bevy_ecs::{
     world::World,
 };
 
-use bevy_editor_actions::{ActionContextMenu, RunAction};
+use bevy_operations::{OperationContextMenu, RunOperation};
 
 use super::link::bind_value_link;
 use super::{
     tick_log::tick_age, ComponentDetails, ComponentKey, FieldAnnotations, FieldEntry, FieldValue,
 };
-use crate::archetype_list::actions::{ShowArchetype, ARCHETYPE_FIELD_CONTEXT};
+use crate::archetype_list::operations::{ShowArchetype, ARCHETYPE_FIELD_CONTEXT};
 
 pub(super) const SECTION_KEY: &str = "#entity";
 
@@ -88,8 +88,8 @@ pub(super) fn link_field_row(
     }
     world
         .entity_mut(row)
-        .insert(ActionContextMenu::new(ARCHETYPE_FIELD_CONTEXT));
-    bind_value_link(world, value, RunAction::new::<ShowArchetype>());
+        .insert(OperationContextMenu::new(ARCHETYPE_FIELD_CONTEXT));
+    bind_value_link(world, value, RunOperation::new::<ShowArchetype>());
 }
 
 const ARCHETYPE_PATH: &str = "archetype";

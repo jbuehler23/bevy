@@ -1,4 +1,4 @@
-//! Saves the bindings of the [`ActionKeymap`] that differ from its defaults with `bevy_settings`,
+//! Saves the bindings of the [`OperationKeymap`] that differ from its defaults with `bevy_settings`,
 //! for apps that add [`KeyBindingSettingsPlugin`].
 
 use alloc::{borrow::Cow, string::String, vec::Vec};
@@ -22,11 +22,11 @@ use bevy_settings::{
 };
 
 use crate::{
-    ActionArgs, ActionKeymap, ActionValue, EditorActionsPlugin, KeyBinding, KeyBindingOverride,
-    KeyChord,
+    KeyBinding, KeyBindingOverride, KeyChord, OperationArgs, OperationKeymap, OperationValue,
+    OperationsPlugin,
 };
 
-/// Saves the bindings of the [`ActionKeymap`] that differ from its defaults in the
+/// Saves the bindings of the [`OperationKeymap`] that differ from its defaults in the
 /// [`SavedKeyBindings`] settings group, between runs.
 ///
 /// It needs `SettingsPlugin`, added before or after it. Without this plugin the group is not a
@@ -43,8 +43,8 @@ pub struct KeyBindingSettingsPlugin;
 
 impl Plugin for KeyBindingSettingsPlugin {
     fn build(&self, app: &mut App) {
-        if !app.is_plugin_added::<EditorActionsPlugin>() {
-            app.add_plugins(EditorActionsPlugin);
+        if !app.is_plugin_added::<OperationsPlugin>() {
+            app.add_plugins(OperationsPlugin);
         }
         app.register_type::<SavedKeyBindings>()
             .register_type_data::<SavedKeyBindings, ReflectSettingsGroup>()
@@ -65,7 +65,7 @@ impl Plugin for KeyBindingSettingsPlugin {
             (
                 (apply_pending_key_bindings, store_key_bindings)
                     .chain()
-                    .run_if(resource_changed::<ActionKeymap>),
+                    .run_if(resource_changed::<OperationKeymap>),
                 save_settings_on_exit,
             )
                 .chain()
@@ -92,12 +92,12 @@ pub struct SavedKeyBindings {
 #[derive(Reflect, Clone, Debug, Default, PartialEq)]
 #[reflect(Default)]
 pub struct ReplacedKeyBinding {
-    /// The id of the action.
-    pub action: String,
+    /// The id of the operation.
+    pub operation: String,
     /// The context of the binding.
     pub context: String,
-    /// The arguments the action runs with.
-    pub args: Vec<SavedActionArg>,
+    /// The arguments the operation runs with.
+    pub args: Vec<SavedOperationArg>,
     /// The default chord, as [`KeyChord`] formats it.
     pub default: String,
     /// The chord it is bound to instead.
@@ -108,12 +108,12 @@ pub struct ReplacedKeyBinding {
 #[derive(Reflect, Clone, Debug, Default, PartialEq)]
 #[reflect(Default)]
 pub struct RemovedKeyBinding {
-    /// The id of the action.
-    pub action: String,
+    /// The id of the operation.
+    pub operation: String,
     /// The context of the binding.
     pub context: String,
-    /// The arguments the action runs with.
-    pub args: Vec<SavedActionArg>,
+    /// The arguments the operation runs with.
+    pub args: Vec<SavedOperationArg>,
     /// The default chord, as [`KeyChord`] formats it.
     pub chord: String,
 }
@@ -121,17 +121,17 @@ pub struct RemovedKeyBinding {
 /// One argument of a saved binding.
 #[derive(Reflect, Clone, Debug, Default, PartialEq)]
 #[reflect(Default)]
-pub struct SavedActionArg {
+pub struct SavedOperationArg {
     /// The parameter name.
     pub name: String,
     /// The value.
-    pub value: SavedActionValue,
+    pub value: SavedOperationValue,
 }
 
-/// The value of a [`SavedActionArg`]. Entities are not saved.
+/// The value of a [`SavedOperationArg`]. Entities are not saved.
 #[derive(Reflect, Clone, Debug, PartialEq)]
 #[reflect(Default)]
-pub enum SavedActionValue {
+pub enum SavedOperationValue {
     /// A boolean.
     Bool(bool),
     /// An integer.
@@ -142,7 +142,7 @@ pub enum SavedActionValue {
     String(String),
 }
 
-impl Default for SavedActionValue {
+impl Default for SavedOperationValue {
     fn default() -> Self {
         Self::Bool(false)
     }
@@ -152,7 +152,7 @@ impl ReplacedKeyBinding {
     /// The change this describes, or `None` when a chord does not parse.
     pub fn to_override(&self) -> Option<KeyBindingOverride> {
         Some(KeyBindingOverride {
-            default: binding(&self.action, &self.context, &self.args, &self.default)?,
+            default: binding(&self.operation, &self.context, &self.args, &self.default)?,
             chord: Some(self.chord.parse().ok()?),
         })
     }
@@ -162,7 +162,7 @@ impl RemovedKeyBinding {
     /// The change this describes, or `None` when the chord does not parse.
     pub fn to_override(&self) -> Option<KeyBindingOverride> {
         Some(KeyBindingOverride {
-            default: binding(&self.action, &self.context, &self.args, &self.chord)?,
+            default: binding(&self.operation, &self.context, &self.args, &self.chord)?,
             chord: None,
         })
     }
@@ -177,21 +177,21 @@ impl SavedKeyBindings {
             let Some(args) = saved_args(&binding.args) else {
                 debug!(
                     "did not save the binding of `{}`: it has an entity argument",
-                    binding.action
+                    binding.operation
                 );
                 continue;
             };
-            let (action, context) = (binding.action.to_string(), binding.context.to_string());
+            let (operation, context) = (binding.operation.to_string(), binding.context.to_string());
             match change.chord {
                 Some(chord) => saved.replaced.push(ReplacedKeyBinding {
-                    action,
+                    operation,
                     context,
                     args,
                     default: binding.chord.to_string(),
                     chord: chord.to_string(),
                 }),
                 None => saved.removed.push(RemovedKeyBinding {
-                    action,
+                    operation,
                     context,
                     args,
                     chord: binding.chord.to_string(),
@@ -215,17 +215,17 @@ impl SavedKeyBindings {
     }
 }
 
-fn saved_args(args: &ActionArgs) -> Option<Vec<SavedActionArg>> {
+fn saved_args(args: &OperationArgs) -> Option<Vec<SavedOperationArg>> {
     args.iter()
         .map(|(name, value)| {
             let value = match value {
-                ActionValue::Bool(value) => SavedActionValue::Bool(*value),
-                ActionValue::Int(value) => SavedActionValue::Int(*value),
-                ActionValue::Float(value) => SavedActionValue::Float(*value),
-                ActionValue::String(value) => SavedActionValue::String(value.clone()),
-                ActionValue::Entity(_) => return None,
+                OperationValue::Bool(value) => SavedOperationValue::Bool(*value),
+                OperationValue::Int(value) => SavedOperationValue::Int(*value),
+                OperationValue::Float(value) => SavedOperationValue::Float(*value),
+                OperationValue::String(value) => SavedOperationValue::String(value.clone()),
+                OperationValue::Entity(_) => return None,
             };
-            Some(SavedActionArg {
+            Some(SavedOperationArg {
                 name: name.into(),
                 value,
             })
@@ -234,25 +234,25 @@ fn saved_args(args: &ActionArgs) -> Option<Vec<SavedActionArg>> {
 }
 
 fn binding(
-    action: &str,
+    operation: &str,
     context: &str,
-    args: &[SavedActionArg],
+    args: &[SavedOperationArg],
     chord: &str,
 ) -> Option<KeyBinding> {
-    let mut action_args = ActionArgs::new();
+    let mut operation_args = OperationArgs::new();
     for arg in args {
         let value = match &arg.value {
-            SavedActionValue::Bool(value) => ActionValue::Bool(*value),
-            SavedActionValue::Int(value) => ActionValue::Int(*value),
-            SavedActionValue::Float(value) => ActionValue::Float(*value),
-            SavedActionValue::String(value) => ActionValue::String(value.clone()),
+            SavedOperationValue::Bool(value) => OperationValue::Bool(*value),
+            SavedOperationValue::Int(value) => OperationValue::Int(*value),
+            SavedOperationValue::Float(value) => OperationValue::Float(*value),
+            SavedOperationValue::String(value) => OperationValue::String(value.clone()),
         };
-        action_args.set(arg.name.clone(), value);
+        operation_args.set(arg.name.clone(), value);
     }
     let chord: KeyChord = chord.parse().ok()?;
     Some(
-        KeyBinding::new(chord, Cow::Owned(action.into()))
-            .with_args(action_args)
+        KeyBinding::new(chord, Cow::Owned(operation.into()))
+            .with_args(operation_args)
             .in_context(Cow::Owned(context.into())),
     )
 }
@@ -267,19 +267,19 @@ struct KeyBindingSettingsState {
 
 fn apply_saved_key_bindings(
     saved: Res<SavedKeyBindings>,
-    mut keymap: ResMut<ActionKeymap>,
+    mut keymap: ResMut<OperationKeymap>,
     mut state: ResMut<KeyBindingSettingsState>,
 ) {
     for replaced in saved.replaced.iter().filter(|r| r.to_override().is_none()) {
         warn!(
             "Kept a saved key binding of `{}` that could not be read: `{}` to `{}`",
-            replaced.action, replaced.default, replaced.chord
+            replaced.operation, replaced.default, replaced.chord
         );
     }
     for removed in saved.removed.iter().filter(|r| r.to_override().is_none()) {
         warn!(
             "Kept a saved key binding of `{}` that could not be read: `{}`",
-            removed.action, removed.chord
+            removed.operation, removed.chord
         );
     }
     state.pending = saved
@@ -291,7 +291,7 @@ fn apply_saved_key_bindings(
 }
 
 fn apply_pending_key_bindings(
-    mut keymap: ResMut<ActionKeymap>,
+    mut keymap: ResMut<OperationKeymap>,
     mut state: ResMut<KeyBindingSettingsState>,
 ) {
     let before = state.pending.len();
@@ -301,7 +301,7 @@ fn apply_pending_key_bindings(
             if !keymap.apply_override(&change) {
                 debug!(
                     "a saved key binding of `{}` met a binding changed in this run",
-                    change.default.action
+                    change.default.operation
                 );
             }
         } else {
@@ -314,7 +314,7 @@ fn apply_pending_key_bindings(
 }
 
 fn store_key_bindings(
-    keymap: Res<ActionKeymap>,
+    keymap: Res<OperationKeymap>,
     mut saved: ResMut<SavedKeyBindings>,
     mut state: ResMut<KeyBindingSettingsState>,
     mut commands: Commands,
@@ -368,22 +368,22 @@ mod tests {
     use bevy_time::TimeUpdateStrategy;
 
     use super::*;
-    use crate::{prelude::*, EditorActionsPlugin};
+    use crate::{prelude::*, OperationsPlugin};
 
     struct Open;
 
-    impl EditorAction for Open {
+    impl Operation for Open {
         const ID: &'static str = "test.open";
         const LABEL: &'static str = "Open";
 
-        fn run() -> impl ActionSystem {
-            action_system(|In(_): In<ActionArgs>| ActionResult::Finished)
+        fn run() -> impl OperationSystem {
+            operation_system(|In(_): In<OperationArgs>| OperationResult::Finished)
         }
     }
 
     fn settings_dir(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(alloc::format!(
-            "bevy_editor_actions_{name}_{}",
+            "bevy_operations_{name}_{}",
             std::process::id()
         ));
         let _ = fs::remove_dir_all(&dir);
@@ -412,17 +412,17 @@ mod tests {
         app.add_plugins((
             TaskPoolPlugin::default(),
             bevy_time::TimePlugin,
-            EditorActionsPlugin,
+            OperationsPlugin,
         ))
         .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_millis(
             100,
         )))
-        .register_editor_action::<Open>()
-        .bind_editor_action::<Open>(KeyChord::character('o').with_ctrl())
+        .register_operation::<Open>()
+        .bind_operation::<Open>(KeyChord::character('o').with_ctrl())
         .add_key_binding(KeyBinding::of::<Open>(KeyChord::code(KeyCode::F2)).in_context("panel"))
-        .bind_editor_action_by_id(
+        .bind_operation_by_id(
             Open::ID,
-            ActionArgs::new().with("path", "a.txt").with("lines", 3),
+            OperationArgs::new().with("path", "a.txt").with("lines", 3),
             KeyChord::character('a').with_alt(),
         );
         let settings = SettingsPlugin::new(dir.to_str().unwrap());
@@ -457,14 +457,14 @@ mod tests {
 
     fn chords(app: &App) -> Vec<(String, String)> {
         app.world()
-            .resource::<ActionKeymap>()
+            .resource::<OperationKeymap>()
             .iter()
             .map(|binding| (binding.context.to_string(), binding.chord.to_string()))
             .collect()
     }
 
-    fn keymap(app: &mut App) -> Mut<'_, ActionKeymap> {
-        app.world_mut().resource_mut::<ActionKeymap>()
+    fn keymap(app: &mut App) -> Mut<'_, OperationKeymap> {
+        app.world_mut().resource_mut::<OperationKeymap>()
     }
 
     #[test]
@@ -477,10 +477,10 @@ mod tests {
             let mut app = keys_app(&dir, setup);
             keymap(&mut app).replace(
                 Open::ID,
-                &ActionArgs::new().with("path", "a.txt").with("lines", 3),
+                &OperationArgs::new().with("path", "a.txt").with("lines", 3),
                 KeyChord::code(KeyCode::KeyW).with_alt(),
             );
-            keymap(&mut app).remove(Open::ID, &ActionArgs::new());
+            keymap(&mut app).remove(Open::ID, &OperationArgs::new());
             app.update();
             exit(&mut app);
             let text = read_settings(&dir).unwrap();
@@ -508,7 +508,7 @@ mod tests {
 
         let mut app = keys_app(&dir, Setup::SettingsFirst);
         frames(&mut app, 5);
-        keymap(&mut app).remove(Open::ID, &ActionArgs::new());
+        keymap(&mut app).remove(Open::ID, &OperationArgs::new());
         frames(&mut app, 5);
         assert_eq!(read_settings(&dir), None);
         frames(&mut app, 10);
@@ -519,8 +519,9 @@ mod tests {
         fs::remove_dir_all(&dir).unwrap();
     }
 
-    const UNREADABLE: &str = "[[keybindings.replaced]]\naction = \"test.open\"\ncontext = \"global\"\nargs = []\ndefault = \"Ctrl+O\"\nchord = \"Ctrl+Nope\"\n";
-    const UNBOUND: &str = "[[keybindings.removed]]\naction = \"later.action\"\ncontext = \"global\"\nargs = []\nchord = \"F3\"\n";
+    const UNREADABLE: &str = "[[keybindings.replaced]]\noperation = \"test.open\"\ncontext = \"global\"\nargs = []\ndefault = \"Ctrl+O\"\nchord = \"Ctrl+Nope\"\n";
+    const UNBOUND: &str = "[[keybindings.removed]]\noperation = \"later.action\"\ncontext = \"global\"\nargs = []\nchord = \"F3\"\n";
+    const UNDER_ACTION_KEY: &str = "[[keybindings.replaced]]\naction = \"test.open\"\ncontext = \"global\"\nargs = []\ndefault = \"Ctrl+O\"\nchord = \"Alt+KeyW\"\n\n[[keybindings.removed]]\noperation = \"test.open\"\ncontext = \"panel\"\nargs = []\nchord = \"F2\"\n";
 
     #[test]
     fn saved_changes_that_cannot_be_used_are_written_back_untouched() {
@@ -542,13 +543,13 @@ mod tests {
         let mut app = keys_app(&dir, Setup::SettingsFirst);
         keymap(&mut app).remove(
             Open::ID,
-            &ActionArgs::new().with("path", "a.txt").with("lines", 3),
+            &OperationArgs::new().with("path", "a.txt").with("lines", 3),
         );
         app.update();
         exit(&mut app);
         let saved = app.world().resource::<SavedKeyBindings>();
         let replaced: Vec<&str> = saved.replaced.iter().map(|r| r.chord.as_str()).collect();
-        let removed: Vec<&str> = saved.removed.iter().map(|r| r.action.as_str()).collect();
+        let removed: Vec<&str> = saved.removed.iter().map(|r| r.operation.as_str()).collect();
         assert_eq!(replaced, ["Ctrl+Nope"]);
         assert_eq!(removed, [Open::ID, "later.action"]);
         let text = read_settings(&dir).unwrap();
@@ -556,6 +557,18 @@ mod tests {
             text.contains("Ctrl+Nope") && text.contains("later.action"),
             "{text}"
         );
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn an_entry_with_an_unknown_key_is_ignored_and_the_other_list_still_loads() {
+        let dir = settings_dir("unknown_key");
+        write_settings(&dir, UNDER_ACTION_KEY);
+        let app = keys_app(&dir, Setup::SettingsFirst);
+        let chords = chords(&app);
+        assert!(!chords.contains(&("global".to_string(), "Alt+KeyW".to_string())));
+        assert!(!chords.contains(&("panel".to_string(), "F2".to_string())));
+        assert_eq!(app.world().resource::<SavedKeyBindings>().removed.len(), 1);
         fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -568,8 +581,8 @@ mod tests {
         frames(&mut app, 3);
         assert_eq!(
             app.world()
-                .resource::<ActionKeymap>()
-                .chord_for("later.action", &ActionArgs::new()),
+                .resource::<OperationKeymap>()
+                .chord_for("later.action", &OperationArgs::new()),
             None
         );
         exit(&mut app);
@@ -581,7 +594,7 @@ mod tests {
     fn nothing_is_saved_without_the_key_binding_settings_plugin() {
         let dir = settings_dir("not_opted_in");
         let mut app = keys_app(&dir, Setup::SettingsOnly);
-        keymap(&mut app).remove(Open::ID, &ActionArgs::new());
+        keymap(&mut app).remove(Open::ID, &OperationArgs::new());
         app.update();
         exit(&mut app);
         assert!(!app.world().contains_resource::<SavedKeyBindings>());

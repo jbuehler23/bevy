@@ -1,21 +1,21 @@
 use bevy_a11y::AccessibilityNode;
 use bevy_ecs::{entity::Entity, world::World};
-use bevy_editor_actions::{EditorActionsWorldExt, RunAction};
 use bevy_feathers::{
     focus::FocusIndicator,
     theme::{ThemeBorderColor, ThemeTextColor},
     tokens,
 };
 use bevy_input_focus::Focusable;
+use bevy_operations::{OperationsWorldExt, RunOperation};
 use bevy_picking::{cursor::EntityCursor, hover::Hovered};
 use bevy_text::{LineBreak, TextLayout};
 use bevy_ui::{px, Node, UiRect, Val};
 use bevy_ui_widgets::Button;
 use bevy_window::SystemCursorIcon;
 
-pub(crate) fn bind_value_link(world: &mut World, value: Entity, run: RunAction) {
+pub(crate) fn bind_value_link(world: &mut World, value: Entity, run: RunOperation) {
     if !world
-        .is_editor_action_available_with(&run.id, run.args.clone())
+        .is_operation_available_with(&run.id, run.args.clone())
         .unwrap_or(false)
     {
         return;
@@ -43,7 +43,7 @@ pub(crate) fn bind_value_link(world: &mut World, value: Entity, run: RunAction) 
 
 pub(super) fn unbind_value_link(world: &mut World, value: Entity) {
     let mut value = world.entity_mut(value);
-    if !value.contains::<RunAction>() {
+    if !value.contains::<RunOperation>() {
         return;
     }
     if let Some(mut node) = value.get_mut::<Node>() {
@@ -53,7 +53,7 @@ pub(super) fn unbind_value_link(world: &mut World, value: Entity) {
     }
     value
         .remove::<(
-            RunAction,
+            RunOperation,
             Button,
             AccessibilityNode,
             Focusable,

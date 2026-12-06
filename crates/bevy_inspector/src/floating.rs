@@ -42,7 +42,6 @@ use bevy_ecs::{
     schedule::{common_conditions::resource_changed, IntoScheduleConfigs},
     system::{Commands, Local, Query, Res, ResMut, SystemParam},
 };
-use bevy_editor_actions::{ActionArgs, ActionContextMenu, RunAction};
 use bevy_feathers::{
     constants::{fonts, icons, size},
     controls::{ButtonVariant, FeathersToolButton},
@@ -52,6 +51,7 @@ use bevy_feathers::{
     tokens, FeathersPlugins,
 };
 use bevy_math::{Rect, Vec2};
+use bevy_operations::{OperationArgs, OperationContextMenu, RunOperation};
 use bevy_picking::Pickable;
 use bevy_scene::prelude::*;
 use bevy_text::{FontSourceTemplate, FontWeight};
@@ -63,11 +63,11 @@ use bevy_ui::{
 use bevy_ui_widgets::{Dialog, DialogDragHandle, DialogResize, DialogStack, DockEdge, DockSystems};
 
 use crate::{
-    actions::{ClosePanel, PANEL_CONTEXT},
     dock::{
         build_panel_body, default_edge, follow_inspector_panels, panel_revision,
         see_through_empty_groups, BuiltPanel, InspectorPanel, InspectorPanels, OpenInspectorPanel,
     },
+    operations::{ClosePanel, PANEL_CONTEXT},
     overlay::toolbar,
     presentation::{
         InspectorLayoutReset, InspectorPresentation, InspectorPresentationAppExt,
@@ -385,9 +385,9 @@ fn floating_box(key: String, rect: Rect) -> impl Scene {
     let marker = FloatingPanelBox { key: key.clone() };
     let title = FloatingPanelTitle(key.clone());
     let body = FloatingPanelBody(key.clone());
-    let menu =
-        ActionContextMenu::new(PANEL_CONTEXT).with_args(ActionArgs::new().with("key", key.clone()));
-    let close = RunAction::new::<ClosePanel>().with_args(ClosePanel::args(key));
+    let menu = OperationContextMenu::new(PANEL_CONTEXT)
+        .with_args(OperationArgs::new().with("key", key.clone()));
+    let close = RunOperation::new::<ClosePanel>().with_args(ClosePanel::args(key));
     let transform = UiTransform::from_translation(Val2::px(rect.min.x, rect.min.y));
     let size = rect.size();
     bsn! {

@@ -102,7 +102,7 @@ use crate::{
     PanelSync,
 };
 
-pub mod actions;
+pub mod operations;
 
 /// The default number of rows an archetype list shows. The count line says how many more match.
 pub const MAX_ARCHETYPE_ROWS: usize = 500;
@@ -305,7 +305,7 @@ struct Found {
 }
 
 /// Registers the archetype list panel, its synchronization systems, the row context menu and its
-/// actions. It adds [`InspectorPlugin`] if needed.
+/// operations. It adds [`InspectorPlugin`] if needed.
 #[derive(Default)]
 pub struct InspectorArchetypesPlugin;
 
@@ -339,7 +339,7 @@ impl Plugin for InspectorArchetypesPlugin {
                     .before(EditableTextSystems)
                     .before(UiSystems::Prepare),
             );
-        actions::build(app);
+        operations::build(app);
     }
 }
 
@@ -911,7 +911,7 @@ fn write_rows(
             }
         }
         if let Some(header) = descendant_with::<FeathersTreeItemHeader>(world, row) {
-            actions::describe_row(world, header, content, old.is_none());
+            operations::describe_row(world, header, content, old.is_none());
         }
     }
 

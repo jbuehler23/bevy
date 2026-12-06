@@ -1,4 +1,4 @@
-//! The row tooltips and the row context menu of the diagnostic list, and its actions.
+//! The row tooltips and the row context menu of the diagnostic list, and its operations.
 
 use alloc::{
     format,
@@ -19,17 +19,17 @@ use bevy_ecs::{
     system::{Commands, In, Query, Res, ResMut},
     world::World,
 };
-use bevy_editor_actions::{
-    action_menu_items, action_system, availability_system, reason_system, ActionArgs,
-    ActionContextMenuAppExt, ActionContextMenus, ActionMenuEntry, ActionParam, ActionResult,
-    ActionSystem, ActionValueKind, AvailabilitySystem, EditorAction, EditorActions,
-    EditorActionsAppExt, ReasonSystem, ShowActionContextMenu,
-};
 use bevy_feathers::{
     controls::{FeathersTooltipContent, FeathersTreeItemHeader},
     theme::ThemedText,
 };
 use bevy_log::warn;
+use bevy_operations::{
+    availability_system, operation_menu_items, operation_system, reason_system, AvailabilitySystem,
+    Operation, OperationArgs, OperationContextMenuAppExt, OperationContextMenus,
+    OperationMenuEntry, OperationParam, OperationResult, OperationSystem, OperationUndo,
+    OperationValueKind, Operations, OperationsAppExt, ReasonSystem, ShowOperationContextMenu,
+};
 use bevy_scene::{bsn, Scene};
 use bevy_text::{LineBreak, TextLayout};
 use bevy_ui::{widget::Text, UiSystems};
@@ -46,9 +46,9 @@ use crate::diagnostics::{format_measurement, set_diagnostic_enabled, DiagnosticR
 /// "Disable" by the diagnostic's state.
 pub const DIAGNOSTIC_CONTEXT: &str = "inspector.diagnostic";
 
-const PATH_PARAM: ActionParam = ActionParam::new(
+const PATH_PARAM: OperationParam = OperationParam::new(
     "path",
-    ActionValueKind::String,
+    OperationValueKind::String,
     "The path of a diagnostic, such as frame_time",
 )
 .required();
@@ -62,15 +62,15 @@ pub struct DiagnosticRowMenu {
 }
 
 pub(super) fn build(app: &mut App) {
-    app.register_editor_action::<ToggleDiagnostic>()
-        .register_editor_action::<CopyDiagnosticPath>()
+    app.register_operation::<ToggleDiagnostic>()
+        .register_operation::<CopyDiagnosticPath>()
         .add_context_menu_entry(
             DIAGNOSTIC_CONTEXT,
-            ActionMenuEntry::action::<ToggleDiagnostic>(),
+            OperationMenuEntry::operation::<ToggleDiagnostic>(),
         )
         .add_context_menu_entry(
             DIAGNOSTIC_CONTEXT,
-            ActionMenuEntry::action::<CopyDiagnosticPath>(),
+            OperationMenuEntry::operation::<CopyDiagnosticPath>(),
         )
         .init_resource::<ShownDiagnosticTooltip>()
         .add_observer(open_diagnostic_row_menu)
@@ -91,13 +91,13 @@ pub(super) fn build(app: &mut App) {
 }
 
 /// The target arguments of the diagnostic at `path`.
-pub fn diagnostic_args(path: &DiagnosticPath) -> ActionArgs {
-    ActionArgs::new().with("path", path.as_str().to_string())
+pub fn diagnostic_args(path: &DiagnosticPath) -> OperationArgs {
+    OperationArgs::new().with("path", path.as_str().to_string())
 }
 
 fn diagnostic_arg<'w>(
     world: &'w World,
-    args: &ActionArgs,
+    args: &OperationArgs,
 ) -> Result<&'w bevy_diagnostic::Diagnostic, &'static str> {
     let path = args.get_str("path").ok_or("No path given")?;
     world
@@ -239,8 +239,8 @@ fn open_diagnostic_row_menu(
     request: On<ContextMenuRequest>,
     headers: Query<&DiagnosticRowMenu>,
     store: Option<Res<DiagnosticsStore>>,
-    menus: Res<ActionContextMenus>,
-    actions: Res<EditorActions>,
+    menus: Res<OperationContextMenus>,
+    operations: Res<Operations>,
     mut commands: Commands,
 ) {
     let Ok(menu) = headers.get(request.entity) else {
@@ -251,28 +251,28 @@ fn open_diagnostic_row_menu(
         .and_then(|store| store.get(&menu.path))
         .is_none_or(|diagnostic| diagnostic.is_enabled);
     let entries = toggle_labeled(menus.entries(DIAGNOSTIC_CONTEXT), enabled);
-    let items = action_menu_items(&entries, &actions, &diagnostic_args(&menu.path));
+    let items = operation_menu_items(&entries, &operations, &diagnostic_args(&menu.path));
     if items.is_empty() {
         return;
     }
-    commands.trigger(ShowActionContextMenu {
+    commands.trigger(ShowOperationContextMenu {
         request: request.event().clone(),
         items,
     });
 }
 
-fn toggle_labeled(entries: &[ActionMenuEntry], enabled: bool) -> Vec<ActionMenuEntry> {
+fn toggle_labeled(entries: &[OperationMenuEntry], enabled: bool) -> Vec<OperationMenuEntry> {
     entries
         .iter()
         .map(|entry| match entry {
-            ActionMenuEntry::Action {
+            OperationMenuEntry::Operation {
                 id, label: None, ..
             } if id == ToggleDiagnostic::ID => entry.clone().with_label(match enabled {
                 true => "Disable",
                 false => "Enable",
             }),
-            ActionMenuEntry::Submenu { title, entries } => {
-                ActionMenuEntry::submenu(title.clone(), toggle_labeled(entries, enabled))
+            OperationMenuEntry::Submenu { title, entries } => {
+                OperationMenuEntry::submenu(title.clone(), toggle_labeled(entries, enabled))
             }
             other => other.clone(),
         })
@@ -283,89 +283,91 @@ fn toggle_labeled(entries: &[ActionMenuEntry], enabled: bool) -> Vec<ActionMenuE
 /// disabled. A disabled diagnostic takes no new measurements and keeps the ones it has.
 pub struct ToggleDiagnostic;
 
-impl EditorAction for ToggleDiagnostic {
+impl Operation for ToggleDiagnostic {
     const ID: &'static str = "inspector.diagnostic.toggle";
     const LABEL: &'static str = "Enable or Disable Diagnostic";
     const DESCRIPTION: &'static str = "Enables a disabled diagnostic or disables an enabled one";
-    const PARAMETERS: &'static [ActionParam] = &[PATH_PARAM];
+    const PARAMETERS: &'static [OperationParam] = &[PATH_PARAM];
+    const UNDO: OperationUndo = OperationUndo::Skipped;
 
-    fn run() -> impl ActionSystem {
-        action_system(toggle_diagnostic)
+    fn run() -> impl OperationSystem {
+        operation_system(toggle_diagnostic)
     }
 
     fn availability() -> impl AvailabilitySystem {
-        availability_system(|In(args): In<ActionArgs>, world: &World| {
+        availability_system(|In(args): In<OperationArgs>, world: &World| {
             diagnostic_arg(world, &args).is_ok()
         })
     }
 
     fn unavailable_reason() -> impl ReasonSystem {
-        reason_system(|In(args): In<ActionArgs>, world: &World| {
+        reason_system(|In(args): In<OperationArgs>, world: &World| {
             diagnostic_arg(world, &args).err().map(Into::into)
         })
     }
 }
 
-fn toggle_diagnostic(In(args): In<ActionArgs>, world: &mut World) -> ActionResult {
+fn toggle_diagnostic(In(args): In<OperationArgs>, world: &mut World) -> OperationResult {
     let Ok((path, enabled)) = diagnostic_arg(world, &args)
         .map(|diagnostic| (diagnostic.path().clone(), diagnostic.is_enabled))
     else {
-        return ActionResult::Canceled;
+        return OperationResult::Canceled;
     };
     set_diagnostic_enabled(world, &path, !enabled);
     if let Some(mut sync) = world.get_resource_mut::<DiagnosticListSync>() {
         sync.set_dirty();
     }
-    ActionResult::Finished
+    OperationResult::Finished
 }
 
 /// Copies the path of the diagnostic of the `path` argument to the clipboard. Unavailable without
 /// a [`Clipboard`].
 pub struct CopyDiagnosticPath;
 
-impl EditorAction for CopyDiagnosticPath {
+impl Operation for CopyDiagnosticPath {
     const ID: &'static str = "inspector.diagnostic.copy_path";
     const LABEL: &'static str = "Copy Path";
     const DESCRIPTION: &'static str = "Copies the path of a diagnostic";
-    const PARAMETERS: &'static [ActionParam] = &[PATH_PARAM];
+    const PARAMETERS: &'static [OperationParam] = &[PATH_PARAM];
+    const UNDO: OperationUndo = OperationUndo::Skipped;
 
-    fn run() -> impl ActionSystem {
-        action_system(copy_diagnostic_path)
+    fn run() -> impl OperationSystem {
+        operation_system(copy_diagnostic_path)
     }
 
     fn availability() -> impl AvailabilitySystem {
-        availability_system(|In(args): In<ActionArgs>, world: &World| {
+        availability_system(|In(args): In<OperationArgs>, world: &World| {
             copy_blocker(world, &args).is_none()
         })
     }
 
     fn unavailable_reason() -> impl ReasonSystem {
-        reason_system(|In(args): In<ActionArgs>, world: &World| {
+        reason_system(|In(args): In<OperationArgs>, world: &World| {
             copy_blocker(world, &args).map(Into::into)
         })
     }
 }
 
-fn copy_blocker(world: &World, args: &ActionArgs) -> Option<&'static str> {
+fn copy_blocker(world: &World, args: &OperationArgs) -> Option<&'static str> {
     if let Err(reason) = diagnostic_arg(world, args) {
         return Some(reason);
     }
     (!world.contains_resource::<Clipboard>()).then_some("No clipboard")
 }
 
-fn copy_diagnostic_path(In(args): In<ActionArgs>, world: &mut World) -> ActionResult {
+fn copy_diagnostic_path(In(args): In<OperationArgs>, world: &mut World) -> OperationResult {
     if copy_blocker(world, &args).is_some() {
-        return ActionResult::Canceled;
+        return OperationResult::Canceled;
     }
     let Ok(path) = diagnostic_arg(world, &args).map(|diagnostic| diagnostic.path().to_string())
     else {
-        return ActionResult::Canceled;
+        return OperationResult::Canceled;
     };
     match world.resource_mut::<Clipboard>().set_text(path) {
-        Ok(()) => ActionResult::Finished,
+        Ok(()) => OperationResult::Finished,
         Err(error) => {
             warn!("failed to copy the path of a diagnostic: {error:?}");
-            ActionResult::Canceled
+            OperationResult::Canceled
         }
     }
 }

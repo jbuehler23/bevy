@@ -6,43 +6,46 @@ use bevy_ecs::{
 };
 use bevy_platform::collections::HashMap;
 
-use crate::{ActionArgs, ActionParam, ActionResult, EditorAction};
+use crate::{Operation, OperationArgs, OperationParam, OperationResult, OperationUndo};
 
-/// The registered editor actions, in registration order.
+/// The registered operations, in registration order.
 ///
-/// Add actions with [`register_editor_action`](crate::EditorActionsAppExt::register_editor_action)
-/// or [`register_editor_action_with`](crate::EditorActionsAppExt::register_editor_action_with).
+/// Add operations with [`register_operation`](crate::OperationsAppExt::register_operation)
+/// or [`register_operation_with`](crate::OperationsAppExt::register_operation_with).
 #[derive(Resource, Default)]
-pub struct EditorActions {
-    entries: Vec<ActionEntry>,
+pub struct Operations {
+    entries: Vec<OperationEntry>,
     index: HashMap<Cow<'static, str>, usize>,
 }
 
-/// The descriptive part of a registered action, for menus and listings.
+/// The descriptive part of a registered operation, for menus and listings.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ActionInfo {
+pub struct OperationInfo {
     id: Cow<'static, str>,
     label: Cow<'static, str>,
     description: Cow<'static, str>,
-    parameters: Cow<'static, [ActionParam]>,
+    parameters: Cow<'static, [OperationParam]>,
+    undo: OperationUndo,
 }
 
-impl ActionInfo {
-    /// Creates info with an empty description and no parameters.
+impl OperationInfo {
+    /// Creates info with an empty description, no parameters and [`OperationUndo::Recorded`].
     pub fn new(id: impl Into<Cow<'static, str>>, label: impl Into<Cow<'static, str>>) -> Self {
         Self {
             id: id.into(),
             label: label.into(),
             description: Cow::Borrowed(""),
             parameters: Cow::Borrowed(&[]),
+            undo: OperationUndo::Recorded,
         }
     }
 
     /// The info declared by `A`.
-    pub fn of<A: EditorAction>() -> Self {
+    pub fn of<A: Operation>() -> Self {
         Self::new(A::ID, A::LABEL)
             .with_description(A::DESCRIPTION)
             .with_parameters(A::PARAMETERS)
+            .with_undo(A::UNDO)
     }
 
     /// Sets the description.
@@ -52,8 +55,17 @@ impl ActionInfo {
     }
 
     /// Sets the declared parameters.
-    pub fn with_parameters(mut self, parameters: impl Into<Cow<'static, [ActionParam]>>) -> Self {
+    pub fn with_parameters(
+        mut self,
+        parameters: impl Into<Cow<'static, [OperationParam]>>,
+    ) -> Self {
         self.parameters = parameters.into();
+        self
+    }
+
+    /// Sets how a run relates to the undo history.
+    pub fn with_undo(mut self, undo: OperationUndo) -> Self {
+        self.undo = undo;
         self
     }
 
@@ -72,9 +84,14 @@ impl ActionInfo {
         &self.description
     }
 
-    /// The arguments the action accepts.
-    pub fn parameters(&self) -> &[ActionParam] {
+    /// The arguments the operation accepts.
+    pub fn parameters(&self) -> &[OperationParam] {
         &self.parameters
+    }
+
+    /// How a run relates to the undo history.
+    pub fn undo(&self) -> OperationUndo {
+        self.undo
     }
 
     pub(crate) fn id_cow(&self) -> &Cow<'static, str> {
@@ -82,44 +99,44 @@ impl ActionInfo {
     }
 }
 
-pub(crate) struct ActionEntry {
-    pub(crate) info: ActionInfo,
-    pub(crate) run: SystemId<In<ActionArgs>, ActionResult>,
-    pub(crate) available: Option<SystemId<In<ActionArgs>, bool>>,
-    pub(crate) reason: Option<SystemId<In<ActionArgs>, Option<String>>>,
+pub(crate) struct OperationEntry {
+    pub(crate) info: OperationInfo,
+    pub(crate) run: SystemId<In<OperationArgs>, OperationResult>,
+    pub(crate) available: Option<SystemId<In<OperationArgs>, bool>>,
+    pub(crate) reason: Option<SystemId<In<OperationArgs>, Option<String>>>,
 }
 
-impl EditorActions {
-    /// Returns the action registered under `id`.
-    pub fn get(&self, id: &str) -> Option<&ActionInfo> {
+impl Operations {
+    /// Returns the operation registered under `id`.
+    pub fn get(&self, id: &str) -> Option<&OperationInfo> {
         self.entry(id).map(|entry| &entry.info)
     }
 
-    /// Returns true if an action is registered under `id`.
+    /// Returns true if an operation is registered under `id`.
     pub fn contains(&self, id: &str) -> bool {
         self.index.contains_key(id)
     }
 
-    /// Iterates over the registered actions in registration order.
-    pub fn iter(&self) -> impl Iterator<Item = &ActionInfo> {
+    /// Iterates over the registered operations in registration order.
+    pub fn iter(&self) -> impl Iterator<Item = &OperationInfo> {
         self.entries.iter().map(|entry| &entry.info)
     }
 
-    /// The number of registered actions.
+    /// The number of registered operations.
     pub fn len(&self) -> usize {
         self.entries.len()
     }
 
-    /// Returns true if no actions are registered.
+    /// Returns true if no operations are registered.
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
     }
 
-    pub(crate) fn entry(&self, id: &str) -> Option<&ActionEntry> {
+    pub(crate) fn entry(&self, id: &str) -> Option<&OperationEntry> {
         self.index.get(id).map(|&index| &self.entries[index])
     }
 
-    pub(crate) fn insert(&mut self, entry: ActionEntry) -> Option<ActionEntry> {
+    pub(crate) fn insert(&mut self, entry: OperationEntry) -> Option<OperationEntry> {
         match self.index.get(entry.info.id()) {
             Some(&index) => Some(core::mem::replace(&mut self.entries[index], entry)),
             None => {
@@ -131,7 +148,7 @@ impl EditorActions {
         }
     }
 
-    pub(crate) fn remove(&mut self, id: &str) -> Option<ActionEntry> {
+    pub(crate) fn remove(&mut self, id: &str) -> Option<OperationEntry> {
         let index = self.index.remove(id)?;
         let entry = self.entries.remove(index);
         for (position, moved) in self.entries.iter().enumerate().skip(index) {

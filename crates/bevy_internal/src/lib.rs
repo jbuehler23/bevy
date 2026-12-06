@@ -48,8 +48,6 @@ pub use bevy_diagnostic as diagnostic;
 pub use bevy_ecs as ecs;
 #[cfg(feature = "bevy_editor")]
 pub use bevy_editor as editor;
-#[cfg(feature = "bevy_editor_actions")]
-pub use bevy_editor_actions as editor_actions;
 #[cfg(feature = "bevy_extract")]
 pub use bevy_extract as extract;
 #[cfg(feature = "bevy_feathers")]
@@ -79,6 +77,8 @@ pub use bevy_material as material;
 pub use bevy_math as math;
 #[cfg(feature = "bevy_mesh")]
 pub use bevy_mesh as mesh;
+#[cfg(feature = "bevy_operations")]
+pub use bevy_operations as operations;
 #[cfg(feature = "bevy_pbr")]
 pub use bevy_pbr as pbr;
 #[cfg(feature = "bevy_picking")]

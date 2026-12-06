@@ -1,6 +1,6 @@
 use super::*;
 use crate::{
-    actions::COMPONENT_CONTEXT, entity_tree::InspectorUi, InspectableEntity,
+    entity_tree::InspectorUi, operations::COMPONENT_CONTEXT, InspectableEntity,
     InspectorPanelPlacement, OpenInspectorPanel,
 };
 use bevy_app::{App, TaskPoolPlugin};
@@ -8,15 +8,15 @@ use bevy_asset::{AssetApp, AssetPlugin};
 use bevy_camera::visibility::Visibility;
 use bevy_clipboard::{Clipboard, ClipboardRead};
 use bevy_ecs::{component::ComponentInfo, name::Name, resource::Resource};
-use bevy_editor_actions::{
-    ActionArgs, ActionContextMenu, ActionContextMenus, ActionMenuEntry, ActionMenuItem,
-    ActionResult, EditorAction, EditorActionsWorldExt, ShowActionContextMenu,
-};
 use bevy_feathers::controls::FeathersTreeItemHeader;
 use bevy_math::Vec2;
+use bevy_operations::{
+    Operation, OperationArgs, OperationContextMenu, OperationContextMenus, OperationMenuEntry,
+    OperationMenuItem, OperationResult, OperationsWorldExt, ShowOperationContextMenu,
+};
 use bevy_ui_widgets::{ContextMenuRequest, DockEdge};
 
-use super::actions::{CopyEntityId, QueryEntitiesWith, QUERY_RESULT_CONTEXT};
+use super::operations::{CopyEntityId, QueryEntitiesWith, QUERY_RESULT_CONTEXT};
 
 #[derive(Component)]
 struct Health;
@@ -385,7 +385,7 @@ fn query_entities_with_this_names_either_of_two_same_named_components() {
     let list = spawn_list(&mut app);
     for (path, entity) in [("game::Health", first), ("my::game::Health", second)] {
         app.world_mut()
-            .run_editor_action_with::<QueryEntitiesWith>(QueryEntitiesWith::args(path))
+            .run_operation_with::<QueryEntitiesWith>(QueryEntitiesWith::args(path))
             .unwrap();
         assert_eq!(app.world().resource::<QueryListText>().0, path);
         app.update();
@@ -486,7 +486,7 @@ fn clicking_a_row_selects_its_entity_and_the_selection_marks_its_row() {
 }
 
 #[derive(Resource, Default)]
-struct Menus(Vec<Vec<ActionMenuItem>>);
+struct Menus(Vec<Vec<OperationMenuItem>>);
 
 fn menu_labels(app: &mut App, header: Entity) -> Vec<String> {
     app.world_mut().trigger(ContextMenuRequest {
@@ -502,9 +502,9 @@ fn menu_labels(app: &mut App, header: Entity) -> Vec<String> {
         .unwrap_or_default()
         .into_iter()
         .map(|item| match item {
-            ActionMenuItem::Action { label, .. } => label,
-            ActionMenuItem::Separator => "-".into(),
-            ActionMenuItem::Submenu { title, .. } => title,
+            OperationMenuItem::Operation { label, .. } => label,
+            OperationMenuItem::Separator => "-".into(),
+            OperationMenuItem::Submenu { title, .. } => title,
         })
         .collect()
 }
@@ -514,7 +514,7 @@ fn the_row_menu_selects_or_copies_the_entity_id() {
     let mut app = test_app();
     app.init_resource::<Menus>().init_resource::<Clipboard>();
     app.add_observer(
-        |show: On<ShowActionContextMenu>, mut menus: ResMut<Menus>| {
+        |show: On<ShowOperationContextMenu>, mut menus: ResMut<Menus>| {
             menus.0.push(show.items.clone());
         },
     );
@@ -525,7 +525,7 @@ fn the_row_menu_selects_or_copies_the_entity_id() {
         descendant_with::<FeathersTreeItemHeader>(app.world(), row_of(&app, list, entity)).unwrap();
     assert_eq!(
         app.world()
-            .get::<ActionContextMenu>(header)
+            .get::<OperationContextMenu>(header)
             .unwrap()
             .context,
         QUERY_RESULT_CONTEXT
@@ -533,12 +533,12 @@ fn the_row_menu_selects_or_copies_the_entity_id() {
     assert_eq!(menu_labels(&mut app, header), ["Select", "Copy Entity Id"]);
 
     let world = app.world_mut();
-    let args = ActionArgs::new().with("entity", entity);
+    let args = OperationArgs::new().with("entity", entity);
     assert_eq!(
         world
-            .run_editor_action_with::<CopyEntityId>(args.clone())
+            .run_operation_with::<CopyEntityId>(args.clone())
             .unwrap(),
-        ActionResult::Finished
+        OperationResult::Finished
     );
     let ClipboardRead::Ready(Ok(text)) = world.resource_mut::<Clipboard>().fetch_text() else {
         panic!("the clipboard holds no text");
@@ -547,7 +547,7 @@ fn the_row_menu_selects_or_copies_the_entity_id() {
     world.despawn(entity);
     assert_eq!(
         world
-            .editor_action_unavailable_reason(CopyEntityId::ID, args)
+            .operation_unavailable_reason(CopyEntityId::ID, args)
             .unwrap(),
         Some("The entity no longer exists".into())
     );
@@ -564,12 +564,12 @@ fn query_entities_with_this_sets_the_term_and_opens_the_panel() {
     });
     assert!(app
         .world()
-        .resource::<ActionContextMenus>()
+        .resource::<OperationContextMenus>()
         .entries(COMPONENT_CONTEXT)
         .iter()
         .any(|entry| matches!(
             entry,
-            ActionMenuEntry::Action { id, .. } if id == QueryEntitiesWith::ID
+            OperationMenuEntry::Operation { id, .. } if id == QueryEntitiesWith::ID
         )));
 
     let world = app.world_mut();
@@ -579,15 +579,15 @@ fn query_entities_with_this_sets_the_term_and_opens_the_panel() {
         .to_string();
     assert_eq!(
         world
-            .run_editor_action_with::<QueryEntitiesWith>(QueryEntitiesWith::args(path))
+            .run_operation_with::<QueryEntitiesWith>(QueryEntitiesWith::args(path))
             .unwrap(),
-        ActionResult::Finished
+        OperationResult::Finished
     );
     assert_eq!(world.resource::<QueryListText>().0, "Health");
     assert_eq!(world.resource::<Opened>().0, [InspectorPanels::QUERY]);
     assert_eq!(
         world
-            .editor_action_unavailable_reason(
+            .operation_unavailable_reason(
                 QueryEntitiesWith::ID,
                 QueryEntitiesWith::args("no::Such")
             )

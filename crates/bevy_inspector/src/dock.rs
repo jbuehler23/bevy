@@ -7,7 +7,7 @@
 //!
 //! The Panel menu of [`panel_menu`] lists the registered panels and runs [`TogglePanel`] on them,
 //! and after them [`ResetLayout`].
-//! The [`OpenPanel`](crate::OpenPanel), [`ClosePanel`](crate::ClosePanel) and [`TogglePanel`] actions trigger [`OpenInspectorPanel`] and
+//! The [`OpenPanel`](crate::OpenPanel), [`ClosePanel`](crate::ClosePanel) and [`TogglePanel`] operations trigger [`OpenInspectorPanel`] and
 //! [`CloseInspectorPanel`], which open and close panels in every dock. [`InspectorPanels`] keeps
 //! which panels are closed, and a closed panel stays closed until it is opened again, even when it
 //! is registered again.
@@ -27,10 +27,6 @@ use bevy_ecs::{
     system::{Commands, In, Query, Res, ResMut},
     template::template,
 };
-use bevy_editor_actions::{
-    ActionArgs, ActionContextMenu, ActionMenuItem, ActionResult, ActionTooltipOptions,
-    EditorAction, RunAction,
-};
 use bevy_feathers::{
     controls::{
         ButtonVariant, FeathersDock, FeathersMenu, FeathersMenuButton, FeathersMenuItemCheckbox,
@@ -43,6 +39,10 @@ use bevy_feathers::{
 };
 use bevy_log::warn;
 use bevy_math::Rect;
+use bevy_operations::{
+    Operation, OperationArgs, OperationContextMenu, OperationMenuItem, OperationResult,
+    OperationTooltipOptions, RunOperation,
+};
 use bevy_picking::Pickable;
 use bevy_scene::prelude::*;
 use bevy_text::FontSize;
@@ -53,14 +53,14 @@ use bevy_ui_widgets::{
 };
 
 use crate::{
-    action_menu::action_menu_scenes,
-    actions::{ResetLayout, TogglePanel, PANEL_CONTEXT},
     archetype_list::archetype_list_body,
     details_panel::details_body,
     diagnostic_list::diagnostic_list_body,
     entity_tree::entity_tree_body,
     icons,
     observer_list::observer_list_body,
+    operation_menu::operation_menu_scenes,
+    operations::{ResetLayout, TogglePanel, PANEL_CONTEXT},
     pane_header::CenterHeaderRow,
     query_list::query_list_body,
     relationship_graph::relationship_graph_body,
@@ -788,14 +788,14 @@ pub(crate) fn close_inspector_panel(
     Ok(())
 }
 
-pub(crate) fn open_panel(In(args): In<ActionArgs>, mut commands: Commands) -> ActionResult {
+pub(crate) fn open_panel(In(args): In<OperationArgs>, mut commands: Commands) -> OperationResult {
     let Some(key) = args.get_str("key") else {
-        return ActionResult::Canceled;
+        return OperationResult::Canceled;
     };
     let mut open = OpenInspectorPanel::new(key);
     open.group = args.get_entity("group");
     commands.trigger(open);
-    ActionResult::Finished
+    OperationResult::Finished
 }
 
 const NO_DOCK: &str = "Not available without a dock";
@@ -805,7 +805,7 @@ const PANE_GONE: &str = "The pane no longer exists";
 /// it can: always without a `group` argument, and with one only when it is a group of an
 /// [`InspectorDock`].
 fn open_panel_blocker(
-    args: &ActionArgs,
+    args: &OperationArgs,
     docks: &Query<&DockTree, With<InspectorDock>>,
     groups: &Query<&DockNodeBinding>,
 ) -> Option<&'static str> {
@@ -822,7 +822,7 @@ fn open_panel_blocker(
 
 /// Whether [`open_panel`] can show the panel, see [`open_panel_blocker`].
 pub(crate) fn open_panel_available(
-    In(args): In<ActionArgs>,
+    In(args): In<OperationArgs>,
     docks: Query<&DockTree, With<InspectorDock>>,
     groups: Query<&DockNodeBinding>,
 ) -> bool {
@@ -831,35 +831,35 @@ pub(crate) fn open_panel_available(
 
 /// Why [`open_panel`] cannot show the panel in the group of the `group` argument.
 pub(crate) fn open_panel_unavailable_reason(
-    In(args): In<ActionArgs>,
+    In(args): In<OperationArgs>,
     docks: Query<&DockTree, With<InspectorDock>>,
     groups: Query<&DockNodeBinding>,
 ) -> Option<String> {
     open_panel_blocker(&args, &docks, &groups).map(Into::into)
 }
 
-pub(crate) fn close_panel(In(args): In<ActionArgs>, mut commands: Commands) -> ActionResult {
+pub(crate) fn close_panel(In(args): In<OperationArgs>, mut commands: Commands) -> OperationResult {
     let Some(key) = args.get_str("key") else {
-        return ActionResult::Canceled;
+        return OperationResult::Canceled;
     };
     commands.trigger(CloseInspectorPanel::new(key));
-    ActionResult::Finished
+    OperationResult::Finished
 }
 
 pub(crate) fn toggle_panel(
-    In(args): In<ActionArgs>,
+    In(args): In<OperationArgs>,
     panels: Res<InspectorPanels>,
     mut commands: Commands,
-) -> ActionResult {
+) -> OperationResult {
     let Some(key) = args.get_str("key") else {
-        return ActionResult::Canceled;
+        return OperationResult::Canceled;
     };
     if panels.is_closed(key) {
         commands.trigger(OpenInspectorPanel::new(key));
     } else {
         commands.trigger(CloseInspectorPanel::new(key));
     }
-    ActionResult::Finished
+    OperationResult::Finished
 }
 
 /// A panel as a menu lists it: its key, title and icon.
@@ -921,11 +921,11 @@ pub(crate) fn build_panel_menu(
             })
             .collect();
         if !entries.is_empty() {
-            items.extend(action_menu_scenes(alloc::vec![
-                ActionMenuItem::Separator,
-                ActionMenuItem::Action {
+            items.extend(operation_menu_scenes(alloc::vec![
+                OperationMenuItem::Separator,
+                OperationMenuItem::Operation {
                     label: ResetLayout::LABEL.into(),
-                    run: RunAction::new::<ResetLayout>(),
+                    run: RunOperation::new::<ResetLayout>(),
                 },
             ]));
         }
@@ -964,7 +964,7 @@ pub(crate) fn set_checked(commands: &mut Commands, item: Entity, checked: bool, 
 }
 
 fn panel_menu_item(key: String, title: String, icon: impl Scene) -> impl Scene {
-    let toggle = RunAction::new::<TogglePanel>().with_args(TogglePanel::args(key.clone()));
+    let toggle = RunOperation::new::<TogglePanel>().with_args(TogglePanel::args(key.clone()));
     check_menu_item(title, icon, PanelMenuItem(key), toggle)
 }
 
@@ -1006,12 +1006,17 @@ pub(crate) fn menu_icon(icon: Option<String>, reserve: bool) -> impl Scene {
 
 /// A menu item with a check mark, which `item` marks and `run` runs. The `icon` scene goes
 /// between the check mark and the title.
-pub(crate) fn check_menu_item<I, S>(title: String, icon: S, item: I, run: RunAction) -> impl Scene
+pub(crate) fn check_menu_item<I, S>(
+    title: String,
+    icon: S,
+    item: I,
+    run: RunOperation,
+) -> impl Scene
 where
     I: Component + Clone + Unpin,
     S: Scene,
 {
-    let tooltip = ActionTooltipOptions::MENU_ITEM;
+    let tooltip = OperationTooltipOptions::MENU_ITEM;
     bsn! {
         @FeathersMenuItemCheckbox {
             @caption: bsn_list! {
@@ -1324,14 +1329,14 @@ fn at_edge(tree: &DockTree, leaf: DockNodeId, target: DockNodeId, edge: DockEdge
 /// `placement` argument, `"left"`, `"right"`, `"top"` or `"bottom"`, in every [`InspectorDock`].
 /// Canceled when it moved nowhere.
 pub(crate) fn move_panel(
-    In(args): In<ActionArgs>,
+    In(args): In<OperationArgs>,
     mut docks: Query<(&mut DockTree, &mut EdgeGroupPanels), With<InspectorDock>>,
-) -> ActionResult {
+) -> OperationResult {
     let (Some(key), Some(edge)) = (
         args.get_str("key"),
         args.get_str("placement").and_then(edge_from_name),
     ) else {
-        return ActionResult::Canceled;
+        return OperationResult::Canceled;
     };
     let mut moved = false;
     for (mut tree, mut edge_panels) in &mut docks {
@@ -1348,16 +1353,16 @@ pub(crate) fn move_panel(
         }
     }
     if moved {
-        ActionResult::Finished
+        OperationResult::Finished
     } else {
-        ActionResult::Canceled
+        OperationResult::Canceled
     }
 }
 
 /// Why [`move_panel`] cannot move the panel of the `key` argument to the `placement` argument,
 /// or `None` when it can.
 fn move_panel_blocker(
-    args: &ActionArgs,
+    args: &OperationArgs,
     docks: &Query<(&DockTree, &EdgeGroupPanels), With<InspectorDock>>,
 ) -> Option<&'static str> {
     let Some(key) = args.get_str("key") else {
@@ -1389,7 +1394,7 @@ fn move_panel_blocker(
 
 /// Whether [`move_panel`] can move the panel, see [`move_panel_blocker`].
 pub(crate) fn move_panel_available(
-    In(args): In<ActionArgs>,
+    In(args): In<OperationArgs>,
     docks: Query<(&DockTree, &EdgeGroupPanels), With<InspectorDock>>,
 ) -> bool {
     move_panel_blocker(&args, &docks).is_none()
@@ -1397,7 +1402,7 @@ pub(crate) fn move_panel_available(
 
 /// Why [`move_panel`] cannot move the panel of the `key` argument.
 pub(crate) fn move_panel_unavailable_reason(
-    In(args): In<ActionArgs>,
+    In(args): In<OperationArgs>,
     docks: Query<(&DockTree, &EdgeGroupPanels), With<InspectorDock>>,
 ) -> Option<String> {
     move_panel_blocker(&args, &docks).map(Into::into)
@@ -1406,7 +1411,7 @@ pub(crate) fn move_panel_unavailable_reason(
 /// Keeps the context menu of each tab header of an [`InspectorDock`] pointing at its panel.
 pub(crate) fn sync_tab_context_menus(
     docks: Query<Ref<DockTree>, With<InspectorDock>>,
-    tabs: Query<(Entity, &DockTabBinding, Option<&ActionContextMenu>)>,
+    tabs: Query<(Entity, &DockTabBinding, Option<&OperationContextMenu>)>,
     mut commands: Commands,
 ) {
     for (header, binding, menu) in &tabs {
@@ -1423,8 +1428,8 @@ pub(crate) fn sync_tab_context_menus(
         else {
             continue;
         };
-        let wanted =
-            ActionContextMenu::new(PANEL_CONTEXT).with_args(ActionArgs::new().with("key", key));
+        let wanted = OperationContextMenu::new(PANEL_CONTEXT)
+            .with_args(OperationArgs::new().with("key", key));
         if menu != Some(&wanted) {
             commands.entity(header).insert(wanted);
         }

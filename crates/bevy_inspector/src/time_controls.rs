@@ -21,12 +21,12 @@ use bevy_ecs::{
     system::{Commands, In, Query, Res, ResMut},
     template::template,
 };
-use bevy_editor_actions::{ActionArgs, ActionResult, RunAction};
 use bevy_feathers::{
     controls::{ButtonVariant, FeathersButton, FeathersNumberInput, NumberInputStep, SoftLimit},
     display::caption,
     rounded_corners::RoundedCorners,
 };
+use bevy_operations::{OperationArgs, OperationResult, RunOperation};
 use bevy_reflect::{prelude::ReflectDefault, Reflect};
 use bevy_scene::{bsn, on, Scene};
 use bevy_time::{Time, TimeSystems, Virtual};
@@ -34,8 +34,8 @@ use bevy_ui::{px, AlignItems, Display, FlexDirection, FlexWrap, Node, UiSystems}
 use bevy_ui_widgets::{NumericValue, ValueChange};
 
 use crate::{
-    actions::{PauseTime, PlayTime, StepTime},
     entity_tree::InspectorUi,
+    operations::{PauseTime, PlayTime, StepTime},
 };
 
 /// Marker for the root of [`time_controls`].
@@ -113,9 +113,9 @@ fn stopped(time: &Time<Virtual>) -> bool {
 /// [`InspectorPlugin`](crate::InspectorPlugin). The buttons run [`PlayTime`], [`PauseTime`] and
 /// [`StepTime`].
 pub fn time_controls() -> impl Scene {
-    let play = RunAction::new::<PlayTime>();
-    let pause = RunAction::new::<PauseTime>();
-    let step = RunAction::new::<StepTime>();
+    let play = RunOperation::new::<PlayTime>();
+    let pause = RunOperation::new::<PauseTime>();
+    let step = RunOperation::new::<StepTime>();
     bsn! {
         TimeControls
         InspectorUi
@@ -185,40 +185,40 @@ pub(crate) fn add_time_controls(app: &mut App) {
 }
 
 pub(crate) fn play(
-    In(_): In<ActionArgs>,
+    In(_): In<OperationArgs>,
     time: Option<ResMut<Time<Virtual>>>,
     mut step: ResMut<FrameStep>,
-) -> ActionResult {
+) -> OperationResult {
     let Some(mut time) = time.filter(|time| step.paused(time)) else {
-        return ActionResult::Canceled;
+        return OperationResult::Canceled;
     };
     if time.relative_speed() == 0.0 {
         time.set_relative_speed(NORMAL_SPEED);
     }
     time.unpause();
     *step = FrameStep::default();
-    ActionResult::Finished
+    OperationResult::Finished
 }
 
 pub(crate) fn pause(
-    In(_): In<ActionArgs>,
+    In(_): In<OperationArgs>,
     time: Option<ResMut<Time<Virtual>>>,
     step: Res<FrameStep>,
-) -> ActionResult {
+) -> OperationResult {
     let Some(mut time) = time.filter(|time| !step.paused(time)) else {
-        return ActionResult::Canceled;
+        return OperationResult::Canceled;
     };
     time.pause();
-    ActionResult::Finished
+    OperationResult::Finished
 }
 
-pub(crate) fn step(In(_): In<ActionArgs>, mut step: ResMut<FrameStep>) -> ActionResult {
+pub(crate) fn step(In(_): In<OperationArgs>, mut step: ResMut<FrameStep>) -> OperationResult {
     step.requested = true;
-    ActionResult::Finished
+    OperationResult::Finished
 }
 
 pub(crate) fn step_available(
-    _: In<ActionArgs>,
+    _: In<OperationArgs>,
     time: Option<Res<Time<Virtual>>>,
     step: Res<FrameStep>,
 ) -> bool {
@@ -227,7 +227,7 @@ pub(crate) fn step_available(
 
 /// Why [`step`] cannot run while [`step_available`] is false.
 pub(crate) fn step_unavailable_reason(
-    _: In<ActionArgs>,
+    _: In<OperationArgs>,
     time: Option<Res<Time<Virtual>>>,
 ) -> Option<String> {
     let reason = match time {
@@ -348,12 +348,12 @@ mod tests {
     use super::*;
     use bevy_app::Update;
     use bevy_ecs::{query::With, world::World};
-    use bevy_editor_actions::{
-        ActionError, ActionKeymapAppExt, ActionTooltip, EditorAction, EditorActions,
-        EditorActionsWorldExt, KeyChord,
-    };
     use bevy_feathers::controls::FeathersTooltipContent;
     use bevy_input::keyboard::KeyCode;
+    use bevy_operations::{
+        KeyChord, Operation, OperationError, OperationKeymapAppExt, OperationTooltip, Operations,
+        OperationsWorldExt,
+    };
     use bevy_scene::WorldSceneExt;
     use bevy_time::{TimePlugin, TimeUpdateStrategy};
     use bevy_ui::InteractionDisabled;
@@ -687,16 +687,16 @@ mod tests {
     }
 
     #[test]
-    fn the_inspector_plugin_registers_the_time_and_mode_actions() {
+    fn the_inspector_plugin_registers_the_time_and_mode_operations() {
         let app = test_app(true);
-        let actions = app.world().resource::<EditorActions>();
+        let operations = app.world().resource::<Operations>();
         for id in [
             PlayTime::ID,
             PauseTime::ID,
             StepTime::ID,
             SetInspectorMode::ID,
         ] {
-            assert!(actions.contains(id), "{id} is not registered");
+            assert!(operations.contains(id), "{id} is not registered");
         }
     }
 
@@ -704,10 +704,10 @@ mod tests {
     fn running_step_by_id_while_time_runs_is_unavailable_and_does_nothing() {
         let mut app = test_app(true);
         let world = app.world_mut();
-        assert!(!world.is_editor_action_available(StepTime::ID).unwrap());
+        assert!(!world.is_operation_available(StepTime::ID).unwrap());
         assert!(matches!(
-            world.run_editor_action_by_id(StepTime::ID),
-            Err(ActionError::Unavailable(_))
+            world.run_operation_by_id(StepTime::ID),
+            Err(OperationError::Unavailable(_))
         ));
         assert!(!world.resource::<FrameStep>().requested);
         app.update();
@@ -718,11 +718,11 @@ mod tests {
     fn step_is_unavailable_without_virtual_time() {
         let mut app = test_app(false);
         let world = app.world_mut();
-        assert!(!world.is_editor_action_available(StepTime::ID).unwrap());
+        assert!(!world.is_operation_available(StepTime::ID).unwrap());
     }
 
     #[test]
-    fn the_buttons_run_the_time_actions_and_step_follows_its_availability() {
+    fn the_buttons_run_the_time_operations_and_step_follows_its_availability() {
         let mut app = test_app(true);
         for (kind, id) in [
             (TimeControl::Play, PlayTime::ID),
@@ -730,19 +730,19 @@ mod tests {
             (TimeControl::Step, StepTime::ID),
         ] {
             let button = control(&mut app, kind);
-            assert_eq!(app.world().get::<RunAction>(button).unwrap().id, id);
+            assert_eq!(app.world().get::<RunOperation>(button).unwrap().id, id);
         }
         assert!(step_disabled(&mut app));
 
-        app.world_mut().run_editor_action::<PauseTime>().unwrap();
+        app.world_mut().run_operation::<PauseTime>().unwrap();
         app.update();
         assert!(app
             .world_mut()
-            .is_editor_action_available(StepTime::ID)
+            .is_operation_available(StepTime::ID)
             .unwrap());
         assert!(!step_disabled(&mut app));
 
-        app.world_mut().run_editor_action::<PlayTime>().unwrap();
+        app.world_mut().run_operation::<PlayTime>().unwrap();
         app.update();
         assert!(step_disabled(&mut app));
     }
@@ -752,16 +752,16 @@ mod tests {
         let mut app = test_app(true);
         let world = app.world_mut();
         assert_eq!(
-            world.run_editor_action::<PlayTime>().unwrap(),
-            ActionResult::Canceled
+            world.run_operation::<PlayTime>().unwrap(),
+            OperationResult::Canceled
         );
         assert_eq!(
-            world.run_editor_action::<PauseTime>().unwrap(),
-            ActionResult::Finished
+            world.run_operation::<PauseTime>().unwrap(),
+            OperationResult::Finished
         );
         assert_eq!(
-            world.run_editor_action::<PauseTime>().unwrap(),
-            ActionResult::Canceled
+            world.run_operation::<PauseTime>().unwrap(),
+            OperationResult::Canceled
         );
         app.update();
         for kind in [TimeControl::Play, TimeControl::Pause] {
@@ -770,14 +770,14 @@ mod tests {
         }
     }
 
-    fn step_tooltip(app: &mut App) -> (Option<String>, Option<ActionTooltip>, bool) {
+    fn step_tooltip(app: &mut App) -> (Option<String>, Option<OperationTooltip>, bool) {
         let step = control(app, TimeControl::Step);
         let world = app.world();
         (
             world
                 .get::<Tooltip>(step)
                 .map(|tooltip| tooltip.text.clone()),
-            world.get::<ActionTooltip>(step).cloned(),
+            world.get::<OperationTooltip>(step).cloned(),
             world.get::<FeathersTooltipContent>(step).is_some(),
         )
     }
@@ -785,7 +785,7 @@ mod tests {
     #[test]
     fn step_tooltip_gives_the_reason_while_time_runs_and_drops_it_when_paused() {
         let mut app = test_app(true);
-        app.bind_editor_action::<StepTime>(KeyChord::code(KeyCode::F10));
+        app.bind_operation::<StepTime>(KeyChord::code(KeyCode::F10));
         app.update();
         let (text, parts, rich) = step_tooltip(&mut app);
         assert_eq!(
@@ -810,7 +810,7 @@ mod tests {
         let mut app = test_app(false);
         assert_eq!(
             app.world_mut()
-                .editor_action_unavailable_reason(StepTime::ID, ActionArgs::new())
+                .operation_unavailable_reason(StepTime::ID, OperationArgs::new())
                 .unwrap()
                 .as_deref(),
             Some("This app has no virtual time")

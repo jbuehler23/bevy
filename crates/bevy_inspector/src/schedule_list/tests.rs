@@ -5,16 +5,16 @@ use bevy_asset::{AssetApp, AssetPlugin};
 use bevy_camera::visibility::Visibility;
 use bevy_clipboard::{Clipboard, ClipboardRead};
 use bevy_ecs::schedule::{Schedule, ScheduleLabel, SystemSet};
-use bevy_editor_actions::{
-    ActionArgs, ActionContextMenu, ActionContextMenus, ActionMenuEntry, ActionResult, EditorAction,
-    EditorActionsWorldExt, RunAction,
-};
 use bevy_feathers::controls::FeathersTooltipContent;
+use bevy_operations::{
+    Operation, OperationArgs, OperationContextMenu, OperationContextMenus, OperationMenuEntry,
+    OperationResult, OperationsWorldExt, RunOperation,
+};
 use bevy_time::TimeUpdateStrategy;
 use bevy_ui_widgets::DockEdge;
 use bevy_ui_widgets::{popover::PopoverAnchor, ShowTooltip, Tooltip};
 
-use super::actions::{
+use super::operations::{
     system_args, CopySystemName, ShowSystem, ShowSystemConflicts, SYSTEM_CONTEXT,
 };
 
@@ -232,7 +232,7 @@ fn key_in_update(app: &App, name: &str) -> SystemKey {
         .key
 }
 
-fn args_in_update(app: &App, name: &str) -> ActionArgs {
+fn args_in_update(app: &App, name: &str) -> OperationArgs {
     system_args(app.world(), Update.intern(), key_in_update(app, name)).unwrap()
 }
 
@@ -692,7 +692,7 @@ fn the_row_menu_copies_the_system_name_and_shows_its_conflicts() {
     let row = update_row(&mut app, list);
     let spend = system_row(&app, row, "spend");
     let header = header_of(&app, spend);
-    let menu = app.world().get::<ActionContextMenu>(header).unwrap();
+    let menu = app.world().get::<OperationContextMenu>(header).unwrap();
     assert_eq!(menu.context, SYSTEM_CONTEXT);
     let args = args_in_update(&app, "spend");
     assert_eq!(menu.args, args);
@@ -700,28 +700,28 @@ fn the_row_menu_copies_the_system_name_and_shows_its_conflicts() {
     assert_eq!(args.get_i64("occurrence"), Some(0));
     assert_eq!(
         app.world()
-            .resource::<ActionContextMenus>()
+            .resource::<OperationContextMenus>()
             .entries(SYSTEM_CONTEXT),
         [
-            ActionMenuEntry::action::<CopySystemName>(),
-            ActionMenuEntry::action::<ShowSystemConflicts>()
+            OperationMenuEntry::operation::<CopySystemName>(),
+            OperationMenuEntry::operation::<ShowSystemConflicts>()
         ]
     );
 
     let world = app.world_mut();
     let result = world
-        .run_editor_action_with::<CopySystemName>(args.clone())
+        .run_operation_with::<CopySystemName>(args.clone())
         .unwrap();
-    assert_eq!(result, ActionResult::Finished);
+    assert_eq!(result, OperationResult::Finished);
     let ClipboardRead::Ready(Ok(text)) = world.resource_mut::<Clipboard>().fetch_text() else {
         panic!("the clipboard holds no text");
     };
     assert_eq!(text, "my_game::spend");
 
     let result = world
-        .run_editor_action_with::<ShowSystemConflicts>(args.clone())
+        .run_operation_with::<ShowSystemConflicts>(args.clone())
         .unwrap();
-    assert_eq!(result, ActionResult::Finished);
+    assert_eq!(result, OperationResult::Finished);
     app.update();
     let filter = app.world().get::<ScheduleListFilter>(list).unwrap();
     assert_eq!(filter.query, "spend");
@@ -733,13 +733,13 @@ fn the_row_menu_copies_the_system_name_and_shows_its_conflicts() {
     let world = app.world_mut();
     assert_eq!(
         world
-            .editor_action_unavailable_reason(ShowSystemConflicts::ID, celebrate)
+            .operation_unavailable_reason(ShowSystemConflicts::ID, celebrate)
             .unwrap(),
         Some("The system has no conflicts".into())
     );
     assert_eq!(
         world
-            .editor_action_unavailable_reason(
+            .operation_unavailable_reason(
                 CopySystemName::ID,
                 args.with("system", "my_game::gone".to_string())
             )
@@ -754,7 +754,7 @@ fn the_conflict_link_selects_and_reveals_the_other_system() {
     let earn = key_in_update(&app, "earn");
     let args = args_in_update(&app, "spend");
     app.world_mut()
-        .run_editor_action_with::<ShowSystemConflicts>(args)
+        .run_operation_with::<ShowSystemConflicts>(args)
         .unwrap();
     app.update();
     let row = schedule_row(&app, list, "Update");
@@ -765,12 +765,12 @@ fn the_conflict_link_selects_and_reveals_the_other_system() {
         .find(|row| app.world().get::<InspectorConflictRow>(*row).unwrap().other == earn)
         .unwrap();
     let link = descendant_with::<ConflictRowName>(app.world(), conflict).unwrap();
-    let run = app.world().get::<RunAction>(link).unwrap().clone();
+    let run = app.world().get::<RunOperation>(link).unwrap().clone();
     assert_eq!(run.id, ShowSystem::ID);
     assert_eq!(run.args, args_in_update(&app, "earn"));
 
     app.world_mut()
-        .run_editor_action_with::<ShowSystem>(run.args)
+        .run_operation_with::<ShowSystem>(run.args)
         .unwrap();
     for _ in 0..4 {
         app.update();
@@ -802,7 +802,7 @@ fn a_revealed_system_past_the_row_limit_is_listed_and_selected() {
         .unwrap();
     let args = args_in_update(&app, hidden);
     app.world_mut()
-        .run_editor_action_with::<ShowSystem>(args)
+        .run_operation_with::<ShowSystem>(args)
         .unwrap();
     for _ in 0..4 {
         app.update();
@@ -855,7 +855,7 @@ fn the_plugin_registers_the_panel_at_the_bottom_without_an_icon() {
 }
 
 #[test]
-fn without_the_plugin_there_is_no_panel_and_no_schedule_actions() {
+fn without_the_plugin_there_is_no_panel_and_no_schedule_operations() {
     let mut app = App::new();
     app.add_plugins((
         TaskPoolPlugin::default(),
@@ -870,9 +870,9 @@ fn without_the_plugin_there_is_no_panel_and_no_schedule_actions() {
         .is_none());
     assert!(!world.contains_resource::<ScheduleCatalog>());
     assert!(world
-        .is_editor_action_available_with(
+        .is_operation_available_with(
             ShowSystem::ID,
-            ActionArgs::new()
+            OperationArgs::new()
                 .with("schedule", 0)
                 .with("system", "my_game::earn".to_string())
         )
@@ -1077,7 +1077,7 @@ fn schedules_whose_labels_print_the_same_are_told_apart() {
         .key;
     let args = system_args(app.world(), second_game::Phase.intern(), second).unwrap();
     app.world_mut()
-        .run_editor_action_with::<ShowSystem>(args)
+        .run_operation_with::<ShowSystem>(args)
         .unwrap();
     for _ in 0..4 {
         app.update();

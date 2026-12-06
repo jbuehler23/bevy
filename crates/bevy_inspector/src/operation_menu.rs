@@ -1,9 +1,9 @@
-//! Menus whose items run editor actions, drawn with `bevy_feathers`.
+//! Menus whose items run operations, drawn with `bevy_feathers`.
 //!
-//! [`action_menu_scenes`] builds the items of a menu from [`ActionMenuItem`]s, for the editor's
-//! menu bar and for context menus. An item shows the chord bound to its action in the
-//! [`ActionKeymap`] at its trailing edge. [`InspectorPlugin`](crate::InspectorPlugin) opens the
-//! menu of a [`ShowActionContextMenu`] at the point it asks for.
+//! [`operation_menu_scenes`] builds the items of a menu from [`OperationMenuItem`]s, for the editor's
+//! menu bar and for context menus. An item shows the chord bound to its operation in the
+//! [`OperationKeymap`] at its trailing edge. [`InspectorPlugin`](crate::InspectorPlugin) opens the
+//! menu of a [`ShowOperationContextMenu`] at the point it asks for.
 
 use alloc::{borrow::Cow, boxed::Box, string::ToString, vec::Vec};
 
@@ -15,14 +15,15 @@ use bevy_ecs::{
     query::With,
     system::{Commands, Query, Res},
 };
-use bevy_editor_actions::{
-    ActionArgs, ActionKeymap, ActionMenuItem, ActionTooltipOptions, ShowActionContextMenu,
-};
 use bevy_feathers::{
     controls::{context_menu, FeathersMenuDivider, FeathersMenuItem, FeathersSubmenuItem},
     display::caption,
     theme::ThemeTextColor,
     tokens,
+};
+use bevy_operations::{
+    OperationArgs, OperationKeymap, OperationMenuItem, OperationTooltipOptions,
+    ShowOperationContextMenu,
 };
 use bevy_scene::prelude::*;
 use bevy_ui::{px, widget::Text, Display, Node, UiGlobalTransform, UiRect, Val};
@@ -30,23 +31,23 @@ use bevy_ui_widgets::{popover::PopoverSide, MenuFocusState, MenuPopup, SubmenuIt
 
 use crate::entity_tree::InspectorUi;
 
-/// Marker for a menu item built from an [`ActionMenuItem::Action`].
+/// Marker for a menu item built from an [`OperationMenuItem::Operation`].
 #[derive(Component, Clone, Copy, Debug, Default)]
-pub struct ActionMenuItemNode;
+pub struct OperationMenuItemNode;
 
-/// Shows the chord bound to an action with its arguments in the [`ActionKeymap`], in the `Text`
+/// Shows the chord bound to an operation with its arguments in the [`OperationKeymap`], in the `Text`
 /// it is on. The text is hidden while nothing is bound, and follows changes to the keymap.
 #[derive(Component, Clone, Debug, PartialEq)]
-pub struct ActionShortcut {
-    /// The id of the action.
+pub struct OperationShortcut {
+    /// The id of the operation.
     pub id: Cow<'static, str>,
     /// The arguments it runs with.
-    pub args: ActionArgs,
+    pub args: OperationArgs,
 }
 
-impl ActionShortcut {
-    /// The shortcut of the action registered under `id`, run with `args`.
-    pub fn new(id: impl Into<Cow<'static, str>>, args: ActionArgs) -> Self {
+impl OperationShortcut {
+    /// The shortcut of the operation registered under `id`, run with `args`.
+    pub fn new(id: impl Into<Cow<'static, str>>, args: OperationArgs) -> Self {
         Self {
             id: id.into(),
             args,
@@ -55,7 +56,7 @@ impl ActionShortcut {
 }
 
 /// A dimmed text at the trailing edge of a row that shows the chord of `shortcut`.
-pub fn shortcut_label(shortcut: ActionShortcut) -> impl Scene {
+pub fn shortcut_label(shortcut: OperationShortcut) -> impl Scene {
     bsn! {
         Text("")
         ThemeTextColor(tokens::TEXT_DIM)
@@ -69,9 +70,9 @@ pub fn shortcut_label(shortcut: ActionShortcut) -> impl Scene {
     }
 }
 
-pub(crate) fn sync_action_shortcuts(
-    keymap: Res<ActionKeymap>,
-    mut labels: Query<(Ref<ActionShortcut>, &mut Text, &mut Node)>,
+pub(crate) fn sync_operation_shortcuts(
+    keymap: Res<OperationKeymap>,
+    mut labels: Query<(Ref<OperationShortcut>, &mut Text, &mut Node)>,
 ) {
     let refresh = keymap.is_changed();
     for (shortcut, mut text, mut node) in &mut labels {
@@ -98,23 +99,23 @@ pub(crate) fn sync_action_shortcuts(
 
 /// The scenes of the items of a menu built from `items`, in order.
 ///
-/// An item that runs an action shows the chord bound to it at its trailing edge, see
-/// [`ActionShortcut`]. Its tooltip shows only the action's description and why it is unavailable,
-/// see [`ActionTooltipOptions::MENU_ITEM`].
-pub fn action_menu_scenes(items: Vec<ActionMenuItem>) -> Vec<Box<dyn Scene>> {
-    items.into_iter().map(action_menu_scene).collect()
+/// An item that runs an operation shows the chord bound to it at its trailing edge, see
+/// [`OperationShortcut`]. Its tooltip shows only the operation's description and why it is unavailable,
+/// see [`OperationTooltipOptions::MENU_ITEM`].
+pub fn operation_menu_scenes(items: Vec<OperationMenuItem>) -> Vec<Box<dyn Scene>> {
+    items.into_iter().map(operation_menu_scene).collect()
 }
 
-fn action_menu_scene(item: ActionMenuItem) -> Box<dyn Scene> {
+fn operation_menu_scene(item: OperationMenuItem) -> Box<dyn Scene> {
     match item {
-        ActionMenuItem::Action { label, run } => {
-            let shortcut = ActionShortcut::new(run.id.clone(), run.args.clone());
-            let tooltip = ActionTooltipOptions::MENU_ITEM;
+        OperationMenuItem::Operation { label, run } => {
+            let shortcut = OperationShortcut::new(run.id.clone(), run.args.clone());
+            let tooltip = OperationTooltipOptions::MENU_ITEM;
             Box::new(bsn! {
                 @FeathersMenuItem {
                     @caption: bsn_list! { @caption(label) },
                 }
-                ActionMenuItemNode
+                OperationMenuItemNode
                 run
                 tooltip
                 Children [
@@ -122,9 +123,9 @@ fn action_menu_scene(item: ActionMenuItem) -> Box<dyn Scene> {
                 ]
             })
         }
-        ActionMenuItem::Separator => Box::new(bsn! { @FeathersMenuDivider }),
-        ActionMenuItem::Submenu { title, items } => {
-            let items = action_menu_scenes(items);
+        OperationMenuItem::Separator => Box::new(bsn! { @FeathersMenuDivider }),
+        OperationMenuItem::Submenu { title, items } => {
+            let items = operation_menu_scenes(items);
             Box::new(bsn! {
                 @FeathersSubmenuItem {
                     @caption: bsn_list! { @caption(title) },
@@ -137,9 +138,9 @@ fn action_menu_scene(item: ActionMenuItem) -> Box<dyn Scene> {
 
 /// Puts the tooltip of each item of an open submenu on the side away from the menu the submenu
 /// opened from: on the right when the submenu opened to the right, on the left when it opened to
-/// the left. Items of other menus keep the side of [`ActionTooltipOptions::MENU_ITEM`].
+/// the left. Items of other menus keep the side of [`OperationTooltipOptions::MENU_ITEM`].
 pub(crate) fn place_submenu_item_tooltips(
-    mut items: Query<(&ChildOf, &mut ActionTooltipOptions), With<ActionMenuItemNode>>,
+    mut items: Query<(&ChildOf, &mut OperationTooltipOptions), With<OperationMenuItemNode>>,
     popups: Query<(&ChildOf, &MenuFocusState, &UiGlobalTransform), With<MenuPopup>>,
     submenus: Query<&UiGlobalTransform, With<SubmenuItem>>,
 ) {
@@ -164,8 +165,11 @@ pub(crate) fn place_submenu_item_tooltips(
     }
 }
 
-pub(crate) fn show_action_context_menu(show: On<ShowActionContextMenu>, mut commands: Commands) {
-    let menu = context_menu(&show.request, action_menu_scenes(show.items.clone()));
+pub(crate) fn show_operation_context_menu(
+    show: On<ShowOperationContextMenu>,
+    mut commands: Commands,
+) {
+    let menu = context_menu(&show.request, operation_menu_scenes(show.items.clone()));
     commands.spawn_scene(bsn! {
         @{menu}
         InspectorUi
@@ -185,11 +189,6 @@ mod tests {
         name::Name,
         query::With,
     };
-    use bevy_editor_actions::{
-        ActionArgs, ActionContextMenu, ActionContextMenuAppExt, ActionInfo, ActionMenuEntry,
-        ActionRegistration, ActionResult, ActionTooltip, ActionValue, EditorActionsAppExt,
-        RunAction,
-    };
     use bevy_feathers::controls::FeathersTooltipContent;
     use bevy_input::{
         keyboard::{Key, KeyCode, KeyboardInput},
@@ -197,11 +196,16 @@ mod tests {
     };
     use bevy_input_focus::FocusedInput;
     use bevy_input_focus::{InputFocus, InputFocusVisible};
+    use bevy_operations::{
+        OperationArgs, OperationContextMenu, OperationContextMenuAppExt, OperationInfo,
+        OperationMenuEntry, OperationRegistration, OperationResult, OperationTooltip,
+        OperationValue, OperationsAppExt, RunOperation,
+    };
     use bevy_time::TimeUpdateStrategy;
 
-    use super::{place_submenu_item_tooltips, ActionMenuItemNode};
-    use bevy_editor_actions::ActionTooltipOptions;
+    use super::{place_submenu_item_tooltips, OperationMenuItemNode};
     use bevy_math::Vec2;
+    use bevy_operations::OperationTooltipOptions;
     use bevy_picking::{
         backend::HitData,
         events::{Pointer, PointerClick},
@@ -216,10 +220,10 @@ mod tests {
     use core::time::Duration;
 
     use crate::{
-        actions::{COMPONENT_CONTEXT, ENTITY_CONTEXT, PANEL_CONTEXT},
         details_panel::{ComponentKey, DetailsCollapsed, DetailsPanelSync},
         dock::InspectorPanels,
         entity_tree::EntityTreeSync,
+        operations::{COMPONENT_CONTEXT, ENTITY_CONTEXT, PANEL_CONTEXT},
         overlay::tests::*,
         InspectableEntity, InspectorSelection, InspectorSource,
     };
@@ -235,11 +239,11 @@ mod tests {
         (app, window)
     }
 
-    /// The entity whose [`ActionContextMenu`] is for `context` and has `arg` set to `value`.
-    fn menu_target(app: &mut App, context: &str, arg: &str, value: ActionValue) -> Entity {
+    /// The entity whose [`OperationContextMenu`] is for `context` and has `arg` set to `value`.
+    fn menu_target(app: &mut App, context: &str, arg: &str, value: OperationValue) -> Entity {
         let world = app.world_mut();
         world
-            .query::<(Entity, &ActionContextMenu)>()
+            .query::<(Entity, &OperationContextMenu)>()
             .iter(world)
             .find(|(_, menu)| menu.context == context && menu.args.get(arg) == Some(&value))
             .unwrap_or_else(|| panic!("no {context} menu with {arg} = {value:?}"))
@@ -272,12 +276,12 @@ mod tests {
             .collect()
     }
 
-    /// The items under `root` that run actions, in order, with their action ids and arguments.
-    fn items(app: &App, root: Entity) -> Vec<(Entity, String, Vec<(String, ActionValue)>)> {
+    /// The items under `root` that run operations, in order, with their operation ids and arguments.
+    fn items(app: &App, root: Entity) -> Vec<(Entity, String, Vec<(String, OperationValue)>)> {
         let mut found = Vec::new();
         let mut stack = alloc::vec![root];
         while let Some(entity) = stack.pop() {
-            if let Some(run) = app.world().get::<RunAction>(entity) {
+            if let Some(run) = app.world().get::<RunOperation>(entity) {
                 let args = run
                     .args
                     .iter()
@@ -292,7 +296,7 @@ mod tests {
         found
     }
 
-    fn item(app: &App, root: Entity, id: &str, args: &[(&str, ActionValue)]) -> Entity {
+    fn item(app: &App, root: Entity, id: &str, args: &[(&str, OperationValue)]) -> Entity {
         items(app, root)
             .into_iter()
             .find(|(_, item_id, item_args)| {
@@ -340,11 +344,11 @@ mod tests {
     }
 
     fn tab_header(app: &mut App, key: &str) -> Entity {
-        menu_target(app, PANEL_CONTEXT, "key", ActionValue::from(key))
+        menu_target(app, PANEL_CONTEXT, "key", OperationValue::from(key))
     }
 
     #[test]
-    fn tree_row_menu_lists_the_entity_actions_and_toggles_visibility() {
+    fn tree_row_menu_lists_the_entity_operations_and_toggles_visibility() {
         let (mut app, window) = shown_app();
         let subject = spawn_shown(&mut app, (Name::new("Subject"), Visibility::Inherited));
         let row = menu_target(&mut app, ENTITY_CONTEXT, "entity", subject.into());
@@ -353,7 +357,7 @@ mod tests {
 
         let menus = open_menus(&mut app);
         assert_eq!(menus.len(), 1);
-        let listed: Vec<(String, Vec<(String, ActionValue)>)> = items(&app, menus[0])
+        let listed: Vec<(String, Vec<(String, OperationValue)>)> = items(&app, menus[0])
             .into_iter()
             .map(|(_, id, args)| (id, args))
             .collect();
@@ -636,7 +640,7 @@ mod tests {
             app.world().get::<Tooltip>(expand).unwrap().side,
             PopoverSide::Left
         );
-        let parts = app.world().get::<ActionTooltip>(visibility).unwrap();
+        let parts = app.world().get::<OperationTooltip>(visibility).unwrap();
         assert_eq!(parts.label, None);
         assert_eq!(
             parts.reason.as_deref(),
@@ -648,11 +652,14 @@ mod tests {
     #[test]
     fn menu_entry_with_nothing_but_its_label_gets_no_tooltip() {
         let (mut app, window) = shown_app();
-        app.register_editor_action_with(ActionRegistration::new(
-            ActionInfo::new("test.plain", "Plain"),
-            |In(_): In<ActionArgs>| ActionResult::Finished,
+        app.register_operation_with(OperationRegistration::new(
+            OperationInfo::new("test.plain", "Plain"),
+            |In(_): In<OperationArgs>| OperationResult::Finished,
         ))
-        .add_context_menu_entry(ENTITY_CONTEXT, ActionMenuEntry::action_by_id("test.plain"));
+        .add_context_menu_entry(
+            ENTITY_CONTEXT,
+            OperationMenuEntry::operation_by_id("test.plain"),
+        );
         let subject = spawn_shown(&mut app, Name::new("Subject"));
         let row = menu_target(&mut app, ENTITY_CONTEXT, "entity", subject.into());
         right_click(&mut app, window, row);
@@ -722,20 +729,23 @@ mod tests {
                 .id();
             let item = world
                 .spawn((
-                    ActionMenuItemNode,
-                    ActionTooltipOptions::MENU_ITEM,
+                    OperationMenuItemNode,
+                    OperationTooltipOptions::MENU_ITEM,
                     ChildOf(popup),
                 ))
                 .id();
             let top_level = world
-                .spawn((ActionMenuItemNode, ActionTooltipOptions::MENU_ITEM))
+                .spawn((OperationMenuItemNode, OperationTooltipOptions::MENU_ITEM))
                 .id();
             bevy_ecs::system::System::initialize(&mut system, world);
             bevy_ecs::system::System::run(&mut system, (), world).unwrap();
             world.flush();
             (
-                world.get::<ActionTooltipOptions>(item).unwrap().side,
-                world.get::<ActionTooltipOptions>(top_level).unwrap().side,
+                world.get::<OperationTooltipOptions>(item).unwrap().side,
+                world
+                    .get::<OperationTooltipOptions>(top_level)
+                    .unwrap()
+                    .side,
             )
         };
         assert_eq!(

@@ -30,7 +30,6 @@ use bevy_ecs::{
     template::template,
     world::{EntityRef, World},
 };
-use bevy_editor_actions::{ActionArgs, ActionContextMenu, ActionResult};
 use bevy_feathers::{
     constants::{fonts, size},
     containers::{subpane, subpane_body, subpane_header},
@@ -47,6 +46,7 @@ use bevy_feathers::{
 };
 use bevy_fuzzy::{segments, FuzzyPattern};
 use bevy_log::warn;
+use bevy_operations::{OperationArgs, OperationContextMenu, OperationResult};
 use bevy_picking::{events::PointerClick, pointer::PointerButton, Pickable};
 use bevy_platform::collections::{HashMap, HashSet};
 use bevy_reflect::{prelude::ReflectDefault, Reflect};
@@ -68,8 +68,8 @@ use bevy_ui_widgets::{
 use bevy_utils::DebugName;
 
 use crate::{
-    actions::ENTITY_CONTEXT,
     entity_icons::{EntityIcons, ResolvedEntityIcons},
+    operations::ENTITY_CONTEXT,
     InspectableEntity, InspectorSelection, InspectorSource, InspectorSources, PanelSync,
 };
 
@@ -1326,8 +1326,8 @@ fn apply_sync(world: &mut World, plan: SyncPlan) -> bool {
             && let Some(header) = child_with::<FeathersTreeItemHeader>(world, row)
         {
             world.entity_mut(header).insert(
-                ActionContextMenu::new(ENTITY_CONTEXT)
-                    .with_args(ActionArgs::new().with("entity", spawn.inspected)),
+                OperationContextMenu::new(ENTITY_CONTEXT)
+                    .with_args(OperationArgs::new().with("entity", spawn.inspected)),
             );
         }
         if let Some(hidden) = spawn.eye {
@@ -2011,21 +2011,21 @@ fn flip_visibility(visibility: &mut Visibility) {
 /// Selects the entity of the `entity` argument in the world the inspector runs in, and scrolls
 /// its row into view. Canceled when it does not exist or is already selected.
 pub(crate) fn select_entity(
-    In(args): In<ActionArgs>,
+    In(args): In<OperationArgs>,
     entities: Query<()>,
     mut selection: ResMut<InspectorSelection>,
     mut reveal: ResMut<TreeReveal>,
-) -> ActionResult {
+) -> OperationResult {
     let Some(entity) = args.get_entity("entity").filter(|e| entities.contains(*e)) else {
-        return ActionResult::Canceled;
+        return OperationResult::Canceled;
     };
     let selected = Some(InspectableEntity::new(entity, InspectorSource::Local));
     if selection.0 == selected {
-        return ActionResult::Canceled;
+        return OperationResult::Canceled;
     }
     selection.0 = selected;
     reveal.0 = Some(entity);
-    ActionResult::Finished
+    OperationResult::Finished
 }
 
 const ENTITY_GONE: &str = "The entity no longer exists";
@@ -2033,7 +2033,7 @@ const NO_ENTITY: &str = "No entity given";
 
 /// Why [`select_entity`] cannot select the entity of the `entity` argument, or `None` when it can.
 fn select_blocker(
-    args: &ActionArgs,
+    args: &OperationArgs,
     entities: &Query<()>,
     selection: &InspectorSelection,
 ) -> Option<&'static str> {
@@ -2051,7 +2051,7 @@ fn select_blocker(
 
 /// Whether [`select_entity`] would select the entity of the `entity` argument.
 pub(crate) fn select_available(
-    In(args): In<ActionArgs>,
+    In(args): In<OperationArgs>,
     entities: Query<()>,
     selection: Res<InspectorSelection>,
 ) -> bool {
@@ -2060,7 +2060,7 @@ pub(crate) fn select_available(
 
 /// Why [`select_entity`] cannot select the entity of the `entity` argument.
 pub(crate) fn select_unavailable_reason(
-    In(args): In<ActionArgs>,
+    In(args): In<OperationArgs>,
     entities: Query<()>,
     selection: Res<InspectorSelection>,
 ) -> Option<String> {
@@ -2070,7 +2070,7 @@ pub(crate) fn select_unavailable_reason(
 /// Why the visibility of the entity of the `entity` argument cannot be toggled, or `None` when
 /// it can.
 fn toggle_visibility_blocker(
-    args: &ActionArgs,
+    args: &OperationArgs,
     visibilities: &Query<Has<Visibility>>,
 ) -> Option<&'static str> {
     let Some(entity) = args.get_entity("entity") else {
@@ -2085,7 +2085,7 @@ fn toggle_visibility_blocker(
 
 /// Whether the entity of the `entity` argument has a [`Visibility`] to toggle.
 pub(crate) fn toggle_visibility_available(
-    In(args): In<ActionArgs>,
+    In(args): In<OperationArgs>,
     visibilities: Query<Has<Visibility>>,
 ) -> bool {
     toggle_visibility_blocker(&args, &visibilities).is_none()
@@ -2093,7 +2093,7 @@ pub(crate) fn toggle_visibility_available(
 
 /// Why the visibility of the entity of the `entity` argument cannot be toggled.
 pub(crate) fn toggle_visibility_unavailable_reason(
-    In(args): In<ActionArgs>,
+    In(args): In<OperationArgs>,
     visibilities: Query<Has<Visibility>>,
 ) -> Option<String> {
     toggle_visibility_blocker(&args, &visibilities).map(Into::into)
@@ -2114,7 +2114,7 @@ fn child_rows_blocker(world: &World, entity: Entity) -> Option<&'static str> {
 
 /// Why the rows below the row of the entity of the `entity` argument cannot be expanded, or
 /// `None` when they can.
-fn expand_subtree_blocker(args: &ActionArgs, world: &World) -> Option<&'static str> {
+fn expand_subtree_blocker(args: &OperationArgs, world: &World) -> Option<&'static str> {
     match args.get_entity("entity") {
         Some(entity) => child_rows_blocker(world, entity),
         None => Some(NO_ENTITY),
@@ -2122,13 +2122,13 @@ fn expand_subtree_blocker(args: &ActionArgs, world: &World) -> Option<&'static s
 }
 
 /// Whether the row of the entity of the `entity` argument has rows below it.
-pub(crate) fn expand_subtree_available(In(args): In<ActionArgs>, world: &World) -> bool {
+pub(crate) fn expand_subtree_available(In(args): In<OperationArgs>, world: &World) -> bool {
     expand_subtree_blocker(&args, world).is_none()
 }
 
 /// Why the rows below the row of the entity of the `entity` argument cannot be expanded.
 pub(crate) fn expand_subtree_unavailable_reason(
-    In(args): In<ActionArgs>,
+    In(args): In<OperationArgs>,
     world: &World,
 ) -> Option<String> {
     expand_subtree_blocker(&args, world).map(Into::into)
@@ -2136,7 +2136,7 @@ pub(crate) fn expand_subtree_unavailable_reason(
 
 /// Why the rows below the row of the entity of the `entity` argument cannot be collapsed, or
 /// `None` when they can.
-fn collapse_subtree_blocker(args: &ActionArgs, world: &World) -> Option<&'static str> {
+fn collapse_subtree_blocker(args: &OperationArgs, world: &World) -> Option<&'static str> {
     let Some(entity) = args.get_entity("entity") else {
         return Some(NO_ENTITY);
     };
@@ -2166,13 +2166,13 @@ fn collapse_subtree_blocker(args: &ActionArgs, world: &World) -> Option<&'static
 
 /// Whether the row of the entity of the `entity` argument has rows below it and it or one of
 /// them is expanded.
-pub(crate) fn collapse_subtree_available(In(args): In<ActionArgs>, world: &World) -> bool {
+pub(crate) fn collapse_subtree_available(In(args): In<OperationArgs>, world: &World) -> bool {
     collapse_subtree_blocker(&args, world).is_none()
 }
 
 /// Why the rows below the row of the entity of the `entity` argument cannot be collapsed.
 pub(crate) fn collapse_subtree_unavailable_reason(
-    In(args): In<ActionArgs>,
+    In(args): In<OperationArgs>,
     world: &World,
 ) -> Option<String> {
     collapse_subtree_blocker(&args, world).map(Into::into)
@@ -2181,38 +2181,42 @@ pub(crate) fn collapse_subtree_unavailable_reason(
 /// Hides or shows the entity of the `entity` argument as its eye in the entity tree does.
 /// Canceled when it has no [`Visibility`].
 pub(crate) fn toggle_entity_visibility(
-    In(args): In<ActionArgs>,
+    In(args): In<OperationArgs>,
     mut visibilities: Query<&mut Visibility>,
     mut sync: ResMut<EntityTreeSync>,
-) -> ActionResult {
+) -> OperationResult {
     let Some(mut visibility) = args
         .get_entity("entity")
         .and_then(|entity| visibilities.get_mut(entity).ok())
     else {
-        return ActionResult::Canceled;
+        return OperationResult::Canceled;
     };
     flip_visibility(&mut visibility);
     sync.set_dirty();
-    ActionResult::Finished
+    OperationResult::Finished
 }
 
 /// Expands the row of the entity of the `entity` argument and every row below it.
-pub(crate) fn expand_subtree(In(args): In<ActionArgs>, world: &mut World) -> ActionResult {
+pub(crate) fn expand_subtree(In(args): In<OperationArgs>, world: &mut World) -> OperationResult {
     set_subtree_expanded(world, args.get_entity("entity"), true)
 }
 
 /// Collapses the row of the entity of the `entity` argument and every row below it.
-pub(crate) fn collapse_subtree(In(args): In<ActionArgs>, world: &mut World) -> ActionResult {
+pub(crate) fn collapse_subtree(In(args): In<OperationArgs>, world: &mut World) -> OperationResult {
     set_subtree_expanded(world, args.get_entity("entity"), false)
 }
 
 /// Expands or collapses the rows of `root` and its descendants in the world the inspector runs
 /// in. Expanding populates rows as it goes, so it repeats until every row below `root` exists.
-fn set_subtree_expanded(world: &mut World, root: Option<Entity>, expanded: bool) -> ActionResult {
+fn set_subtree_expanded(
+    world: &mut World,
+    root: Option<Entity>,
+    expanded: bool,
+) -> OperationResult {
     let Some(root) =
         root.filter(|root| world.get_entity(*root).is_ok() && !is_excluded(world, *root))
     else {
-        return ActionResult::Canceled;
+        return OperationResult::Canceled;
     };
     let mut subtree = vec![root];
     let mut next = 0;
@@ -2252,9 +2256,9 @@ fn set_subtree_expanded(world: &mut World, root: Option<Entity>, expanded: bool)
         sync_rows(world);
     }
     if changed {
-        ActionResult::Finished
+        OperationResult::Finished
     } else {
-        ActionResult::Canceled
+        OperationResult::Canceled
     }
 }
 
@@ -2549,7 +2553,7 @@ mod tests {
         app.update();
         let has_menu = |app: &App, row: Entity| {
             child_with::<FeathersTreeItemHeader>(app.world(), row)
-                .is_some_and(|header| app.world().get::<ActionContextMenu>(header).is_some())
+                .is_some_and(|header| app.world().get::<OperationContextMenu>(header).is_some())
         };
 
         let remote = InspectorSource::Remote(RemoteSource::new("localhost", 1, WorldKind::Main));

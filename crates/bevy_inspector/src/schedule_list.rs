@@ -110,7 +110,7 @@ use crate::{
     InspectorPlugin, InspectorSelection, InspectorSource, InspectorSources, PanelSync,
 };
 
-pub mod actions;
+pub mod operations;
 
 /// The default number of system rows a schedule shows. Its row says how many more match.
 pub const MAX_SYSTEM_ROWS: usize = 250;
@@ -508,7 +508,7 @@ struct ConflictRowShown {
 }
 
 /// Registers the schedule list panel, its synchronization systems, the row context menu and its
-/// actions. It adds [`InspectorPlugin`] if needed.
+/// operations. It adds [`InspectorPlugin`] if needed.
 #[derive(Default)]
 pub struct InspectorSchedulesPlugin;
 
@@ -547,7 +547,7 @@ impl Plugin for InspectorSchedulesPlugin {
                     .before(Main::run_main)
                     .ambiguous_with_all(),
             );
-        actions::build(app);
+        operations::build(app);
     }
 }
 

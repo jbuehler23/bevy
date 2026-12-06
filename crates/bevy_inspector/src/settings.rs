@@ -19,9 +19,9 @@ use bevy_ecs::{
     schedule::{common_conditions::resource_changed, IntoScheduleConfigs},
     system::{Commands, Query, Res, ResMut},
 };
-use bevy_editor_actions::KeyBindingSettingsPlugin;
 use bevy_log::warn;
 use bevy_math::Rect;
+use bevy_operations::KeyBindingSettingsPlugin;
 use bevy_platform::collections::HashMap;
 use bevy_reflect::{prelude::ReflectDefault, Reflect, ReflectDeserialize, ReflectSerialize};
 use bevy_settings::{
@@ -609,11 +609,11 @@ mod tests {
 
     use bevy_app::{App, AppExit};
     use bevy_ecs::{prelude::*, query::With};
-    use bevy_editor_actions::{
-        ActionArgs, ActionKeymap, EditorAction, EditorActionsWorldExt, KeyChord,
-    };
     use bevy_input::keyboard::KeyCode;
     use bevy_math::Vec2;
+    use bevy_operations::{
+        KeyChord, Operation, OperationArgs, OperationKeymap, OperationsWorldExt,
+    };
     use bevy_scene::prelude::*;
     use bevy_settings::SettingsPlugin;
     use bevy_time::TimeUpdateStrategy;
@@ -708,15 +708,13 @@ mod tests {
 
     fn set_presentation(app: &mut App, key: &str) {
         app.world_mut()
-            .run_editor_action_by_id_with(SetPresentation::ID, SetPresentation::args(key))
+            .run_operation_by_id_with(SetPresentation::ID, SetPresentation::args(key))
             .unwrap();
         app.update();
     }
 
     fn toggle(app: &mut App) {
-        app.world_mut()
-            .run_editor_action::<ToggleInspector>()
-            .unwrap();
+        app.world_mut().run_operation::<ToggleInspector>().unwrap();
         app.update();
         app.update();
     }
@@ -745,9 +743,9 @@ mod tests {
             close_panel(&mut app, RESOURCES);
             let overlay = dock_tree(&mut app);
             set_presentation(&mut app, TEST);
-            app.world_mut().resource_mut::<ActionKeymap>().replace(
+            app.world_mut().resource_mut::<OperationKeymap>().replace(
                 ToggleInspector::ID,
-                &ActionArgs::new(),
+                &OperationArgs::new(),
                 KeyChord::code(KeyCode::F11),
             );
             app.update();
@@ -768,8 +766,8 @@ mod tests {
             assert_eq!(
                 fresh
                     .world()
-                    .resource::<ActionKeymap>()
-                    .chord_for(ToggleInspector::ID, &ActionArgs::new()),
+                    .resource::<OperationKeymap>()
+                    .chord_for(ToggleInspector::ID, &OperationArgs::new()),
                 Some(KeyChord::code(KeyCode::F11))
             );
             set_presentation(&mut fresh, InspectorPresentations::OVERLAY);
@@ -1007,9 +1005,9 @@ mod tests {
 
         let mut app = settings_app(&dir, |_| {});
         let world = app.world_mut();
-        world.run_editor_action::<ToggleInspector>().unwrap();
+        world.run_operation::<ToggleInspector>().unwrap();
         world
-            .run_editor_action_by_id_with(SetPresentation::ID, SetPresentation::args(TEST))
+            .run_operation_by_id_with(SetPresentation::ID, SetPresentation::args(TEST))
             .unwrap();
         app.update();
         set_presentation(&mut app, InspectorPresentations::OVERLAY);

@@ -1,14 +1,14 @@
-//! Editor actions for the inspector's time controls, mode, entities, components, panels and
+//! Operations for the inspector's time controls, mode, entities, components, panels and
 //! presentations, and the context menus that run them.
 //!
 //! [`InspectorPlugin`](crate::InspectorPlugin) registers the time, mode, entity and component
-//! actions and the context menus [`ENTITY_CONTEXT`], [`COMPONENT_CONTEXT`] and
+//! operations and the context menus [`ENTITY_CONTEXT`], [`COMPONENT_CONTEXT`] and
 //! [`RELATIONSHIPS_CONTEXT`], and
 //! [`InspectorPresentationPlugin`](crate::presentation::InspectorPresentationPlugin) registers the
-//! panel, layout, key binding and presentation actions and the context menu [`PANEL_CONTEXT`]. The toolbar's buttons,
-//! the Panel and View menus and the context menus run them through `RunAction`.
+//! panel, layout, key binding and presentation operations and the context menu [`PANEL_CONTEXT`]. The toolbar's buttons,
+//! the Panel and View menus and the context menus run them through `RunOperation`.
 //!
-//! The entity actions take an `entity` of the world the inspector runs in. Rows of entities read
+//! The entity operations take an `entity` of the world the inspector runs in. Rows of entities read
 //! from a remote app have no context menu.
 
 use alloc::string::String;
@@ -19,12 +19,12 @@ use bevy_ecs::{
     entity::Entity,
     system::{In, Res, ResMut},
 };
-use bevy_editor_actions::{
-    action_system, availability_system, reason_system, ActionArgs, ActionContextMenuAppExt,
-    ActionMenuEntry, ActionParam, ActionResult, ActionSystem, ActionValueKind, AvailabilitySystem,
-    EditorAction, EditorActionsAppExt, ReasonSystem,
-};
 use bevy_log::warn;
+use bevy_operations::{
+    availability_system, operation_system, reason_system, AvailabilitySystem, Operation,
+    OperationArgs, OperationContextMenuAppExt, OperationMenuEntry, OperationParam, OperationResult,
+    OperationSystem, OperationUndo, OperationValueKind, OperationsAppExt, ReasonSystem,
+};
 use bevy_ui_widgets::DockEdge;
 
 use crate::{
@@ -52,26 +52,28 @@ pub const RELATIONSHIPS_CONTEXT: &str = "inspector.component.relationships";
 /// while it runs.
 pub struct PlayTime;
 
-impl EditorAction for PlayTime {
+impl Operation for PlayTime {
     const ID: &'static str = "inspector.time.play";
     const LABEL: &'static str = "Play";
     const DESCRIPTION: &'static str = "Resumes paused virtual time";
+    const UNDO: OperationUndo = OperationUndo::Skipped;
 
-    fn run() -> impl ActionSystem {
-        action_system(time_controls::play)
+    fn run() -> impl OperationSystem {
+        operation_system(time_controls::play)
     }
 }
 
 /// Pauses virtual time. Does nothing while it is paused or its relative speed is zero.
 pub struct PauseTime;
 
-impl EditorAction for PauseTime {
+impl Operation for PauseTime {
     const ID: &'static str = "inspector.time.pause";
     const LABEL: &'static str = "Pause";
     const DESCRIPTION: &'static str = "Pauses virtual time";
+    const UNDO: OperationUndo = OperationUndo::Skipped;
 
-    fn run() -> impl ActionSystem {
-        action_system(time_controls::pause)
+    fn run() -> impl OperationSystem {
+        operation_system(time_controls::pause)
     }
 }
 
@@ -79,13 +81,14 @@ impl EditorAction for PauseTime {
 /// relative speed is zero.
 pub struct StepTime;
 
-impl EditorAction for StepTime {
+impl Operation for StepTime {
     const ID: &'static str = "inspector.time.step";
     const LABEL: &'static str = "Step";
     const DESCRIPTION: &'static str = "Runs one frame of paused virtual time";
+    const UNDO: OperationUndo = OperationUndo::Skipped;
 
-    fn run() -> impl ActionSystem {
-        action_system(time_controls::step)
+    fn run() -> impl OperationSystem {
+        operation_system(time_controls::step)
     }
 
     fn availability() -> impl AvailabilitySystem {
@@ -102,54 +105,59 @@ pub struct SetInspectorMode;
 
 impl SetInspectorMode {
     /// The arguments that set `mode`.
-    pub fn args(mode: InspectorMode) -> ActionArgs {
+    pub fn args(mode: InspectorMode) -> OperationArgs {
         let name = match mode {
             InspectorMode::Edit => "edit",
             InspectorMode::Preview => "preview",
         };
-        ActionArgs::new().with("mode", name)
+        OperationArgs::new().with("mode", name)
     }
 }
 
-impl EditorAction for SetInspectorMode {
+impl Operation for SetInspectorMode {
     const ID: &'static str = "inspector.mode.set";
     const LABEL: &'static str = "Set Mode";
     const DESCRIPTION: &'static str = "Switches the inspector between Edit and Preview";
-    const PARAMETERS: &'static [ActionParam] =
-        &[ActionParam::new("mode", ActionValueKind::String, "\"edit\" or \"preview\"").required()];
+    const PARAMETERS: &'static [OperationParam] = &[OperationParam::new(
+        "mode",
+        OperationValueKind::String,
+        "\"edit\" or \"preview\"",
+    )
+    .required()];
+    const UNDO: OperationUndo = OperationUndo::Skipped;
 
-    fn run() -> impl ActionSystem {
-        action_system(
-            |In(args): In<ActionArgs>, mut mode: ResMut<InspectorMode>| {
+    fn run() -> impl OperationSystem {
+        operation_system(
+            |In(args): In<OperationArgs>, mut mode: ResMut<InspectorMode>| {
                 let new_mode = match args.get_str("mode") {
                     Some("edit") => InspectorMode::Edit,
                     Some("preview") => InspectorMode::Preview,
                     other => {
                         warn!("Unknown inspector mode {other:?}, expected \"edit\" or \"preview\"");
-                        return ActionResult::Canceled;
+                        return OperationResult::Canceled;
                     }
                 };
                 if mode.set_if_neq(new_mode) {
-                    ActionResult::Finished
+                    OperationResult::Finished
                 } else {
-                    ActionResult::Canceled
+                    OperationResult::Canceled
                 }
             },
         )
     }
 }
 
-const PANEL_KEY_PARAM: ActionParam = ActionParam::new(
+const PANEL_KEY_PARAM: OperationParam = OperationParam::new(
     "key",
-    ActionValueKind::String,
+    OperationValueKind::String,
     "The key the panel is registered under",
 )
 .required();
 
-const PANEL_KEY: &[ActionParam] = &[PANEL_KEY_PARAM];
+const PANEL_KEY: &[OperationParam] = &[PANEL_KEY_PARAM];
 
-fn panel_args(key: impl Into<String>) -> ActionArgs {
-    ActionArgs::new().with("key", key.into())
+fn panel_args(key: impl Into<String>) -> OperationArgs {
+    OperationArgs::new().with("key", key.into())
 }
 
 /// Opens the panel under the `key` argument, as [`OpenInspectorPanel`](dock::OpenInspectorPanel)
@@ -159,31 +167,32 @@ pub struct OpenPanel;
 
 impl OpenPanel {
     /// The arguments that open the panel under `key`.
-    pub fn args(key: impl Into<String>) -> ActionArgs {
+    pub fn args(key: impl Into<String>) -> OperationArgs {
         panel_args(key)
     }
 
     /// The arguments that open the panel under `key` in the dock group `group`.
-    pub fn args_in_group(key: impl Into<String>, group: Entity) -> ActionArgs {
+    pub fn args_in_group(key: impl Into<String>, group: Entity) -> OperationArgs {
         panel_args(key).with("group", group)
     }
 }
 
-impl EditorAction for OpenPanel {
+impl Operation for OpenPanel {
     const ID: &'static str = "inspector.panel.open";
     const LABEL: &'static str = "Open Panel";
     const DESCRIPTION: &'static str = "Opens an inspector panel and makes it the active tab";
-    const PARAMETERS: &'static [ActionParam] = &[
+    const PARAMETERS: &'static [OperationParam] = &[
         PANEL_KEY_PARAM,
-        ActionParam::new(
+        OperationParam::new(
             "group",
-            ActionValueKind::Entity,
+            OperationValueKind::Entity,
             "The dock group to show the panel in",
         ),
     ];
+    const UNDO: OperationUndo = OperationUndo::Skipped;
 
-    fn run() -> impl ActionSystem {
-        action_system(dock::open_panel)
+    fn run() -> impl OperationSystem {
+        operation_system(dock::open_panel)
     }
 
     fn availability() -> impl AvailabilitySystem {
@@ -201,19 +210,20 @@ pub struct ClosePanel;
 
 impl ClosePanel {
     /// The arguments that close the panel under `key`.
-    pub fn args(key: impl Into<String>) -> ActionArgs {
+    pub fn args(key: impl Into<String>) -> OperationArgs {
         panel_args(key)
     }
 }
 
-impl EditorAction for ClosePanel {
+impl Operation for ClosePanel {
     const ID: &'static str = "inspector.panel.close";
     const LABEL: &'static str = "Close Panel";
     const DESCRIPTION: &'static str = "Closes an inspector panel";
-    const PARAMETERS: &'static [ActionParam] = PANEL_KEY;
+    const PARAMETERS: &'static [OperationParam] = PANEL_KEY;
+    const UNDO: OperationUndo = OperationUndo::Skipped;
 
-    fn run() -> impl ActionSystem {
-        action_system(dock::close_panel)
+    fn run() -> impl OperationSystem {
+        operation_system(dock::close_panel)
     }
 }
 
@@ -222,19 +232,20 @@ pub struct TogglePanel;
 
 impl TogglePanel {
     /// The arguments that toggle the panel under `key`.
-    pub fn args(key: impl Into<String>) -> ActionArgs {
+    pub fn args(key: impl Into<String>) -> OperationArgs {
         panel_args(key)
     }
 }
 
-impl EditorAction for TogglePanel {
+impl Operation for TogglePanel {
     const ID: &'static str = "inspector.panel.toggle";
     const LABEL: &'static str = "Toggle Panel";
     const DESCRIPTION: &'static str = "Opens a closed inspector panel or closes an open one";
-    const PARAMETERS: &'static [ActionParam] = PANEL_KEY;
+    const PARAMETERS: &'static [OperationParam] = PANEL_KEY;
+    const UNDO: OperationUndo = OperationUndo::Skipped;
 
-    fn run() -> impl ActionSystem {
-        action_system(dock::toggle_panel)
+    fn run() -> impl OperationSystem {
+        operation_system(dock::toggle_panel)
     }
 }
 
@@ -243,27 +254,29 @@ impl EditorAction for TogglePanel {
 /// under its key.
 pub struct ToggleInspector;
 
-impl EditorAction for ToggleInspector {
+impl Operation for ToggleInspector {
     const ID: &'static str = "inspector.toggle";
     const LABEL: &'static str = "Toggle Inspector";
     const DESCRIPTION: &'static str = "Shows or hides the inspector";
+    const UNDO: OperationUndo = OperationUndo::Skipped;
 
-    fn run() -> impl ActionSystem {
-        action_system(presentation::toggle_presentation)
+    fn run() -> impl OperationSystem {
+        operation_system(presentation::toggle_presentation)
     }
 }
 
-/// Opens the command palette, a search box that lists the editor actions and runs the chosen one,
+/// Opens the command palette, a search box that lists the operations and runs the chosen one,
 /// or closes it when it is open. Available while an inspector presentation is shown.
 pub struct ToggleCommandPalette;
 
-impl EditorAction for ToggleCommandPalette {
+impl Operation for ToggleCommandPalette {
     const ID: &'static str = "inspector.palette.toggle";
     const LABEL: &'static str = "Command Palette";
-    const DESCRIPTION: &'static str = "Searches the editor actions and runs one";
+    const DESCRIPTION: &'static str = "Searches the operations and runs one";
+    const UNDO: OperationUndo = OperationUndo::Skipped;
 
-    fn run() -> impl ActionSystem {
-        action_system(palette::toggle_palette)
+    fn run() -> impl OperationSystem {
+        operation_system(palette::toggle_palette)
     }
 
     fn availability() -> impl AvailabilitySystem {
@@ -283,24 +296,25 @@ pub struct SetPresentation;
 
 impl SetPresentation {
     /// The arguments that switch to the presentation under `key`.
-    pub fn args(key: impl Into<String>) -> ActionArgs {
-        ActionArgs::new().with("key", key.into())
+    pub fn args(key: impl Into<String>) -> OperationArgs {
+        OperationArgs::new().with("key", key.into())
     }
 }
 
-impl EditorAction for SetPresentation {
+impl Operation for SetPresentation {
     const ID: &'static str = "inspector.presentation.set";
     const LABEL: &'static str = "Set Presentation";
     const DESCRIPTION: &'static str = "Switches how the inspector presents its panels";
-    const PARAMETERS: &'static [ActionParam] = &[ActionParam::new(
+    const PARAMETERS: &'static [OperationParam] = &[OperationParam::new(
         "key",
-        ActionValueKind::String,
+        OperationValueKind::String,
         "The key the presentation is registered under",
     )
     .required()];
+    const UNDO: OperationUndo = OperationUndo::Skipped;
 
-    fn run() -> impl ActionSystem {
-        action_system(presentation::set_presentation)
+    fn run() -> impl OperationSystem {
+        operation_system(presentation::set_presentation)
     }
 }
 
@@ -308,37 +322,39 @@ impl EditorAction for SetPresentation {
 /// and opens every closed panel. Another presentation's layout is kept.
 pub struct ResetLayout;
 
-impl EditorAction for ResetLayout {
+impl Operation for ResetLayout {
     const ID: &'static str = "inspector.layout.reset";
     const LABEL: &'static str = "Reset Layout";
     const DESCRIPTION: &'static str = "Restores the default panel layout and opens every panel";
+    const UNDO: OperationUndo = OperationUndo::Skipped;
 
-    fn run() -> impl ActionSystem {
-        action_system(presentation::reset_layout)
+    fn run() -> impl OperationSystem {
+        operation_system(presentation::reset_layout)
     }
 }
 
-/// Restores the default key bindings of the [`ActionKeymap`](bevy_editor_actions::ActionKeymap).
+/// Restores the default key bindings of the [`OperationKeymap`](bevy_operations::OperationKeymap).
 pub struct ResetKeyBindings;
 
-impl EditorAction for ResetKeyBindings {
+impl Operation for ResetKeyBindings {
     const ID: &'static str = "inspector.keys.reset";
     const LABEL: &'static str = "Reset Keybindings";
     const DESCRIPTION: &'static str = "Restores the default key bindings";
+    const UNDO: OperationUndo = OperationUndo::Skipped;
 
-    fn run() -> impl ActionSystem {
-        action_system(
-            |In(_): In<ActionArgs>, mut keymap: ResMut<bevy_editor_actions::ActionKeymap>| {
+    fn run() -> impl OperationSystem {
+        operation_system(
+            |In(_): In<OperationArgs>, mut keymap: ResMut<bevy_operations::OperationKeymap>| {
                 keymap.reset();
-                ActionResult::Finished
+                OperationResult::Finished
             },
         )
     }
 }
 
-const ENTITY_PARAM: &[ActionParam] = &[ActionParam::new(
+const ENTITY_PARAM: &[OperationParam] = &[OperationParam::new(
     "entity",
-    ActionValueKind::Entity,
+    OperationValueKind::Entity,
     "An entity of the world the inspector runs in",
 )
 .required()];
@@ -347,14 +363,15 @@ const ENTITY_PARAM: &[ActionParam] = &[ActionParam::new(
 /// does not exist or is already selected.
 pub struct SelectEntity;
 
-impl EditorAction for SelectEntity {
+impl Operation for SelectEntity {
     const ID: &'static str = "inspector.entity.select";
     const LABEL: &'static str = "Select";
     const DESCRIPTION: &'static str = "Selects an entity in the inspector";
-    const PARAMETERS: &'static [ActionParam] = ENTITY_PARAM;
+    const PARAMETERS: &'static [OperationParam] = ENTITY_PARAM;
+    const UNDO: OperationUndo = OperationUndo::Skipped;
 
-    fn run() -> impl ActionSystem {
-        action_system(entity_tree::select_entity)
+    fn run() -> impl OperationSystem {
+        operation_system(entity_tree::select_entity)
     }
 
     fn availability() -> impl AvailabilitySystem {
@@ -370,14 +387,15 @@ impl EditorAction for SelectEntity {
 /// entity tree does. Unavailable when it has no `Visibility`.
 pub struct ToggleEntityVisibility;
 
-impl EditorAction for ToggleEntityVisibility {
+impl Operation for ToggleEntityVisibility {
     const ID: &'static str = "inspector.entity.visibility.toggle";
     const LABEL: &'static str = "Toggle Visibility";
     const DESCRIPTION: &'static str = "Hides a visible entity or shows a hidden one";
-    const PARAMETERS: &'static [ActionParam] = ENTITY_PARAM;
+    const PARAMETERS: &'static [OperationParam] = ENTITY_PARAM;
+    const UNDO: OperationUndo = OperationUndo::Recorded;
 
-    fn run() -> impl ActionSystem {
-        action_system(entity_tree::toggle_entity_visibility)
+    fn run() -> impl OperationSystem {
+        operation_system(entity_tree::toggle_entity_visibility)
     }
 
     fn availability() -> impl AvailabilitySystem {
@@ -393,14 +411,15 @@ impl EditorAction for ToggleEntityVisibility {
 /// Unavailable when the row has no rows below it.
 pub struct ExpandEntityRows;
 
-impl EditorAction for ExpandEntityRows {
+impl Operation for ExpandEntityRows {
     const ID: &'static str = "inspector.tree.expand_all";
     const LABEL: &'static str = "Expand All";
     const DESCRIPTION: &'static str = "Expands an entity's row and every row below it";
-    const PARAMETERS: &'static [ActionParam] = ENTITY_PARAM;
+    const PARAMETERS: &'static [OperationParam] = ENTITY_PARAM;
+    const UNDO: OperationUndo = OperationUndo::Skipped;
 
-    fn run() -> impl ActionSystem {
-        action_system(entity_tree::expand_subtree)
+    fn run() -> impl OperationSystem {
+        operation_system(entity_tree::expand_subtree)
     }
 
     fn availability() -> impl AvailabilitySystem {
@@ -416,14 +435,15 @@ impl EditorAction for ExpandEntityRows {
 /// Unavailable when the row has no rows below it or none of them is expanded.
 pub struct CollapseEntityRows;
 
-impl EditorAction for CollapseEntityRows {
+impl Operation for CollapseEntityRows {
     const ID: &'static str = "inspector.tree.collapse_all";
     const LABEL: &'static str = "Collapse All";
     const DESCRIPTION: &'static str = "Collapses an entity's row and every row below it";
-    const PARAMETERS: &'static [ActionParam] = ENTITY_PARAM;
+    const PARAMETERS: &'static [OperationParam] = ENTITY_PARAM;
+    const UNDO: OperationUndo = OperationUndo::Skipped;
 
-    fn run() -> impl ActionSystem {
-        action_system(entity_tree::collapse_subtree)
+    fn run() -> impl OperationSystem {
+        operation_system(entity_tree::collapse_subtree)
     }
 
     fn availability() -> impl AvailabilitySystem {
@@ -435,9 +455,9 @@ impl EditorAction for CollapseEntityRows {
     }
 }
 
-const COMPONENT_PARAM: &[ActionParam] = &[ActionParam::new(
+const COMPONENT_PARAM: &[OperationParam] = &[OperationParam::new(
     "component",
-    ActionValueKind::String,
+    OperationValueKind::String,
     "The type path of a component the details panel shows",
 )
 .required()];
@@ -446,15 +466,16 @@ const COMPONENT_PARAM: &[ActionParam] = &[ActionParam::new(
 /// Unavailable when they are collapsed.
 pub struct CollapseComponent;
 
-impl EditorAction for CollapseComponent {
+impl Operation for CollapseComponent {
     const ID: &'static str = "inspector.details.collapse";
     const LABEL: &'static str = "Collapse";
     const DESCRIPTION: &'static str = "Hides the fields of a component in the details panel";
-    const PARAMETERS: &'static [ActionParam] = COMPONENT_PARAM;
+    const PARAMETERS: &'static [OperationParam] = COMPONENT_PARAM;
+    const UNDO: OperationUndo = OperationUndo::Skipped;
 
-    fn run() -> impl ActionSystem {
-        action_system(
-            |In(args): In<ActionArgs>,
+    fn run() -> impl OperationSystem {
+        operation_system(
+            |In(args): In<OperationArgs>,
              mut collapsed: ResMut<DetailsCollapsed>,
              mut sync: ResMut<DetailsPanelSync>| {
                 set_component_collapsed(&args, true, &mut collapsed, &mut sync)
@@ -464,7 +485,7 @@ impl EditorAction for CollapseComponent {
 
     fn availability() -> impl AvailabilitySystem {
         availability_system(
-            |In(args): In<ActionArgs>, collapsed: Res<DetailsCollapsed>| {
+            |In(args): In<OperationArgs>, collapsed: Res<DetailsCollapsed>| {
                 component_collapse_available(&args, true, &collapsed)
             },
         )
@@ -472,7 +493,7 @@ impl EditorAction for CollapseComponent {
 
     fn unavailable_reason() -> impl ReasonSystem {
         reason_system(
-            |In(args): In<ActionArgs>, collapsed: Res<DetailsCollapsed>| {
+            |In(args): In<OperationArgs>, collapsed: Res<DetailsCollapsed>| {
                 component_collapse_blocker(&args, true, &collapsed).map(Into::into)
             },
         )
@@ -483,15 +504,16 @@ impl EditorAction for CollapseComponent {
 /// Unavailable when they are expanded.
 pub struct ExpandComponent;
 
-impl EditorAction for ExpandComponent {
+impl Operation for ExpandComponent {
     const ID: &'static str = "inspector.details.expand";
     const LABEL: &'static str = "Expand";
     const DESCRIPTION: &'static str = "Shows the fields of a component in the details panel";
-    const PARAMETERS: &'static [ActionParam] = COMPONENT_PARAM;
+    const PARAMETERS: &'static [OperationParam] = COMPONENT_PARAM;
+    const UNDO: OperationUndo = OperationUndo::Skipped;
 
-    fn run() -> impl ActionSystem {
-        action_system(
-            |In(args): In<ActionArgs>,
+    fn run() -> impl OperationSystem {
+        operation_system(
+            |In(args): In<OperationArgs>,
              mut collapsed: ResMut<DetailsCollapsed>,
              mut sync: ResMut<DetailsPanelSync>| {
                 set_component_collapsed(&args, false, &mut collapsed, &mut sync)
@@ -501,7 +523,7 @@ impl EditorAction for ExpandComponent {
 
     fn availability() -> impl AvailabilitySystem {
         availability_system(
-            |In(args): In<ActionArgs>, collapsed: Res<DetailsCollapsed>| {
+            |In(args): In<OperationArgs>, collapsed: Res<DetailsCollapsed>| {
                 component_collapse_available(&args, false, &collapsed)
             },
         )
@@ -509,7 +531,7 @@ impl EditorAction for ExpandComponent {
 
     fn unavailable_reason() -> impl ReasonSystem {
         reason_system(
-            |In(args): In<ActionArgs>, collapsed: Res<DetailsCollapsed>| {
+            |In(args): In<OperationArgs>, collapsed: Res<DetailsCollapsed>| {
                 component_collapse_blocker(&args, false, &collapsed).map(Into::into)
             },
         )
@@ -520,14 +542,15 @@ impl EditorAction for ExpandComponent {
 /// all collapsed.
 pub struct CollapseAllComponents;
 
-impl EditorAction for CollapseAllComponents {
+impl Operation for CollapseAllComponents {
     const ID: &'static str = "inspector.details.collapse_all";
     const LABEL: &'static str = "Collapse All";
     const DESCRIPTION: &'static str = "Hides the fields of every component in the details panel";
+    const UNDO: OperationUndo = OperationUndo::Skipped;
 
-    fn run() -> impl ActionSystem {
-        action_system(
-            |In(_): In<ActionArgs>,
+    fn run() -> impl OperationSystem {
+        operation_system(
+            |In(_): In<OperationArgs>,
              index: Res<DetailsIndex>,
              mut collapsed: ResMut<DetailsCollapsed>,
              mut sync: ResMut<DetailsPanelSync>| {
@@ -538,14 +561,14 @@ impl EditorAction for CollapseAllComponents {
 
     fn availability() -> impl AvailabilitySystem {
         availability_system(
-            |_: In<ActionArgs>, index: Res<DetailsIndex>, collapsed: Res<DetailsCollapsed>| {
+            |_: In<OperationArgs>, index: Res<DetailsIndex>, collapsed: Res<DetailsCollapsed>| {
                 all_collapse_available(true, &index, &collapsed)
             },
         )
     }
 
     fn unavailable_reason() -> impl ReasonSystem {
-        reason_system(|_: In<ActionArgs>, index: Res<DetailsIndex>| {
+        reason_system(|_: In<OperationArgs>, index: Res<DetailsIndex>| {
             Some(all_collapse_unavailable_reason(true, &index))
         })
     }
@@ -555,14 +578,15 @@ impl EditorAction for CollapseAllComponents {
 /// expanded.
 pub struct ExpandAllComponents;
 
-impl EditorAction for ExpandAllComponents {
+impl Operation for ExpandAllComponents {
     const ID: &'static str = "inspector.details.expand_all";
     const LABEL: &'static str = "Expand All";
     const DESCRIPTION: &'static str = "Shows the fields of every component in the details panel";
+    const UNDO: OperationUndo = OperationUndo::Skipped;
 
-    fn run() -> impl ActionSystem {
-        action_system(
-            |In(_): In<ActionArgs>,
+    fn run() -> impl OperationSystem {
+        operation_system(
+            |In(_): In<OperationArgs>,
              index: Res<DetailsIndex>,
              mut collapsed: ResMut<DetailsCollapsed>,
              mut sync: ResMut<DetailsPanelSync>| {
@@ -573,14 +597,14 @@ impl EditorAction for ExpandAllComponents {
 
     fn availability() -> impl AvailabilitySystem {
         availability_system(
-            |_: In<ActionArgs>, index: Res<DetailsIndex>, collapsed: Res<DetailsCollapsed>| {
+            |_: In<OperationArgs>, index: Res<DetailsIndex>, collapsed: Res<DetailsCollapsed>| {
                 all_collapse_available(false, &index, &collapsed)
             },
         )
     }
 
     fn unavailable_reason() -> impl ReasonSystem {
-        reason_system(|_: In<ActionArgs>, index: Res<DetailsIndex>| {
+        reason_system(|_: In<OperationArgs>, index: Res<DetailsIndex>| {
             Some(all_collapse_unavailable_reason(false, &index))
         })
     }
@@ -594,28 +618,29 @@ pub struct MovePanel;
 
 impl MovePanel {
     /// The arguments that move the panel under `key` to the group at `edge` of the dock.
-    pub fn args(key: impl Into<String>, edge: DockEdge) -> ActionArgs {
+    pub fn args(key: impl Into<String>, edge: DockEdge) -> OperationArgs {
         panel_args(key).with("placement", edge_name(edge))
     }
 }
 
-impl EditorAction for MovePanel {
+impl Operation for MovePanel {
     const ID: &'static str = "inspector.panel.move";
     const LABEL: &'static str = "Move Panel";
     const DESCRIPTION: &'static str =
         "Moves an inspector panel to the group at an edge of the dock";
-    const PARAMETERS: &'static [ActionParam] = &[
+    const PARAMETERS: &'static [OperationParam] = &[
         PANEL_KEY_PARAM,
-        ActionParam::new(
+        OperationParam::new(
             "placement",
-            ActionValueKind::String,
+            OperationValueKind::String,
             "\"left\", \"right\", \"top\" or \"bottom\"",
         )
         .required(),
     ];
+    const UNDO: OperationUndo = OperationUndo::Skipped;
 
-    fn run() -> impl ActionSystem {
-        action_system(dock::move_panel)
+    fn run() -> impl OperationSystem {
+        operation_system(dock::move_panel)
     }
 
     fn availability() -> impl AvailabilitySystem {
@@ -627,53 +652,65 @@ impl EditorAction for MovePanel {
     }
 }
 
-/// Registers the entity and component actions and their context menus.
-pub(crate) fn register_inspector_actions(app: &mut App) {
-    app.register_editor_action::<SelectEntity>()
-        .register_editor_action::<ToggleEntityVisibility>()
-        .register_editor_action::<ExpandEntityRows>()
-        .register_editor_action::<CollapseEntityRows>()
-        .register_editor_action::<CollapseComponent>()
-        .register_editor_action::<ExpandComponent>()
-        .register_editor_action::<CollapseAllComponents>()
-        .register_editor_action::<ExpandAllComponents>()
-        .add_context_menu_entry(ENTITY_CONTEXT, ActionMenuEntry::action::<SelectEntity>())
+/// Registers the entity and component operations and their context menus.
+pub(crate) fn register_inspector_operations(app: &mut App) {
+    app.register_operation::<SelectEntity>()
+        .register_operation::<ToggleEntityVisibility>()
+        .register_operation::<ExpandEntityRows>()
+        .register_operation::<CollapseEntityRows>()
+        .register_operation::<CollapseComponent>()
+        .register_operation::<ExpandComponent>()
+        .register_operation::<CollapseAllComponents>()
+        .register_operation::<ExpandAllComponents>()
         .add_context_menu_entry(
             ENTITY_CONTEXT,
-            ActionMenuEntry::action::<ToggleEntityVisibility>(),
-        )
-        .add_context_menu_entry(ENTITY_CONTEXT, ActionMenuEntry::Separator)
-        .add_context_menu_entry(
-            ENTITY_CONTEXT,
-            ActionMenuEntry::action::<ExpandEntityRows>(),
+            OperationMenuEntry::operation::<SelectEntity>(),
         )
         .add_context_menu_entry(
             ENTITY_CONTEXT,
-            ActionMenuEntry::action::<CollapseEntityRows>(),
+            OperationMenuEntry::operation::<ToggleEntityVisibility>(),
+        )
+        .add_context_menu_entry(ENTITY_CONTEXT, OperationMenuEntry::Separator)
+        .add_context_menu_entry(
+            ENTITY_CONTEXT,
+            OperationMenuEntry::operation::<ExpandEntityRows>(),
+        )
+        .add_context_menu_entry(
+            ENTITY_CONTEXT,
+            OperationMenuEntry::operation::<CollapseEntityRows>(),
         );
     for context in [COMPONENT_CONTEXT, RELATIONSHIPS_CONTEXT] {
-        app.add_context_menu_entry(context, ActionMenuEntry::action::<CollapseComponent>())
-            .add_context_menu_entry(context, ActionMenuEntry::action::<ExpandComponent>())
-            .add_context_menu_entry(context, ActionMenuEntry::Separator)
-            .add_context_menu_entry(context, ActionMenuEntry::action::<CollapseAllComponents>())
-            .add_context_menu_entry(context, ActionMenuEntry::action::<ExpandAllComponents>());
+        app.add_context_menu_entry(
+            context,
+            OperationMenuEntry::operation::<CollapseComponent>(),
+        )
+        .add_context_menu_entry(context, OperationMenuEntry::operation::<ExpandComponent>())
+        .add_context_menu_entry(context, OperationMenuEntry::Separator)
+        .add_context_menu_entry(
+            context,
+            OperationMenuEntry::operation::<CollapseAllComponents>(),
+        )
+        .add_context_menu_entry(
+            context,
+            OperationMenuEntry::operation::<ExpandAllComponents>(),
+        );
     }
 }
 
 /// Adds the entries of the context menu of a panel's tab.
 pub(crate) fn add_panel_context_menu(app: &mut App) {
     let move_to = |label: &str, edge| {
-        ActionMenuEntry::action::<MovePanel>()
-            .with_args(ActionArgs::new().with("placement", edge_name(edge)))
+        OperationMenuEntry::operation::<MovePanel>()
+            .with_args(OperationArgs::new().with("placement", edge_name(edge)))
             .with_label(label)
     };
     app.add_context_menu_entry(
         PANEL_CONTEXT,
-        ActionMenuEntry::action::<ClosePanel>().with_label("Close"),
+        OperationMenuEntry::operation::<ClosePanel>().with_label("Close"),
     )
     .add_context_menu_entry(
         PANEL_CONTEXT,
-        ActionMenuEntry::submenu(
+        OperationMenuEntry::submenu(
             "Move To",
             [
                 move_to("Left", DockEdge::Left),

@@ -17,81 +17,81 @@ use bevy_ui_widgets::{popover::PopoverSide, Activate, MenuItemCheckbox, Tooltip,
 
 use crate::{
     run::{available_with_checked, check_args, reason_with_checked},
-    ActionArgs, EditorAction, EditorActions, EditorActionsCommandsExt, EditorActionsWorldExt,
+    Operation, OperationArgs, Operations, OperationsCommandsExt, OperationsWorldExt,
 };
 
-/// Runs an editor action when the widget it is on emits [`Activate`], or when it is a
-/// [`MenuItemCheckbox`] and emits [`ValueChange<bool>`]. The action runs the same whichever value
+/// Runs an operation when the widget it is on emits [`Activate`], or when it is a
+/// [`MenuItemCheckbox`] and emits [`ValueChange<bool>`]. The operation runs the same whichever value
 /// the menu item asks for, and the app keeps owning its [`Checked`](bevy_ui::Checked) state.
 ///
 /// While bound, the binding owns the widget's disabled state: it adds [`InteractionDisabled`]
-/// while the action is unavailable with [`args`](Self::args), unknown, rejects the arguments or
+/// while the operation is unavailable with [`args`](Self::args), unknown, rejects the arguments or
 /// its availability check fails, and removes it
-/// again when the action becomes available or the binding is removed. An
-/// [`InteractionDisabled`] that was already on the widget when the action became unavailable
+/// again when the operation becomes available or the binding is removed. An
+/// [`InteractionDisabled`] that was already on the widget when the operation became unavailable
 /// is left alone.
 ///
-/// The binding also gives the widget a [`Tooltip`] built from the action, with its parts in an
-/// [`ActionTooltip`]. A [`Tooltip`] the widget already has, or one that replaces or edits the
-/// binding's own, is left alone, and [`NoActionTooltip`] leaves the widget without one. [`ActionTooltipOptions`] sets which parts
+/// The binding also gives the widget a [`Tooltip`] built from the operation, with its parts in an
+/// [`OperationTooltip`]. A [`Tooltip`] the widget already has, or one that replaces or edits the
+/// binding's own, is left alone, and [`NoOperationTooltip`] leaves the widget without one. [`OperationTooltipOptions`] sets which parts
 /// the tooltip leaves out and where it goes.
 #[derive(Component, Clone, Debug, PartialEq)]
 #[non_exhaustive]
-pub struct RunAction {
-    /// The id of the action to run.
+pub struct RunOperation {
+    /// The id of the operation to run.
     pub id: Cow<'static, str>,
     /// The arguments to run it with.
-    pub args: ActionArgs,
-    /// The name used for the action instead of its label, such as in its tooltip.
+    pub args: OperationArgs,
+    /// The name used for the operation instead of its label, such as in its tooltip.
     pub label: Option<Cow<'static, str>>,
 }
 
-impl RunAction {
+impl RunOperation {
     /// Runs `A` with no arguments.
-    pub fn new<A: EditorAction>() -> Self {
+    pub fn new<A: Operation>() -> Self {
         Self::by_id(A::ID)
     }
 
-    /// Runs the action registered under `id` with no arguments.
+    /// Runs the operation registered under `id` with no arguments.
     pub fn by_id(id: impl Into<Cow<'static, str>>) -> Self {
         Self {
             id: id.into(),
-            args: ActionArgs::new(),
+            args: OperationArgs::new(),
             label: None,
         }
     }
 
-    /// Sets the arguments to run the action with.
-    pub fn with_args(mut self, args: ActionArgs) -> Self {
+    /// Sets the arguments to run the operation with.
+    pub fn with_args(mut self, args: OperationArgs) -> Self {
         self.args = args;
         self
     }
 
-    /// Sets the name used for the action instead of its label.
+    /// Sets the name used for the operation instead of its label.
     pub fn with_label(mut self, label: impl Into<Cow<'static, str>>) -> Self {
         self.label = Some(label.into());
         self
     }
 }
 
-/// The parts of the tooltip of a control bound to an action, for a styling layer that lays them
+/// The parts of the tooltip of a control bound to an operation, for a styling layer that lays them
 /// out itself. Parts the control shows already are left out.
 ///
-/// [`RunAction`] keeps it in step with the [`Tooltip`] it gives a control. A control that is not
-/// bound to an action can carry one by hand, next to a [`Tooltip`] of its [`text`](Self::text).
+/// [`RunOperation`] keeps it in step with the [`Tooltip`] it gives a control. A control that is not
+/// bound to an operation can carry one by hand, next to a [`Tooltip`] of its [`text`](Self::text).
 #[derive(Component, Clone, Debug, Default, PartialEq, Eq)]
-pub struct ActionTooltip {
-    /// The action's label, or the label set on the binding.
+pub struct OperationTooltip {
+    /// The operation's label, or the label set on the binding.
     pub label: Option<String>,
-    /// The action's description.
+    /// The operation's description.
     pub description: Option<String>,
-    /// The key chord that runs the action with the binding's arguments.
+    /// The key chord that runs the operation with the binding's arguments.
     pub shortcut: Option<String>,
-    /// Why the action cannot run right now.
+    /// Why the operation cannot run right now.
     pub reason: Option<String>,
 }
 
-impl ActionTooltip {
+impl OperationTooltip {
     /// Returns true when there is nothing to show.
     pub fn is_empty(&self) -> bool {
         self.label.is_none()
@@ -129,18 +129,18 @@ impl ActionTooltip {
     }
 }
 
-/// Leaves a control bound with [`RunAction`] without the tooltip the binding would give it.
+/// Leaves a control bound with [`RunOperation`] without the tooltip the binding would give it.
 #[derive(Component, Clone, Copy, Debug, Default)]
-pub struct NoActionTooltip;
+pub struct NoOperationTooltip;
 
-/// How [`RunAction`] builds the tooltip of the control it is on: which parts the control shows
+/// How [`RunOperation`] builds the tooltip of the control it is on: which parts the control shows
 /// already, which the tooltip leaves out, where the tooltip goes and whether keyboard focus shows
 /// it.
 ///
 /// A tooltip left with nothing to show is not added.
 #[derive(Component, Clone, Copy, Debug, PartialEq)]
 #[non_exhaustive]
-pub struct ActionTooltipOptions {
+pub struct OperationTooltipOptions {
     /// The side of the control where the tooltip is shown when there is room for it.
     pub side: PopoverSide,
     /// The control shows the label.
@@ -153,7 +153,7 @@ pub struct ActionTooltipOptions {
     pub show_on_focus: bool,
 }
 
-impl ActionTooltipOptions {
+impl OperationTooltipOptions {
     /// A menu item that shows its label and shortcut. The tooltip goes on the left, away from
     /// the submenus that open on the right, and only the mouse pointer shows it, so moving
     /// through the menu with the keyboard shows none.
@@ -196,7 +196,7 @@ impl ActionTooltipOptions {
     }
 }
 
-impl Default for ActionTooltipOptions {
+impl Default for OperationTooltipOptions {
     /// A control that shows none of the parts, with its tooltip above it, shown by the mouse
     /// pointer and by keyboard focus.
     fn default() -> Self {
@@ -210,20 +210,20 @@ impl Default for ActionTooltipOptions {
     }
 }
 
-/// The systems that keep the disabled state and the tooltip of [`RunAction`] controls in step
-/// with their actions.
+/// The systems that keep the disabled state and the tooltip of [`RunOperation`] controls in step
+/// with their operations.
 #[derive(SystemSet, Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct RunActionSystems;
+pub struct RunOperationSystems;
 
 #[derive(Component)]
-struct DisabledByAction;
+struct DisabledByOperation;
 
 /// Marks a [`Tooltip`] the binding inserted, by the tick it was inserted at. A [`Tooltip`] changed
 /// after that tick was replaced or edited by someone else.
 #[derive(Component)]
-struct TooltipFromAction(Tick);
+struct TooltipFromOperation(Tick);
 
-impl TooltipFromAction {
+impl TooltipFromOperation {
     fn owns(&self, tooltip: &Ref<Tooltip>) -> bool {
         tooltip.last_changed() == self.0
     }
@@ -236,58 +236,58 @@ pub(crate) fn build(app: &mut App) {
         .add_observer(clear_on_unbind)
         .add_systems(
             PostUpdate,
-            sync_action_bindings
-                .in_set(RunActionSystems)
+            sync_operation_bindings
+                .in_set(RunOperationSystems)
                 .ambiguous_with_all()
                 .before(UiSystems::Prepare),
         );
 }
 
-fn run_on_activate(activate: On<Activate>, bindings: Query<&RunAction>, mut commands: Commands) {
+fn run_on_activate(activate: On<Activate>, bindings: Query<&RunOperation>, mut commands: Commands) {
     if let Ok(binding) = bindings.get(activate.entity) {
-        commands.run_editor_action_by_id_with(binding.id.clone(), binding.args.clone());
+        commands.run_operation_by_id_with(binding.id.clone(), binding.args.clone());
     }
 }
 
 fn run_on_menu_check(
     change: On<ValueChange<bool>>,
-    bindings: Query<&RunAction, With<MenuItemCheckbox>>,
+    bindings: Query<&RunOperation, With<MenuItemCheckbox>>,
     mut commands: Commands,
 ) {
     if let Ok(binding) = bindings.get(change.source) {
-        commands.run_editor_action_by_id_with(binding.id.clone(), binding.args.clone());
+        commands.run_operation_by_id_with(binding.id.clone(), binding.args.clone());
     }
 }
 
-fn disable_on_bind(insert: On<Insert<RunAction>>, mut commands: Commands) {
+fn disable_on_bind(insert: On<Insert<RunOperation>>, mut commands: Commands) {
     let entity = insert.entity;
     commands.queue(move |world: &mut World| {
-        let Some(binding) = world.get::<RunAction>(entity).cloned() else {
+        let Some(binding) = world.get::<RunOperation>(entity).cloned() else {
             return;
         };
         if world.get::<InteractionDisabled>(entity).is_some() {
             return;
         }
         let available = world
-            .is_editor_action_available_with(&binding.id, binding.args)
+            .is_operation_available_with(&binding.id, binding.args)
             .unwrap_or(false);
         if !available && let Ok(mut entity) = world.get_entity_mut(entity) {
-            entity.insert((DisabledByAction, InteractionDisabled));
+            entity.insert((DisabledByOperation, InteractionDisabled));
         }
     });
 }
 
 fn clear_on_unbind(
-    remove: On<Remove<RunAction>>,
-    disabled: Query<Has<DisabledByAction>>,
-    tooltips: Query<(&TooltipFromAction, Option<Ref<Tooltip>>)>,
+    remove: On<Remove<RunOperation>>,
+    disabled: Query<Has<DisabledByOperation>>,
+    tooltips: Query<(&TooltipFromOperation, Option<Ref<Tooltip>>)>,
     mut commands: Commands,
 ) {
     let entity = remove.entity;
     if disabled.get(entity).unwrap_or(false) {
         commands
             .entity(entity)
-            .try_remove::<(DisabledByAction, InteractionDisabled)>();
+            .try_remove::<(DisabledByOperation, InteractionDisabled)>();
     }
     if let Ok((written, tooltip)) = tooltips.get(entity) {
         if tooltip.is_some_and(|tooltip| written.owns(&tooltip)) {
@@ -295,7 +295,7 @@ fn clear_on_unbind(
         }
         commands
             .entity(entity)
-            .try_remove::<(TooltipFromAction, ActionTooltip)>();
+            .try_remove::<(TooltipFromOperation, OperationTooltip)>();
     }
 }
 
@@ -303,14 +303,14 @@ struct Binding {
     entity: Entity,
     pair: usize,
     disabled: bool,
-    disabled_by_action: bool,
+    disabled_by_operation: bool,
 }
 
-/// One distinct action and arguments pair among the bindings, kept between frames.
+/// One distinct operation and arguments pair among the bindings, kept between frames.
 struct Pair {
     id: Cow<'static, str>,
-    args: ActionArgs,
-    checked: Option<ActionArgs>,
+    args: OperationArgs,
+    checked: Option<OperationArgs>,
     shortcut: Option<String>,
     used: bool,
     displayed: bool,
@@ -323,7 +323,7 @@ struct SyncState {
     pairs: Vec<Pair>,
     bindings: Vec<Binding>,
     changes: Vec<TooltipChange>,
-    actions_changed: Option<Tick>,
+    operations_changed: Option<Tick>,
     keymap_changed: Option<Tick>,
 }
 
@@ -342,8 +342,8 @@ impl Parts<'_> {
             && self.reason.is_none()
     }
 
-    fn to_tooltip(&self) -> ActionTooltip {
-        ActionTooltip {
+    fn to_tooltip(&self) -> OperationTooltip {
+        OperationTooltip {
             label: self.label.map(String::from),
             description: self.description.map(String::from),
             shortcut: self.shortcut.map(String::from),
@@ -353,43 +353,43 @@ impl Parts<'_> {
 }
 
 enum TooltipChange {
-    Set(Entity, ActionTooltip, PopoverSide, bool),
+    Set(Entity, OperationTooltip, PopoverSide, bool),
     Clear(Entity),
     Release(Entity),
 }
 
 type BindingData = (
     Entity,
-    &'static RunAction,
+    &'static RunOperation,
     Has<InteractionDisabled>,
-    Has<DisabledByAction>,
-    Has<NoActionTooltip>,
+    Has<DisabledByOperation>,
+    Has<NoOperationTooltip>,
     Option<Ref<'static, Tooltip>>,
-    Option<&'static TooltipFromAction>,
+    Option<&'static TooltipFromOperation>,
 );
 
-fn checked_args(world: &World, id: &str, args: &ActionArgs) -> Option<ActionArgs> {
+fn checked_args(world: &World, id: &str, args: &OperationArgs) -> Option<OperationArgs> {
     let mut checked = args.clone();
     check_args(world, id, &mut checked).then_some(checked)
 }
 
 #[cfg(feature = "keys")]
-fn shortcut_of(world: &World, id: &str, args: &ActionArgs) -> Option<String> {
+fn shortcut_of(world: &World, id: &str, args: &OperationArgs) -> Option<String> {
     world
-        .get_resource::<crate::ActionKeymap>()
+        .get_resource::<crate::OperationKeymap>()
         .and_then(|keymap| keymap.chord_for(id, args))
         .map(|chord| alloc::format!("{chord}"))
 }
 
 #[cfg(not(feature = "keys"))]
-fn shortcut_of(_: &World, _: &str, _: &ActionArgs) -> Option<String> {
+fn shortcut_of(_: &World, _: &str, _: &OperationArgs) -> Option<String> {
     None
 }
 
 #[cfg(feature = "keys")]
 fn keymap_changed(world: &World) -> Option<Tick> {
     world
-        .get_resource_ref::<crate::ActionKeymap>()
+        .get_resource_ref::<crate::OperationKeymap>()
         .map(|keymap| keymap.last_changed())
 }
 
@@ -398,25 +398,25 @@ fn keymap_changed(_: &World) -> Option<Tick> {
     None
 }
 
-/// Updates the disabled state and the tooltip of every [`RunAction`] control.
+/// Updates the disabled state and the tooltip of every [`RunOperation`] control.
 ///
-/// The distinct action and arguments pairs are kept between frames. Each pair's arguments are
+/// The distinct operation and arguments pairs are kept between frames. Each pair's arguments are
 /// checked when it first appears and when the registry changes, and its shortcut when it first
 /// appears and when the keymap changes. Each frame every pair is checked for availability once,
 /// and asked for its reason only while unavailable and shown by at least one binding.
-fn sync_action_bindings(
+fn sync_operation_bindings(
     world: &mut World,
     bindings: &mut QueryState<BindingData>,
     mut state: Local<SyncState>,
 ) {
     let state = &mut *state;
-    let actions_changed = world
-        .get_resource_ref::<EditorActions>()
-        .map(|actions| actions.last_changed());
+    let operations_changed = world
+        .get_resource_ref::<Operations>()
+        .map(|operations| operations.last_changed());
     let keymap_changed = keymap_changed(world);
-    let recheck = actions_changed != state.actions_changed;
+    let recheck = operations_changed != state.operations_changed;
     let reshortcut = keymap_changed != state.keymap_changed;
-    state.actions_changed = actions_changed;
+    state.operations_changed = operations_changed;
     state.keymap_changed = keymap_changed;
 
     for pair in &mut state.pairs {
@@ -431,7 +431,7 @@ fn sync_action_bindings(
     }
 
     state.bindings.clear();
-    for (entity, binding, disabled, disabled_by_action, opted_out, tooltip, written) in
+    for (entity, binding, disabled, disabled_by_operation, opted_out, tooltip, written) in
         bindings.iter(world)
     {
         let pair = match state
@@ -463,7 +463,7 @@ fn sync_action_bindings(
             entity,
             pair,
             disabled,
-            disabled_by_action,
+            disabled_by_operation,
         });
     }
 
@@ -506,10 +506,10 @@ fn sync_action_bindings(
         let Ok(mut entity) = world.get_entity_mut(binding.entity) else {
             continue;
         };
-        if available && binding.disabled_by_action {
-            entity.remove::<(DisabledByAction, InteractionDisabled)>();
+        if available && binding.disabled_by_operation {
+            entity.remove::<(DisabledByOperation, InteractionDisabled)>();
         } else if !available && !binding.disabled {
-            entity.insert((DisabledByAction, InteractionDisabled));
+            entity.insert((DisabledByOperation, InteractionDisabled));
         }
     }
 
@@ -530,17 +530,17 @@ fn sync_action_bindings(
                     .with_show_on_focus(show_on_focus);
                 entity.insert((tooltip, parts));
                 if let Some(written) = entity.get_ref::<Tooltip>().map(|t| t.last_changed()) {
-                    entity.insert(TooltipFromAction(written));
+                    entity.insert(TooltipFromOperation(written));
                 }
             }
             TooltipChange::Clear(entity) => {
                 if let Ok(mut entity) = world.get_entity_mut(entity) {
-                    entity.remove::<(Tooltip, TooltipFromAction, ActionTooltip)>();
+                    entity.remove::<(Tooltip, TooltipFromOperation, OperationTooltip)>();
                 }
             }
             TooltipChange::Release(entity) => {
                 if let Ok(mut entity) = world.get_entity_mut(entity) {
-                    entity.remove::<(TooltipFromAction, ActionTooltip)>();
+                    entity.remove::<(TooltipFromOperation, OperationTooltip)>();
                 }
             }
         }
@@ -549,14 +549,14 @@ fn sync_action_bindings(
 
 fn tooltip_change(world: &World, binding: &Binding, pair: &Pair) -> Option<TooltipChange> {
     let entity = world.get_entity(binding.entity).ok()?;
-    let run = entity.get::<RunAction>()?;
+    let run = entity.get::<RunOperation>()?;
     let tooltip = entity.get_ref::<Tooltip>();
-    let written = entity.get::<TooltipFromAction>();
+    let written = entity.get::<TooltipFromOperation>();
     let owned = match (&tooltip, written) {
         (Some(tooltip), Some(written)) => written.owns(tooltip),
         _ => false,
     };
-    if entity.contains::<NoActionTooltip>() {
+    if entity.contains::<NoOperationTooltip>() {
         return match (owned, written.is_some()) {
             (true, _) => Some(TooltipChange::Clear(binding.entity)),
             (false, true) => Some(TooltipChange::Release(binding.entity)),
@@ -568,12 +568,12 @@ fn tooltip_change(world: &World, binding: &Binding, pair: &Pair) -> Option<Toolt
     }
 
     let options = entity
-        .get::<ActionTooltipOptions>()
+        .get::<OperationTooltipOptions>()
         .copied()
         .unwrap_or_default();
     let info = world
-        .get_resource::<EditorActions>()
-        .and_then(|actions| actions.get(&pair.id));
+        .get_resource::<Operations>()
+        .and_then(|operations| operations.get(&pair.id));
     let parts = match info {
         Some(info) => Parts {
             label: (!options.label_shown)
@@ -601,7 +601,7 @@ fn tooltip_change(world: &World, binding: &Binding, pair: &Pair) -> Option<Toolt
             tooltip.side == options.side && tooltip.show_on_focus == options.show_on_focus
         })
         && entity
-            .get::<ActionTooltip>()
+            .get::<OperationTooltip>()
             .is_some_and(|current| current.matches(&parts));
     (!unchanged).then(|| {
         TooltipChange::Set(

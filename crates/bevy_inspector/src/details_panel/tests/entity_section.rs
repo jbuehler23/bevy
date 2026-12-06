@@ -1,9 +1,9 @@
 use super::*;
-use crate::archetype_list::actions::ShowArchetype;
+use crate::archetype_list::operations::ShowArchetype;
 use crate::details_panel::entity_section::SECTION_KEY;
 use bevy_ecs::{change_detection::MaybeLocation, entity_disabling::Disabled};
-use bevy_editor_actions::{ActionContextMenu, EditorAction, RunAction};
 use bevy_feathers::theme::ThemeTextColor;
+use bevy_operations::{Operation, OperationContextMenu, RunOperation};
 use bevy_picking::cursor::EntityCursor;
 use bevy_window::SystemCursorIcon;
 
@@ -78,12 +78,12 @@ fn only_the_archetype_row_opens_the_archetype_menu() {
     let archetype_row = row_of("archetype").unwrap();
     assert_eq!(
         app.world()
-            .get::<ActionContextMenu>(archetype_row)
+            .get::<OperationContextMenu>(archetype_row)
             .map(|menu| menu.context.clone()),
-        Some(crate::archetype_list::actions::ARCHETYPE_FIELD_CONTEXT.into())
+        Some(crate::archetype_list::operations::ARCHETYPE_FIELD_CONTEXT.into())
     );
     let table_row = row_of("table").unwrap();
-    assert!(app.world().get::<ActionContextMenu>(table_row).is_none());
+    assert!(app.world().get::<OperationContextMenu>(table_row).is_none());
 }
 
 fn archetype_value(app: &App) -> Entity {
@@ -101,7 +101,7 @@ fn the_archetype_id_is_a_link_to_the_archetypes_panel_when_it_is_added() {
     inspect(&mut app, Subject::default());
     let value = app.world().entity(archetype_value(&app));
     assert_eq!(
-        value.get::<RunAction>().map(|run| run.id.clone()),
+        value.get::<RunOperation>().map(|run| run.id.clone()),
         Some(ShowArchetype::ID.into())
     );
     assert!(value.contains::<bevy_ui_widgets::Button>());
@@ -129,7 +129,7 @@ fn the_archetype_id_is_a_link_to_the_archetypes_panel_when_it_is_added() {
         .resource::<DetailsIndex>()
         .widget(SECTION_KEY, "table")
         .unwrap();
-    assert!(!app.world().entity(table).contains::<RunAction>());
+    assert!(!app.world().entity(table).contains::<RunOperation>());
 }
 
 #[test]
@@ -138,7 +138,7 @@ fn the_archetype_id_is_plain_text_without_the_archetypes_panel() {
     expand_section(&mut app);
     inspect(&mut app, Subject::default());
     let value = app.world().entity(archetype_value(&app));
-    assert!(!value.contains::<RunAction>());
+    assert!(!value.contains::<RunOperation>());
     assert!(!value.contains::<bevy_ui_widgets::Button>());
     assert_eq!(value.get::<Node>().unwrap().border.bottom, px(0));
     assert!(!value.contains::<EntityCursor>());

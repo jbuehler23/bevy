@@ -10,9 +10,6 @@ use bevy_ecs::{
     resource::Resource,
     system::{Commands, Query, Res, ResMut},
 };
-use bevy_editor_actions::{
-    action_menu_items, ActionArgs, ActionMenuEntry, ActionMenuItem, EditorActions,
-};
 use bevy_feathers::{
     constants::size,
     controls::{ButtonVariant, FeathersMenu, FeathersMenuButton, FeathersMenuPopup},
@@ -20,12 +17,15 @@ use bevy_feathers::{
     font_styles::InheritableFont,
 };
 use bevy_input_focus::InputFocus;
-use bevy_inspector::{action_menu::action_menu_scenes, panel_menu};
+use bevy_inspector::{operation_menu::operation_menu_scenes, panel_menu};
+use bevy_operations::{
+    operation_menu_items, OperationArgs, OperationMenuEntry, OperationMenuItem, Operations,
+};
 use bevy_scene::prelude::*;
 use bevy_ui::InteractionDisabled;
 
-/// One entry of an [`EditorMenu`]: an item that runs an editor action, a separator, or a submenu.
-pub type EditorMenuEntry = ActionMenuEntry;
+/// One entry of an [`EditorMenu`]: an item that runs an operation, a separator, or a submenu.
+pub type EditorMenuEntry = OperationMenuEntry;
 
 /// A top-level menu of the editor's menu bar.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -136,7 +136,7 @@ pub(crate) trait MenuSet: Resource {
 /// [`remove`](Self::remove) and moved with [`move_to`](Self::move_to); adding an entry to a
 /// removed menu adds it again. The menu bar shows a standard menu with no entries as disabled and
 /// leaves out any other menu with no entries. The Panel menu lists the inspector's panels and
-/// shows no entries of its own. The menu bar is rebuilt when this or [`EditorActions`] changes.
+/// shows no entries of its own. The menu bar is rebuilt when this or [`Operations`] changes.
 #[derive(Resource, Debug)]
 pub struct EditorMenus {
     list: MenuList,
@@ -367,7 +367,7 @@ impl EditorMenuAppExt for App {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct BuiltMenu {
     title: String,
-    entries: Vec<ActionMenuItem>,
+    entries: Vec<OperationMenuItem>,
     special: bool,
 }
 
@@ -408,9 +408,9 @@ impl MenuRow for ScenePaneMenuBar {
 pub(crate) struct EditorPanelMenu;
 
 #[cfg(test)]
-pub(crate) use bevy_inspector::action_menu::ActionMenuItemNode as EditorMenuItem;
+pub(crate) use bevy_inspector::operation_menu::OperationMenuItemNode as EditorMenuItem;
 
-fn built_menus<M: MenuSet>(menus: &M, actions: &EditorActions) -> Vec<BuiltMenu> {
+fn built_menus<M: MenuSet>(menus: &M, operations: &Operations) -> Vec<BuiltMenu> {
     menus
         .list()
         .menus
@@ -425,7 +425,7 @@ fn built_menus<M: MenuSet>(menus: &M, actions: &EditorActions) -> Vec<BuiltMenu>
             }
             (M::is_standard(&menu.title) || !menu.entries.is_empty()).then(|| BuiltMenu {
                 title: menu.title.clone(),
-                entries: action_menu_items(&menu.entries, actions, &ActionArgs::new()),
+                entries: operation_menu_items(&menu.entries, operations, &OperationArgs::new()),
                 special: false,
             })
         })
@@ -434,18 +434,18 @@ fn built_menus<M: MenuSet>(menus: &M, actions: &EditorActions) -> Vec<BuiltMenu>
 
 pub(crate) fn build_menu_row<R: MenuRow>(
     menus: Res<R::Menus>,
-    actions: Res<EditorActions>,
+    operations: Res<Operations>,
     mut bars: Query<(Entity, &mut R)>,
     parents: Query<&ChildOf>,
     mut focus: Option<ResMut<InputFocus>>,
     mut commands: Commands,
 ) {
-    let changed = menus.is_changed() || actions.is_changed();
+    let changed = menus.is_changed() || operations.is_changed();
     for (bar, mut bar_menus) in &mut bars {
         if !(changed || bar_menus.is_added()) {
             continue;
         }
-        let wanted = built_menus(&*menus, &actions);
+        let wanted = built_menus(&*menus, &operations);
         if bar_menus
             .built_mut()
             .iter()
@@ -489,7 +489,7 @@ fn editor_menu(menu: BuiltMenu) -> impl Scene {
     } else {
         None
     };
-    let entries = action_menu_scenes(menu.entries);
+    let entries = operation_menu_scenes(menu.entries);
     bsn! {
         @FeathersMenu
         Children [

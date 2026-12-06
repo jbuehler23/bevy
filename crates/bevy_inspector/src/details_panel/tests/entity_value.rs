@@ -3,8 +3,8 @@ use super::*;
 use crate::details_panel::entity_value::show_entity_value;
 use crate::details_panel::entity_value::ShownEntityValue;
 use bevy_ecs::hierarchy::{ChildOf, Children};
-use bevy_editor_actions::RunAction;
 use bevy_feathers::{theme::ThemeTextColor, tokens};
+use bevy_operations::RunOperation;
 
 const CHILD_OF: &str = "bevy_ecs::hierarchy::ChildOf";
 const CHILDREN: &str = "bevy_ecs::hierarchy::Children";
@@ -45,7 +45,7 @@ fn text_of(app: &App, value: Entity) -> String {
 
 fn link_target(app: &App, value: Entity) -> Option<Entity> {
     app.world()
-        .get::<RunAction>(value)
+        .get::<RunOperation>(value)
         .and_then(|run| run.args.get_entity("entity"))
 }
 
