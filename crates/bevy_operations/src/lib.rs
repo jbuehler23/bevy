@@ -4,7 +4,7 @@
     html_favicon_url = "https://bevy.org/assets/icon.png"
 )]
 
-//! The editor's named operations: the commands that menus, buttons, the command palette and
+//! Named operations: the commands that menus, buttons, the command palette and
 //! shortcuts run.
 //!
 //! An operation has an id, a label, a description, declared parameters, an availability check
@@ -15,7 +15,7 @@
 //!
 //! Operations sit above input and are not an input system. They do not read devices or map them
 //! to intents. Binding keys to operations belongs to the input manager. The `keys` feature has a
-//! small keymap for the editor's shortcuts.
+//! small keymap for shortcuts.
 //!
 //! An operation is a type implementing [`Operation`], or an [`OperationInfo`] registered with
 //! systems at runtime. Registered operations live in the [`Operations`] resource and run by type

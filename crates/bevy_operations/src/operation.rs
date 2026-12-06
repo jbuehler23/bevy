@@ -4,7 +4,7 @@ use bevy_ecs::system::{In, IntoSystem, ReadOnlySystem, System};
 
 use crate::OperationArgs;
 
-/// A named operation that editor tools can run by its [`ID`](Operation::ID).
+/// A named operation that tools can run by its [`ID`](Operation::ID).
 ///
 /// Register it with [`register_operation`](crate::OperationsAppExt::register_operation).
 /// [`UNDO`](Self::UNDO) declares how a run relates to the undo history, for an undo crate to read.
@@ -50,7 +50,7 @@ pub enum OperationUndo {
     /// The run changes what the user is editing, and an undo step should reverse it.
     #[default]
     Recorded,
-    /// The run changes nothing the user is editing, such as moving the editor camera or opening a
+    /// The run changes nothing the user is editing, such as moving the view camera or opening a
     /// panel, and undo passes over it.
     Skipped,
 }

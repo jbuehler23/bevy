@@ -2,11 +2,11 @@
 name = "bevy_operations"
 version = "0.20.0-dev"
 edition = "2024"
-description = "The editor's named operations, which menus, buttons and editor extensions run"
+description = "Named operations that tools register and run from buttons and menus"
 homepage = "https://bevy.org"
 repository = "https://github.com/bevyengine/bevy"
 license = "MIT OR Apache-2.0"
-keywords = ["bevy", "editor"]
+keywords = ["bevy", "operations"]
 
 [features]
 default = []

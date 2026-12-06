@@ -82,7 +82,7 @@ This is the complete `bevy` cargo feature list, without "profiles" or "collectio
 |bevy_debug_stepping|Enable stepping-based debugging of Bevy systems|
 |bevy_dev_tools|Provides a collection of developer tools|
 |bevy_editor|An editor presentation of the inspector with a menu bar and a status bar.|
-|bevy_operations|Named editor operations that buttons, menus and other tools can run.|
+|bevy_operations|Named operations that tools register and run from buttons and menus.|
 |bevy_extract|Provides the ability to extract entities from an ECS main world to a sub world|
 |bevy_feathers|Feathers widget collection.|
 |bevy_gilrs|Adds gamepad support|
