@@ -520,8 +520,8 @@ mod tests {
     }
 
     const UNREADABLE: &str = "[[keybindings.replaced]]\noperation = \"test.open\"\ncontext = \"global\"\nargs = []\ndefault = \"Ctrl+O\"\nchord = \"Ctrl+Nope\"\n";
-    const UNBOUND: &str = "[[keybindings.removed]]\noperation = \"later.action\"\ncontext = \"global\"\nargs = []\nchord = \"F3\"\n";
-    const UNDER_ACTION_KEY: &str = "[[keybindings.replaced]]\naction = \"test.open\"\ncontext = \"global\"\nargs = []\ndefault = \"Ctrl+O\"\nchord = \"Alt+KeyW\"\n\n[[keybindings.removed]]\noperation = \"test.open\"\ncontext = \"panel\"\nargs = []\nchord = \"F2\"\n";
+    const UNBOUND: &str = "[[keybindings.removed]]\noperation = \"later.operation\"\ncontext = \"global\"\nargs = []\nchord = \"F3\"\n";
+    const WITH_UNKNOWN_KEY: &str = "[[keybindings.replaced]]\nunknown = \"test.open\"\ncontext = \"global\"\nargs = []\ndefault = \"Ctrl+O\"\nchord = \"Alt+KeyW\"\n\n[[keybindings.removed]]\noperation = \"test.open\"\ncontext = \"panel\"\nargs = []\nchord = \"F2\"\n";
 
     #[test]
     fn saved_changes_that_cannot_be_used_are_written_back_untouched() {
@@ -551,10 +551,10 @@ mod tests {
         let replaced: Vec<&str> = saved.replaced.iter().map(|r| r.chord.as_str()).collect();
         let removed: Vec<&str> = saved.removed.iter().map(|r| r.operation.as_str()).collect();
         assert_eq!(replaced, ["Ctrl+Nope"]);
-        assert_eq!(removed, [Open::ID, "later.action"]);
+        assert_eq!(removed, [Open::ID, "later.operation"]);
         let text = read_settings(&dir).unwrap();
         assert!(
-            text.contains("Ctrl+Nope") && text.contains("later.action"),
+            text.contains("Ctrl+Nope") && text.contains("later.operation"),
             "{text}"
         );
         fs::remove_dir_all(&dir).unwrap();
@@ -563,7 +563,7 @@ mod tests {
     #[test]
     fn an_entry_with_an_unknown_key_is_ignored_and_the_other_list_still_loads() {
         let dir = settings_dir("unknown_key");
-        write_settings(&dir, UNDER_ACTION_KEY);
+        write_settings(&dir, WITH_UNKNOWN_KEY);
         let app = keys_app(&dir, Setup::SettingsFirst);
         let chords = chords(&app);
         assert!(!chords.contains(&("global".to_string(), "Alt+KeyW".to_string())));
@@ -577,12 +577,15 @@ mod tests {
         let dir = settings_dir("later");
         write_settings(&dir, UNBOUND);
         let mut app = keys_app(&dir, Setup::SettingsFirst);
-        app.add_key_binding(KeyBinding::new(KeyChord::code(KeyCode::F3), "later.action"));
+        app.add_key_binding(KeyBinding::new(
+            KeyChord::code(KeyCode::F3),
+            "later.operation",
+        ));
         frames(&mut app, 3);
         assert_eq!(
             app.world()
                 .resource::<OperationKeymap>()
-                .chord_for("later.action", &OperationArgs::new()),
+                .chord_for("later.operation", &OperationArgs::new()),
             None
         );
         exit(&mut app);
