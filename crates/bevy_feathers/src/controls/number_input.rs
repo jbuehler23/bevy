@@ -68,6 +68,8 @@ const DRAG_THRESHOLD_DISTANCE: f32 = 0.5;
 
 const BASE_DRAG_SPEED: f64 = 0.01f64;
 
+const STEP_DRAG_PIXELS: f64 = 10.0;
+
 /// Widget that permits text entry of floating-point numbers. This widget implements two-way
 /// synchronization:
 /// * it emits values (via a [`ValueChange<T>`]) event as the user types or drags.
@@ -1397,10 +1399,10 @@ fn drag_speed_and_precision(
             (units.canonical_to_display(end) - units.canonical_to_display(start)) / slider_size;
         (speed, None)
     } else if let Some(NumberInputStep(step)) = step {
-        (*step * BASE_DRAG_SPEED, None)
+        (*step / STEP_DRAG_PIXELS, None)
     } else if matches!(value.format(), NumericFormat::I32 | NumericFormat::I64) {
         // Treat integers as having a step size of 1
-        (BASE_DRAG_SPEED, None)
+        (1.0 / STEP_DRAG_PIXELS, None)
     } else if let Some(prec) = precision {
         // Derive from precision
         (10.0_f64.powf(-(prec.0 as f64)), None)
@@ -2683,6 +2685,30 @@ mod tests {
 
         let snapped = snap(&RatioPercent, NumericValue::F32(0.437), 10.0);
         assert_eq!(format_value(&RatioPercent, snapped, false), "40%");
+    }
+
+    #[test]
+    fn stepped_and_integer_inputs_drag_one_step_every_ten_pixels() {
+        let step = NumberInputStep(0.05);
+        let (speed, _) = drag_speed_and_precision(
+            &Dimensionless,
+            NumericValue::F64(1.0),
+            None,
+            None,
+            Some(&step),
+            100.0,
+        );
+        assert!((speed * 10.0 - 0.05).abs() < 1e-12);
+
+        let (speed, _) = drag_speed_and_precision(
+            &Dimensionless,
+            NumericValue::I32(3),
+            None,
+            None,
+            None,
+            100.0,
+        );
+        assert!((speed * 10.0 - 1.0).abs() < 1e-12);
     }
 
     #[test]
