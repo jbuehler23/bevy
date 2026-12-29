@@ -387,7 +387,7 @@ bevy_remote_client = [
 ]
 
 # Provides picking functionality without any backend
-bevy_picking = ["dep:bevy_picking"]
+bevy_picking = ["dep:bevy_picking", "bevy_gizmos?/bevy_picking"]
 
 # Provides a mesh picking backend
 mesh_picking = ["bevy_picking", "bevy_picking/mesh_picking"]

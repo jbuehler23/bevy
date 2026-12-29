@@ -7,18 +7,18 @@ use bevy_app::{App, Plugin, PostUpdate, Startup};
 use bevy_asset::{Assets, Handle};
 use bevy_camera::{
     visibility::{RenderLayers, Visibility},
-    Camera, Camera3d, ClearColorConfig,
+    Camera, Camera3d, ClearColorConfig, Projection, RenderTarget,
 };
 use bevy_color::Color;
 use bevy_ecs::{
-    component::Component,
+    change_detection::{DetectChanges, Ref},
     hierarchy::ChildOf,
     query::{Or, With, Without},
     resource::Resource,
     schedule::IntoScheduleConfigs,
     system::{Commands, Query, Res, ResMut},
 };
-use bevy_math::{Quat, Vec3};
+use bevy_math::{Quat, UVec2, Vec3};
 use bevy_mesh::{Mesh, Mesh3d, MeshBuilder, Meshable};
 use bevy_pbr::{MeshMaterial3d, StandardMaterial};
 use bevy_shape::{Cone, Cuboid, Cylinder, Torus};
@@ -29,18 +29,17 @@ use bevy_transform::{
 
 use bevy_gizmos::transform_gizmo::{
     TransformGizmoAxis, TransformGizmoCamera, TransformGizmoFocus, TransformGizmoMeshMarker,
-    TransformGizmoMode, TransformGizmoRoot, TransformGizmoSettings, TransformGizmoState,
-    AXIS_START_OFFSET, COLOR_VIEW, COLOR_X, COLOR_Y, COLOR_Z, CONE_HEIGHT, CONE_RADIUS,
-    INACTIVE_ALPHA, ROTATE_RING_RADIUS, SCALE_CUBE_SIZE, SHAFT_LENGTH, SHAFT_RADIUS,
+    TransformGizmoMode, TransformGizmoOverlayCamera, TransformGizmoRoot, TransformGizmoSettings,
+    TransformGizmoState, AXIS_START_OFFSET, COLOR_VIEW, COLOR_X, COLOR_Y, COLOR_Z, CONE_HEIGHT,
+    CONE_RADIUS, INACTIVE_ALPHA, ROTATE_RING_RADIUS, SCALE_CUBE_SIZE, SHAFT_LENGTH, SHAFT_RADIUS,
     VIEW_CIRCLE_MAJOR, VIEW_CIRCLE_MINOR, VIEW_RING_MAJOR, VIEW_RING_MINOR,
 };
 
 /// The render layer used exclusively for gizmo meshes.
 const GIZMO_RENDER_LAYER: usize = 15;
 
-/// Marker for the internal overlay camera that renders gizmo meshes.
-#[derive(Component)]
-struct GizmoOverlayCamera;
+/// The target of the overlay camera while no gizmo is shown.
+const NO_TARGET: RenderTarget = RenderTarget::None { size: UVec2::ONE };
 
 #[derive(Resource)]
 struct TransformGizmoMaterials {
@@ -92,7 +91,7 @@ impl Plugin for TransformGizmoRenderPlugin {
                 propagate_transforms_for::<
                     Or<(
                         With<TransformGizmoRoot>,
-                        With<GizmoOverlayCamera>,
+                        With<TransformGizmoOverlayCamera>,
                         With<TransformGizmoMeshMarker>,
                     )>,
                 >
@@ -353,16 +352,18 @@ fn spawn_gizmo_meshes(
     );
 
     // --- Overlay camera ---
-    // This camera renders only the gizmo layer, after the main camera (order: 1),
+    // This camera renders only the gizmo layer, to the target of the main camera and after it,
     // without clearing the color buffer — so gizmo meshes appear on top of everything.
     commands.spawn((
         Camera3d::default(),
         Camera {
             order: 1,
             clear_color: ClearColorConfig::None,
+            is_active: false,
             ..Default::default()
         },
-        GizmoOverlayCamera,
+        NO_TARGET,
+        TransformGizmoOverlayCamera,
         RenderLayers::layer(GIZMO_RENDER_LAYER),
         Transform::default(),
     ));
@@ -373,17 +374,17 @@ fn spawn_gizmo_meshes(
 fn update_gizmo_meshes(
     focus: Option<bevy_ecs::system::Single<&GlobalTransform, With<TransformGizmoFocus>>>,
     marked_cameras: Query<
-        (&GlobalTransform, &Camera),
+        (&GlobalTransform, &Camera, &RenderTarget, Ref<Projection>),
         (
             With<TransformGizmoCamera>,
             With<Camera>,
-            Without<GizmoOverlayCamera>,
+            Without<TransformGizmoOverlayCamera>,
         ),
     >,
     all_cameras: Query<
-        (&GlobalTransform, &Camera),
+        (&GlobalTransform, &Camera, &RenderTarget, Ref<Projection>),
         (
-            Without<GizmoOverlayCamera>,
+            Without<TransformGizmoOverlayCamera>,
             Without<TransformGizmoRoot>,
             With<Camera>,
         ),
@@ -405,9 +406,14 @@ fn update_gizmo_meshes(
     >,
     mut std_materials: ResMut<Assets<StandardMaterial>>,
     mut overlay_cam: Query<
-        (&mut Transform, &mut Camera),
         (
-            With<GizmoOverlayCamera>,
+            &mut Transform,
+            &mut Camera,
+            &mut RenderTarget,
+            &mut Projection,
+        ),
+        (
+            With<TransformGizmoOverlayCamera>,
             Without<TransformGizmoRoot>,
             Without<TransformGizmoMeshMarker>,
         ),
@@ -422,20 +428,37 @@ fn update_gizmo_meshes(
         return;
     };
 
-    let Some(global_tf) = focus else {
+    let shown = focus.and_then(|focus| {
+        bevy_gizmos::resolve_gizmo_camera!(marked_cameras, all_cameras)
+            .map(|camera| (focus, camera))
+    });
+    let Some((global_tf, (cam_tf, cam, cam_target, cam_projection))) = shown else {
         *root_vis = Visibility::Hidden;
-        return;
-    };
-    let Some((cam_tf, cam)) = bevy_gizmos::resolve_gizmo_camera!(marked_cameras, all_cameras)
-    else {
-        *root_vis = Visibility::Hidden;
+        if let Ok((_, mut overlay_cam, mut overlay_target, _)) = overlay_cam.single_mut()
+            && overlay_cam.is_active
+        {
+            overlay_cam.is_active = false;
+            *overlay_target = NO_TARGET;
+        }
         return;
     };
 
-    // Copy main camera transform to overlay camera
-    if let Ok((mut overlay_tf, mut overlay_cam)) = overlay_cam.single_mut() {
+    // Make the overlay camera match the main camera
+    if let Ok((mut overlay_tf, mut overlay_cam, mut overlay_target, mut overlay_projection)) =
+        overlay_cam.single_mut()
+    {
         *overlay_tf = cam_tf.compute_transform();
+        overlay_cam.is_active = cam.is_active;
         overlay_cam.viewport = cam.viewport.clone();
+        overlay_cam.order = cam.order.saturating_add(1);
+        overlay_cam.computed = cam.computed.clone();
+        let new_target = overlay_target.normalize(None) != cam_target.normalize(None);
+        if new_target {
+            *overlay_target = cam_target.clone();
+        }
+        if new_target || cam_projection.is_changed() {
+            *overlay_projection = Projection::clone(&cam_projection);
+        }
     }
 
     *root_vis = Visibility::Inherited;
@@ -476,5 +499,102 @@ fn update_gizmo_meshes(
         {
             material.base_color = desired_color;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bevy_asset::{AssetApp, AssetPlugin};
+    use bevy_camera::RenderTargetInfo;
+    use bevy_ecs::entity::Entity;
+    use bevy_gizmos::transform_gizmo::TransformGizmoPlugin;
+    use bevy_image::Image;
+    use bevy_input::{mouse::MouseButton, ButtonInput};
+    use bevy_time::{Real, Time};
+
+    fn overlay(app: &mut App) -> (bool, isize, RenderTarget) {
+        let world = app.world_mut();
+        let (camera, target) = world
+            .query_filtered::<(&Camera, &RenderTarget), With<TransformGizmoOverlayCamera>>()
+            .single(world)
+            .unwrap();
+        (camera.is_active, camera.order, target.clone())
+    }
+
+    fn app(target: RenderTarget) -> (App, Entity) {
+        let mut app = App::new();
+        app.add_plugins(AssetPlugin::default())
+            .init_asset::<Mesh>()
+            .init_asset::<StandardMaterial>()
+            .init_asset::<Image>()
+            .init_resource::<ButtonInput<MouseButton>>()
+            .init_resource::<Time<Real>>()
+            .add_plugins((TransformGizmoPlugin, TransformGizmoRenderPlugin));
+        app.world_mut().spawn((
+            Camera3d::default(),
+            Camera {
+                order: -5,
+                ..Default::default()
+            },
+            target,
+            TransformGizmoCamera,
+        ));
+        let cube = app
+            .world_mut()
+            .spawn((TransformGizmoFocus, Transform::from_xyz(0.0, 0.0, -5.0)))
+            .id();
+        app.update();
+        (app, cube)
+    }
+
+    #[test]
+    fn handles_draw_to_the_target_of_the_gizmo_camera() {
+        let image = Handle::<Image>::default();
+        let (mut app, _) = app(RenderTarget::Image(image.clone().into()));
+        let (active, order, target) = overlay(&mut app);
+        assert!(active);
+        assert_eq!(order, -4);
+        assert_eq!(target.as_image(), Some(&image));
+    }
+
+    #[test]
+    fn the_overlay_camera_has_the_size_of_its_target_from_the_first_frame() {
+        let (mut app, cube) = app(RenderTarget::default());
+        app.world_mut().despawn(cube);
+        app.update();
+
+        let world = app.world_mut();
+        let mut camera = world
+            .query_filtered::<&mut Camera, With<TransformGizmoCamera>>()
+            .single_mut(world)
+            .unwrap();
+        camera.computed.target_info = Some(RenderTargetInfo {
+            physical_size: UVec2::new(640, 480),
+            scale_factor: 1.0,
+        });
+        world.spawn((TransformGizmoFocus, Transform::from_xyz(0.0, 0.0, -5.0)));
+        app.update();
+        let world = app.world_mut();
+        let camera = world
+            .query_filtered::<&Camera, With<TransformGizmoOverlayCamera>>()
+            .single(world)
+            .unwrap();
+        assert!(camera.is_active);
+        assert_eq!(camera.physical_target_size(), Some(UVec2::new(640, 480)));
+    }
+
+    #[test]
+    fn the_overlay_camera_rests_while_no_gizmo_is_shown() {
+        let (mut app, cube) = app(RenderTarget::default());
+        let (active, _, target) = overlay(&mut app);
+        assert!(active);
+        assert!(matches!(target, RenderTarget::Window(_)));
+
+        app.world_mut().despawn(cube);
+        app.update();
+        let (active, _, target) = overlay(&mut app);
+        assert!(!active);
+        assert!(matches!(target, RenderTarget::None { .. }));
     }
 }

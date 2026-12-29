@@ -15,21 +15,26 @@
 //! If there is exactly one camera in the world, the [`TransformGizmoCamera`] marker
 //! is optional -- the gizmo will use that camera automatically. When multiple cameras
 //! exist, the marker is required so the gizmo knows which one to use.
+//!
+//! The camera can render to an image, such as that of a UI viewport. The gizmo then follows the
+//! `bevy_picking` pointer on that image, which needs the `bevy_picking` feature.
 
 use bevy_app::{App, Plugin, PostUpdate};
-use bevy_camera::Camera;
+use bevy_camera::{Camera, RenderTarget};
 use bevy_color::Color;
 use bevy_ecs::{
     component::Component,
     entity::Entity,
-    query::With,
+    query::{With, Without},
     reflect::{ReflectComponent, ReflectResource},
     resource::Resource,
     schedule::{IntoScheduleConfigs, SystemSet},
-    system::{Local, Query, Res, ResMut, Single},
+    system::{Local, Query, Res, ResMut, Single, SystemParam},
 };
 use bevy_input::{mouse::MouseButton, ButtonInput};
 use bevy_math::{Quat, Vec2, Vec3};
+#[cfg(feature = "bevy_picking")]
+use bevy_picking::pointer::{PointerLocation, PointerPressState};
 use bevy_reflect::{std_traits::ReflectDefault, Reflect};
 use bevy_shape::Ray3d;
 use bevy_transform::components::{GlobalTransform, Transform};
@@ -213,6 +218,12 @@ pub struct TransformGizmoSystems;
 #[derive(Component, Debug, Default, Clone, Copy)]
 pub struct TransformGizmoRoot;
 
+/// Marker component for the camera that draws the gizmo meshes on top of the gizmo's camera.
+///
+/// It is inactive while no gizmo is shown.
+#[derive(Component, Debug, Default, Clone, Copy)]
+pub struct TransformGizmoOverlayCamera;
+
 /// Marker component for individual gizmo mesh parts.
 #[derive(Component, Debug, Clone, Copy)]
 pub struct TransformGizmoMeshMarker {
@@ -285,11 +296,63 @@ macro_rules! resolve_gizmo_camera {
     }};
 }
 
+/// The pointer on the render target of the gizmo's camera.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct GizmoPointer {
+    /// In logical pixels from the top left of the target.
+    position: Option<Vec2>,
+    pressed: bool,
+}
+
+#[derive(SystemParam)]
+struct GizmoPointers<'w, 's> {
+    windows: Query<'w, 's, &'static Window, With<PrimaryWindow>>,
+    mouse: Res<'w, ButtonInput<MouseButton>>,
+    #[cfg(feature = "bevy_picking")]
+    pointers: Query<'w, 's, (&'static PointerLocation, &'static PointerPressState)>,
+}
+
+impl GizmoPointers<'_, '_> {
+    fn on(&self, target: &RenderTarget) -> GizmoPointer {
+        if target.as_image().is_some() {
+            return self.on_image(target);
+        }
+        GizmoPointer {
+            position: self.windows.single().ok().and_then(Window::cursor_position),
+            pressed: self.mouse.pressed(MouseButton::Left),
+        }
+    }
+
+    #[cfg(feature = "bevy_picking")]
+    fn on_image(&self, target: &RenderTarget) -> GizmoPointer {
+        let target = target.normalize(None);
+        self.pointers
+            .iter()
+            .filter_map(|(location, press)| {
+                let location = location.location()?;
+                (Some(&location.target) == target.as_ref()).then(|| GizmoPointer {
+                    position: Some(location.position),
+                    pressed: press.is_primary_pressed(),
+                })
+            })
+            .max_by_key(|pointer| pointer.pressed)
+            .unwrap_or_default()
+    }
+
+    #[cfg(not(feature = "bevy_picking"))]
+    fn on_image(&self, _: &RenderTarget) -> GizmoPointer {
+        GizmoPointer::default()
+    }
+}
+
 fn transform_gizmo_hover(
     focus: Option<Single<&GlobalTransform, With<TransformGizmoFocus>>>,
-    marked_cameras: Query<(&Camera, &GlobalTransform), With<TransformGizmoCamera>>,
-    all_cameras: Query<(&Camera, &GlobalTransform)>,
-    window: Single<&Window, With<PrimaryWindow>>,
+    marked_cameras: Query<(&Camera, &GlobalTransform, &RenderTarget), With<TransformGizmoCamera>>,
+    all_cameras: Query<
+        (&Camera, &GlobalTransform, &RenderTarget),
+        Without<TransformGizmoOverlayCamera>,
+    >,
+    pointers: GizmoPointers,
     settings: Res<TransformGizmoSettings>,
     mut state: ResMut<TransformGizmoState>,
 ) {
@@ -302,10 +365,10 @@ fn transform_gizmo_hover(
     let Some(global_tf) = focus else {
         return;
     };
-    let Some((camera, cam_tf)) = resolve_gizmo_camera!(marked_cameras, all_cameras) else {
+    let Some((camera, cam_tf, target)) = resolve_gizmo_camera!(marked_cameras, all_cameras) else {
         return;
     };
-    let Some(cursor_pos) = window.cursor_position() else {
+    let Some(cursor_pos) = pointers.on(target).position else {
         return;
     };
 
@@ -407,24 +470,43 @@ fn transform_gizmo_hover(
 
 fn transform_gizmo_drag(
     mut focus_query: Query<(Entity, &GlobalTransform, &mut Transform), With<TransformGizmoFocus>>,
-    marked_cameras: Query<(&Camera, &GlobalTransform), With<TransformGizmoCamera>>,
-    all_cameras: Query<(&Camera, &GlobalTransform)>,
-    primary_window: Single<(&Window, &mut CursorOptions), With<PrimaryWindow>>,
-    mouse: Res<ButtonInput<MouseButton>>,
+    marked_cameras: Query<(&Camera, &GlobalTransform, &RenderTarget), With<TransformGizmoCamera>>,
+    all_cameras: Query<
+        (&Camera, &GlobalTransform, &RenderTarget),
+        Without<TransformGizmoOverlayCamera>,
+    >,
+    pointers: GizmoPointers,
+    mut cursor_options: Query<&mut CursorOptions, With<PrimaryWindow>>,
     settings: Res<TransformGizmoSettings>,
     mut state: ResMut<TransformGizmoState>,
-    mut saved_grab_mode: Local<CursorGrabMode>,
+    mut saved_grab_mode: Local<Option<CursorGrabMode>>,
+    mut was_pressed: Local<bool>,
 ) {
-    let Some((camera, cam_tf)) = resolve_gizmo_camera!(marked_cameras, all_cameras) else {
+    let gizmo_camera = resolve_gizmo_camera!(marked_cameras, all_cameras);
+    let pointer = gizmo_camera
+        .map(|(_, _, target)| pointers.on(target))
+        .unwrap_or_default();
+    let just_pressed = pointer.pressed && !*was_pressed;
+    *was_pressed = pointer.pressed;
+
+    // End drag -- check that the button is up instead of just released for robustness (Alt-Tab, etc.)
+    if state.active && !pointer.pressed {
+        state.active = false;
+        state.axis = None;
+        state.entity = None;
+        if let Some(grab_mode) = saved_grab_mode.take()
+            && let Ok(mut cursor_options) = cursor_options.single_mut()
+        {
+            cursor_options.grab_mode = grab_mode;
+        }
         return;
-    };
-    let (window, mut cursor_opts) = primary_window.into_inner();
-    let Some(cursor_pos) = window.cursor_position() else {
+    }
+    let (Some((camera, cam_tf, _)), Some(cursor_pos)) = (gizmo_camera, pointer.position) else {
         return;
     };
 
     // Start drag
-    if mouse.just_pressed(MouseButton::Left) && !state.active {
+    if just_pressed && !state.active {
         if let Some(axis) = state.hovered_axis
             && let Some((entity, global_tf, transform)) = focus_query.iter().next()
         {
@@ -478,16 +560,18 @@ fn transform_gizmo_drag(
             state.drag_start_world = drag_start_world;
             state.gizmo_origin = gizmo_pos;
 
-            if settings.confine_cursor {
-                *saved_grab_mode = cursor_opts.grab_mode;
-                cursor_opts.grab_mode = CursorGrabMode::Confined;
+            if settings.confine_cursor
+                && let Ok(mut cursor_options) = cursor_options.single_mut()
+            {
+                *saved_grab_mode = Some(cursor_options.grab_mode);
+                cursor_options.grab_mode = CursorGrabMode::Confined;
             }
         }
         return;
     }
 
     // Continue drag
-    if state.active && mouse.pressed(MouseButton::Left) {
+    if state.active {
         let Some(drag_entity) = state.entity else {
             return;
         };
@@ -644,17 +728,6 @@ fn transform_gizmo_drag(
                 };
             }
         }
-        return;
-    }
-
-    // End drag -- use !pressed instead of just_released for robustness (Alt-Tab, etc.)
-    if state.active && !mouse.pressed(MouseButton::Left) {
-        state.active = false;
-        state.axis = None;
-        state.entity = None;
-        if settings.confine_cursor {
-            cursor_opts.grab_mode = *saved_grab_mode;
-        }
     }
 }
 
@@ -773,4 +846,118 @@ pub fn gizmo_rotation(global_tf: &GlobalTransform, space: &TransformGizmoSpace) 
 
 fn snap_value(value: f32, increment: f32) -> f32 {
     (value / increment).round() * increment
+}
+
+#[cfg(all(test, feature = "bevy_picking"))]
+mod tests {
+    use super::*;
+    use bevy_asset::Handle;
+    use bevy_camera::{
+        CameraProjection, ImageRenderTarget, NormalizedRenderTarget, PerspectiveProjection,
+        RenderTargetInfo,
+    };
+    use bevy_ecs::world::EntityWorldMut;
+    use bevy_math::UVec2;
+    use bevy_picking::pointer::{Location, PointerAction, PointerButton, PointerId, PointerInput};
+    use bevy_time::{Real, Time};
+    use bevy_transform::TransformPlugin;
+
+    const SIZE: UVec2 = UVec2::new(400, 300);
+
+    fn app(target: &ImageRenderTarget) -> App {
+        let mut app = App::new();
+        app.add_plugins((TransformPlugin, TransformGizmoPlugin))
+            .init_resource::<ButtonInput<MouseButton>>()
+            .init_resource::<Time<Real>>()
+            .init_resource::<bevy_picking::pointer::PointerMap>()
+            .add_message::<PointerInput>()
+            .add_systems(bevy_app::PreUpdate, PointerInput::receive);
+        let mut camera = Camera::default();
+        camera.computed.target_info = Some(RenderTargetInfo {
+            physical_size: SIZE,
+            scale_factor: 1.0,
+        });
+        camera.computed.clip_from_view = PerspectiveProjection {
+            aspect_ratio: SIZE.x as f32 / SIZE.y as f32,
+            ..Default::default()
+        }
+        .get_clip_from_view();
+        app.world_mut().spawn((
+            camera,
+            RenderTarget::Image(target.clone()),
+            TransformGizmoCamera,
+            Transform::from_xyz(0.0, 0.0, 5.0),
+        ));
+        app.world_mut().spawn(PointerId::Mouse);
+        app
+    }
+
+    fn focus(app: &mut App) -> EntityWorldMut<'_> {
+        app.world_mut()
+            .spawn((TransformGizmoFocus, Transform::default()))
+    }
+
+    fn point(app: &mut App, target: &ImageRenderTarget, position: Vec2, action: PointerAction) {
+        let location = Location {
+            target: NormalizedRenderTarget::Image(target.clone()),
+            position,
+        };
+        app.world_mut().write_message(PointerInput::new(
+            PointerId::Mouse,
+            location,
+            action,
+            Default::default(),
+        ));
+        app.update();
+    }
+
+    fn target(scale_factor: f32) -> ImageRenderTarget {
+        ImageRenderTarget {
+            handle: Handle::default(),
+            scale_factor,
+        }
+    }
+
+    const MOVE: PointerAction = PointerAction::Move { delta: Vec2::ZERO };
+    const X_HANDLE: Vec2 = Vec2::new(230.0, 150.0);
+
+    #[test]
+    fn a_pointer_on_the_image_of_the_camera_drags_a_handle() {
+        let target = target(1.0);
+        let mut app = app(&target);
+        let cube = focus(&mut app).id();
+        app.update();
+        app.world_mut()
+            .resource_mut::<TransformGizmoSettings>()
+            .axis_hit_distance = 5.0;
+        point(&mut app, &target, X_HANDLE, MOVE);
+        let state = app.world().resource::<TransformGizmoState>();
+        assert_eq!(state.hovered_axis, Some(TransformGizmoAxis::X));
+
+        let press = PointerAction::Press(PointerButton::Primary);
+        point(&mut app, &target, X_HANDLE, press);
+        assert!(app.world().resource::<TransformGizmoState>().active);
+        point(&mut app, &target, X_HANDLE + Vec2::new(40.0, 0.0), MOVE);
+        let moved = app.world().get::<Transform>(cube).unwrap().translation;
+        assert!(moved.x > 0.1, "{moved}");
+        assert_eq!((moved.y, moved.z), (0.0, 0.0));
+
+        let release = PointerAction::Release(PointerButton::Primary);
+        point(&mut app, &target, Vec2::ZERO, release);
+        assert!(!app.world().resource::<TransformGizmoState>().active);
+        assert_eq!(
+            app.world().get::<Transform>(cube).unwrap().translation,
+            moved
+        );
+    }
+
+    #[test]
+    fn a_pointer_on_another_target_does_not_hover_a_handle() {
+        let mut app = app(&target(1.0));
+        focus(&mut app);
+        app.update();
+        point(&mut app, &target(2.0), X_HANDLE, MOVE);
+        let state = app.world().resource::<TransformGizmoState>();
+        assert_eq!(state.hovered_axis, None);
+    }
 }
