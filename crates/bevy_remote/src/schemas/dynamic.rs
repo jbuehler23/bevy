@@ -1,0 +1,687 @@
+//! Builds reflected values of types that are only known by their schema.
+//!
+//! Structs, enums, lists and the like become dynamic values such as [`DynamicStruct`]. Numbers,
+//! strings and colors become values of their own type, and an asset handle becomes the path of its
+//! asset. Everything else, such as a map, is kept as [`OpaqueJson`].
+use alloc::{borrow::Cow, boxed::Box, string::String, vec::Vec};
+use bevy_color::{
+    Color, Hsla, Hsva, Hwba, Laba, Lcha, LinearRgba, Okhsla, Okhsva, Okhwba, Oklaba, Oklcha, Srgba,
+    Xyza,
+};
+use bevy_reflect::{
+    array::DynamicArray,
+    enums::{DynamicEnum, DynamicVariant, VariantType},
+    list::DynamicList,
+    structs::DynamicStruct,
+    tuple::DynamicTuple,
+    tuple_struct::{DynamicTupleStruct, TupleStruct},
+    Access, FromReflect, PartialReflect, Reflect, ReflectRef, TypePath,
+};
+use serde_json::Value;
+
+use crate::schemas::{
+    index::{SchemaField, SchemaVariant, TypeSchema},
+    json_schema::SchemaKind,
+};
+
+/// The deepest nesting of a value. A schema can refer to itself.
+const MAX_DEPTH: usize = 64;
+
+/// The JSON of a value that has no reflected form, or `None` for a value that is not known.
+#[derive(Reflect, Clone, Debug, Default, PartialEq)]
+#[reflect(opaque, Clone, Debug, PartialEq)]
+pub struct OpaqueJson(pub Option<Value>);
+
+/// Builds a value of the type `ty` from the JSON it is serialized as.
+///
+/// Parts that do not fit the schema are [`OpaqueJson`].
+pub fn json_to_dynamic(json: &Value, ty: TypeSchema<'_>) -> Box<dyn PartialReflect> {
+    from_json(json, ty, 0)
+}
+
+/// Builds the default value of the type `ty`. What the schema does not tell is an empty
+/// [`OpaqueJson`].
+pub fn default_dynamic(ty: TypeSchema<'_>) -> Box<dyn PartialReflect> {
+    match ty.default_value() {
+        Some(json) => from_json(json, ty, 0),
+        None => unknown(ty, 0),
+    }
+}
+
+/// Builds `variant` with the default value of each field, or `None` if one of them has no known
+/// default.
+pub fn default_variant(variant: SchemaVariant<'_>) -> Option<DynamicEnum> {
+    let fields = variant
+        .fields()
+        .map(|field| {
+            let ty = field.ty?;
+            Some((field, from_json(ty.default_value()?, ty, 0)))
+        })
+        .collect::<Option<Vec<_>>>()?;
+    Some(DynamicEnum::new(
+        variant.name,
+        variant_value(variant, fields),
+    ))
+}
+
+/// Puts the fields of a variant together, in the order they are declared.
+pub fn variant_value(
+    variant: SchemaVariant<'_>,
+    fields: Vec<(SchemaField<'_>, Box<dyn PartialReflect>)>,
+) -> DynamicVariant {
+    match variant.kind() {
+        VariantType::Unit => DynamicVariant::Unit,
+        VariantType::Tuple => {
+            DynamicVariant::Tuple(fields.into_iter().map(|(_, value)| value).collect())
+        }
+        VariantType::Struct => {
+            let mut value = DynamicStruct::default();
+            for (field, field_value) in fields {
+                value.insert_boxed(field.name.into_owned(), field_value);
+            }
+            DynamicVariant::Struct(value)
+        }
+    }
+}
+
+/// Clones a value that can have dynamic values in it. Values of their own type keep it.
+pub fn clone_dynamic(value: &dyn PartialReflect) -> Box<dyn PartialReflect> {
+    match value.reflect_clone() {
+        Ok(clone) => clone.into_partial_reflect(),
+        Err(_) => rebuild(value, &mut |_, _, value| clone_dynamic(value)),
+    }
+}
+
+/// Clones a value like [`clone_dynamic`], with `new` in place of what is at `path`. Unlike with
+/// [`PartialReflect::apply`], the new part can have another type.
+pub fn replace_dynamic(
+    value: &dyn PartialReflect,
+    path: &[Access],
+    new: &dyn PartialReflect,
+) -> Box<dyn PartialReflect> {
+    let Some((access, path)) = path.split_first() else {
+        return clone_dynamic(new);
+    };
+    rebuild(value, &mut |index, name, field| {
+        let is_on_path = match access {
+            Access::Field(access) => name == Some(access),
+            Access::FieldIndex(access) | Access::TupleIndex(access) | Access::ListIndex(access) => {
+                *access == index
+            }
+            Access::Key(_) => false,
+        };
+        match is_on_path {
+            true => replace_dynamic(field, path, new),
+            false => clone_dynamic(field),
+        }
+    })
+}
+
+/// Builds a dynamic value from what `field` makes of the index, name and value of each field.
+fn rebuild(
+    value: &dyn PartialReflect,
+    field: &mut dyn FnMut(usize, Option<&str>, &dyn PartialReflect) -> Box<dyn PartialReflect>,
+) -> Box<dyn PartialReflect> {
+    match value.reflect_ref() {
+        ReflectRef::Struct(value) => {
+            let mut new = DynamicStruct::default();
+            for (index, (name, value)) in value.iter_fields().enumerate() {
+                new.insert_boxed(name.to_owned(), field(index, Some(name), value));
+            }
+            Box::new(new)
+        }
+        ReflectRef::TupleStruct(value) => {
+            let fields = value.iter_fields().enumerate();
+            let fields = fields.map(|(index, value)| field(index, None, value));
+            Box::new(fields.collect::<DynamicTupleStruct>())
+        }
+        ReflectRef::Tuple(value) => {
+            let fields = value.iter_fields().enumerate();
+            let fields = fields.map(|(index, value)| field(index, None, value));
+            Box::new(fields.collect::<DynamicTuple>())
+        }
+        ReflectRef::List(value) => {
+            let items = value.iter().enumerate();
+            let items = items.map(|(index, value)| field(index, None, value));
+            Box::new(items.collect::<DynamicList>())
+        }
+        ReflectRef::Array(value) => {
+            let items = value.iter().enumerate();
+            let items = items.map(|(index, value)| field(index, None, value));
+            Box::new(DynamicArray::new(items.collect()))
+        }
+        ReflectRef::Enum(value) => {
+            let fields = value.iter_fields().enumerate();
+            let variant = match value.variant_type() {
+                VariantType::Unit => DynamicVariant::Unit,
+                VariantType::Tuple => DynamicVariant::Tuple(
+                    fields
+                        .map(|(index, value)| field(index, None, value.value()))
+                        .collect(),
+                ),
+                VariantType::Struct => {
+                    let mut new = DynamicStruct::default();
+                    for (index, value) in fields {
+                        let name = value.name().unwrap_or_default();
+                        new.insert_boxed(name.to_owned(), field(index, Some(name), value.value()));
+                    }
+                    DynamicVariant::Struct(new)
+                }
+            };
+            Box::new(DynamicEnum::new(value.variant_name(), variant))
+        }
+        _ => clone_opaque(value),
+    }
+}
+
+/// An opaque value that cannot be cloned is not known in the clone.
+fn clone_opaque(value: &dyn PartialReflect) -> Box<dyn PartialReflect> {
+    match value.reflect_clone() {
+        Ok(clone) => clone.into_partial_reflect(),
+        Err(_) => Box::new(OpaqueJson(None)),
+    }
+}
+
+/// Builds a value to start from for a type that may have no known default: zero, an empty text or
+/// list, or the first variant. Fields with a default have that. Returns `None` for a type that has
+/// no such value.
+pub fn starting_dynamic(ty: TypeSchema<'_>) -> Option<Box<dyn PartialReflect>> {
+    starting(ty, 0)
+}
+
+fn starting(ty: TypeSchema<'_>, depth: usize) -> Option<Box<dyn PartialReflect>> {
+    if let Some(json) = ty.default_value() {
+        return Some(from_json(json, ty, depth));
+    }
+    match ty.kind() {
+        _ if depth >= MAX_DEPTH => None,
+        _ if ty.is_asset_handle() => Some(Box::new(String::new())),
+        SchemaKind::Value => [Value::from(0), Value::from(false), Value::from("")]
+            .iter()
+            .find_map(|json| leaf(json, ty.type_path())),
+        SchemaKind::Struct => {
+            let mut value = DynamicStruct::default();
+            for (field, field_value) in starting_fields(ty.fields(), depth)? {
+                value.insert_boxed(field.name.into_owned(), field_value);
+            }
+            Some(concrete_color(Box::new(value), ty))
+        }
+        SchemaKind::TupleStruct => {
+            let fields = starting_fields(ty.fields(), depth)?;
+            Some(Box::new(tuple_struct(fields.into_iter())))
+        }
+        SchemaKind::List => Some(Box::new(DynamicList::default())),
+        SchemaKind::Array => {
+            let item = starting(ty.items()?, depth + 1)?;
+            let items = (0..ty.length()?).map(|_| clone_dynamic(&*item));
+            Some(Box::new(DynamicArray::new(items.collect())))
+        }
+        SchemaKind::Enum => ty.variants().find_map(|variant| {
+            let fields = starting_fields(variant.fields(), depth)?;
+            let value = DynamicEnum::new(variant.name, variant_value(variant, fields));
+            Some(concrete_color(Box::new(value), ty))
+        }),
+        SchemaKind::Tuple | SchemaKind::Map | SchemaKind::Set => None,
+    }
+}
+
+fn starting_fields<'a>(
+    fields: impl Iterator<Item = SchemaField<'a>>,
+    depth: usize,
+) -> Option<Vec<(SchemaField<'a>, Box<dyn PartialReflect>)>> {
+    fields
+        .map(|field| {
+            let value = starting(field.ty?, depth + 1)?;
+            Some((field, value))
+        })
+        .collect()
+}
+
+/// Turns a dynamic color into a value of its own type, and returns other values as they are.
+pub fn concrete_color(
+    value: Box<dyn PartialReflect>,
+    ty: TypeSchema<'_>,
+) -> Box<dyn PartialReflect> {
+    macro_rules! color {
+        ($($color:ty),*) => {
+            $(if ty.type_path() == <$color as TypePath>::type_path() {
+                return match <$color>::from_reflect(&*value) {
+                    Some(color) => Box::new(color),
+                    None => value,
+                };
+            })*
+        };
+    }
+    color!(
+        Color, Srgba, LinearRgba, Hsla, Hsva, Hwba, Laba, Lcha, Oklaba, Oklcha, Xyza, Okhsla,
+        Okhsva, Okhwba
+    );
+    value
+}
+
+fn from_json(json: &Value, ty: TypeSchema<'_>, depth: usize) -> Box<dyn PartialReflect> {
+    let opaque = || -> Box<dyn PartialReflect> { Box::new(OpaqueJson(Some(json.clone()))) };
+    if depth >= MAX_DEPTH {
+        return opaque();
+    }
+    let field_value = |field: &SchemaField<'_>, json: Option<&Value>| match (field.ty, json) {
+        (Some(ty), Some(json)) => from_json(json, ty, depth + 1),
+        (Some(ty), None) => unknown(ty, depth + 1),
+        (None, json) => Box::new(OpaqueJson(json.cloned())),
+    };
+    let item_values = || {
+        let (items, ty) = (json.as_array()?, ty.items()?);
+        Some(items.iter().map(move |item| from_json(item, ty, depth + 1)))
+    };
+    if ty.is_asset_handle() && matches!(json, Value::String(_) | Value::Null) {
+        return Box::new(String::from(json.as_str().unwrap_or_default()));
+    }
+    match ty.kind() {
+        SchemaKind::Value => leaf(json, ty.type_path()).unwrap_or_else(opaque),
+        SchemaKind::Struct => {
+            if let Value::Array(items) = json {
+                let fits = leaf_count(ty, depth) == Some(items.len());
+                return match fits {
+                    true => from_leaves(&mut items.iter(), ty),
+                    false => unknown(ty, depth),
+                };
+            }
+            let mut value = DynamicStruct::default();
+            for field in ty.fields() {
+                let json = json.get(field.name.as_ref());
+                let field_value = match json {
+                    None if field.ty.is_some_and(|ty| ty.is_option()) && !ty.has_default() => {
+                        Box::new(DynamicEnum::new("None", DynamicVariant::Unit))
+                    }
+                    json => field_value(&field, json),
+                };
+                value.insert_boxed(field.name.into_owned(), field_value);
+            }
+            concrete_color(Box::new(value), ty)
+        }
+        SchemaKind::TupleStruct if ty.is_newtype() => Box::new(
+            ty.fields()
+                .map(|field| field_value(&field, Some(json)))
+                .collect::<DynamicTupleStruct>(),
+        ),
+        SchemaKind::TupleStruct => Box::new(tuple_struct(ty.fields().enumerate().map(
+            |(position, field)| {
+                let value = field_value(&field, json.get(position));
+                (field, value)
+            },
+        ))),
+        SchemaKind::Tuple => Box::new(
+            ty.fields()
+                .enumerate()
+                .map(|(position, field)| field_value(&field, json.get(position)))
+                .collect::<DynamicTuple>(),
+        ),
+        SchemaKind::List => match item_values() {
+            Some(items) => Box::new(items.collect::<DynamicList>()),
+            None => opaque(),
+        },
+        SchemaKind::Array => match item_values() {
+            Some(items) => Box::new(DynamicArray::new(items.collect())),
+            None => opaque(),
+        },
+        SchemaKind::Map | SchemaKind::Set => opaque(),
+        SchemaKind::Enum => match enum_from_json(json, ty, depth) {
+            Some(value) => concrete_color(Box::new(value), ty),
+            None => opaque(),
+        },
+    }
+}
+
+fn enum_from_json(json: &Value, ty: TypeSchema<'_>, depth: usize) -> Option<DynamicEnum> {
+    let (name, payload) = match json {
+        Value::Null if ty.is_option() => ("None", None),
+        _ if ty.is_option() => ("Some", Some(json)),
+        Value::String(name) => (name.as_str(), None),
+        Value::Object(object) if object.len() == 1 => {
+            let (name, payload) = object.iter().next()?;
+            (name.as_str(), Some(payload))
+        }
+        _ => return None,
+    };
+    let variant = ty.variants().find(|variant| variant.name == name)?;
+    let fields: Vec<_> = variant.fields().collect();
+    let is_single = fields.len() == 1;
+    let fields = fields
+        .into_iter()
+        .enumerate()
+        .map(|(position, field)| {
+            let json = match variant.kind() {
+                VariantType::Tuple if is_single => payload,
+                VariantType::Tuple => payload.and_then(|payload| payload.get(position)),
+                _ => payload.and_then(|payload| payload.get(field.name.as_ref())),
+            };
+            let value = match (field.ty, json) {
+                (Some(ty), Some(json)) => from_json(json, ty, depth + 1),
+                (Some(ty), None) => unknown(ty, depth + 1),
+                (None, json) => Box::new(OpaqueJson(json.cloned())),
+            };
+            (field, value)
+        })
+        .collect();
+    Some(DynamicEnum::new(name, variant_value(variant, fields)))
+}
+
+/// A value of which only the structs around the unknown parts are known.
+fn unknown(ty: TypeSchema<'_>, depth: usize) -> Box<dyn PartialReflect> {
+    let field_value = |field: &SchemaField<'_>| match field.ty {
+        Some(ty) => unknown(ty, depth + 1),
+        None => Box::new(OpaqueJson(None)),
+    };
+    match ty.kind() {
+        _ if depth >= MAX_DEPTH => Box::new(OpaqueJson(None)),
+        _ if ty.is_asset_handle() => Box::new(String::new()),
+        SchemaKind::Struct => {
+            let mut value = DynamicStruct::default();
+            for field in ty.fields() {
+                let field_value = field_value(&field);
+                value.insert_boxed(field.name.into_owned(), field_value);
+            }
+            Box::new(value)
+        }
+        SchemaKind::TupleStruct => Box::new(tuple_struct(ty.fields().map(|field| {
+            let value = field_value(&field);
+            (field, value)
+        }))),
+        _ => Box::new(OpaqueJson(None)),
+    }
+}
+
+/// Puts the fields at their index, with an unknown value for each one that the schema leaves out.
+pub fn tuple_struct<'a>(
+    fields: impl Iterator<Item = (SchemaField<'a>, Box<dyn PartialReflect>)>,
+) -> DynamicTupleStruct {
+    let mut value = DynamicTupleStruct::default();
+    for (field, field_value) in fields {
+        for _ in value.field_len()..field.index.unwrap_or_default() {
+            value.insert_boxed(Box::new(OpaqueJson(None)));
+        }
+        value.insert_boxed(field_value);
+    }
+    value
+}
+
+/// The number of values in a struct that is serialized as one flat array, such as a matrix.
+fn leaf_count(ty: TypeSchema<'_>, depth: usize) -> Option<usize> {
+    match ty.kind() {
+        SchemaKind::Value => Some(1),
+        SchemaKind::Struct | SchemaKind::TupleStruct if depth < MAX_DEPTH => ty
+            .fields()
+            .map(|field| leaf_count(field.ty?, depth + 1))
+            .sum(),
+        _ => None,
+    }
+}
+
+fn from_leaves<'j>(
+    leaves: &mut impl Iterator<Item = &'j Value>,
+    ty: TypeSchema<'_>,
+) -> Box<dyn PartialReflect> {
+    match ty.kind() {
+        SchemaKind::Struct => {
+            let mut value = DynamicStruct::default();
+            for field in ty.fields() {
+                if let Some(ty) = field.ty {
+                    value.insert_boxed(field.name.into_owned(), from_leaves(leaves, ty));
+                }
+            }
+            Box::new(value)
+        }
+        SchemaKind::TupleStruct => Box::new(
+            ty.fields()
+                .filter_map(|field| Some(from_leaves(leaves, field.ty?)))
+                .collect::<DynamicTupleStruct>(),
+        ),
+        _ => {
+            let json = leaves.next();
+            json.and_then(|json| leaf(json, ty.type_path()))
+                .unwrap_or_else(|| Box::new(OpaqueJson(json.cloned())))
+        }
+    }
+}
+
+/// The value of a type that has a widget of its own in tools: a number, a string or a `bool`.
+fn leaf(json: &Value, type_path: &str) -> Option<Box<dyn PartialReflect>> {
+    macro_rules! integer {
+        ($($integer:ty),*) => {
+            $(if type_path == <$integer as TypePath>::type_path() {
+                let number = match json.as_i64() {
+                    Some(number) => <$integer>::try_from(number).ok(),
+                    None => <$integer>::try_from(json.as_u64()?).ok(),
+                };
+                return Some(Box::new(number?));
+            })*
+        };
+    }
+    integer!(i8, i16, i32, i64, i128, isize, u8, u16, u32, u64, u128, usize);
+    if type_path == f32::type_path() {
+        return Some(Box::new(json.as_f64()? as f32));
+    }
+    if type_path == f64::type_path() {
+        return Some(Box::new(json.as_f64()?));
+    }
+    if type_path == bool::type_path() {
+        return Some(Box::new(json.as_bool()?));
+    }
+    if type_path == String::type_path() {
+        return Some(Box::new(String::from(json.as_str()?)));
+    }
+    if type_path == <Cow<'static, str>>::type_path() {
+        return Some(Box::new(Cow::<'static, str>::Owned(json.as_str()?.into())));
+    }
+    if type_path == char::type_path() {
+        let mut text = json.as_str()?.chars();
+        return Some(Box::new(text.next().filter(|_| text.next().is_none())?));
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::schemas::{index::SchemaRegistry, SchemaTypesMetadata};
+    use bevy_ecs::component::Components;
+    use bevy_math::{Mat4, Vec3};
+    use bevy_platform::collections::HashMap;
+    use bevy_reflect::{prelude::ReflectDefault, GetTypeRegistration, TypeRegistry};
+    use core::time::Duration;
+
+    #[derive(Reflect, Clone, Debug, PartialEq)]
+    #[reflect(Default)]
+    struct Everything {
+        small: i8,
+        lowest: i64,
+        highest: u64,
+        ratio: f32,
+        letter: char,
+        text: Cow<'static, str>,
+        shape: Shape,
+        some: Option<Shape>,
+        none: Option<f32>,
+        list: Vec<Meters>,
+        array: [u8; 2],
+        pair: (u8, String),
+        place: Vec3,
+        matrix: Mat4,
+        color: Color,
+        table: HashMap<String, u8>,
+        wait: Duration,
+    }
+
+    #[derive(Reflect, Clone, Debug, PartialEq, Default)]
+    #[reflect(Default)]
+    enum Shape {
+        #[default]
+        Empty,
+        Circle(f32),
+        Line(f32, u8),
+        Rect {
+            width: f32,
+            limit: Bound,
+        },
+    }
+
+    #[derive(Reflect, Clone, Debug, PartialEq, Default)]
+    #[reflect(Default)]
+    struct Meters(f32);
+
+    #[derive(Reflect, Clone, Debug, PartialEq)]
+    struct Bound(f32);
+
+    impl Default for Bound {
+        fn default() -> Self {
+            Self(1.0)
+        }
+    }
+
+    impl Default for Everything {
+        fn default() -> Self {
+            Self {
+                small: -3,
+                lowest: i64::MIN,
+                highest: u64::MAX,
+                ratio: 0.1,
+                letter: 'x',
+                text: "a \"b\"".into(),
+                shape: Shape::Line(0.3, 7),
+                some: Some(Shape::Rect {
+                    width: 2.0,
+                    limit: Bound(4.0),
+                }),
+                none: None,
+                list: vec![Meters(1.0), Meters(2.0)],
+                array: [1, 2],
+                pair: (1, "one".into()),
+                place: Vec3::new(1.0, 2.0, 3.0),
+                matrix: Mat4::from_translation(Vec3::X),
+                color: Color::srgb(0.1, 0.2, 0.3),
+                table: HashMap::from_iter([("a".into(), 1)]),
+                wait: Duration::from_secs(1),
+            }
+        }
+    }
+
+    #[derive(Reflect)]
+    struct NoDefault {
+        size: f32,
+        inner: Meters,
+    }
+
+    fn schemas<T: GetTypeRegistration>() -> SchemaRegistry {
+        let mut registry = TypeRegistry::default();
+        registry.register::<T>();
+        SchemaRegistry::from_type_registry(
+            &registry,
+            &SchemaTypesMetadata::default(),
+            &Components::default(),
+        )
+    }
+
+    #[test]
+    fn a_default_is_read_back_from_its_schema() {
+        let schemas = schemas::<Everything>();
+        let ty = schemas.get(Everything::type_path()).unwrap();
+        let value = default_dynamic(ty);
+        let ReflectRef::Struct(fields) = value.reflect_ref() else {
+            panic!("a struct should be a struct");
+        };
+        for name in ["table", "wait"] {
+            let field = fields.field(name).unwrap();
+            let json = field.try_downcast_ref::<OpaqueJson>().unwrap();
+            assert!(json.0.is_some(), "{name}");
+        }
+        let expected = Everything::default();
+        let mut found = Everything {
+            small: 0,
+            lowest: 0,
+            highest: 0,
+            ratio: 0.0,
+            letter: ' ',
+            text: "".into(),
+            shape: Shape::Empty,
+            some: None,
+            none: Some(1.0),
+            list: Vec::new(),
+            array: [0, 0],
+            pair: (0, String::new()),
+            place: Vec3::ZERO,
+            matrix: Mat4::ZERO,
+            color: Color::BLACK,
+            ..expected.clone()
+        };
+        let mut known = DynamicStruct::default();
+        for (name, field) in fields.iter_fields() {
+            if !field.represents::<OpaqueJson>() {
+                known.insert_boxed(name.to_string(), field.to_dynamic().unwrap());
+            }
+        }
+        found.apply(&known);
+        assert_eq!(found, expected);
+        let clone = clone_dynamic(&*value);
+        assert_eq!(clone.reflect_partial_eq(&*value), Some(true));
+        assert!(clone
+            .reflect_ref()
+            .as_struct()
+            .unwrap()
+            .field("color")
+            .unwrap()
+            .represents::<Color>());
+    }
+
+    #[test]
+    fn unknown_defaults_are_empty() {
+        let schemas = schemas::<NoDefault>();
+        let ty = schemas.get(NoDefault::type_path()).unwrap();
+        let value = default_dynamic(ty);
+        let ReflectRef::Struct(fields) = value.reflect_ref() else {
+            panic!("a struct should be a struct");
+        };
+        let size = fields.field("size").unwrap();
+        assert_eq!(size.try_downcast_ref(), Some(&OpaqueJson(None)));
+        assert!(matches!(
+            fields.field("inner").unwrap().reflect_ref(),
+            ReflectRef::TupleStruct(_)
+        ));
+    }
+
+    #[test]
+    fn a_part_can_be_replaced_by_another_type() {
+        let schemas = schemas::<NoDefault>();
+        let ty = schemas.get(NoDefault::type_path()).unwrap();
+        let value = default_dynamic(ty);
+        let path = |path| [Access::Field(Cow::Borrowed(path)), Access::TupleIndex(0)];
+        let new = replace_dynamic(&*value, &path("size")[..1], &2.0f32);
+        let new = replace_dynamic(&*new, &path("inner"), &3.0f32);
+        let mut found = NoDefault {
+            size: 0.0,
+            inner: Meters(0.0),
+        };
+        found.apply(&*new);
+        assert_eq!((found.size, found.inner), (2.0, Meters(3.0)));
+
+        found = NoDefault {
+            size: 1.0,
+            inner: Meters(1.0),
+        };
+        found.apply(&*starting_dynamic(ty).unwrap());
+        assert_eq!((found.size, found.inner), (0.0, Meters(0.0)));
+    }
+
+    #[test]
+    fn a_variant_needs_the_defaults_of_its_fields() {
+        let schemas = schemas::<Shape>();
+        let ty = schemas.get(Shape::type_path()).unwrap();
+        let built = |name| {
+            let variant = ty.variants().find(|variant| variant.name == name).unwrap();
+            default_variant(variant).is_some()
+        };
+        assert!(built("Empty"));
+        assert!(built("Circle"));
+        assert!(built("Line"));
+        assert!(!built("Rect"));
+    }
+}

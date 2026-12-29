@@ -160,6 +160,13 @@ impl<'a> TypeSchema<'a> {
         self.type_path().starts_with("core::option::Option<")
     }
 
+    /// Whether the type is a handle of an asset.
+    pub fn is_asset_handle(&self) -> bool {
+        self.reflect_types()
+            .iter()
+            .any(|name| name == "AssetHandle")
+    }
+
     /// Whether the type is a tuple struct that serializes as its only field.
     pub fn is_newtype(&self) -> bool {
         self.schema.kind == SchemaKind::TupleStruct && self.schema.reference.is_some()
@@ -225,6 +232,14 @@ impl<'a> TypeSchema<'a> {
             SchemaKind::List | SchemaKind::Array | SchemaKind::Set => {
                 self.registry.resolve(self.schema.items.as_ref()?)
             }
+            _ => None,
+        }
+    }
+
+    /// The number of items of an array.
+    pub fn length(&self) -> Option<usize> {
+        match self.schema.kind {
+            SchemaKind::Array => self.schema.max_items,
             _ => None,
         }
     }

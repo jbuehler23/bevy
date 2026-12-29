@@ -10,6 +10,7 @@ use bevy_reflect::{
 };
 use core::any::TypeId;
 
+pub mod dynamic;
 pub mod export;
 pub mod index;
 pub mod json_schema;
