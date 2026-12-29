@@ -1,16 +1,21 @@
 //! Functionality that relates to the [`Template`] trait.
 pub use bevy_ecs_macros::FromTemplate;
 
-use core::{hash::Hash, ops::Deref};
+use core::{
+    any::{Any, TypeId},
+    hash::Hash,
+    ops::Deref,
+};
 
 use crate::{
-    component::Mutable,
+    bundle::{Bundle, BundleWriter},
+    component::{Component, Mutable},
     entity::Entity,
     error::{BevyError, Result},
     resource::Resource,
     world::{EntityWorldMut, Mut, World},
 };
-use alloc::vec::Vec;
+use alloc::{boxed::Box, vec::Vec};
 use bevy_platform::{collections::hash_map::RawEntryMut, hash::Hashed};
 use bevy_utils::PreHashMap;
 use indexmap::Equivalent;
@@ -111,6 +116,11 @@ impl SceneEntityReferences {
                 entity
             }
         }
+    }
+
+    /// Iterates over the entities of all known references. An entity can occur more than once.
+    pub fn entities(&self) -> impl Iterator<Item = Entity> {
+        self.0.values().copied()
     }
 
     /// Set the [`Entity`] associated with a [`SceneEntityReference`]
@@ -413,7 +423,7 @@ pub trait SpecializeFromTemplate: Sized {}
 
 /// A [`Template`] reference to an [`Entity`].
 ///
-/// This is only valid during scene spawning and should **never** be used as a [`Component`](bevy_ecs::prelude::Component) field.
+/// This is only valid during scene spawning and should **never** be used as a [`Component`] field.
 #[derive(Copy, Clone, Default, Debug)]
 pub enum EntityTemplate {
     /// A reference to a specific [`Entity`]
@@ -578,6 +588,132 @@ impl<T: Template> Template for VecTemplate<T> {
 
     fn clone_template(&self) -> Self {
         VecTemplate(self.0.iter().map(Template::clone_template).collect())
+    }
+}
+
+/// A type-erased, object-safe, downcastable version of [`Template`] that produces a [`Component`], which will be added to the
+/// given [`BundleWriter`].
+pub trait ErasedTemplate: Any + Send + Sync {
+    /// Applies this template to the given `entity`.
+    ///
+    /// # Safety
+    ///
+    /// `bundle_writer` must either be empty or only contain components registered with the World of `context`.
+    ///
+    /// Safe code can replace the World of `context`. If it is another one after this call, the components in `bundle_writer`
+    /// must not be written or dropped.
+    ///
+    /// This is intended to be used by a scene system in a scoped / controlled / easily verifiable context.
+    /// If you are calling it outside of that context, you are almost certainly doing something wrong!
+    unsafe fn apply(
+        &self,
+        context: &mut TemplateContext,
+        bundle_writer: &mut BundleWriter,
+    ) -> Result<(), BevyError>;
+
+    /// Clones this template. See [`Clone`].
+    fn clone_template(&self) -> Box<dyn ErasedTemplate>;
+
+    /// The type of the [`Component`] this template produces. See [`SceneEffect::component_type_id`].
+    fn component_type_id(&self) -> Option<TypeId>;
+
+    /// Returns the [`Template`] as [`Any`]. If the type of the [`Template`] is only known through reflection,
+    /// this is the reflected value.
+    fn as_any(&self) -> &dyn Any;
+
+    /// Returns the [`Template`] as mutable [`Any`]. See [`ErasedTemplate::as_any`].
+    fn as_any_mut(&mut self) -> &mut dyn Any;
+}
+
+impl<T: Template<Output: SceneEffect> + Send + Sync + 'static> ErasedTemplate for T {
+    unsafe fn apply(
+        &self,
+        context: &mut TemplateContext,
+        bundle_writer: &mut BundleWriter,
+    ) -> Result<(), BevyError> {
+        let output = self.build_template(context)?;
+        // SAFETY: the caller follows the contract of this function, which is the same
+        unsafe { output.apply(context, bundle_writer) };
+        Ok(())
+    }
+
+    fn clone_template(&self) -> Box<dyn ErasedTemplate> {
+        Box::new(Template::clone_template(self))
+    }
+
+    fn component_type_id(&self) -> Option<TypeId> {
+        T::Output::component_type_id()
+    }
+
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+
+    fn as_any_mut(&mut self) -> &mut dyn Any {
+        self
+    }
+}
+
+/// Something that has an effect on the final applied scene. This is usually a [`Component`].
+pub trait SceneEffect {
+    /// Applies the scene effect to the current context. This must not replace the entity of `context`.
+    ///
+    /// # Safety
+    ///
+    /// `bundle_writer` must only contain components that were pushed for `context`. If the World of `context` is not the one
+    /// that they were registered with, before or after this call, they must not be written or dropped.
+    unsafe fn apply(self, context: &mut TemplateContext, bundle_writer: &mut BundleWriter);
+
+    /// The type of the [`Component`] this effect adds, if it is one. A scene that includes another scene uses this to
+    /// replace the components of that scene.
+    fn component_type_id() -> Option<TypeId>
+    where
+        Self: Sized,
+    {
+        None
+    }
+}
+
+/// A scene effect that does nothing.
+pub struct EmptySceneEffect;
+
+impl SceneEffect for EmptySceneEffect {
+    #[inline]
+    unsafe fn apply(self, _context: &mut TemplateContext, _bundle_writer: &mut BundleWriter) {}
+}
+
+impl<C: Component> SceneEffect for C {
+    unsafe fn apply(self, context: &mut TemplateContext, bundle_writer: &mut BundleWriter) {
+        // SAFETY: world_mut is only used to register components, which does not affect entity location
+        let mut components = unsafe { context.entity.world_mut().components_registrator() };
+        // SAFETY: The caller only uses the components in `bundle_writer` if they are all registered with the same World.
+        unsafe { bundle_writer.push_component(&mut components, self) };
+    }
+
+    fn component_type_id() -> Option<TypeId> {
+        Some(TypeId::of::<C>())
+    }
+}
+
+/// A type-erased, object-safe, downcastable version of [`Template`] that produces a [`Bundle`], which will be added
+/// immediately to a given `entity`.
+pub trait ErasedBundleTemplate: Any + Send + Sync {
+    /// Applies this template to the given `entity`.
+    fn apply(&self, context: &mut TemplateContext) -> Result<(), BevyError>;
+
+    /// Clones this template. See [`Clone`].
+    fn clone_template(&self) -> Box<dyn ErasedBundleTemplate>;
+}
+
+impl<T: Template<Output: Bundle> + Send + Sync + 'static> ErasedBundleTemplate for T {
+    fn apply(&self, context: &mut TemplateContext) -> Result<(), BevyError> {
+        let bundle = self.build_template(context)?;
+        context.entity.insert(bundle);
+        Ok(())
+    }
+
+    fn clone_template(&self) -> Box<dyn ErasedBundleTemplate> {
+        Box::new(Template::clone_template(self))
     }
 }
 

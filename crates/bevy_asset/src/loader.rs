@@ -600,6 +600,12 @@ impl<'a> LoadContext<'a> {
         }
     }
 
+    /// Gets the [`AssetServer`] that loads this asset. Assets that are loaded directly with the [`AssetServer`] do not
+    /// become dependencies of this asset.
+    pub fn asset_server(&self) -> &'a AssetServer {
+        self.asset_server
+    }
+
     /// Gets the source asset path for this load context.
     pub fn path(&self) -> &AssetPath<'static> {
         &self.asset_path

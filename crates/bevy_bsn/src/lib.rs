@@ -10,6 +10,9 @@ pub mod parse;
 /// A parseable stream of tokens.
 pub mod parse_stream;
 
+/// Printing BSN types as text.
+pub mod print;
+
 /// Span functionality, for referencing "spans" of BSN source strings.
 pub mod span;
 

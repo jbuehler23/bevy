@@ -3,11 +3,11 @@ use crate::{
     SpawnSceneError,
 };
 use alloc::sync::Arc;
-use bevy_asset::{AssetEvent, AssetServer, Assets, Handle};
+use bevy_asset::{AssetEvent, AssetId, AssetServer, Assets, Handle};
 use bevy_ecs::{
     bundle::BundleScratch, message::MessageCursor, prelude::*, relationship::Relationship,
 };
-use bevy_platform::collections::HashMap;
+use bevy_platform::collections::{HashMap, HashSet};
 use tracing::error;
 
 /// Adds scene spawning functionality to [`World`].
@@ -20,7 +20,6 @@ pub trait WorldSceneExt {
     /// See [`Scene`] for the features of the scene system (and how to use it).
     ///
     /// If your scene has a dependency that might not be loaded yet (for example, it includes a `.bsn` asset file), consider using [`World::queue_spawn_scene`].
-    /// Note that the `.bsn` file format is not yet released.
     ///
     /// ```
     /// # use bevy_app::App;
@@ -84,7 +83,7 @@ pub trait WorldSceneExt {
     /// #[derive(Component, Default, Clone)]
     /// struct Shield;
     ///
-    /// // This scene includes the "player.bsn" asset (note that the `.bsn` file format is not yet released). It will be spawned on the frame that "player.bsn"
+    /// // This scene includes the "player.bsn" asset. It will be spawned on the frame that "player.bsn"
     /// // is fully loaded.
     /// world.queue_spawn_scene(bsn! {
     ///     :"player.bsn"
@@ -106,7 +105,6 @@ pub trait WorldSceneExt {
     /// See [`Scene`] for the features of the scene system (and how to use it).
     ///
     /// If your scene list has a dependency that might not be loaded yet (for example, it includes a `.bsn` asset file), consider using [`World::queue_spawn_scene_list`].
-    /// Note that the `.bsn` file format is not yet released.
     ///
     /// ```
     /// # use bevy_app::App;
@@ -163,7 +161,7 @@ pub trait WorldSceneExt {
     ///     Red,
     ///     Blue,
     /// }
-    /// // This scene list includes the "player.bsn" asset (note that the `.bsn` file format is not yet released). It will be spawned on the frame that "player.bsn"
+    /// // This scene list includes the "player.bsn" asset. It will be spawned on the frame that "player.bsn"
     /// // is loaded.
     /// world.queue_spawn_scene_list(bsn_list! {
     ///     :"player.bsn"
@@ -229,7 +227,6 @@ pub trait CommandsSceneExt {
     /// See [`Scene`] for the features of the scene system (and how to use it).
     ///
     /// If your scene has a dependency that might not be loaded yet (for example, it includes a `.bsn` asset file), consider using [`Commands::queue_spawn_scene`].
-    /// Note that the `.bsn` file format is not yet released.
     ///
     /// ```
     /// # use bevy_scene::prelude::*;
@@ -277,7 +274,7 @@ pub trait CommandsSceneExt {
     /// #[derive(Component, Default, Clone)]
     /// struct Shield;
     ///
-    /// // This scene includes the "player.bsn" asset (note that the `.bsn` file format is not yet released). It will be spawned on the frame that "player.bsn"
+    /// // This scene includes the "player.bsn" asset. It will be spawned on the frame that "player.bsn"
     /// // is fully loaded.
     /// commands.queue_spawn_scene(bsn! {
     ///     :"player.bsn"
@@ -312,7 +309,6 @@ pub trait CommandsSceneExt {
     ///     Blue,
     /// }
     ///
-    /// // Note that the .bsn file format is not yet released.
     /// commands.spawn_scene_list(bsn_list! {
     ///     :"player.bsn"
     ///     #Player1
@@ -342,7 +338,7 @@ pub trait CommandsSceneExt {
     ///     Blue,
     /// }
     ///
-    /// // This scene list includes the "player.bsn" asset (note that the `.bsn` file format is not yet released). It will be spawned on the frame that "player.bsn"
+    /// // This scene list includes the "player.bsn" asset. It will be spawned on the frame that "player.bsn"
     /// // is loaded.
     /// commands.queue_spawn_scene_list(bsn_list! {
     ///     :"player.bsn"
@@ -442,7 +438,6 @@ pub trait EntityWorldMutSceneExt {
     /// See [`Scene`] for the features of the scene system (and how to use it).
     ///
     /// If your scene list has a dependency that might not be loaded yet (for example, it includes a `.bsn` asset file), consider using [`EntityWorldMutSceneExt::queue_spawn_related_scenes`].
-    /// Note that the `.bsn` file format is not yet released.
     fn spawn_related_scenes<T: RelationshipTarget>(
         &mut self,
         scenes: impl SceneList,
@@ -460,7 +455,6 @@ pub trait EntityWorldMutSceneExt {
     /// See [`Scene`] for the features of the scene system (and how to use it).
     ///
     /// If your scene has a dependency that might not be loaded yet (for example, it includes a `.bsn` asset file), consider using [`EntityWorldMutSceneExt::queue_apply_scene`].
-    /// Note that the .bsn file format is not yet released.
     fn apply_scene<S: Scene>(&mut self, scene: S) -> Result<(), SpawnSceneError>;
 
     /// Queues the `scene` to be applied. This will evaluate the `scene`'s dependencies (via [`Scene::register_dependencies`]) and queue it to be resolved and spawned
@@ -577,7 +571,6 @@ pub trait EntityCommandsSceneExt {
     /// See [`Scene`] for the features of the scene system (and how to use it).
     ///
     /// If your scene list has a dependency that might not be loaded yet (for example, it includes a `.bsn` asset file), consider using [`EntityCommandsSceneExt::queue_spawn_related_scenes`].
-    /// Note that the `.bsn` file format is not yet released.
     fn spawn_related_scenes<T: RelationshipTarget>(&mut self, scenes: impl SceneList) -> &mut Self;
 
     /// Applies the given [`Scene`] to the current entity as soon as [`Commands`] are applied. This will resolve the Scene (using [`Scene::resolve`]). If that fails (for example, if there are dependencies that have not been
@@ -590,7 +583,6 @@ pub trait EntityCommandsSceneExt {
     /// See [`Scene`] for the features of the scene system (and how to use it).
     ///
     /// If your scene has a dependency that might not be loaded yet (for example, it includes a `.bsn` asset file), consider using [`Commands::spawn_scene`].
-    /// Note that the .bsn file format is not yet released.
     fn apply_scene<S: Scene>(&mut self, scene: S) -> &mut Self;
 
     /// Queues the `scene` to be applied. This will evaluate the `scene`'s dependencies (via [`Scene::register_dependencies`]) and queue it to be resolved and spawned
@@ -639,18 +631,38 @@ pub fn resolve_scene_patches(
     mut list_patches: ResMut<Assets<SceneListPatch>>,
     mut waiting: ResMut<WaitingScenes>,
 ) {
+    let mut resolved_files = HashMap::default();
     for event in events.read() {
         match *event {
+            AssetEvent::Added { id } | AssetEvent::Modified { id } => {
+                if assets.get_path(id).is_some()
+                    && patches.get(id).is_some_and(|patch| patch.scene.is_some())
+                    && let Some(cycle) = find_include_cycle(id, &patches)
+                {
+                    error!("Failed to load a scene because it includes itself: {cycle}");
+                }
+            }
             AssetEvent::LoadedWithDependencies { id } => {
+                let cycle = assets
+                    .get_path(id)
+                    .and_then(|_| find_include_cycle(id, &patches));
                 if let Some(scene) = patches.get_mut(id).and_then(|mut p| p.scene.take()) {
+                    if let Some(cycle) = cycle {
+                        error!("Failed to resolve a scene because it includes itself: {cycle}");
+                        continue;
+                    }
                     match ResolvedSceneRoot::resolve(scene, &assets, &patches) {
                         Ok(resolved) => {
                             let mut patch = patches.get_mut(id).unwrap();
                             patch.resolved = Some(Arc::new(resolved));
+                            if assets.get_path(id).is_some() {
+                                resolved_files.insert(id, resolved_files.len() + 1);
+                            }
                         }
-                        Err(err) => {
-                            error!("Failed to resolve scene {id}: {err}");
-                        }
+                        Err(err) => match assets.get_path(id) {
+                            Some(path) => error!("Failed to resolve scene '{path}': {err}"),
+                            None => error!("Failed to resolve scene {id}: {err}"),
+                        },
                     }
                 }
             }
@@ -665,6 +677,9 @@ pub fn resolve_scene_patches(
             }
             _ => {}
         }
+    }
+    if !resolved_files.is_empty() {
+        reload_including_scenes(&resolved_files, &assets, &patches);
     }
     for event in list_events.read() {
         match *event {
@@ -697,6 +712,76 @@ pub fn resolve_scene_patches(
             _ => {}
         }
     }
+}
+
+/// Loads the scenes again that include one of the given scenes, but were resolved before it. The value in `resolved_files` is
+/// the order in which the scenes were resolved.
+fn reload_including_scenes(
+    resolved_files: &HashMap<AssetId<ScenePatch>, usize>,
+    assets: &AssetServer,
+    patches: &Assets<ScenePatch>,
+) {
+    for (id, patch) in patches.iter() {
+        let order = resolved_files.get(&id).copied().unwrap_or(0);
+        let is_outdated = patch.dependencies.iter().any(|dependency| {
+            dependency
+                .id()
+                .try_typed::<ScenePatch>()
+                .is_ok_and(|included| {
+                    resolved_files
+                        .get(&included)
+                        .is_some_and(|included| *included > order)
+                })
+        });
+        let has_finished = patch.scene.is_none()
+            || assets
+                .get_recursive_dependency_load_state(id)
+                .is_some_and(|state| state.is_failed());
+        if is_outdated
+            && has_finished
+            && let Some(path) = assets.get_path(id)
+        {
+            assets.reload(path);
+        }
+    }
+}
+
+/// Returns the paths that lead from the given scene back to itself, if it includes itself.
+fn find_include_cycle(id: AssetId<ScenePatch>, patches: &Assets<ScenePatch>) -> Option<String> {
+    fn visit(
+        id: AssetId<ScenePatch>,
+        target: AssetId<ScenePatch>,
+        patches: &Assets<ScenePatch>,
+        visited: &mut HashSet<AssetId<ScenePatch>>,
+        paths: &mut Vec<String>,
+    ) -> bool {
+        let Some(patch) = patches.get(id) else {
+            return false;
+        };
+        for dependency in &patch.dependencies {
+            let Ok(included) = dependency.id().try_typed::<ScenePatch>() else {
+                continue;
+            };
+            if included != target && !visited.insert(included) {
+                continue;
+            }
+            paths.push(match dependency.path() {
+                Some(path) => path.to_string(),
+                None => included.to_string(),
+            });
+            if included == target || visit(included, target, patches, visited, paths) {
+                return true;
+            }
+            paths.pop();
+        }
+        false
+    }
+
+    let mut paths = Vec::new();
+    visit(id, id, patches, &mut HashSet::default(), &mut paths).then(|| {
+        paths.insert(0, paths[paths.len() - 1].clone());
+        paths.join(" -> ")
+    })
 }
 
 /// A [`Resource`] that tracks entities / scenes that have been queued to spawn.
@@ -736,7 +821,6 @@ pub fn on_add_scene_patch_instance(
 /// A system that spawns queued scenes when they are loaded.
 pub fn spawn_queued(
     world: &mut World,
-    scene_patch_instances: &mut QueryState<&ScenePatchInstance>,
     mut queued: Local<QueuedScenes>,
     mut bundle_scratch: Local<BundleScratch>,
     mut reader: Local<MessageCursor<AssetEvent<ScenePatch>>>,
@@ -804,13 +888,7 @@ pub fn spawn_queued(
                 if queued.is_empty() {
                     break;
                 }
-                queued.spawn_queued(
-                    world,
-                    &mut waiting,
-                    scene_patch_instances,
-                    &mut bundle_scratch,
-                    &list_patches,
-                );
+                queued.spawn_queued(world, &mut waiting, &mut bundle_scratch, &list_patches);
             }
         });
     });
@@ -827,17 +905,15 @@ impl QueuedScenes {
         &mut self,
         world: &mut World,
         waiting_scenes: &mut WaitingScenes,
-        scene_patch_instances: &mut QueryState<&ScenePatchInstance>,
         bundle_scratch: &mut BundleScratch,
         list_patches: &Assets<SceneListPatch>,
     ) {
         for (entity, handle) in core::mem::take(&mut self.new_scene_entities) {
             let patches = world.resource::<Assets<ScenePatch>>();
             if let Some(resolved) = patches.get(&handle).and_then(|p| p.resolved.clone()) {
-                let mut entity_mut = world.get_entity_mut(entity).unwrap();
-                if let Err(err) = resolved.apply(&mut entity_mut, bundle_scratch) {
-                    let scene_patch_instance = scene_patch_instances.get(world, entity).unwrap();
-                    let handle = &scene_patch_instance.0;
+                if let Ok(mut entity_mut) = world.get_entity_mut(entity)
+                    && let Err(err) = resolved.apply(&mut entity_mut, bundle_scratch)
+                {
                     let id = handle.id();
                     let path = handle.path();
                     error!(
@@ -896,10 +972,10 @@ impl QueuedScenes {
 
 #[cfg(test)]
 mod tests {
-    use super::EntityWorldMutSceneExt;
-    use crate::{self as bevy_scene, bsn, ScenePlugin};
+    use super::{find_include_cycle, EntityWorldMutSceneExt};
+    use crate::{self as bevy_scene, bsn, ScenePatch, ScenePlugin};
     use bevy_app::{App, TaskPoolPlugin};
-    use bevy_asset::AssetPlugin;
+    use bevy_asset::{AssetPlugin, AssetServer, Assets, Handle};
     use bevy_ecs::{name::Name, prelude::*, template::FromTemplate};
 
     fn test_app() -> App {
@@ -950,5 +1026,30 @@ mod tests {
         // Pre-existing child entity still exists, but is no longer listed under root.
         assert!(world.get_entity(pre_existing).is_ok());
         assert!(!children.contains(&pre_existing));
+    }
+
+    /// Tests that a cycle is found wherever it starts, and that including a scene twice is not a cycle.
+    #[test]
+    fn include_cycles_are_found() {
+        let mut app = test_app();
+        let world = app.world_mut();
+        let assets = world.resource::<AssetServer>().clone();
+        let handles: [Handle<ScenePatch>; 4] =
+            ["a.scene", "b.scene", "c.scene", "d.scene"].map(|path| assets.load(path));
+        let mut patches = world.resource_mut::<Assets<ScenePatch>>();
+        let scenes = [
+            ScenePatch::load(&assets, bsn! { Children [ :"b.scene" -- :"d.scene" ] }),
+            ScenePatch::load(&assets, bsn! { :"d.scene" Children [ :"c.scene" ] }),
+            ScenePatch::load(&assets, bsn! { :"d.scene" Children [ :"b.scene" ] }),
+            ScenePatch::load(&assets, bsn! { SceneChild }),
+        ];
+        for (handle, scene) in handles.iter().zip(scenes) {
+            patches.insert(handle, scene).unwrap();
+        }
+        let cycles = handles.map(|handle| find_include_cycle(handle.id(), &patches));
+        assert_eq!(cycles[0], None);
+        assert_eq!(cycles[1].as_deref(), Some("b.scene -> c.scene -> b.scene"));
+        assert_eq!(cycles[2].as_deref(), Some("c.scene -> b.scene -> c.scene"));
+        assert_eq!(cycles[3], None);
     }
 }
