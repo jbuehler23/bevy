@@ -25,6 +25,7 @@ use bevy_color::Color;
 use bevy_ecs::{
     component::Component,
     entity::Entity,
+    hierarchy::ChildOf,
     query::{With, Without},
     reflect::{ReflectComponent, ReflectResource},
     resource::Resource,
@@ -475,6 +476,8 @@ fn transform_gizmo_drag(
         (&Camera, &GlobalTransform, &RenderTarget),
         Without<TransformGizmoOverlayCamera>,
     >,
+    parents: Query<&ChildOf>,
+    globals: Query<&GlobalTransform>,
     pointers: GizmoPointers,
     mut cursor_options: Query<&mut CursorOptions, With<PrimaryWindow>>,
     settings: Res<TransformGizmoSettings>,
@@ -586,6 +589,12 @@ fn transform_gizmo_drag(
         let rotation = gizmo_rotation(global_tf, space);
         let axis_dir = axis_direction(axis, rotation, cam_tf);
         let gizmo_origin = state.gizmo_origin;
+        let parent = parents
+            .get(drag_entity)
+            .ok()
+            .and_then(|parent| globals.get(parent.parent()).ok())
+            .copied()
+            .unwrap_or_default();
 
         let Ok(ray) = camera.viewport_to_world(cam_tf, cursor_pos) else {
             return;
@@ -600,9 +609,8 @@ fn transform_gizmo_drag(
                     else {
                         return;
                     };
-                    let delta = intersection - state.drag_start_world;
-                    let new_pos = state.start_transform.translation + delta;
-                    transform.translation = match settings.snap_translate {
+                    let new_pos = gizmo_origin + intersection - state.drag_start_world;
+                    let new_pos = match settings.snap_translate {
                         Some(inc) => Vec3::new(
                             snap_value(new_pos.x, inc),
                             snap_value(new_pos.y, inc),
@@ -610,6 +618,8 @@ fn transform_gizmo_drag(
                         ),
                         None => new_pos,
                     };
+                    transform.translation = state.start_transform.translation
+                        + vector_in_parent(&parent, new_pos - gizmo_origin);
                 } else {
                     let plane_normal = translation_plane_normal(ray, axis_dir);
                     let Some(intersection) = intersect_plane(ray, plane_normal, gizmo_origin)
@@ -621,13 +631,12 @@ fn transform_gizmo_drag(
                     let new_projected = cursor_vec.dot(axis_norm) * axis_norm + gizmo_origin;
                     let delta = new_projected - state.drag_start_world;
 
-                    transform.translation = match settings.snap_translate {
-                        Some(inc) => {
-                            state.start_transform.translation
-                                + axis_norm * snap_value(delta.dot(axis_norm), inc)
-                        }
-                        None => state.start_transform.translation + delta,
+                    let delta = match settings.snap_translate {
+                        Some(inc) => axis_norm * snap_value(delta.dot(axis_norm), inc),
+                        None => delta,
                     };
+                    transform.translation =
+                        state.start_transform.translation + vector_in_parent(&parent, delta);
                 }
             }
             TransformGizmoMode::Rotate => {
@@ -649,7 +658,10 @@ fn transform_gizmo_drag(
                     Some(inc) => snap_value(raw_angle, inc),
                     None => raw_angle,
                 };
-                let rotation_delta = Quat::from_axis_angle(rot_axis, angle);
+                let parent_rotation = parent.rotation();
+                let rotation_delta = parent_rotation.inverse()
+                    * Quat::from_axis_angle(rot_axis, angle)
+                    * parent_rotation;
                 transform.rotation = rotation_delta * state.start_transform.rotation;
             }
             TransformGizmoMode::Scale => {
@@ -728,6 +740,17 @@ fn transform_gizmo_drag(
                 };
             }
         }
+    }
+}
+
+/// Converts a world-space vector to the space of the children of `parent`. A parent scaled to zero
+/// has no such space, and the result is then zero.
+fn vector_in_parent(parent: &GlobalTransform, vector: Vec3) -> Vec3 {
+    let vector = parent.affine().inverse().transform_vector3(vector);
+    if vector.is_finite() {
+        vector
+    } else {
+        Vec3::ZERO
     }
 }
 
@@ -959,5 +982,36 @@ mod tests {
         point(&mut app, &target(2.0), X_HANDLE, MOVE);
         let state = app.world().resource::<TransformGizmoState>();
         assert_eq!(state.hovered_axis, None);
+    }
+
+    #[test]
+    fn moving_a_child_follows_the_pointer_in_world_space() {
+        let target = target(1.0);
+        let press = PointerAction::Press(PointerButton::Primary);
+        let drag = |parent: Option<Transform>| {
+            let mut app = app(&target);
+            let cube = focus(&mut app).id();
+            if let Some(parent) = parent {
+                let parent = app.world_mut().spawn(parent).id();
+                app.world_mut().entity_mut(cube).insert(ChildOf(parent));
+            }
+            app.update();
+            app.world_mut()
+                .resource_mut::<TransformGizmoSettings>()
+                .axis_hit_distance = 5.0;
+            point(&mut app, &target, X_HANDLE, MOVE);
+            point(&mut app, &target, X_HANDLE, press);
+            point(&mut app, &target, X_HANDLE + Vec2::new(40.0, 0.0), MOVE);
+            app.world()
+                .get::<GlobalTransform>(cube)
+                .unwrap()
+                .translation()
+        };
+        let free = drag(None);
+        let turned =
+            Transform::from_rotation(Quat::from_rotation_y(1.0)).with_scale(Vec3::splat(2.0));
+        let child = drag(Some(turned));
+        assert!(free.x > 0.1, "{free}");
+        assert!(free.distance(child) < 1e-4, "{free} {child}");
     }
 }
