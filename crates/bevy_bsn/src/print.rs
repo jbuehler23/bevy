@@ -668,6 +668,7 @@ Empty [
         let entries = vec![Commented {
             node: BsnEntry::FromTemplatePatch(value),
             comments,
+            location: None,
         }];
         BsnRoot(Bsn { entries }.into()).to_text()
     }

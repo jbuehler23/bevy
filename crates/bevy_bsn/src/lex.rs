@@ -295,12 +295,12 @@ fn lex_whitespace(input: Span) -> IResult<Span, ()> {
 }
 
 fn lex_string(input: Span) -> IResult<Span, SpannedToken> {
-    let (rest, (value_span, value)) = delimited(char('"'), string_body, char('"')).parse(input)?;
-    return Ok((rest, Token::StringLit(value).spanned(value_span)));
+    let (rest, value) = delimited(char('"'), string_body, char('"')).parse(input.clone())?;
+    let span = Input::take(&input, rest.offset - input.offset);
+    return Ok((rest, Token::StringLit(value).spanned(span)));
 
-    fn string_body(mut input: Span) -> IResult<Span, (Span, String)> {
+    fn string_body(mut input: Span) -> IResult<Span, String> {
         let mut out = String::new();
-        let start = input.clone();
         loop {
             let (rest, chunk) = take_while(|c: char| c != '\\' && c != '"')(input)?;
             out.push_str(chunk.fragment);
@@ -346,8 +346,7 @@ fn lex_string(input: Span) -> IResult<Span, SpannedToken> {
             input = rest;
         }
 
-        let span_size = input.offset - start.offset;
-        Ok((input, (Input::take(&start, span_size), out)))
+        Ok((input, out))
     }
 }
 

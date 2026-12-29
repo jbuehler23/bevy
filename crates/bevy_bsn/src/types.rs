@@ -2,7 +2,10 @@ use crate::{
     lex::Token,
     parse_stream::{Parse, ParseError, ParseStream, Peek},
 };
-use core::ops::{Deref, DerefMut};
+use core::{
+    fmt::Display,
+    ops::{Deref, DerefMut},
+};
 
 /// A comment, without its delimiters.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -33,13 +36,36 @@ impl Comments {
     }
 }
 
+/// A place in BSN text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Location {
+    /// The line number. Starts at 1.
+    pub line: u32,
+    /// The column within the line, counted in characters. Starts at 1.
+    pub column: u32,
+}
+
+impl Display for Location {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        write!(f, "line {}, column {}", self.line, self.column)
+    }
+}
+
 /// A part of a scene together with its comments.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default)]
 pub struct Commented<T> {
     /// The part of the scene.
     pub node: T,
     /// The comments that belong to the part.
     pub comments: Comments,
+    /// Where the part starts in the text it was parsed from. This is ignored when comparing parts.
+    pub location: Option<Location>,
+}
+
+impl<T: PartialEq> PartialEq for Commented<T> {
+    fn eq(&self, other: &Self) -> bool {
+        self.node == other.node && self.comments == other.comments
+    }
 }
 
 impl<T> From<T> for Commented<T> {
@@ -47,6 +73,7 @@ impl<T> From<T> for Commented<T> {
         Self {
             node,
             comments: Comments::default(),
+            location: None,
         }
     }
 }

@@ -14,6 +14,7 @@ use crate::{
 fn parse_item<T: Parse>(input: &mut ParseStream) -> Result<Commented<T>, ParseError> {
     let start = input.position();
     let mut before = input.take_comments(start..start + 1);
+    let location = input.location();
     let node = input.parse::<T>()?;
     let end = input.position();
     let inside = if input.is_after_closing_delimiter() {
@@ -30,6 +31,7 @@ fn parse_item<T: Parse>(input: &mut ParseStream) -> Result<Commented<T>, ParseEr
             inside,
             after,
         },
+        location,
     })
 }
 
@@ -59,6 +61,7 @@ fn parse_comma_separated<T: Parse>(
 fn parse_scene(input: &mut ParseStream) -> Result<Commented<Bsn>, ParseError> {
     let start = input.position();
     let mut before = input.take_comments(start..start + 1);
+    let location = input.location();
     let mut node = input.parse::<Bsn>()?;
     if let Some(first) = node.entries.first_mut() {
         before.append(&mut first.comments.before);
@@ -72,6 +75,7 @@ fn parse_scene(input: &mut ParseStream) -> Result<Commented<Bsn>, ParseError> {
             inside,
             after: Vec::new(),
         },
+        location,
     })
 }
 
@@ -260,7 +264,8 @@ mod tests {
         span::Span,
         types::{
             Bsn, BsnEntry, BsnFields, BsnNamedField, BsnRoot, BsnScene, BsnSceneList,
-            BsnSceneListItems, BsnType, BsnValue, Comment, Commented, Comments, Path, StringLit,
+            BsnSceneListItems, BsnType, BsnValue, Comment, Commented, Comments, Location, Path,
+            StringLit,
         },
     };
 
@@ -466,6 +471,7 @@ Children [
                 Commented {
                     node: BsnValue::List(Vec::new()),
                     comments: comments("", "a", ""),
+                    location: None,
                 },
             ])
         );
@@ -548,5 +554,31 @@ Children [
         assert!(root.0.entries[0].comments.is_empty());
         assert_eq!(root.0.entries[1].comments, comments("", "g", ""));
         assert_eq!(scenes(2)[0].comments, comments("h", "", ""));
+    }
+
+    #[test]
+    fn parts_have_locations() {
+        let root =
+            parse("// a\nA {\n    b: 1, /*c*/ d: [\"\u{e9}\", 2],\n}\nChildren [\n    #E\n]");
+        let location = |line, column| Some(Location { line, column });
+        assert_eq!(root.0.location, location(2, 1));
+        assert_eq!(root.0.entries[0].location, location(2, 1));
+        let BsnEntry::FromTemplatePatch(BsnType {
+            fields: BsnFields::NamedFields(fields),
+            ..
+        }) = &root.0.entries[0].node
+        else {
+            panic!("{root:?}");
+        };
+        assert_eq!(fields[0].location, location(3, 5));
+        assert_eq!(fields[1].location, location(3, 17));
+        let BsnValue::List(items) = &fields[1].value else {
+            panic!("{fields:?}");
+        };
+        assert_eq!(items[1].location, location(3, 26));
+        let BsnEntry::RelatedSceneList { scene_list, .. } = &root.0.entries[1].node else {
+            panic!("{root:?}");
+        };
+        assert_eq!(scene_list.0 .0[0].location, location(6, 5));
     }
 }

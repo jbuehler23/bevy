@@ -1,7 +1,7 @@
 use crate::{
     lex::{LexError, SpannedToken, Token},
     span::{OwnedSpan, Span},
-    types::{Comment, LBrace, LBracket, LParen, RBrace, RBracket, RParen},
+    types::{Comment, LBrace, LBracket, LParen, Location, RBrace, RBracket, RParen},
 };
 use alloc::collections::VecDeque;
 use core::{fmt::Display, ops::Range};
@@ -162,6 +162,14 @@ impl<'a> ParseStream<'a> {
     /// The number of tokens taken from the stream so far.
     pub(crate) fn position(&self) -> usize {
         self.position
+    }
+
+    /// The location of the next token.
+    pub(crate) fn location(&mut self) -> Option<Location> {
+        self.peek_token().map(|token| Location {
+            line: token.span.line,
+            column: token.span.column,
+        })
     }
 
     pub(crate) fn is_after_closing_delimiter(&self) -> bool {
