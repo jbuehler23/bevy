@@ -63,13 +63,17 @@ mod newer {
     }
 }
 
-fn describe(register: fn(&mut TypeRegistry)) -> SceneTypes {
+pub(super) fn describe(register: fn(&mut TypeRegistry)) -> SceneTypes {
     let mut types = TypeRegistry::default();
     register(&mut types);
+    let mut world = World::new();
+    for (_, component) in types.iter_with_data::<ReflectComponent>() {
+        component.register_component(&mut world);
+    }
     let schemas = SchemaRegistry::from_type_registry(
         &types,
         &SchemaTypesMetadata::default(),
-        World::new().components(),
+        world.components(),
     );
     SceneTypes::new(Arc::new(schemas))
 }
@@ -89,7 +93,7 @@ Door {
 }
 ";
 
-fn door_app(text: &str) -> (App, Entity) {
+pub(super) fn door_app(text: &str) -> (App, Entity) {
     let mut app = app_with(|app| {
         app.add_plugins(EditorScenePlugin)
             .register_type::<Name>()
@@ -104,7 +108,7 @@ fn door_app(text: &str) -> (App, Entity) {
     (app, hall)
 }
 
-fn settle(app: &mut App) {
+pub(super) fn settle(app: &mut App) {
     for _ in 0..3 {
         app.update();
     }

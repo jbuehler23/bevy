@@ -93,15 +93,19 @@ fn open_root(world: &World) -> Option<Entity> {
     roots.iter(world).min()
 }
 
-fn selected(world: &World) -> Option<Entity> {
-    let selection = world.get_resource::<InspectorSelection>()?.0.as_ref()?;
+pub(super) fn selected(selection: &InspectorSelection) -> Option<Entity> {
+    let selection = selection.0.as_ref()?;
     (selection.source == InspectorSource::Local).then_some(selection.entity)
 }
 
+fn selected_in(world: &World) -> Option<Entity> {
+    selected(world.get_resource::<InspectorSelection>()?)
+}
+
 /// The entity in the argument `entity`, or else the selected one, if it is in an open scene.
-fn target(world: &World, args: &OperationArgs) -> Option<Entity> {
+pub(super) fn target(world: &World, args: &OperationArgs) -> Option<Entity> {
     let entity = args.get::<Entity>("entity").copied();
-    let entity = entity.or_else(|| selected(world))?;
+    let entity = entity.or_else(|| selected_in(world))?;
     scene_root(world, entity).map(|_| entity)
 }
 
@@ -122,7 +126,7 @@ pub(super) fn label_of(world: &World, entity: Entity) -> String {
 }
 
 /// Makes `change` one step and selects the entity it returns.
-fn edit(
+pub(super) fn edit(
     world: &mut World,
     entity: Entity,
     label: String,
@@ -142,13 +146,13 @@ fn edit(
     }
 }
 
-fn with_target() -> AvailabilitySystem {
+pub(super) fn with_target() -> AvailabilitySystem {
     AvailabilitySystem::new(|InRef(args): InRef<OperationArgs>, world: &World| {
         target(world, args).is_some()
     })
 }
 
-fn no_target() -> ReasonSystem {
+pub(super) fn no_target() -> ReasonSystem {
     ReasonSystem::new(|_: InRef<OperationArgs>, world: &World| {
         let reason = open_root(world).map_or(NO_SCENE, |_| NO_ENTITY);
         Some(reason.to_string())
@@ -181,7 +185,7 @@ fn no_scene() -> ReasonSystem {
     ReasonSystem::new(|_: InRef<OperationArgs>| Some(NO_SCENE.to_string()))
 }
 
-const ENTITY: OperationParam = OperationParam::new::<Entity>(
+pub(super) const ENTITY: OperationParam = OperationParam::new::<Entity>(
     "entity",
     "The entity of the scene. The selected one if it is left out",
 )
@@ -279,7 +283,7 @@ fn travel(
         .into_iter()
         .flatten()
         .find(is_in_scene)
-        .or_else(|| selected(world).filter(is_in_scene))
+        .or_else(|| selected_in(world).filter(is_in_scene))
         .or(changed);
     select(world, entity);
     OperationOutcome::Finished
@@ -326,7 +330,7 @@ pub(super) fn follow_history(
             });
         }
     }
-    if let Some(entity) = selected(world)
+    if let Some(entity) = selected_in(world)
         && world.get::<SceneNode>(entity).is_some()
         && scene_root(world, entity).is_none()
     {
@@ -479,7 +483,7 @@ impl Operation for DeleteEntity {
             let label = format!("Delete {}", label_of(world, entity));
             edit(world, entity, label, |world| {
                 remove_scene_entity(world, entity).ok_or(NO_ENTITY)?;
-                Ok(selected(world).filter(|entity| scene_root(world, *entity).is_some()))
+                Ok(selected_in(world).filter(|entity| scene_root(world, *entity).is_some()))
             })
         })
     }

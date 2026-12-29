@@ -61,10 +61,12 @@ use operations::label_of;
 #[derive(Default)]
 pub struct EditorScenePlugin;
 
+mod components;
 mod fields;
 mod operations;
 mod rename;
 
+pub use components::{AddComponent, RemoveComponent};
 pub use operations::{
     AddEntity, CopyEntity, DeleteEntity, DuplicateEntity, MoveEntity, PasteEntity, RedoSceneEdit,
     RenameEntity, UndoSceneEdit,
@@ -106,12 +108,14 @@ impl Plugin for EditorScenePlugin {
             (
                 show_scene_in_tree.before(sync_entity_tree),
                 show_scene_details.before(sync_details_panel),
+                components::show_add_button,
                 write_dragged_transform
                     .run_if(resource_exists::<TransformGizmoState>)
                     .after(TransformGizmoSystems),
             ),
         );
         operations::add_scene_operations(app);
+        components::add_component_operations(app);
     }
 }
 
