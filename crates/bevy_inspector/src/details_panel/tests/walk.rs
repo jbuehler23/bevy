@@ -1,5 +1,5 @@
 use super::*;
-use crate::details_panel::walk::ASSET_HANDLE_PREFIX;
+use crate::details_panel::types::ASSET_HANDLE_PREFIX;
 
 #[test]
 fn walks_a_struct_into_field_entries() {

@@ -1,7 +1,5 @@
 //! The reflection walk that flattens a component value into field entries.
 
-use core::any::TypeId;
-
 use alloc::{
     borrow::Cow,
     format,
@@ -15,39 +13,48 @@ use bevy_color::{
 };
 use bevy_ecs::{entity::Entity, name::Name};
 use bevy_feathers::controls::format_number;
-use bevy_reflect::{
-    enums::{VariantInfo, VariantType},
-    NamedField, PartialReflect, ReflectFromReflect, ReflectRef, TypeInfo, TypeRegistry,
-    UnnamedField,
-};
+use bevy_reflect::{PartialReflect, ReflectFromReflect, ReflectRef, TypeRegistry};
+use bevy_remote::schemas::{dynamic::OpaqueJson, index::TypeSchema};
 use bevy_ui_widgets::{NumericRange, NumericValue};
 use bevy_utils::prelude::ShortName;
 
 use super::{
-    annotations::{annotations_of, narrowed_limit, FieldAnnotations},
-    edit::has_defaults,
+    annotations::{narrowed_limit, FieldAnnotations},
     rows::color_to_hex,
-    FieldEntry, FieldValue, MAX_DEPTH, MAX_ITEMS,
+    types::FieldType,
+    FieldEntry, FieldMark, FieldValue, MAX_DEPTH, MAX_ITEMS,
 };
 
 /// Flattens a reflected component value into the rows the details panel renders.
 ///
 /// `registry` decides which enum variants can be built from defaults and so offered for switching.
 pub fn field_entries(value: &dyn PartialReflect, registry: &TypeRegistry) -> Vec<FieldEntry> {
-    walk_entries(value, registry, None)
+    walk_entries(value, FieldType::Reflected(registry), None)
+}
+
+/// Flattens a value like [`field_entries`]. Its type `schema` is only described, so the value is made
+/// of dynamic values, see [`json_to_dynamic`](bevy_remote::schemas::dynamic::json_to_dynamic).
+pub fn described_field_entries(
+    value: &dyn PartialReflect,
+    schema: TypeSchema<'_>,
+) -> Vec<FieldEntry> {
+    walk_entries(value, FieldType::Described(Some(schema)), None)
 }
 
 /// Flattens `value` into rows like [`field_entries`], skipping the rows that are not on the way
 /// to the `target` path, if any.
 pub(super) fn walk_entries(
     value: &dyn PartialReflect,
-    registry: &TypeRegistry,
+    ty: FieldType<'_>,
     target: Option<&str>,
 ) -> Vec<FieldEntry> {
     let concrete = value
         .try_as_reflect()
         .is_none()
         .then(|| {
+            let FieldType::Reflected(registry) = ty else {
+                return None;
+            };
             let info = value.get_represented_type_info()?;
             registry
                 .get_type_data::<ReflectFromReflect>(info.type_id())?
@@ -59,7 +66,6 @@ pub(super) fn walk_entries(
         .map(PartialReflect::as_partial_reflect)
         .unwrap_or(value);
     let mut walk = Walk {
-        registry,
         target,
         entries: Vec::new(),
     };
@@ -73,11 +79,14 @@ pub(super) fn walk_entries(
         );
         return walk.entries;
     }
-    let root = FieldAnnotations::of_field_type(value.get_represented_type_info());
-    let (value, path, annotations) = flatten_newtypes(value, String::new(), root);
-    let label = |name: &str| annotations.display_name.unwrap_or(name).to_string();
+    let root = ty.annotations(value);
+    let (value, ty, path, annotations) = flatten_newtypes(value, ty, String::new(), root);
+    let label = |name: &str| {
+        let display_name = annotations.display_name.as_deref();
+        display_name.unwrap_or(name).to_string()
+    };
     let editable = !annotations.read_only;
-    if let Some(caption) = asset_handle_label(value) {
+    if let Some(caption) = ty.caption(value) {
         walk.push(
             path,
             label("value"),
@@ -87,17 +96,18 @@ pub(super) fn walk_entries(
         );
     } else if let Some(scalar) = scalar_value(value) {
         walk.push_scalar(path, label("value"), 0, value, scalar, &annotations);
-    } else if let Some(variant) = variant_value(value, registry) {
+    } else if let Some(variant) = ty.variants(value) {
         walk.push_variant(
             path.clone(),
             label("variant"),
             0,
-            value,
+            ty.is_unit_enum(value),
             variant,
             &annotations,
         );
         walk.children(
             value,
+            ty,
             &path,
             0,
             editable,
@@ -116,6 +126,7 @@ pub(super) fn walk_entries(
         }
         walk.children(
             value,
+            ty,
             &path,
             0,
             editable,
@@ -136,7 +147,6 @@ pub(super) fn walk_entries(
 
 /// The state of a walk over a reflected value.
 struct Walk<'a> {
-    registry: &'a TypeRegistry,
     target: Option<&'a str>,
     entries: Vec<FieldEntry>,
 }
@@ -158,16 +168,17 @@ impl Walk<'_> {
             limit: None,
             annotations: annotations.clone(),
             unit_enum: false,
+            mark: FieldMark::None,
         });
     }
 
-    /// Adds the row of `variant`, the variants read from the enum `value`.
+    /// Adds the row of `variant`, the variants of an enum.
     fn push_variant(
         &mut self,
         path: String,
         label: String,
         depth: usize,
-        value: &dyn PartialReflect,
+        unit_enum: bool,
         variant: FieldValue,
         annotations: &FieldAnnotations,
     ) {
@@ -178,7 +189,8 @@ impl Walk<'_> {
             value: variant,
             limit: None,
             annotations: annotations.clone(),
-            unit_enum: is_unit_enum(value),
+            unit_enum,
+            mark: FieldMark::None,
         });
     }
 
@@ -206,6 +218,7 @@ impl Walk<'_> {
             limit,
             annotations: annotations.clone(),
             unit_enum: false,
+            mark: FieldMark::None,
         });
     }
 
@@ -222,6 +235,7 @@ impl Walk<'_> {
     fn field(
         &mut self,
         value: &dyn PartialReflect,
+        ty: FieldType<'_>,
         path: String,
         label: String,
         depth: usize,
@@ -239,14 +253,13 @@ impl Walk<'_> {
         let flowing = annotations
             .value_constraints()
             .or(inherited.value_constraints());
-        let annotations = annotations.or(FieldAnnotations::of_field_type(
-            value.get_represented_type_info(),
-        ));
-        let (value, path, annotations) = flatten_newtypes(value, path, annotations);
+        let annotations = annotations.or(ty.annotations(value));
+        let (value, ty, path, annotations) = flatten_newtypes(value, ty, path, annotations);
         let annotations = annotations.or(inherited);
         let editable = !annotations.read_only;
         let label = annotations
             .display_name
+            .as_ref()
             .map(ToString::to_string)
             .unwrap_or(label);
 
@@ -256,7 +269,7 @@ impl Walk<'_> {
             return;
         }
 
-        if let Some(caption) = asset_handle_label(value) {
+        if let Some(caption) = ty.caption(value) {
             self.push(path, label, depth, FieldValue::Label(caption), &annotations);
             return;
         }
@@ -266,9 +279,18 @@ impl Walk<'_> {
             return;
         }
 
-        if let Some(variant) = variant_value(value, self.registry) {
-            self.push_variant(path.clone(), label, depth, value, variant, &annotations);
-            self.children(value, &path, depth + 1, editable, &annotations, &flowing);
+        if let Some(variant) = ty.variants(value) {
+            let unit_enum = ty.is_unit_enum(value);
+            self.push_variant(path.clone(), label, depth, unit_enum, variant, &annotations);
+            self.children(
+                value,
+                ty,
+                &path,
+                depth + 1,
+                editable,
+                &annotations,
+                &flowing,
+            );
             return;
         }
 
@@ -280,7 +302,15 @@ impl Walk<'_> {
 
         let summary = FieldValue::Label(summary);
         self.push(path.clone(), label, depth, summary, &annotations);
-        self.children(value, &path, depth + 1, editable, &annotations, &flowing);
+        self.children(
+            value,
+            ty,
+            &path,
+            depth + 1,
+            editable,
+            &annotations,
+            &flowing,
+        );
     }
 
     /// Adds the rows of the fields or items of `value`, whose own annotations are `annotations`.
@@ -290,6 +320,7 @@ impl Walk<'_> {
     fn children(
         &mut self,
         value: &dyn PartialReflect,
+        ty: FieldType<'_>,
         prefix: &str,
         depth: usize,
         editable: bool,
@@ -301,8 +332,7 @@ impl Walk<'_> {
             read_only: !editable,
             ..FieldAnnotations::default()
         };
-        let inherits = *flowing != FieldAnnotations::default()
-            && uniform_number(value.get_represented_type_info(), 0).is_some();
+        let inherits = *flowing != FieldAnnotations::default() && ty.is_uniform(value);
         let inherited = if inherits {
             FieldAnnotations {
                 read_only: !editable,
@@ -311,9 +341,9 @@ impl Walk<'_> {
         } else {
             read_only.clone()
         };
+        let whole = value;
         match value.reflect_ref() {
             ReflectRef::Struct(value) => {
-                let info = value.get_represented_struct_info();
                 for index in 0..value.field_len() {
                     let Some(field) = value.field_at(index) else {
                         continue;
@@ -322,50 +352,25 @@ impl Walk<'_> {
                         .name_at(index)
                         .map(ToString::to_string)
                         .unwrap_or_else(|| index.to_string());
-                    let annotations = annotations_of(
-                        info.and_then(|info| info.field_at(index))
-                            .map(NamedField::custom_attributes),
-                    );
-                    self.field(
-                        field,
-                        join(prefix, &name),
-                        name,
-                        depth,
-                        annotations,
-                        inherited.clone(),
-                    );
+                    let (ty, annotations) = ty.field(whole, index);
+                    let path = join(prefix, &name);
+                    self.field(field, ty, path, name, depth, annotations, inherited.clone());
                 }
             }
             ReflectRef::TupleStruct(value) => {
-                let info = value.get_represented_tuple_struct_info();
                 for (index, field) in value.iter_fields().enumerate() {
                     let name = index.to_string();
-                    let annotations = annotations_of(
-                        info.and_then(|info| info.field_at(index))
-                            .map(UnnamedField::custom_attributes),
-                    );
-                    self.field(
-                        field,
-                        join(prefix, &name),
-                        name,
-                        depth,
-                        annotations,
-                        inherited.clone(),
-                    );
+                    let (ty, annotations) = ty.field(whole, index);
+                    let path = join(prefix, &name);
+                    self.field(field, ty, path, name, depth, annotations, inherited.clone());
                 }
             }
             ReflectRef::Tuple(value) => {
                 for (index, field) in value.iter_fields().enumerate() {
                     let name = index.to_string();
-                    let annotations = FieldAnnotations::default();
-                    self.field(
-                        field,
-                        join(prefix, &name),
-                        name,
-                        depth,
-                        annotations,
-                        inherited.clone(),
-                    );
+                    let (ty, annotations) = ty.field(whole, index);
+                    let path = join(prefix, &name);
+                    self.field(field, ty, path, name, depth, annotations, inherited.clone());
                 }
             }
             ReflectRef::List(value) => {
@@ -373,7 +378,15 @@ impl Walk<'_> {
                     let path = format!("{prefix}[{index}]");
                     let annotations = constraints.clone();
                     let inherited = read_only.clone();
-                    self.field(item, path, index.to_string(), depth, annotations, inherited);
+                    self.field(
+                        item,
+                        ty.item(),
+                        path,
+                        index.to_string(),
+                        depth,
+                        annotations,
+                        inherited,
+                    );
                 }
             }
             ReflectRef::Array(value) => {
@@ -381,7 +394,15 @@ impl Walk<'_> {
                     let path = format!("{prefix}[{index}]");
                     let annotations = constraints.clone();
                     let inherited = read_only.clone();
-                    self.field(item, path, index.to_string(), depth, annotations, inherited);
+                    self.field(
+                        item,
+                        ty.item(),
+                        path,
+                        index.to_string(),
+                        depth,
+                        annotations,
+                        inherited,
+                    );
                 }
             }
             ReflectRef::Map(value) => {
@@ -394,6 +415,7 @@ impl Walk<'_> {
                     let annotations = constraints.clone();
                     self.field(
                         item,
+                        ty.item(),
                         path,
                         display_value(key),
                         depth,
@@ -410,16 +432,19 @@ impl Walk<'_> {
                         read_only: true,
                         ..FieldAnnotations::default()
                     };
-                    self.field(item, path, index.to_string(), depth, annotations, inherited);
+                    self.field(
+                        item,
+                        ty.item(),
+                        path,
+                        index.to_string(),
+                        depth,
+                        annotations,
+                        inherited,
+                    );
                 }
             }
             ReflectRef::Enum(value) => {
-                let is_option = value
-                    .get_represented_type_info()
-                    .is_some_and(|info| info.type_path().starts_with(OPTION_PREFIX));
-                let variant = value
-                    .get_represented_enum_info()
-                    .and_then(|info| info.variant(value.variant_name()));
+                let is_option = ty.is_option(whole);
                 for index in 0..value.field_len() {
                     let Some(field) = value.field_at(index) else {
                         continue;
@@ -428,47 +453,18 @@ impl Walk<'_> {
                         .name_at(index)
                         .map(ToString::to_string)
                         .unwrap_or_else(|| index.to_string());
-                    let mut annotations = annotations_of(match variant {
-                        Some(VariantInfo::Struct(info)) => {
-                            info.field_at(index).map(NamedField::custom_attributes)
-                        }
-                        Some(VariantInfo::Tuple(info)) => {
-                            info.field_at(index).map(UnnamedField::custom_attributes)
-                        }
-                        _ => None,
-                    });
+                    let (ty, mut annotations) = ty.field(whole, index);
                     if is_option {
                         annotations = annotations.or(constraints.clone());
                     }
-                    self.field(
-                        field,
-                        join(prefix, &name),
-                        name,
-                        depth,
-                        annotations,
-                        read_only.clone(),
-                    );
+                    let path = join(prefix, &name);
+                    self.field(field, ty, path, name, depth, annotations, read_only.clone());
                 }
             }
             _ => {}
         }
     }
 }
-
-/// The read-only caption of an asset handle, or `None` if `value` is not one.
-///
-/// Handles are matched by type path, since this crate does not depend on `bevy_asset`.
-fn asset_handle_label(value: &dyn PartialReflect) -> Option<String> {
-    let type_path = value.get_represented_type_info()?.type_path();
-    type_path
-        .starts_with(ASSET_HANDLE_PREFIX)
-        .then(|| ShortName(type_path).to_string())
-}
-
-pub(super) const ASSET_HANDLE_PREFIX: &str = "bevy_asset::handle::Handle<";
-
-/// The type path prefix of `Option`, whose `Some` payload takes the constraints of its field.
-const OPTION_PREFIX: &str = "core::option::Option<";
 
 /// The read-only caption form of a field value.
 pub(crate) fn read_only(value: FieldValue) -> FieldValue {
@@ -483,61 +479,22 @@ pub(crate) fn read_only(value: FieldValue) -> FieldValue {
     })
 }
 
-/// The number type shared by every leaf of a struct, tuple struct or tuple type, reached through
-/// the fields of nested structs, tuple structs and tuples, or `None` if the leaves differ.
-fn uniform_number(info: Option<&'static TypeInfo>, depth: usize) -> Option<TypeId> {
-    let info = info.filter(|_| depth <= MAX_DEPTH)?;
-    match info {
-        TypeInfo::Struct(info) => uniform_fields(info.iter().map(NamedField::type_info), depth),
-        TypeInfo::TupleStruct(info) => {
-            uniform_fields(info.iter().map(UnnamedField::type_info), depth)
-        }
-        TypeInfo::Tuple(info) => uniform_fields(info.iter().map(UnnamedField::type_info), depth),
-        TypeInfo::Opaque(info) if depth > 0 && is_number(info.type_id()) => Some(info.type_id()),
-        _ => None,
-    }
-}
-
-fn uniform_fields(
-    mut fields: impl Iterator<Item = Option<&'static TypeInfo>>,
-    depth: usize,
-) -> Option<TypeId> {
-    let first = uniform_number(fields.next()?, depth + 1)?;
-    fields
-        .all(|field| uniform_number(field, depth + 1) == Some(first))
-        .then_some(first)
-}
-
-fn is_number(id: TypeId) -> bool {
-    [
-        TypeId::of::<f32>(),
-        TypeId::of::<f64>(),
-        TypeId::of::<i8>(),
-        TypeId::of::<i16>(),
-        TypeId::of::<i32>(),
-        TypeId::of::<i64>(),
-        TypeId::of::<i128>(),
-        TypeId::of::<isize>(),
-        TypeId::of::<u8>(),
-        TypeId::of::<u16>(),
-        TypeId::of::<u32>(),
-        TypeId::of::<u64>(),
-        TypeId::of::<u128>(),
-        TypeId::of::<usize>(),
-    ]
-    .contains(&id)
-}
-
-/// Follows single-field tuple structs down to their inner value, returning it, its path, and
-/// `annotations` filled with those of the inner fields and their types.
+/// Follows single-field tuple structs down to their inner value, returning it, its type and path,
+/// and `annotations` filled with those of the inner fields and their types.
 ///
 /// This keeps newtypes from adding a nesting level of their own.
-fn flatten_newtypes(
-    value: &dyn PartialReflect,
+fn flatten_newtypes<'v, 't>(
+    value: &'v dyn PartialReflect,
+    ty: FieldType<'t>,
     mut path: String,
     mut annotations: FieldAnnotations,
-) -> (&dyn PartialReflect, String, FieldAnnotations) {
-    let mut value = value;
+) -> (
+    &'v dyn PartialReflect,
+    FieldType<'t>,
+    String,
+    FieldAnnotations,
+) {
+    let (mut value, mut ty) = (value, ty);
     while let ReflectRef::TupleStruct(tuple) = value.reflect_ref() {
         if tuple.field_len() != 1 {
             break;
@@ -545,19 +502,13 @@ fn flatten_newtypes(
         let Some(field) = tuple.field(0) else {
             break;
         };
-        let inner = tuple
-            .get_represented_tuple_struct_info()
-            .and_then(|info| info.field_at(0))
-            .map(UnnamedField::custom_attributes);
-        annotations = annotations
-            .or(annotations_of(inner))
-            .or(FieldAnnotations::of_field_type(
-                field.get_represented_type_info(),
-            ));
+        let (field_type, inner) = ty.field(value, 0);
+        annotations = annotations.or(inner).or(field_type.annotations(field));
         path = join(&path, "0");
         value = field;
+        ty = field_type;
     }
-    (value, path, annotations)
+    (value, ty, path, annotations)
 }
 
 /// The caption shown on the row of a container value, or `None` if the value has no fields.
@@ -687,6 +638,13 @@ pub(super) fn scalar_value(value: &dyn PartialReflect) -> Option<FieldValue> {
     if let Some(value) = value.try_downcast_ref::<Color>() {
         return Some(FieldValue::Color(*value));
     }
+    if let Some(value) = value.try_downcast_ref::<OpaqueJson>() {
+        let text = value.0.as_ref().map(|json| match json.as_str() {
+            Some(text) => text.to_string(),
+            None => json.to_string(),
+        });
+        return Some(FieldValue::Label(text.unwrap_or_else(|| "not set".into())));
+    }
     color_value(value)
 }
 
@@ -755,38 +713,4 @@ fn integer_limit(value: &dyn PartialReflect) -> Option<NumericRange> {
     limit!(I32, i32, i8, i16, u8, u16);
     limit!(I64, i64, isize, u32, u64, usize);
     None
-}
-
-/// The variants an enum can switch to: its current variant, and every variant whose fields have
-/// registered defaults.
-///
-/// Returns `None` for an enum with data that cannot switch to any other variant.
-fn variant_value(value: &dyn PartialReflect, registry: &TypeRegistry) -> Option<FieldValue> {
-    let ReflectRef::Enum(reflected) = value.reflect_ref() else {
-        return None;
-    };
-    let TypeInfo::Enum(info) = value.get_represented_type_info()? else {
-        return None;
-    };
-    let current = reflected.variant_name();
-    let variants: Vec<String> = info
-        .iter()
-        .filter(|variant| variant.name() == current || has_defaults(variant, registry))
-        .map(|variant| variant.name().to_string())
-        .collect();
-    if !is_unit_enum(value) && variants.len() < 2 {
-        return None;
-    }
-    let selected = variants.iter().position(|name| name == current)?;
-    Some(FieldValue::Variant { variants, selected })
-}
-
-/// Whether `value` is an enum whose variants are all unit variants.
-fn is_unit_enum(value: &dyn PartialReflect) -> bool {
-    match value.get_represented_type_info() {
-        Some(TypeInfo::Enum(info)) => info
-            .iter()
-            .all(|variant| variant.variant_type() == VariantType::Unit),
-        _ => false,
-    }
 }

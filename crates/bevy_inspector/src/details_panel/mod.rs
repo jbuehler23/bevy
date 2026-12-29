@@ -4,10 +4,12 @@ mod annotations;
 mod copy;
 mod edit;
 mod entity_section;
+mod marks;
 mod rows;
 mod sync;
 mod tick_log;
 mod ticks;
+mod types;
 mod walk;
 
 #[cfg(test)]
@@ -17,9 +19,10 @@ pub use annotations::FieldAnnotations;
 pub use copy::InspectorDetailsCopy;
 pub use sync::sync_details_panel;
 pub(crate) use tick_log::{record_tick_time, TickLog};
-pub use walk::field_entries;
+pub use walk::{described_field_entries, field_entries};
 
-pub use edit::write_field;
+pub use edit::{write_described_field, write_field};
+pub use marks::{FieldMark, FieldMarkEdit, InspectorFieldMark};
 
 pub(crate) use edit::apply_field_edit;
 #[cfg(test)]
@@ -65,7 +68,7 @@ use bevy_ui::{
 use bevy_ui_widgets::{ControlOrientation, NumericRange, NumericValue, ScrollArea, ValueChange};
 use bevy_utils::prelude::DebugName;
 
-use self::walk::read_only;
+use self::{marks::MarkWidget, walk::read_only};
 use crate::{
     column_split::ColumnSplit, entity_tree::InspectorUi, InspectableEntity, InspectorSource,
 };
@@ -289,6 +292,8 @@ pub struct FieldEntry {
     pub annotations: FieldAnnotations,
     /// Whether the field is an enum whose variants are all unit variants.
     pub unit_enum: bool,
+    /// Whether the field has a value of its own.
+    pub mark: FieldMark,
 }
 
 impl FieldEntry {
@@ -305,13 +310,14 @@ impl FieldEntry {
                 ..Default::default()
             },
             unit_enum: false,
+            mark: FieldMark::None,
         }
     }
 
     /// This entry in its read-only caption form, with the unit of a number appended and the
     /// display name of a variant.
-    fn into_read_only(self) -> Self {
-        let value = match (self.value, self.annotations.unit) {
+    pub fn into_read_only(self) -> Self {
+        let value = match (self.value, &self.annotations.unit) {
             (FieldValue::Number(number), Some(unit)) => {
                 FieldValue::Label(format!("{} {unit}", format_number(number)))
             }
@@ -343,6 +349,7 @@ struct FieldWidget {
     text: Option<Entity>,
     row: Option<Entity>,
     value: FieldValue,
+    mark: Option<MarkWidget>,
 }
 
 /// A component of the inspected entity, with its fields flattened into rows.
@@ -380,6 +387,25 @@ struct RowLayout {
     limit: Option<NumericRange>,
     annotations: FieldAnnotations,
     unit_enum: bool,
+    mark: RowMark,
+}
+
+/// The kinds of [`FieldMark`] that need different widgets.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum RowMark {
+    None,
+    Reset,
+    Set,
+}
+
+impl From<FieldMark> for RowMark {
+    fn from(mark: FieldMark) -> Self {
+        match mark {
+            FieldMark::None => Self::None,
+            FieldMark::Set | FieldMark::Default => Self::Reset,
+            FieldMark::Missing => Self::Set,
+        }
+    }
 }
 
 impl RowLayout {
@@ -392,6 +418,7 @@ impl RowLayout {
             limit: entry.limit.clone(),
             annotations: entry.annotations.clone(),
             unit_enum: entry.unit_enum,
+            mark: entry.mark.into(),
         }
     }
 
@@ -403,6 +430,7 @@ impl RowLayout {
             && self.limit == entry.limit
             && self.annotations == entry.annotations
             && self.unit_enum == entry.unit_enum
+            && self.mark == entry.mark.into()
     }
 }
 

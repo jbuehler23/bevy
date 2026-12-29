@@ -29,12 +29,13 @@ use bevy_input::{
 use bevy_input_focus::{FocusLost, FocusedInput};
 use bevy_log::{warn, warn_once};
 use bevy_reflect::{
-    enums::{DynamicEnum, DynamicVariant, VariantInfo},
+    enums::{DynamicVariant, VariantInfo},
     prelude::ReflectDefault,
     structs::DynamicStruct,
     tuple::DynamicTuple,
-    GetPath, PartialReflect, Reflect, ReflectRef, TypeInfo, TypeRegistry,
+    Access, GetPath, ParsedPath, PartialReflect, Reflect, ReflectPath, ReflectRef, TypeRegistry,
 };
+use bevy_remote::schemas::index::TypeSchema;
 use bevy_text::{EditableText, TextEditChange};
 use bevy_ui_widgets::{NumericValue, ValueChange};
 
@@ -43,6 +44,7 @@ use super::{
     rows::{apply_value, color_to_hex, replace_text},
     sync::refresh_details_panel,
     ticks::record_inspector_write,
+    types::FieldType,
     walk::{scalar_value, walk_entries},
     ComponentKey, DetailsIndex, FieldEdit, FieldValue, InspectorField,
 };
@@ -342,6 +344,7 @@ fn write_field_edit(world: &mut World, edit: &FieldEdit) {
         return;
     };
     let registry = registry.read();
+    let ty = FieldType::Reflected(&registry);
     let Some((registration, reflect_component)) = registry
         .get_with_type_path(&edit.component)
         .and_then(|registration| Some((registration, registration.data::<ReflectComponent>()?)))
@@ -372,7 +375,7 @@ fn write_field_edit(world: &mut World, edit: &FieldEdit) {
         return;
     };
 
-    let annotations = field_annotations(component.as_partial_reflect(), &edit.path, &registry);
+    let annotations = field_annotations(component.as_partial_reflect(), &edit.path, ty);
     if annotations.read_only {
         warn!("`{}` at `{}` is read-only", edit.component, edit.path);
         return;
@@ -387,7 +390,7 @@ fn write_field_edit(world: &mut World, edit: &FieldEdit) {
     };
     let (write, held, typing_a_char) = match field {
         Ok(field) => {
-            let write = write_field_value(field, &value, &registry);
+            let write = write_field_value(field, &value, ty);
             let held = write != FieldWrite::Rejected && holds_value(field, &edit.value);
             let typing_a_char = matches!(edit.value, FieldValue::Text(_))
                 && field.try_downcast_ref::<char>().is_some();
@@ -469,25 +472,72 @@ pub fn write_field(
     value: &FieldValue,
     registry: &TypeRegistry,
 ) -> bool {
-    let annotations = field_annotations(target.as_partial_reflect(), path, registry);
+    let target = target.as_partial_reflect_mut();
+    write_in(target, path, value, FieldType::Reflected(registry))
+}
+
+/// Writes `value` like [`write_field`]. The type of `target` is only described by `schema`, see
+/// [`described_field_entries`](super::described_field_entries).
+pub fn write_described_field(
+    target: &mut dyn PartialReflect,
+    path: &str,
+    value: &FieldValue,
+    schema: TypeSchema<'_>,
+) -> bool {
+    write_in(target, path, value, FieldType::Described(Some(schema)))
+}
+
+fn write_in(
+    target: &mut dyn PartialReflect,
+    path: &str,
+    value: &FieldValue,
+    ty: FieldType<'_>,
+) -> bool {
+    let annotations = field_annotations(target, path, ty);
     if annotations.read_only {
         return false;
     }
     let value = clamp_to_range(value, annotations.range.as_ref());
-    let field = if path.is_empty() {
-        Ok(target.as_partial_reflect_mut())
-    } else {
-        target.reflect_path_mut(path)
+    let Ok(accesses) = ParsedPath::parse(path) else {
+        return false;
     };
-    field.is_ok_and(|field| write_field_value(field, &value, registry) != FieldWrite::Rejected)
+    let ty = type_at(target, &accesses, ty);
+    let field = accesses.reflect_element_mut(target);
+    field.is_ok_and(|field| write_field_value(field, &value, ty) != FieldWrite::Rejected)
+}
+
+/// The type of the field at `path` of `target`, which has the type `ty`.
+fn type_at<'a>(
+    target: &dyn PartialReflect,
+    path: &ParsedPath,
+    mut ty: FieldType<'a>,
+) -> FieldType<'a> {
+    let mut parent = target;
+    for access in &path.0 {
+        let index = match (parent.reflect_ref(), &access.access) {
+            (ReflectRef::Struct(parent), Access::Field(name)) => parent.index_of_name(name),
+            (ReflectRef::Enum(parent), Access::Field(name)) => parent.index_of(name),
+            (_, Access::FieldIndex(index) | Access::TupleIndex(index)) => Some(*index),
+            _ => None,
+        };
+        ty = match index {
+            Some(index) => ty.field(parent, index).0,
+            None => ty.item(),
+        };
+        match ParsedPath(alloc::vec![access.clone()]).reflect_element(parent) {
+            Ok(field) => parent = field,
+            Err(_) => break,
+        }
+    }
+    ty
 }
 
 fn field_annotations(
     target: &dyn PartialReflect,
     path: &str,
-    registry: &TypeRegistry,
+    ty: FieldType<'_>,
 ) -> FieldAnnotations {
-    walk_entries(target, registry, Some(path))
+    walk_entries(target, ty, Some(path))
         .into_iter()
         .find(|entry| entry.path == path)
         .map(|entry| entry.annotations)
@@ -497,7 +547,7 @@ fn field_annotations(
 fn write_field_value(
     field: &mut dyn PartialReflect,
     value: &FieldValue,
-    registry: &TypeRegistry,
+    ty: FieldType<'_>,
 ) -> FieldWrite {
     match value {
         FieldValue::Bool(new) => match field.try_downcast_mut::<bool>() {
@@ -508,7 +558,7 @@ fn write_field_value(
         FieldValue::Text(text) => write_text_field(field, text),
         FieldValue::Color(color) => write_color_field(field, *color),
         FieldValue::Variant { variants, selected } => match variants.get(*selected) {
-            Some(name) => write_variant_field(field, name, registry),
+            Some(name) => write_variant_field(field, name, ty),
             None => FieldWrite::Rejected,
         },
         FieldValue::Label(_) => FieldWrite::Rejected,
@@ -678,7 +728,7 @@ pub(super) fn parse_hex_color(text: &str) -> Option<Color> {
 fn write_variant_field(
     field: &mut dyn PartialReflect,
     name: &str,
-    registry: &TypeRegistry,
+    ty: FieldType<'_>,
 ) -> FieldWrite {
     let ReflectRef::Enum(current) = field.reflect_ref() else {
         return FieldWrite::Rejected;
@@ -686,22 +736,20 @@ fn write_variant_field(
     if current.variant_name() == name {
         return FieldWrite::Unchanged;
     }
-    let Some(TypeInfo::Enum(info)) = field.get_represented_type_info() else {
+    let Some(variant) = ty.default_variant(field, name) else {
         return FieldWrite::Rejected;
     };
-    let Some(variant) = info
-        .variant(name)
-        .and_then(|variant| default_variant(variant, registry))
-    else {
-        return FieldWrite::Rejected;
-    };
-    match field.try_apply(&DynamicEnum::new(name, variant)) {
+    match field.try_apply(&variant) {
         Ok(()) => FieldWrite::Written,
         Err(_) => FieldWrite::Rejected,
     }
 }
 
-fn default_variant(variant: &VariantInfo, registry: &TypeRegistry) -> Option<DynamicVariant> {
+/// The default value of each field of `variant`, or `None` if one of them has none.
+pub(super) fn default_fields(
+    variant: &VariantInfo,
+    registry: &TypeRegistry,
+) -> Option<DynamicVariant> {
     let default = |type_id| {
         registry
             .get_type_data::<ReflectDefault>(type_id)

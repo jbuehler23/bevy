@@ -38,8 +38,8 @@ use bevy_picking::{cursor::EntityCursor, events::PointerClick, pointer::PointerB
 use bevy_scene::{bsn, on, Scene, WorldSceneExt};
 use bevy_text::{EditableText, FontSource, FontWeight, LineBreak, TextEdit, TextLayout};
 use bevy_ui::{
-    percent, px, widget::Text, AlignItems, Checked, Display, FlexDirection, Node, Overflow, UiRect,
-    Val,
+    percent, px, widget::Text, AlignItems, Checked, Display, FlexDirection, JustifyContent, Node,
+    Overflow, UiRect, Val,
 };
 use bevy_ui_widgets::{Activate, ToggleChecked, ValueChange};
 use bevy_window::SystemCursorIcon;
@@ -51,9 +51,10 @@ use super::{
         inspector_field_hex_focus_lost, inspector_field_i32_changed, inspector_field_i64_changed,
         inspector_field_text_changed, inspector_field_variant_changed,
     },
+    marks::{spawn_mark, MarkWidget},
     ticks::{UNWRITTEN_BAR, WRITE_BAR_WIDTH},
     walk::join,
-    ComponentDetails, DetailsIndex, FieldEntry, FieldValue, FieldWidget, InspectorField,
+    ComponentDetails, DetailsIndex, FieldEntry, FieldMark, FieldValue, FieldWidget, InspectorField,
     InspectorFieldGroupBody, InspectorFieldGroupToggle, InspectorSegment, CARD_PADDING,
     CARD_RADIUS, INDENT,
 };
@@ -84,8 +85,7 @@ pub(super) fn spawn_fields(
         if let Some(axes) = vector_axes(entry, &entries[index + 1..end]) {
             spawn_vector_row(world, container, component, entry, axes, indent);
         } else if end > index + 1 && entry.value == FieldValue::Label(String::new()) {
-            if let Some((block, body)) = spawn_field_group(world, container, &entry.label, indent) {
-                track_widget(world, component, entry, block, None, None);
+            if let Some(body) = spawn_field_group(world, container, component, entry, indent) {
                 spawn_fields(
                     world,
                     body,
@@ -111,6 +111,7 @@ fn track_widget(
     entity: Entity,
     text: Option<Entity>,
     row: Option<Entity>,
+    mark: Option<MarkWidget>,
 ) {
     world.resource_mut::<DetailsIndex>().fields.insert(
         (component.key.clone(), entry.path.clone()),
@@ -119,6 +120,7 @@ fn track_widget(
             text,
             row,
             value: entry.value.clone(),
+            mark,
         },
     );
 }
@@ -178,7 +180,7 @@ fn spawn_vector_row(
             ChildOf(container),
         ))
         .id();
-    spawn_row_label(world, row, entry.label.clone(), false);
+    let (_, mark) = spawn_label_line(world, row, component, entry);
     let inputs = world
         .spawn((
             InspectorUi,
@@ -192,7 +194,7 @@ fn spawn_vector_row(
             ChildOf(row),
         ))
         .id();
-    track_widget(world, component, entry, row, None, None);
+    track_widget(world, component, entry, row, None, None, mark);
 
     for (axis_entry, (name, sigil)) in axes.iter().zip(AXES) {
         let Some(input) = spawn_number_input(world, inputs, axis_entry, Some(name), sigil) else {
@@ -207,20 +209,22 @@ fn spawn_vector_row(
             text: None,
             row: Some(row),
             value: axis_entry.value.clone(),
+            mark: None,
         };
         apply_value(world, &widget, &axis_entry.value);
-        track_widget(world, component, axis_entry, input, None, Some(row));
+        track_widget(world, component, axis_entry, input, None, Some(row), None);
     }
 }
 
-/// Spawns a block grouping the fields of a struct under a collapsible header, returning the block
-/// and the body that holds the fields.
+/// Spawns a block grouping the fields of the struct `entry` under a collapsible header, returning the
+/// body that holds the fields.
 fn spawn_field_group(
     world: &mut World,
     container: Entity,
-    label: &str,
+    component: &ComponentDetails,
+    entry: &FieldEntry,
     indent: usize,
-) -> Option<(Entity, Entity)> {
+) -> Option<Entity> {
     let block = spawn_child_scene(
         world,
         container,
@@ -263,7 +267,17 @@ fn spawn_field_group(
             on(inspector_field_group_toggled)
         },
     )?;
-    spawn_row_label(world, header, label.to_string(), false);
+    let label = spawn_row_label(world, header, entry.label.clone(), false);
+    let mark = spawn_mark(world, header, label, component, entry);
+    if let Some(button) = mark.and_then(|mark| mark.button) {
+        world
+            .entity_mut(button)
+            .entry::<Node>()
+            .and_modify(|mut node| {
+                node.margin = UiRect::left(Val::Auto).with_right(px(CARD_PADDING));
+            });
+    }
+    track_widget(world, component, entry, block, None, None, mark);
     let body = world
         .spawn((
             InspectorUi,
@@ -282,7 +296,7 @@ fn spawn_field_group(
     world
         .entity_mut(toggle)
         .insert(InspectorFieldGroupToggle(body));
-    Some((block, body))
+    Some(body)
 }
 
 /// Observer that flips the disclosure toggle inside a header when the rest of the header is
@@ -362,6 +376,40 @@ fn spawn_row_label(
     Some(label)
 }
 
+/// Spawns the label of `entry` above its widgets in `row`, with the button for its mark at the end
+/// of the line.
+fn spawn_label_line(
+    world: &mut World,
+    row: Entity,
+    component: &ComponentDetails,
+    entry: &FieldEntry,
+) -> (Option<Entity>, Option<MarkWidget>) {
+    if entry.mark == FieldMark::None {
+        return (
+            spawn_row_label(world, row, entry.label.clone(), false),
+            None,
+        );
+    }
+    let line = world
+        .spawn((
+            InspectorUi,
+            ThemedText,
+            Node {
+                display: Display::Flex,
+                flex_direction: FlexDirection::Row,
+                align_items: AlignItems::Center,
+                justify_content: JustifyContent::SpaceBetween,
+                min_width: px(0),
+                ..Default::default()
+            },
+            ChildOf(row),
+        ))
+        .id();
+    let label = spawn_row_label(world, line, entry.label.clone(), false);
+    let mark = spawn_mark(world, line, label, component, entry);
+    (label, mark)
+}
+
 fn spawn_field_row(
     world: &mut World,
     container: Entity,
@@ -400,13 +448,21 @@ fn spawn_field_row(
         ))
         .id();
 
-    spawn_row_label(world, row, entry.label.clone(), !stacked)?;
+    let line = stacked.then(|| spawn_label_line(world, row, component, entry));
+    let label = match line {
+        Some((label, _)) => label,
+        None => spawn_row_label(world, row, entry.label.clone(), true),
+    }?;
 
     let widget = spawn_widget(world, row, entry)?;
     if !matches!(entry.value, FieldValue::Variant { .. }) {
         apply_value(world, &widget, &entry.value);
     }
 
+    let mark = match line {
+        Some((_, mark)) => mark,
+        None => spawn_mark(world, row, Some(label), component, entry),
+    };
     let inputs = match entry.value {
         FieldValue::Bool(_)
         | FieldValue::Number(_)
@@ -432,6 +488,7 @@ fn spawn_field_row(
         widget.entity,
         widget.text,
         Some(row),
+        mark,
     );
     Some(())
 }
@@ -444,7 +501,7 @@ fn spawn_number_input(
     label: Option<&'static str>,
     sigil: ThemeToken,
 ) -> Option<Entity> {
-    let unit = entry.annotations.unit.map(alloc::borrow::Cow::Borrowed);
+    let unit = entry.annotations.unit.clone();
     let entity = spawn_child_scene(
         world,
         parent,
@@ -639,6 +696,7 @@ fn spawn_widget(world: &mut World, row: Entity, entry: &FieldEntry) -> Option<Fi
                 text: Some(text),
                 row: Some(row),
                 value: value.clone(),
+                mark: None,
             });
         }
         FieldValue::Variant { variants, selected } => {
@@ -675,6 +733,7 @@ fn spawn_widget(world: &mut World, row: Entity, entry: &FieldEntry) -> Option<Fi
         text: None,
         row: Some(row),
         value: value.clone(),
+        mark: None,
     })
 }
 

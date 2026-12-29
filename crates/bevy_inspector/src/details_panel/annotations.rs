@@ -1,6 +1,6 @@
 //! The annotations the details panel reads from reflected types and fields.
 
-use alloc::vec::Vec;
+use alloc::{borrow::Cow, vec::Vec};
 
 use bevy_annotations::{DisplayName, Precision, ReadOnly, Step, Unit, ValueRange};
 use bevy_reflect::{attributes::CustomAttributes, TypeInfo};
@@ -12,7 +12,7 @@ use super::FieldValue;
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct FieldAnnotations {
     /// The label shown in place of the field or type name.
-    pub display_name: Option<&'static str>,
+    pub display_name: Option<Cow<'static, str>>,
     /// Whether the value is shown without an editable widget, also set on the fields of a
     /// read-only value.
     pub read_only: bool,
@@ -23,21 +23,21 @@ pub struct FieldAnnotations {
     /// The number of decimal places a dragged number is rounded to.
     pub precision: Option<i32>,
     /// The unit shown with a number.
-    pub unit: Option<&'static str>,
+    pub unit: Option<Cow<'static, str>>,
     /// The display names of the variants of an enum, as pairs of variant and display name.
-    pub variant_names: Vec<(&'static str, &'static str)>,
+    pub variant_names: Vec<(Cow<'static, str>, Cow<'static, str>)>,
 }
 
 impl FieldAnnotations {
     /// Reads the annotations from the custom attributes of a field or type.
     pub fn from_attributes(attributes: &CustomAttributes) -> Self {
         Self {
-            display_name: attributes.get::<DisplayName>().map(|name| name.0),
+            display_name: attributes.get::<DisplayName>().map(|name| name.0.into()),
             read_only: attributes.contains::<ReadOnly>(),
             range: attributes.value_range(),
             step: attributes.get::<Step>().map(|step| step.0),
             precision: attributes.get::<Precision>().map(|precision| precision.0),
-            unit: attributes.get::<Unit>().map(|unit| unit.0),
+            unit: attributes.get::<Unit>().map(|unit| unit.0.into()),
             variant_names: Vec::new(),
         }
     }
@@ -53,7 +53,7 @@ impl FieldAnnotations {
                     .iter()
                     .filter_map(|variant| {
                         let name = variant.get_attribute::<DisplayName>()?;
-                        Some((variant.name(), name.0))
+                        Some((variant.name().into(), name.0.into()))
                     })
                     .collect(),
                 ..Self::from_attributes(info.custom_attributes())
@@ -79,13 +79,13 @@ impl FieldAnnotations {
             range: self.range.clone(),
             step: self.step,
             precision: self.precision,
-            unit: self.unit,
+            unit: self.unit.clone(),
             ..Self::default()
         }
     }
 
     /// The name shown for the enum variant `name`.
-    pub(super) fn variant_label<'a>(&self, name: &'a str) -> &'a str {
+    pub(super) fn variant_label<'a>(&'a self, name: &'a str) -> &'a str {
         self.variant_names
             .iter()
             .find(|(variant, _)| *variant == name)

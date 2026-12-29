@@ -55,6 +55,7 @@ use crate::{
 
 mod annotations;
 mod copy;
+mod described;
 mod edit;
 mod entity_section;
 mod replaced;

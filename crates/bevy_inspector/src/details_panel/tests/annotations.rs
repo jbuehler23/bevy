@@ -1,5 +1,5 @@
 use super::*;
-use crate::details_panel::walk::walk_entries;
+use crate::details_panel::{types::FieldType, walk::walk_entries};
 use bevy_annotations::Precision;
 use bevy_feathers::controls::NumberInputPrecision;
 
@@ -10,7 +10,7 @@ fn reads_annotations_into_field_entries() {
     let speed = entry(&entries, "speed");
     assert_eq!(speed.limit, Some(NumericRange::F32(0.0..=10.0)));
     assert_eq!(speed.annotations.step, Some(0.5));
-    assert_eq!(speed.annotations.unit, Some("m/s"));
+    assert_eq!(speed.annotations.unit.as_deref(), Some("m/s"));
     assert_eq!(entry(&entries, "jump").label, "Jump Height");
     assert_eq!(entry(&entries, "span.0").label, "Left");
     assert_eq!(entry(&entries, "span.1").label, "1");
@@ -22,7 +22,10 @@ fn reads_annotations_into_field_entries() {
         entry(&entries, "count").limit,
         Some(NumericRange::I64(1..=10))
     );
-    assert_eq!(entry(&entries, "height.0").annotations.unit, Some("m"));
+    assert_eq!(
+        entry(&entries, "height.0").annotations.unit.as_deref(),
+        Some("m")
+    );
     assert_eq!(
         entry(&entries, "gait.pace").limit,
         Some(NumericRange::F32(0.0..=1.0))
@@ -113,7 +116,7 @@ fn constrains_wrapped_values_with_their_field_annotations() {
     let reach = entry(&entries, "reach.0");
     assert_eq!(reach.limit, Some(NumericRange::F32(0.0..=2.0)));
     assert_eq!(reach.annotations.step, Some(0.25));
-    assert_eq!(reach.annotations.unit, Some("m"));
+    assert_eq!(reach.annotations.unit.as_deref(), Some("m"));
     assert_eq!(reach.label, "0");
     assert_eq!(entry(&entries, "reach").label, "Reach");
     assert_eq!(
@@ -273,7 +276,7 @@ fn resolves_edit_annotations_like_the_panel() {
     let value = annotated();
     let registry = TypeRegistry::new();
     for full in field_entries(&value, &registry) {
-        let targeted = walk_entries(&value, &registry, Some(&full.path));
+        let targeted = walk_entries(&value, FieldType::Reflected(&registry), Some(&full.path));
         let found = entry(&targeted, &full.path);
         assert_eq!(found.annotations, full.annotations, "{}", full.path);
         assert!(targeted.len() < 10, "{}: {targeted:?}", full.path);
@@ -447,7 +450,7 @@ fn nested_type_annotations_win_over_inherited_ones() {
     let entries = field_entries(&inheritance(), &TypeRegistry::new());
 
     let yaw = entry(&entries, "look.yaw.0");
-    assert_eq!(yaw.annotations.unit, Some("deg"));
+    assert_eq!(yaw.annotations.unit.as_deref(), Some("deg"));
     assert_eq!(yaw.annotations.step, Some(0.1));
 }
 

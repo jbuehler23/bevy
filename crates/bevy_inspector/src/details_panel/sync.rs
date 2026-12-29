@@ -1,6 +1,7 @@
 //! Keeping the details panel in sync with the selected entity.
 
 use alloc::{
+    borrow::Cow,
     string::{String, ToString},
     vec::Vec,
 };
@@ -50,6 +51,7 @@ use super::{
     edit::same_value,
     entity_section::prepend_entity_section,
     inspector_details_toggled,
+    marks::update_mark,
     rows::{apply_value, descendant_with, spawn_child_scene, spawn_fields, toggle_on_header_click},
     ticks::{
         changed_paths, rows_of, show_ticks, spawn_ticks_row, written_by_app, UNWRITTEN_BAR,
@@ -252,7 +254,7 @@ pub(crate) fn inspect_components(
             ComponentDetails {
                 key: ComponentKey::of(world, component.component_id),
                 name: display_name
-                    .map(ToString::to_string)
+                    .map(Cow::into_owned)
                     .unwrap_or_else(|| crate::component_short_name(world, component.component_id)),
                 memory: component.memory_size.to_string(),
                 fields,
@@ -508,6 +510,7 @@ fn refocus(world: &mut World, control: &FocusedControl) {
 /// changed kind, and the group must be respawned instead.
 fn update_in_place(world: &mut World, component: &ComponentDetails) -> Option<Vec<Entity>> {
     let mut updates = Vec::new();
+    let mut marks = Vec::new();
     {
         let index = world.resource::<DetailsIndex>();
         let group = index.groups.get(&component.key)?;
@@ -530,6 +533,9 @@ fn update_in_place(world: &mut World, component: &ComponentDetails) -> Option<Ve
         for entry in &component.fields {
             let key = (component.key.clone(), entry.path.clone());
             let widget = index.fields.get(&key)?;
+            if let Some(mark) = widget.mark {
+                marks.push((key.clone(), mark, entry.mark));
+            }
             if same_value(&widget.value, &entry.value) {
                 continue;
             }
@@ -540,6 +546,12 @@ fn update_in_place(world: &mut World, component: &ComponentDetails) -> Option<Ve
         }
     }
 
+    for (key, mut widget, mark) in marks {
+        update_mark(world, &mut widget, mark);
+        if let Some(stored) = world.resource_mut::<DetailsIndex>().fields.get_mut(&key) {
+            stored.mark = Some(widget);
+        }
+    }
     let mut changed = Vec::new();
     for (key, widget, value) in updates {
         apply_value(world, &widget, &value);
