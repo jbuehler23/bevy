@@ -104,6 +104,7 @@ pub use crate::keyboard::{
 };
 use crate::overlay::{InspectorOverlay, InspectorPanels};
 use crate::picking::pick_for_inspector;
+pub use crate::picking::NoInspectorPick;
 use crate::resource_list::{
     sync_resource_filter_input, sync_resource_list, InspectorResourceList, InspectorResourceRow,
     ResourceListFilter, ResourceListSync,
