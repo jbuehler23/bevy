@@ -343,14 +343,21 @@ fn menu_bar() -> impl Scene {
             @flex_spacer()
             --
             @mode_toggle()
+            Node {
+                flex_shrink: 0.0,
+            }
             --
             @presentation_dropdown()
             Node {
                 min_width: px(130),
+                flex_shrink: 0.0,
                 margin: UiRect::horizontal(px(6)),
             }
             --
             @time_controls()
+            Node {
+                flex_shrink: 0.0,
+            }
         ]
     }
 }

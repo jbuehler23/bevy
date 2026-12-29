@@ -9,13 +9,20 @@ use bevy_feathers::{
     theme::{ThemeBackgroundColor, ThemeTextColor},
     tokens,
 };
+use bevy_input::mouse::MouseScrollPixelsPerLine;
 use bevy_inspector::operation_tooltip::{described_tooltip, TooltipParts};
 use bevy_log::warn;
+use bevy_math::Vec2;
 use bevy_operations::run::OperationsCommandsExt;
-use bevy_picking::{events::PointerClick, pointer::PointerButton, Pickable};
+use bevy_picking::{
+    events::{PointerClick, PointerScroll},
+    pointer::PointerButton,
+    Pickable,
+};
 use bevy_scene::prelude::*;
 use bevy_ui::{
-    px, widget::Text, AlignItems, AlignSelf, BorderRadius, Display, FlexDirection, Node, UiRect,
+    px, widget::Text, AlignItems, AlignSelf, BorderRadius, ComputedNode, Display, FlexDirection,
+    Node, Overflow, ScrollIntoView, ScrollIntoViewContainer, ScrollPosition, UiRect,
 };
 use bevy_ui_widgets::{popover::PopoverSide, Activate, SelectedTab, ValueChange};
 
@@ -47,6 +54,10 @@ struct TabLook {
     is_unsaved: bool,
 }
 
+/// The selected tab that was scrolled into view last, with its size and the size of the strip.
+#[derive(Component, Clone, Debug, Default, PartialEq)]
+pub(super) struct TabInView(Option<(Entity, Vec2, Vec2)>);
+
 /// Marker for the name of the document in its tab.
 #[derive(Component, Clone, Debug, Default)]
 struct TabName;
@@ -64,6 +75,8 @@ pub(crate) fn document_tabs() -> impl Scene {
         @FeathersTabList
         EditorDocumentTabs
         ShownTabs
+        TabInView
+        ScrollPosition
         Node {
             display: Display::None,
             align_self: AlignSelf::End,
@@ -73,8 +86,10 @@ pub(crate) fn document_tabs() -> impl Scene {
             margin: UiRect::left(px(8)),
             padding: UiRect::horizontal(px(8)),
             border: UiRect::ZERO,
+            overflow: Overflow::scroll_x(),
         }
         ThemeBackgroundColor(tokens::PANE_HEADER_BG)
+        on(scroll_tabs)
         on(|change: On<ValueChange<Option<Entity>>>, tabs: Query<&DocumentTab>, mut commands: Commands| {
             if let Some(DocumentTab(document)) = change.value.and_then(|tab| tabs.get(tab).ok()) {
                 let document = *document;
@@ -83,6 +98,20 @@ pub(crate) fn document_tabs() -> impl Scene {
                 });
             }
         })
+    }
+}
+
+/// Scrolls the strip with the wheel in either direction.
+fn scroll_tabs(
+    mut scroll: On<PointerScroll>,
+    mut strips: Query<(&ComputedNode, &mut ScrollPosition)>,
+    pixels_per_line: Res<MouseScrollPixelsPerLine>,
+) {
+    if let Ok((node, mut position)) = strips.get_mut(scroll.entity) {
+        scroll.propagate(false);
+        let hidden = (node.content_size().x - node.size().x).max(0.0) * node.inverse_scale_factor;
+        let moved = scroll.to_pixels(&pixels_per_line);
+        position.x = (position.x - moved.x - moved.y).clamp(0.0, hidden);
     }
 }
 
@@ -127,7 +156,7 @@ fn document_tab(document: Entity) -> impl Scene {
             },
         }
         Node {
-            min_width: px(72),
+            flex_shrink: 0.0,
             padding: UiRect {
                 left: px(10),
                 right: px(4),
@@ -202,6 +231,28 @@ pub(super) fn sync_tabs(
         if shown.looks != looks || shown.selected != documents.active() {
             let (looks, selected) = (looks.clone(), documents.active());
             commands.queue(move |world: &mut World| show_tabs(world, strip, looks, selected));
+        }
+    }
+}
+
+/// Scrolls each strip to its selected tab when another is selected or the space for it changes.
+pub(super) fn show_selected_tab(
+    mut strips: Query<(&SelectedTab, &ComputedNode, &mut TabInView)>,
+    tabs: Query<&ComputedNode>,
+    mut commands: Commands,
+) {
+    for (selected, strip, mut in_view) in &mut strips {
+        let shown = selected.0.and_then(|tab| {
+            let size = tabs.get(tab).ok()?.size();
+            (size != Vec2::ZERO).then_some((tab, size, strip.size()))
+        });
+        if in_view.set_if_neq(TabInView(shown))
+            && let Some((entity, ..)) = shown
+        {
+            commands.trigger(ScrollIntoView {
+                entity,
+                container: ScrollIntoViewContainer::Nearest,
+            });
         }
     }
 }

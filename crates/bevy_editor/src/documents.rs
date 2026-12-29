@@ -38,9 +38,11 @@ impl Plugin for EditorDocumentsPlugin {
             .add_systems(Update, leave::resume_saving)
             .add_systems(
                 PostUpdate,
-                tabs::sync_tabs
-                    .run_if(any_with_component::<EditorDocumentTabs>)
-                    .before(UiSystems::Prepare),
+                (
+                    tabs::sync_tabs.before(UiSystems::Prepare),
+                    tabs::show_selected_tab.after(UiSystems::Layout),
+                )
+                    .run_if(any_with_component::<EditorDocumentTabs>),
             );
         operations::add_document_operations(app);
     }
