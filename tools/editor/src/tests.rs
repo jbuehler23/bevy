@@ -308,6 +308,36 @@ fn assets_outside_of_the_project_do_not_load() {
     }
 }
 
+/// A package named `bevy` whose only feature is the types export.
+pub fn fake_bevy(folder: &TestFolder) {
+    folder
+        .write(
+            "bevy/Cargo.toml",
+            "[package]\nname = \"bevy\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n\
+            [features]\nschema_export = []\n",
+        )
+        .write(
+            "bevy/src/lib.rs",
+            "pub const EXPORTS: bool = cfg!(feature = \"schema_export\");",
+        );
+}
+
+/// A game on [`fake_bevy`] with `source` as its `main.rs`.
+pub fn fake_game(folder: &TestFolder, source: &str) -> Project {
+    fake_bevy(folder);
+    folder
+        .package(
+            "game",
+            "game",
+            "src/main.rs",
+            "bevy = { path = \"../bevy\" }",
+        )
+        .write("game/src/main.rs", source);
+    let mut project = Project::open(&folder.0.join("game")).unwrap();
+    project.target = folder.0.join("target");
+    project
+}
+
 fn version_app(editor: BevyVersion) -> App {
     let folder = TestFolder::new();
     folder

@@ -19,6 +19,7 @@ use crate::{
     open::OpenProject,
     project::{BevyVersion, Project},
     settings::RecentProjects,
+    types::{Activity, ProjectTypes},
 };
 
 /// Names the open [`Project`] in the status bar, remembers it as a recent project, and compares
@@ -34,10 +35,16 @@ impl Plugin for ProjectShellPlugin {
                 "project.bevy_version",
                 EditorStatusItem::left(-10, version_status),
             )
-            .add_systems(Startup, (remember_project, compare_versions))
+            .add_systems(Startup, remember_project)
             .add_systems(
                 Update,
-                (show_mismatch, show_project_name, show_version_status).chain(),
+                (
+                    compare_versions,
+                    show_mismatch,
+                    show_project_name,
+                    show_version_status,
+                )
+                    .chain(),
             );
     }
 }
@@ -103,14 +110,28 @@ fn remember_project(
     }
 }
 
+/// Reads the project's version at the start and after every build, which can change the lock file.
 fn compare_versions(
     project: Res<Project>,
     editor: Res<EditorBevyVersion>,
+    types: Option<Res<ProjectTypes>>,
+    mut compared: Local<Option<bool>>,
     mut mismatch: ResMut<VersionMismatch>,
 ) {
-    mismatch.0 = project
+    let building = types
+        .is_some_and(|types| matches!(types.activity, Activity::Building(_) | Activity::Asking));
+    if building && compared.is_some() {
+        *compared = Some(false);
+        return;
+    }
+    if *compared == Some(true) {
+        return;
+    }
+    *compared = Some(true);
+    let other = project
         .bevy_version()
         .filter(|version| !version.matches(&editor.0));
+    mismatch.set_if_neq(VersionMismatch(other));
 }
 
 fn show_mismatch(

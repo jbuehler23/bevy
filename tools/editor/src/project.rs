@@ -110,6 +110,11 @@ impl Project {
         self.workspace.join("Cargo.lock")
     }
 
+    /// The folder in the target folder where the editor keeps its files.
+    pub fn editor_files(&self) -> PathBuf {
+        self.target.join("bevy-editor")
+    }
+
     /// Reads the Bevy version the project uses from its lock file. `None` when there is no lock
     /// file yet or it holds no Bevy.
     pub fn bevy_version(&self) -> Option<BevyVersion> {

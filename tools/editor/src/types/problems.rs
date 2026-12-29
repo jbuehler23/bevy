@@ -1,0 +1,149 @@
+//! The panel that shows why the project does not build.
+
+use bevy::{
+    app::PropagateOver,
+    feathers::{
+        constants::{fonts, size},
+        containers::subpane_body,
+        controls::FeathersScrollbar,
+        display::{label, label_dim},
+        theme::ThemeTextColor,
+        tokens,
+    },
+    inspector::overlay::{
+        InspectorPanel, InspectorPanelAppExt, InspectorPanelPlacement, InspectorPanels,
+    },
+    prelude::*,
+    text::FontSourceTemplate,
+    ui_widgets::{ControlOrientation, DockEdge, ScrollArea},
+};
+
+use super::{build::Problem, Activity, ProjectTypes};
+
+/// The key of the Problems panel.
+pub const PROBLEMS_PANEL: &str = "project.problems";
+
+pub fn build(app: &mut App) {
+    app.register_inspector_panel(
+        PROBLEMS_PANEL,
+        InspectorPanel::new(
+            "Problems",
+            InspectorPanelPlacement::edge(DockEdge::Bottom),
+            problems_panel,
+        ),
+    )
+    .add_systems(Update, (open_panel, show_problems).chain());
+}
+
+/// The list in the panel, with the problems it shows.
+#[derive(Component, Default, Clone)]
+struct ProblemList {
+    shown: Option<Vec<Problem>>,
+}
+
+pub(super) fn problems_panel() -> impl Scene {
+    bsn! {
+        @subpane_body()
+        Node {
+            min_height: px(0),
+        }
+        Children [
+            #list
+            ProblemList
+            Node {
+                flex_direction: FlexDirection::Column,
+                flex_grow: 1.0,
+                min_height: px(0),
+                row_gap: px(10),
+                padding: UiRect::right(px(14)),
+                overflow: Overflow::scroll_y(),
+            }
+            ScrollArea
+            --
+            @FeathersScrollbar {
+                @target: #list,
+                @orientation: {ControlOrientation::Vertical}
+            }
+            Node {
+                position_type: PositionType::Absolute,
+                right: px(4),
+                top: px(6),
+                bottom: px(6),
+                width: px(6),
+            }
+        ]
+    }
+}
+
+/// Opens the panel when a build fails and closes it after a good one.
+fn open_panel(
+    types: Res<ProjectTypes>,
+    mut panels: ResMut<InspectorPanels>,
+    mut last: Local<Option<bool>>,
+) {
+    let failed = match types.activity {
+        Activity::Failed => true,
+        Activity::Building(_) | Activity::Asking if last.is_some() => return,
+        _ => false,
+    };
+    if *last != Some(failed) {
+        *last = Some(failed);
+        if panels.is_open(PROBLEMS_PANEL) != failed {
+            panels.set_open(PROBLEMS_PANEL, failed);
+        }
+    }
+}
+
+fn show_problems(
+    types: Res<ProjectTypes>,
+    mut lists: Query<(Entity, &mut ProblemList)>,
+    mut commands: Commands,
+) {
+    for (entity, mut list) in &mut lists {
+        if list.shown.as_ref() == Some(&types.problems) {
+            continue;
+        }
+        list.shown = Some(types.problems.clone());
+        let rows: Vec<_> = types.problems.iter().map(problem_row).collect();
+        commands
+            .entity(entity)
+            .despawn_children()
+            .queue_spawn_related_scenes::<Children>(rows);
+    }
+}
+
+fn problem_row(problem: &Problem) -> impl Scene + use<> {
+    let place = match &problem.place {
+        Some(place) => format!("{}:{}:{}", place.file, place.line, place.column),
+        None => String::new(),
+    };
+    let place_display = match problem.place {
+        Some(_) => Display::Flex,
+        None => Display::None,
+    };
+    let message = problem.message.clone();
+    let details = problem.details.trim_end().to_owned();
+    bsn! {
+        Node {
+            flex_direction: FlexDirection::Column,
+            flex_shrink: 0.0,
+            row_gap: px(2),
+        }
+        Children [
+            @label(message)
+            --
+            @label_dim(place)
+            Node {
+                display: {place_display},
+            }
+            --
+            Text(details)
+            TextFont {
+                font: FontSourceTemplate::Handle(fonts::MONO),
+                font_size: size::SMALL_FONT,
+            }
+            PropagateOver<TextFont>
+            ThemeTextColor(tokens::LISTROW_TEXT)
+        ]
+    }
+}

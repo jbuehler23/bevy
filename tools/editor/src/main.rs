@@ -1,4 +1,5 @@
-//! The Bevy editor. It opens the folder of a project and shows its assets.
+//! The Bevy editor. It opens the folder of a project, shows its assets, builds it in the background
+//! and lists its component types.
 //!
 //! ```text
 //! bevy-editor [folder]
@@ -12,6 +13,7 @@ mod open;
 mod project;
 mod settings;
 mod shell;
+mod types;
 
 #[cfg(test)]
 mod tests;
@@ -36,6 +38,7 @@ use open::{take_next_project, OpenProjectPlugin};
 use project::Project;
 use settings::RecentProjects;
 use shell::ProjectShellPlugin;
+use types::ProjectTypesPlugin;
 
 const USAGE: &str = "usage: bevy-editor [folder]";
 const SETTINGS: &str = "org.bevy.editor";
@@ -130,6 +133,7 @@ fn editor(project: Project) -> App {
         SettingsPlugin::new(SETTINGS),
         OpenProjectPlugin,
         ProjectShellPlugin,
+        ProjectTypesPlugin,
     ))
     .add_systems(Startup, add_scene_camera);
     app
