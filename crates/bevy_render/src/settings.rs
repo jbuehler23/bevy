@@ -5,7 +5,7 @@ use crate::{
     FutureRenderResources,
 };
 use alloc::borrow::Cow;
-use bevy_ecs::world::World;
+use bevy_ecs::{resource::Resource, world::World};
 use bevy_image::{CompressedImageFormatSupport, CompressedImageFormats};
 use bevy_window::{DisplayHandleResource, RawHandleWrapperHolder};
 
@@ -239,6 +239,15 @@ impl RenderResources {
         render_world.insert_resource(adapter_info);
     }
 }
+
+/// Keeps [`RenderPlugin`](crate::RenderPlugin) from creating a renderer when it is inserted before
+/// the plugin is added.
+///
+/// The [`RenderApp`](crate::RenderApp) is still set up, so other plugins can add to it, but the
+/// plugin never reports that it is ready. Use it to build an app that is not going to run, such as
+/// to read the types it registers.
+#[derive(Resource, Debug, Default, Clone, Copy)]
+pub struct SkipRendererCreation;
 
 /// An enum describing how the renderer will initialize resources. This is used when creating the [`RenderPlugin`](crate::RenderPlugin).
 pub enum RenderCreation {

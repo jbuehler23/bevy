@@ -121,7 +121,7 @@ use crate::{
     render_asset::prepare_assets,
     render_resource::{PipelineCache, SparseBufferPlugin},
     renderer::{render_system, RenderAdapterInfo, RenderGraph},
-    settings::{RenderCreation, WgpuLimits},
+    settings::{RenderCreation, SkipRendererCreation, WgpuLimits},
     storage::StoragePlugin,
     texture::TexturePlugin,
     view::{ViewPlugin, WindowRenderPlugin},
@@ -543,6 +543,11 @@ fn send_time(time_sender: Res<TimeSender>) {
 ///
 /// Returns true if creation was successful, false otherwise.
 fn insert_future_resources(render_creation: &RenderCreation, main_world: &mut World) -> bool {
+    if main_world.contains_resource::<SkipRendererCreation>() {
+        main_world.insert_resource(FutureRenderResources::default());
+        return true;
+    }
+
     let display = main_world.get_resource::<DisplayHandleResource>().cloned();
 
     let primary_window = main_world
@@ -636,4 +641,33 @@ pub fn get_pixel10_driver_version(adapter_info: &RenderAdapterInfo) -> Option<u3
 /// if they are supported.
 pub fn storage_buffers_are_unsupported(limits: &WgpuLimits) -> bool {
     limits.max_storage_buffers_per_shader_stage == 0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::renderer::RenderDevice;
+    use bevy_app::{PluginsState, TaskPoolPlugin};
+    use bevy_asset::AssetPlugin;
+
+    #[test]
+    fn no_renderer_is_created_when_it_is_skipped() {
+        let mut app = App::new();
+        app.insert_resource(SkipRendererCreation).add_plugins((
+            TaskPoolPlugin::default(),
+            AssetPlugin::default(),
+            bevy_image::ImagePlugin::default(),
+            bevy_mesh::MeshPlugin,
+            bevy_camera::CameraPlugin,
+            RenderPlugin::default(),
+        ));
+
+        assert!(app.get_sub_app(RenderApp).is_some());
+        for _ in 0..20 {
+            bevy_tasks::tick_global_task_pools_on_main_thread();
+            std::thread::sleep(core::time::Duration::from_millis(5));
+        }
+        assert_eq!(app.plugins_state(), PluginsState::Adding);
+        assert!(!app.world().contains_resource::<RenderDevice>());
+    }
 }
