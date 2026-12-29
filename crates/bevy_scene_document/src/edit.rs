@@ -277,17 +277,30 @@ pub fn remove_scene_component(
 ) -> Result<bool, EditSceneError> {
     let (mut node, _) = node_of(world, entity)?;
     let count = node.entries.len();
-    node.entries.retain(|entry| match &entry.node {
-        BsnEntry::FromTemplatePatch(patch) => {
-            component_of(world, patch).as_ref() != Some(component)
-        }
-        _ => true,
-    });
+    node.entries
+        .retain(|entry| !is_entry_of(world, &entry.node, component));
     if node.entries.len() == count {
         return Ok(false);
     }
     set_node(world, entity, node);
     Ok(true)
+}
+
+/// Whether `entity` has an entry of its own for a component.
+pub fn has_scene_component(world: &World, entity: Entity, component: &SceneComponent) -> bool {
+    world.get::<SceneNode>(entity).is_some_and(|node| {
+        let mut entries = node.entries.iter();
+        entries.any(|entry| is_entry_of(world, &entry.node, component))
+    })
+}
+
+fn is_entry_of(world: &World, entry: &BsnEntry, component: &SceneComponent) -> bool {
+    match entry {
+        BsnEntry::FromTemplatePatch(patch) => {
+            component_of(world, patch).as_ref() == Some(component)
+        }
+        _ => false,
+    }
 }
 
 /// The component that an entry of a scene is for, if its type is known.

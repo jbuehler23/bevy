@@ -578,6 +578,7 @@ fn components_are_added_and_removed() {
         text.replace("(1)\n", "(1)\nLamp\nMode::Off\nMood::Calm\nStats\n")
     );
     for component in &components {
+        assert!(has_scene_component(fixture.app.world(), root, component));
         assert_eq!(
             remove_scene_component(fixture.world(), root, component),
             Ok(true)
