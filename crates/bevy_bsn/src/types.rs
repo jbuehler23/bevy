@@ -2,16 +2,78 @@ use crate::{
     lex::Token,
     parse_stream::{Parse, ParseError, ParseStream, Peek},
 };
+use core::ops::{Deref, DerefMut};
+
+/// A comment, without its delimiters.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Comment {
+    /// A comment that ends with the line: // hello
+    Line(String),
+    /// A comment that can span lines: /* hello */
+    Block(String),
+}
+
+/// The comments that belong to a part of a scene.
+///
+/// Comments in front of the first entry of a [`Bsn`] belong to the [`Bsn`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Comments {
+    /// Comments in front of the part.
+    pub before: Vec<Comment>,
+    /// Comments after the last item inside the part, or after the last entry of a [`Bsn`].
+    pub inside: Vec<Comment>,
+    /// Comments behind the part, at the end of its line.
+    pub after: Vec<Comment>,
+}
+
+impl Comments {
+    /// Returns true if there are no comments.
+    pub fn is_empty(&self) -> bool {
+        self.before.is_empty() && self.inside.is_empty() && self.after.is_empty()
+    }
+}
+
+/// A part of a scene together with its comments.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Commented<T> {
+    /// The part of the scene.
+    pub node: T,
+    /// The comments that belong to the part.
+    pub comments: Comments,
+}
+
+impl<T> From<T> for Commented<T> {
+    fn from(node: T) -> Self {
+        Self {
+            node,
+            comments: Comments::default(),
+        }
+    }
+}
+
+impl<T> Deref for Commented<T> {
+    type Target = T;
+
+    fn deref(&self) -> &T {
+        &self.node
+    }
+}
+
+impl<T> DerefMut for Commented<T> {
+    fn deref_mut(&mut self) -> &mut T {
+        &mut self.node
+    }
+}
 
 /// The root of a BSN document.
 #[derive(Debug, Clone, PartialEq)]
-pub struct BsnRoot(pub Bsn);
+pub struct BsnRoot(pub Commented<Bsn>);
 
 /// A BSN definition for a single entity.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Bsn {
     /// The entries in this BSN definition.
-    pub entries: Vec<BsnEntry>,
+    pub entries: Vec<Commented<BsnEntry>>,
 }
 
 /// An entry within a [`Bsn`] that defines something inside of it.
@@ -46,7 +108,7 @@ pub struct BsnSceneList(pub BsnSceneListItems);
 
 /// A flat list of BSN documents (each item in the list corresponding to a different entity).
 #[derive(Debug, Clone, PartialEq)]
-pub struct BsnSceneListItems(pub Vec<Bsn>);
+pub struct BsnSceneListItems(pub Vec<Commented<Bsn>>);
 
 /// A definition of a type in BSN. This maps to a Rust datatype.
 #[derive(Debug, Clone, PartialEq)]
@@ -63,9 +125,9 @@ pub struct BsnType {
 #[derive(Debug, Clone, PartialEq)]
 pub enum BsnFields {
     /// Named fields: { field: "value" }
-    NamedFields(Vec<BsnNamedField>),
+    NamedFields(Vec<Commented<BsnNamedField>>),
     /// Unnamed fields: ("value1", value"2)
-    UnnamedFields(Vec<BsnValue>),
+    UnnamedFields(Vec<Commented<BsnValue>>),
     /// No fields
     Unit,
 }

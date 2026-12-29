@@ -85,6 +85,10 @@ impl<'a> Span<'a> {
         )
     }
 
+    pub(crate) fn last_line(&self) -> u32 {
+        self.line + Memchr::new(b'\n', self.fragment.as_bytes()).count() as u32
+    }
+
     pub(crate) fn slice_by(&self, next_fragment: &'a str) -> Self {
         let consumed_len = self.fragment.offset(next_fragment);
         if consumed_len == 0 {

@@ -6,13 +6,78 @@ use crate::{
     },
     types::{
         Bsn, BsnEntry, BsnFields, BsnNamedField, BsnRoot, BsnScene, BsnSceneList,
-        BsnSceneListItems, BsnType, BsnValue, Path, PathSegment,
+        BsnSceneListItems, BsnType, BsnValue, Comment, Commented, Comments, Path, PathSegment,
     },
 };
 
+/// Parses an item and the comments that belong to it, up to the end of its line.
+fn parse_item<T: Parse>(input: &mut ParseStream) -> Result<Commented<T>, ParseError> {
+    let start = input.position();
+    let mut before = input.take_comments(start..start + 1);
+    let node = input.parse::<T>()?;
+    let end = input.position();
+    let inside = if input.is_after_closing_delimiter() {
+        input.take_comments(end - 1..end)
+    } else {
+        Vec::new()
+    };
+    before.extend(input.take_comments(start + 1..end));
+    let after = input.take_line_end_comments();
+    Ok(Commented {
+        node,
+        comments: Comments {
+            before,
+            inside,
+            after,
+        },
+    })
+}
+
+fn parse_comma_separated<T: Parse>(
+    input: &mut ParseStream,
+) -> Result<Vec<Commented<T>>, ParseError> {
+    let mut items = Vec::new();
+    while !input.is_empty_or_closing_delimiter() {
+        let mut item = parse_item::<T>(input)?;
+        if input.is_empty_or_closing_delimiter() {
+            items.push(item);
+            break;
+        }
+        let comma = input.position();
+        input.parse::<Comma>()?;
+        item.comments
+            .before
+            .extend(input.take_comments(comma..comma + 1));
+        if !matches!(item.comments.after.last(), Some(Comment::Line(_))) {
+            item.comments.after.extend(input.take_line_end_comments());
+        }
+        items.push(item);
+    }
+    Ok(items)
+}
+
+fn parse_scene(input: &mut ParseStream) -> Result<Commented<Bsn>, ParseError> {
+    let start = input.position();
+    let mut before = input.take_comments(start..start + 1);
+    let mut node = input.parse::<Bsn>()?;
+    if let Some(first) = node.entries.first_mut() {
+        before.append(&mut first.comments.before);
+    }
+    let end = input.position();
+    let inside = input.take_comments(end..end + 1);
+    Ok(Commented {
+        node,
+        comments: Comments {
+            before,
+            inside,
+            after: Vec::new(),
+        },
+    })
+}
+
 impl Parse for BsnRoot {
     fn parse<'a>(input: &mut ParseStream<'a>) -> Result<Self, ParseError> {
-        let bsn = input.parse::<Bsn>()?;
+        let bsn = parse_scene(input)?;
         match input.next_token()? {
             Some(token) => Err(ParseError::UnexpectedToken(token.into())),
             None => Ok(BsnRoot(bsn)),
@@ -24,7 +89,7 @@ impl Parse for Bsn {
     fn parse<'a>(input: &mut ParseStream<'a>) -> Result<Self, ParseError> {
         let mut entries = Vec::new();
         while !(input.is_empty_or_closing_delimiter() || input.peek::<DoubleMinus>()) {
-            entries.push(input.parse::<BsnEntry>()?);
+            entries.push(parse_item(input)?);
         }
         Ok(Bsn { entries })
     }
@@ -75,26 +140,12 @@ impl Parse for BsnFields {
     fn parse<'a>(input: &mut ParseStream<'a>) -> Result<Self, ParseError> {
         Ok(if input.peek::<LBrace>() {
             let _ = input.parse::<LBrace>()?;
-            let mut fields = Vec::new();
-            while !input.is_empty_or_closing_delimiter() {
-                fields.push(input.parse::<BsnNamedField>()?);
-                if input.is_empty_or_closing_delimiter() {
-                    break;
-                }
-                input.parse::<Comma>()?;
-            }
+            let fields = parse_comma_separated(input)?;
             let _ = input.parse::<RBrace>()?;
             BsnFields::NamedFields(fields)
         } else if input.peek::<LParen>() {
             let _ = input.parse::<LParen>()?;
-            let mut fields = Vec::new();
-            while !input.is_empty_or_closing_delimiter() {
-                fields.push(input.parse::<BsnValue>()?);
-                if input.is_empty_or_closing_delimiter() {
-                    break;
-                }
-                input.parse::<Comma>()?;
-            }
+            let fields = parse_comma_separated(input)?;
             let _ = input.parse::<RParen>()?;
             BsnFields::UnnamedFields(fields)
         } else {
@@ -147,13 +198,22 @@ impl Parse for BsnSceneList {
 
 impl Parse for BsnSceneListItems {
     fn parse<'a>(input: &mut ParseStream<'a>) -> Result<Self, ParseError> {
-        let mut scenes = Vec::new();
+        let mut scenes = Vec::<Commented<Bsn>>::new();
         while !input.is_empty_or_closing_delimiter() {
-            scenes.push(input.parse::<Bsn>()?);
+            scenes.push(parse_scene(input)?);
             if input.is_empty_or_closing_delimiter() {
                 break;
             }
             input.parse::<DoubleMinus>()?;
+        }
+        if let Some(last) = scenes.last_mut() {
+            let end = input.position();
+            let comments = input.take_comments(end..end + 1);
+            if last.entries.is_empty() {
+                last.comments.before.extend(comments);
+            } else {
+                last.comments.inside.extend(comments);
+            }
         }
 
         Ok(BsnSceneListItems(scenes))
@@ -195,7 +255,7 @@ mod tests {
         span::Span,
         types::{
             Bsn, BsnEntry, BsnFields, BsnNamedField, BsnRoot, BsnScene, BsnSceneList,
-            BsnSceneListItems, BsnType, BsnValue, Path, StringLit,
+            BsnSceneListItems, BsnType, BsnValue, Comment, Commented, Comments, Path, StringLit,
         },
     };
 
@@ -262,62 +322,179 @@ Children [
         let bsn_root = input.parse::<BsnRoot>().unwrap();
         assert_eq!(
             bsn_root,
-            BsnRoot(Bsn {
-                entries: vec![
-                    BsnEntry::Name("A".into()),
-                    BsnEntry::CachedScene(BsnScene::Asset(StringLit("inherited.bsn".into()))),
-                    BsnEntry::FromTemplatePatch(BsnType::new(
-                        ["bevy_transform", "Transform"],
-                        BsnFields::NamedFields(vec![BsnNamedField::new("x", BsnValue::Float(1.0))])
-                    )),
-                    BsnEntry::RelatedSceneList {
-                        relationship_target_path: Path::from(["Children"]),
-                        scene_list: BsnSceneList(BsnSceneListItems(vec![
-                            Bsn {
-                                entries: vec![
-                                    BsnEntry::FromTemplatePatch(BsnType::path([
-                                        "bevy_transform",
-                                        "Transform"
-                                    ])),
-                                    BsnEntry::FromTemplatePatch(BsnType::new(
-                                        ["Foo"],
-                                        BsnFields::NamedFields(vec![BsnNamedField::new(
-                                            "nested",
-                                            BsnValue::Type(BsnType::new(
-                                                ["Bar"],
-                                                BsnFields::NamedFields(vec![BsnNamedField::new(
-                                                    "value",
-                                                    BsnValue::Int(1)
-                                                )])
-                                            ))
-                                        )])
-                                    )),
-                                    BsnEntry::FromTemplatePatch(BsnType::path(["Marker"])),
-                                    BsnEntry::FromTemplatePatch(BsnType::new(
-                                        ["Score"],
-                                        BsnFields::UnnamedFields(vec![
-                                            BsnValue::Int(0),
-                                            BsnValue::Int(1)
-                                        ])
-                                    ))
-                                ]
-                            },
-                            Bsn {
-                                entries: vec![
-                                    BsnEntry::Name("B".into()),
-                                    BsnEntry::FromTemplatePatch(BsnType::path(["Marker"])),
-                                    BsnEntry::RelatedSceneList {
-                                        relationship_target_path: Path::from(["Children"]),
-                                        scene_list: BsnSceneList(BsnSceneListItems(vec![Bsn {
-                                            entries: vec![BsnEntry::Name("C".into())]
-                                        },]))
-                                    }
-                                ]
-                            }
-                        ]))
-                    }
-                ]
-            })
+            BsnRoot(
+                Bsn {
+                    entries: vec![
+                        BsnEntry::Name("A".into()).into(),
+                        BsnEntry::CachedScene(BsnScene::Asset(StringLit("inherited.bsn".into())))
+                            .into(),
+                        BsnEntry::FromTemplatePatch(BsnType::new(
+                            ["bevy_transform", "Transform"],
+                            BsnFields::NamedFields(vec![BsnNamedField::new(
+                                "x",
+                                BsnValue::Float(1.0)
+                            )
+                            .into()])
+                        ))
+                        .into(),
+                        BsnEntry::RelatedSceneList {
+                            relationship_target_path: Path::from(["Children"]),
+                            scene_list: BsnSceneList(BsnSceneListItems(vec![
+                                Bsn {
+                                    entries: vec![
+                                        BsnEntry::FromTemplatePatch(BsnType::path([
+                                            "bevy_transform",
+                                            "Transform"
+                                        ]))
+                                        .into(),
+                                        BsnEntry::FromTemplatePatch(BsnType::new(
+                                            ["Foo"],
+                                            BsnFields::NamedFields(vec![BsnNamedField::new(
+                                                "nested",
+                                                BsnValue::Type(BsnType::new(
+                                                    ["Bar"],
+                                                    BsnFields::NamedFields(vec![
+                                                        BsnNamedField::new(
+                                                            "value",
+                                                            BsnValue::Int(1)
+                                                        )
+                                                        .into()
+                                                    ])
+                                                ))
+                                            )
+                                            .into()])
+                                        ))
+                                        .into(),
+                                        BsnEntry::FromTemplatePatch(BsnType::path(["Marker"]))
+                                            .into(),
+                                        BsnEntry::FromTemplatePatch(BsnType::new(
+                                            ["Score"],
+                                            BsnFields::UnnamedFields(vec![
+                                                BsnValue::Int(0).into(),
+                                                BsnValue::Int(1).into()
+                                            ])
+                                        ))
+                                        .into()
+                                    ]
+                                }
+                                .into(),
+                                Bsn {
+                                    entries: vec![
+                                        BsnEntry::Name("B".into()).into(),
+                                        BsnEntry::FromTemplatePatch(BsnType::path(["Marker"]))
+                                            .into(),
+                                        BsnEntry::RelatedSceneList {
+                                            relationship_target_path: Path::from(["Children"]),
+                                            scene_list: BsnSceneList(BsnSceneListItems(vec![
+                                                Bsn {
+                                                    entries: vec![BsnEntry::Name("C".into()).into()]
+                                                }
+                                                .into()
+                                            ]))
+                                        }
+                                        .into()
+                                    ]
+                                }
+                                .into()
+                            ]))
+                        }
+                        .into()
+                    ]
+                }
+                .into()
+            )
         );
+    }
+
+    fn parse(text: &str) -> BsnRoot {
+        ParseStream::from(Span::from(text))
+            .parse::<BsnRoot>()
+            .unwrap()
+    }
+
+    fn block(text: &str) -> Vec<Comment> {
+        text.chars()
+            .map(|c| Comment::Block(c.to_string()))
+            .collect()
+    }
+
+    fn comments(before: &str, inside: &str, after: &str) -> Comments {
+        Comments {
+            before: block(before),
+            inside: block(inside),
+            after: block(after),
+        }
+    }
+
+    fn unnamed_fields(root: &BsnRoot) -> &[Commented<BsnValue>] {
+        match &root.0.entries[0].node {
+            BsnEntry::FromTemplatePatch(BsnType {
+                fields: BsnFields::UnnamedFields(values),
+                ..
+            }) => values,
+            entry => panic!("{entry:?}"),
+        }
+    }
+
+    #[test]
+    fn comments_belong_to_the_entry_they_touch() {
+        let root = parse("/*a*/ /*b*/ A /*c*/\n/*d*/ /*e*/\nB /*f*/ C {/*g*/} /*h*/\n\n/*i*/");
+        assert_eq!(root.0.comments, comments("ab", "i", ""));
+        assert_eq!(root.0.entries[0].comments, comments("", "", "c"));
+        assert_eq!(root.0.entries[1].comments, comments("de", "", ""));
+        assert_eq!(root.0.entries[2].comments, comments("f", "g", "h"));
+    }
+
+    #[test]
+    fn comments_belong_to_the_value_they_touch() {
+        let root = parse(
+            "A(/*a*/ 1 /*b*/, /*c*/ 2, /*d*/ // e\n 3 /*f*/, /*g*/\n /*h*/ B() /*i*/, /*j*/)",
+        );
+        let values = unnamed_fields(&root);
+        assert_eq!(values[0].comments, comments("a", "", "b"));
+        assert_eq!(values[1].comments.before, block("c"));
+        assert_eq!(
+            values[1].comments.after,
+            [Comment::Block("d".into()), Comment::Line(" e".into())]
+        );
+        assert_eq!(values[2].comments, comments("", "", "fg"));
+        assert_eq!(values[3].comments, comments("h", "", "ij"));
+        assert!(root.0.entries[0].comments.is_empty());
+    }
+
+    #[test]
+    fn comments_in_the_middle_of_an_item_move_in_front_of_it() {
+        let root = parse(
+            "#N a /*a*/ :: /*b*/ B /*c*/ { /*d*/ x /*e*/ : /*f*/ C /*g*/ ( /*h*/ ) \n /*i*/ , }",
+        );
+        assert_eq!(root.0.comments, comments("", "", ""));
+        let entry = &root.0.entries[1];
+        assert_eq!(entry.comments, comments("abc", "", ""));
+        let BsnEntry::FromTemplatePatch(BsnType {
+            fields: BsnFields::NamedFields(fields),
+            ..
+        }) = &entry.node
+        else {
+            panic!("{entry:?}");
+        };
+        assert_eq!(fields[0].comments, comments("defgi", "h", ""));
+    }
+
+    #[test]
+    fn comments_belong_to_the_child_they_touch() {
+        let root = parse(
+            "A [/*a*/ B /*b*/ -- /*c*/ C\n/*d*/\n--\n/*e*/ D -- /*f*/ ] B [/*g*/] C [ -- /*h*/ ]",
+        );
+        let scenes = |index: usize| match &root.0.entries[index].node {
+            BsnEntry::RelatedSceneList { scene_list, .. } => &scene_list.0 .0,
+            entry => panic!("{entry:?}"),
+        };
+        assert_eq!(scenes(0)[0].comments, comments("a", "", ""));
+        assert_eq!(scenes(0)[0].entries[0].comments, comments("", "", "b"));
+        assert_eq!(scenes(0)[1].comments, comments("c", "d", ""));
+        assert_eq!(scenes(0)[2].comments, comments("e", "f", ""));
+        assert!(root.0.entries[0].comments.is_empty());
+        assert_eq!(root.0.entries[1].comments, comments("", "g", ""));
+        assert_eq!(scenes(2)[0].comments, comments("h", "", ""));
     }
 }

@@ -1,6 +1,10 @@
-use crate::types::{
-    Bsn, BsnEntry, BsnFields, BsnNamedField, BsnRoot, BsnScene, BsnSceneList, BsnType, BsnValue,
-    Path,
+use crate::{
+    lex::Token,
+    span::Span,
+    types::{
+        Bsn, BsnEntry, BsnFields, BsnNamedField, BsnRoot, BsnScene, BsnSceneList, BsnType,
+        BsnValue, Comment, Commented, Path,
+    },
 };
 use core::fmt::Write;
 use thiserror::Error;
@@ -22,6 +26,9 @@ pub enum PrintError {
     /// A float is infinite or not a number.
     #[error("{0} is not a finite number")]
     NonFiniteFloat(f64),
+    /// A comment contains its own end, or a line comment is not the last one on its line.
+    #[error("`{0}` cannot be printed as a comment")]
+    InvalidComment(String),
 }
 
 impl BsnRoot {
@@ -42,37 +49,138 @@ impl BsnRoot {
 struct Printer {
     text: String,
     depth: usize,
-    /// Keeps everything on the current line. Items past [`MAX_WIDTH`] may be left out.
+    /// Keeps everything on the current line, and sets `overflows` if that is not possible.
     single_line: bool,
+    overflows: bool,
+}
+
+/// Something that is printed together with its comments.
+trait Item {
+    /// Returns true if the item ends with a pair of delimiters.
+    fn has_block(&self) -> bool;
+
+    /// Prints the item, with the `inside` comments at the end of its block.
+    fn print(&self, printer: &mut Printer, inside: &[Comment]) -> Result<(), PrintError>;
+}
+
+impl Item for BsnEntry {
+    fn has_block(&self) -> bool {
+        match self {
+            BsnEntry::Name(_) | BsnEntry::CachedScene(_) => false,
+            BsnEntry::FromTemplatePatch(value) => value.fields != BsnFields::Unit,
+            BsnEntry::RelatedSceneList { .. } => true,
+        }
+    }
+
+    fn print(&self, printer: &mut Printer, inside: &[Comment]) -> Result<(), PrintError> {
+        printer.entry(self, inside)
+    }
+}
+
+impl Item for BsnNamedField {
+    fn has_block(&self) -> bool {
+        self.value.has_block()
+    }
+
+    fn print(&self, printer: &mut Printer, inside: &[Comment]) -> Result<(), PrintError> {
+        printer.ident(&self.name)?;
+        printer.text.push_str(": ");
+        printer.value(&self.value, inside)
+    }
+}
+
+impl Item for BsnValue {
+    fn has_block(&self) -> bool {
+        match self {
+            BsnValue::Float(_) | BsnValue::Int(_) | BsnValue::Bool(_) | BsnValue::String(_) => {
+                false
+            }
+            BsnValue::Type(value) => value.fields != BsnFields::Unit,
+        }
+    }
+
+    fn print(&self, printer: &mut Printer, inside: &[Comment]) -> Result<(), PrintError> {
+        printer.value(self, inside)
+    }
 }
 
 impl Printer {
-    fn bsn(&mut self, bsn: &Bsn) -> Result<(), PrintError> {
+    fn item<T: Item>(&mut self, item: &Commented<T>, separator: &str) -> Result<(), PrintError> {
+        self.comment_lines(&item.comments.before)?;
+        let mut inside = item.comments.inside.as_slice();
+        if !item.has_block() {
+            self.comment_lines(inside)?;
+            inside = &[];
+        }
+        self.new_line();
+        item.print(self, inside)?;
+        self.text.push_str(separator);
+        for (index, comment) in item.comments.after.iter().enumerate() {
+            if let Comment::Line(text) = comment
+                && index + 1 < item.comments.after.len()
+            {
+                return Err(PrintError::InvalidComment(text.clone()));
+            }
+            self.text.push(' ');
+            self.comment(comment)?;
+        }
+        Ok(())
+    }
+
+    fn comment_lines(&mut self, comments: &[Comment]) -> Result<(), PrintError> {
+        for comment in comments {
+            self.new_line();
+            self.comment(comment)?;
+        }
+        Ok(())
+    }
+
+    fn comment(&mut self, comment: &Comment) -> Result<(), PrintError> {
+        let (text, printed) = match comment {
+            Comment::Line(text) => (text, format!("//{text}")),
+            Comment::Block(text) => (text, format!("/*{text}*/")),
+        };
+        let is_valid = match comment {
+            Comment::Line(text) => !text.contains('\n'),
+            Comment::Block(_) => matches!(
+                Span::from(printed.as_str()).lex_all().as_deref(),
+                Ok([Token::BlockComment(_)])
+            ),
+        };
+        if !is_valid {
+            return Err(PrintError::InvalidComment(text.clone()));
+        }
+        self.text.push_str(&printed);
+        Ok(())
+    }
+
+    fn bsn(&mut self, bsn: &Commented<Bsn>) -> Result<(), PrintError> {
+        self.comment_lines(&bsn.comments.before)?;
         let mut after_unit_type = false;
         for entry in &bsn.entries {
-            self.new_line();
             if after_unit_type
                 && let BsnEntry::FromTemplatePatch(BsnType { path, .. })
                 | BsnEntry::RelatedSceneList {
                     relationship_target_path: path,
                     ..
-                } = entry
+                } = &entry.node
             {
                 reject_leading_colon(path)?;
             }
-            self.entry(entry)?;
+            self.item(entry, "")?;
             after_unit_type = matches!(
-                entry,
+                &entry.node,
                 BsnEntry::FromTemplatePatch(BsnType {
                     fields: BsnFields::Unit,
                     ..
                 })
             );
         }
-        Ok(())
+        self.comment_lines(&bsn.comments.inside)?;
+        self.comment_lines(&bsn.comments.after)
     }
 
-    fn entry(&mut self, entry: &BsnEntry) -> Result<(), PrintError> {
+    fn entry(&mut self, entry: &BsnEntry, inside: &[Comment]) -> Result<(), PrintError> {
         match entry {
             BsnEntry::Name(name) => {
                 self.text.push('#');
@@ -83,19 +191,23 @@ impl Printer {
                 self.string(&path.0);
                 Ok(())
             }
-            BsnEntry::FromTemplatePatch(value) => self.bsn_type(value),
+            BsnEntry::FromTemplatePatch(value) => self.bsn_type(value, inside),
             BsnEntry::RelatedSceneList {
                 relationship_target_path,
                 scene_list,
             } => {
                 self.path(relationship_target_path)?;
                 self.text.push(' ');
-                self.scene_list(scene_list)
+                self.scene_list(scene_list, inside)
             }
         }
     }
 
-    fn scene_list(&mut self, scene_list: &BsnSceneList) -> Result<(), PrintError> {
+    fn scene_list(
+        &mut self,
+        scene_list: &BsnSceneList,
+        inside: &[Comment],
+    ) -> Result<(), PrintError> {
         let scenes = &scene_list.0 .0;
         self.text.push('[');
         self.depth += 1;
@@ -107,15 +219,16 @@ impl Printer {
                 self.text.push_str("--");
             }
         }
+        self.comment_lines(inside)?;
         self.depth -= 1;
-        if !scenes.is_empty() {
+        if !scenes.is_empty() || !inside.is_empty() {
             self.new_line();
         }
         self.text.push(']');
         Ok(())
     }
 
-    fn bsn_type(&mut self, value: &BsnType) -> Result<(), PrintError> {
+    fn bsn_type(&mut self, value: &BsnType, inside: &[Comment]) -> Result<(), PrintError> {
         self.path(&value.path)?;
         if let Some(variant) = &value.variant {
             self.text.push_str("::");
@@ -124,20 +237,14 @@ impl Printer {
         match &value.fields {
             BsnFields::NamedFields(fields) => {
                 self.text.push(' ');
-                self.items(['{', '}'], " ", fields, Self::named_field)
+                self.items(['{', '}'], " ", fields, inside)
             }
-            BsnFields::UnnamedFields(values) => self.items(['(', ')'], "", values, Self::value),
+            BsnFields::UnnamedFields(values) => self.items(['(', ')'], "", values, inside),
             BsnFields::Unit => Ok(()),
         }
     }
 
-    fn named_field(&mut self, field: &BsnNamedField) -> Result<(), PrintError> {
-        self.ident(&field.name)?;
-        self.text.push_str(": ");
-        self.value(&field.value)
-    }
-
-    fn value(&mut self, value: &BsnValue) -> Result<(), PrintError> {
+    fn value(&mut self, value: &BsnValue, inside: &[Comment]) -> Result<(), PrintError> {
         match value {
             BsnValue::Float(value) if !value.is_finite() => {
                 return Err(PrintError::NonFiniteFloat(*value));
@@ -148,51 +255,65 @@ impl Printer {
             BsnValue::String(value) => self.string(value),
             BsnValue::Type(value) => {
                 reject_leading_colon(&value.path)?;
-                self.bsn_type(value)?;
+                self.bsn_type(value, inside)?;
             }
         }
         Ok(())
     }
 
     /// Prints comma-separated items on the current line if they fit, otherwise each on its own line.
-    fn items<T>(
+    fn items<T: Item>(
         &mut self,
         [open, close]: [char; 2],
         padding: &str,
-        items: &[T],
-        print: fn(&mut Self, &T) -> Result<(), PrintError>,
+        items: &[Commented<T>],
+        inside: &[Comment],
     ) -> Result<(), PrintError> {
         self.text.push(open);
-        if !items.is_empty() {
+        if self.single_line {
+            self.items_on_one_line(padding, items, inside)?;
+        } else {
             let start = self.text.len();
-            let was_single_line = core::mem::replace(&mut self.single_line, true);
-            self.text.push_str(padding);
-            for (index, item) in items.iter().enumerate() {
-                if index > 0 {
-                    self.text.push_str(", ");
-                }
-                print(self, item)?;
-                if self.column() > MAX_WIDTH {
-                    break;
-                }
-            }
-            self.text.push_str(padding);
-            self.single_line = was_single_line;
+            self.single_line = true;
+            self.overflows = false;
+            self.items_on_one_line(padding, items, inside)?;
+            self.single_line = false;
 
             // Leaves room for the closing delimiter and a comma.
-            if !self.single_line && self.column() + 2 > MAX_WIDTH {
+            let has_content = !items.is_empty() || !inside.is_empty();
+            if has_content && (self.overflows || self.column() + 2 > MAX_WIDTH) {
                 self.text.truncate(start);
                 self.depth += 1;
                 for item in items {
-                    self.new_line();
-                    print(self, item)?;
-                    self.text.push(',');
+                    self.item(item, ",")?;
                 }
+                self.comment_lines(inside)?;
                 self.depth -= 1;
                 self.new_line();
             }
         }
         self.text.push(close);
+        Ok(())
+    }
+
+    fn items_on_one_line<T: Item>(
+        &mut self,
+        padding: &str,
+        items: &[Commented<T>],
+        inside: &[Comment],
+    ) -> Result<(), PrintError> {
+        self.overflows |= !inside.is_empty();
+        for (index, item) in items.iter().enumerate() {
+            self.overflows |= !item.comments.is_empty() || self.column() > MAX_WIDTH;
+            if self.overflows {
+                return Ok(());
+            }
+            self.text.push_str(if index == 0 { padding } else { ", " });
+            item.print(self, &[])?;
+        }
+        if !items.is_empty() {
+            self.text.push_str(padding);
+        }
         Ok(())
     }
 
@@ -269,7 +390,10 @@ mod tests {
         parse_stream::ParseStream,
         print::PrintError,
         span::Span,
-        types::{Bsn, BsnEntry, BsnFields, BsnRoot, BsnType, BsnValue, Path},
+        types::{
+            Bsn, BsnEntry, BsnFields, BsnRoot, BsnType, BsnValue, Comment, Commented, Comments,
+            Path,
+        },
     };
 
     fn parse(text: &str) -> BsnRoot {
@@ -286,13 +410,14 @@ mod tests {
     }
 
     fn print_entries(entries: Vec<BsnEntry>) -> Result<String, PrintError> {
-        BsnRoot(Bsn { entries }).to_text()
+        let entries = entries.into_iter().map(Commented::from).collect();
+        BsnRoot(Bsn { entries }.into()).to_text()
     }
 
     fn print_value(value: BsnValue) -> Result<String, PrintError> {
         print_entries(vec![BsnEntry::FromTemplatePatch(BsnType::new(
             ["A"],
-            BsnFields::UnnamedFields(vec![value]),
+            BsnFields::UnnamedFields(vec![value.into()]),
         ))])
     }
 
@@ -389,11 +514,11 @@ Children [
             let BsnEntry::FromTemplatePatch(BsnType {
                 fields: BsnFields::UnnamedFields(values),
                 ..
-            }) = &parse(&printed).0.entries[0]
+            }) = &parse(&printed).0.entries[0].node
             else {
                 panic!("{printed}");
             };
-            let [BsnValue::Float(parsed)] = values[..] else {
+            let BsnValue::Float(parsed) = values[0].node else {
                 panic!("{printed}");
             };
             assert_eq!(parsed.to_bits(), value.to_bits(), "{printed}");
@@ -453,5 +578,104 @@ Children [
             ]),
             Err(PrintError::LeadingColon("b::B".to_string()))
         );
+    }
+
+    #[test]
+    fn comments_print_where_they_belong() {
+        assert_prints(
+            r#"// top
+            /* sun */ #Sun // name
+            Light { // light
+                color: Color(1, 2), // warm
+                /* two
+   lines */ range: 3 /* meters */,
+                // more to come
+            }
+            Children [ // first
+                A /* a */ -- // second
+                B
+                // end of second
+                --
+                C { /* nothing */ }
+                -- // end
+            ] // children
+            Empty [ // no entities
+            ]
+            // bottom"#,
+            r#"// top
+/* sun */
+#Sun // name
+Light {
+    // light
+    color: Color(1, 2), // warm
+    /* two
+   lines */
+    range: 3, /* meters */
+    // more to come
+}
+Children [
+    // first
+    A /* a */
+    --
+    // second
+    B
+    // end of second
+    --
+    C {
+        /* nothing */
+    }
+    // end
+] // children
+Empty [
+    // no entities
+]
+// bottom
+"#,
+        );
+        assert_prints("// only a comment", "// only a comment\n");
+        assert_prints(
+            "A(B(1, C(/* x */ 2)))",
+            "A(\n    B(\n        1,\n        C(\n            /* x */\n            2,\n        ),\n    ),\n)\n",
+        );
+    }
+
+    fn print_with_comments(value: BsnType, comments: Comments) -> Result<String, PrintError> {
+        let entries = vec![Commented {
+            node: BsnEntry::FromTemplatePatch(value),
+            comments,
+        }];
+        BsnRoot(Bsn { entries }.into()).to_text()
+    }
+
+    #[test]
+    fn inside_comments_of_a_type_without_fields_print_before_it() {
+        let comments = Comments {
+            inside: vec![Comment::Line(" kept".to_string())],
+            ..Default::default()
+        };
+        assert_eq!(
+            print_with_comments(BsnType::path(["A"]), comments).unwrap(),
+            "// kept\nA\n"
+        );
+    }
+
+    #[test]
+    fn comments_that_would_not_read_back_are_errors() {
+        let line = Comment::Line("a".to_string());
+        for comments in [
+            vec![Comment::Line("a\nb".to_string())],
+            vec![Comment::Block("a */ b".to_string())],
+            vec![Comment::Block("a /* b".to_string())],
+            vec![line.clone(), line],
+        ] {
+            let comments = Comments {
+                after: comments,
+                ..Default::default()
+            };
+            assert!(matches!(
+                print_with_comments(BsnType::path(["A"]), comments),
+                Err(PrintError::InvalidComment(_))
+            ));
+        }
     }
 }

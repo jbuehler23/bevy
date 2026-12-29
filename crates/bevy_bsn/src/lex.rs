@@ -51,6 +51,10 @@ pub enum Token {
     Hash,
     /// At: @
     At,
+    /// Line comment, without the slashes: // hello
+    LineComment(String),
+    /// Block comment, without the delimiters: /* hello */
+    BlockComment(String),
 }
 
 impl Token {
@@ -96,6 +100,8 @@ fn lex_token(input: Span) -> IResult<Span, SpannedToken> {
         lex_minus,
         lex_hash,
         lex_at,
+        lex_line_comment,
+        lex_block_comment,
     ))
     .parse(input)
 }
@@ -177,6 +183,31 @@ fn lex_hash(input: Span) -> IResult<Span, SpannedToken> {
 fn lex_at(input: Span) -> IResult<Span, SpannedToken> {
     let (rest, value) = tag("@")(input)?;
     Ok((rest, Token::At.spanned(value)))
+}
+
+fn lex_line_comment(input: Span) -> IResult<Span, SpannedToken> {
+    let (rest, value) = recognize(pair(tag("//"), take_while(|c| c != '\n'))).parse(input)?;
+    let text = value.fragment[2..].trim_end().to_owned();
+    Ok((rest, Token::LineComment(text).spanned(value)))
+}
+
+fn lex_block_comment(input: Span) -> IResult<Span, SpannedToken> {
+    let (mut rest, _) = tag("/*")(input.clone())?;
+    let mut depth = 1;
+    while depth > 0 {
+        let (after_text, _) = take_while(|c| c != '*' && c != '/')(rest)?;
+        let (after_delimiter, delimiter) =
+            alt((tag("*/"), tag("/*"), tag("*"), tag("/"))).parse(after_text)?;
+        match delimiter.fragment {
+            "*/" => depth -= 1,
+            "/*" => depth += 1,
+            _ => {}
+        }
+        rest = after_delimiter;
+    }
+    let value = Input::take(&input, rest.offset - input.offset);
+    let text = value.fragment[2..value.len() - 2].to_owned();
+    Ok((rest, Token::BlockComment(text).spanned(value)))
 }
 
 fn lex_int(input: Span) -> IResult<Span, SpannedToken> {
@@ -405,6 +436,32 @@ mod tests {
                 Token::DoubleMinus,
             ]
         );
+    }
+
+    #[test]
+    fn comments() {
+        assert_eq!(
+            Span::from("a//b /* c \r\n/* d // */ e /**/ /*/* f */ * / */ \"//g\" //")
+                .lex_all()
+                .unwrap(),
+            vec![
+                Token::Ident("a".to_string()),
+                Token::LineComment("b /* c".to_string()),
+                Token::BlockComment(" d // ".to_string()),
+                Token::Ident("e".to_string()),
+                Token::BlockComment(String::new()),
+                Token::BlockComment("/* f */ * / ".to_string()),
+                Token::StringLit("//g".to_string()),
+                Token::LineComment(String::new()),
+            ]
+        );
+    }
+
+    #[test]
+    fn unfinished_comments_are_rejected() {
+        for text in ["/", "/*", "/*/", "/* /* */"] {
+            assert!(Span::from(text).lex_all().is_err());
+        }
     }
 
     #[test]
