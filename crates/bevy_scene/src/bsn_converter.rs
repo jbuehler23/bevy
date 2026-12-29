@@ -13,6 +13,7 @@ use bevy_ecs::{
     name::Name,
     reflect::{ReflectComponent, ReflectFromTemplate, ReflectRelationshipTarget, ReflectTemplate},
 };
+use bevy_platform::collections::HashSet;
 use bevy_reflect::{
     convert::ReflectConvert, enums::VariantInfo, list::DynamicList, std_traits::ReflectDefault,
     NamedField, Reflect, ReflectFromPtr, ReflectFromReflect, TypeData, TypeInfo, TypePathTable,
@@ -112,6 +113,14 @@ pub enum DynamicSceneErrorKind {
         /// The name or index of the field, after the variant for an enum.
         field: String,
     },
+    /// A field is written more than once.
+    #[error("The field `{field}` of `{type_path}` is written twice")]
+    DuplicateField {
+        /// The path of the type.
+        type_path: &'static str,
+        /// The name of the field, after the variant for an enum.
+        field: String,
+    },
     /// The fields are written in another form than the type has.
     #[error("The type `{type_path}` has {expected}")]
     WrongFields {
@@ -161,6 +170,12 @@ pub enum DynamicSceneErrorKind {
         path: String,
         /// The reason.
         error: ParseAssetPathError,
+    },
+    /// A relationship target, such as `Children`, is written like a component.
+    #[error("`{path}` needs a list of related entities, such as `{path} [ #Name ]`")]
+    MissingRelatedEntities {
+        /// The path in the scene.
+        path: String,
     },
     /// A scene is included after other entries.
     #[error("The scene \"{path}\" must be included before all other entries of the entity")]
@@ -347,7 +362,10 @@ impl<'a> BsnConverter<'a> {
     }
 
     /// Finds the registered type that a path in a scene stands for.
-    pub fn find_type(&self, path: &str) -> Result<&'a TypeRegistration, DynamicSceneErrorKind> {
+    pub(crate) fn find_type(
+        &self,
+        path: &str,
+    ) -> Result<&'a TypeRegistration, DynamicSceneErrorKind> {
         if let Some(registration) = self
             .type_registry
             .get_with_type_path(path)
@@ -388,8 +406,14 @@ impl<'a> BsnConverter<'a> {
     }
 
     /// Converts a patch of a component.
-    pub fn convert_patch(&mut self, bsn_type: &BsnType) -> Result<DynamicPatch> {
+    pub(crate) fn convert_patch(&mut self, bsn_type: &BsnType) -> Result<DynamicPatch> {
         let (registration, variant) = self.find_type_and_variant(bsn_type)?;
+        if registration.contains::<ReflectRelationshipTarget>() {
+            return Err(DynamicSceneErrorKind::MissingRelatedEntities {
+                path: bsn_type.path.to_type_path(),
+            }
+            .into());
+        }
         let (registration, source) =
             if let Some(from_template) = registration.data::<ReflectFromTemplate>() {
                 let registration = self
@@ -476,20 +500,28 @@ impl<'a> BsnConverter<'a> {
                 VariantInfo::Unit(_) => FieldInfos::none(),
             };
             let fields = self.convert_field_list(fields, &field_infos, type_info, Some(variant))?;
-            let defaults = field_infos
-                .infos
-                .iter()
-                .enumerate()
-                .filter(|(index, _)| fields.iter().all(|(field, _)| field != index))
-                .filter_map(|(index, (_, _, info))| Some((index, self.type_data((*info)?)?)))
-                .collect();
-            return Ok(DynamicValue::Enum(DynamicEnumValue {
+            let mut defaults = Vec::new();
+            for (index, (name, _, info)) in field_infos.infos.iter().enumerate() {
+                if fields.iter().any(|(field, _)| *field == index) {
+                    continue;
+                }
+                let default = info.and_then(|info| self.type_data(info)).ok_or_else(|| {
+                    DynamicSceneErrorKind::MissingField {
+                        type_path,
+                        field: format!("{}.{name}", variant.name()),
+                    }
+                })?;
+                defaults.push((index, default));
+            }
+            let value = DynamicValue::Enum(DynamicEnumValue {
                 type_info,
                 variant,
                 fields,
                 defaults,
                 from_reflect: self.type_data(type_info),
-            }));
+            });
+            value.check_build()?;
+            return Ok(value);
         }
         if let Some(variant) = variant {
             return Err(DynamicSceneErrorKind::UnknownVariant {
@@ -538,6 +570,7 @@ impl<'a> BsnConverter<'a> {
                 .into())
             }
         };
+        let mut written = <HashSet<usize>>::default();
         fields
             .into_iter()
             .map(|(name, value, location)| {
@@ -555,10 +588,21 @@ impl<'a> BsnConverter<'a> {
                         kind: DynamicSceneErrorKind::UnknownField { type_path, field },
                     });
                 };
+                if !written.insert(index) {
+                    return Err(DynamicSceneError {
+                        location,
+                        kind: DynamicSceneErrorKind::DuplicateField { type_path, field },
+                    });
+                }
                 let (_, field_type_path, info) = field_infos.infos[index];
                 info.ok_or_else(|| wrong_value(field_type_path, value))
                     .and_then(|info| self.convert_value(value, info))
-                    .map(|value| (index, value))
+                    .and_then(|value| {
+                        if variant.is_some() {
+                            value.check_build()?;
+                        }
+                        Ok((index, value))
+                    })
                     .map_err(|error| error.or_at(location).in_field(type_info, field))
             })
             .collect()
@@ -607,20 +651,37 @@ impl<'a> BsnConverter<'a> {
         {
             return whole(value);
         }
-        if let TypeInfo::Enum(info) = type_info
-            && is_core_enum(type_info)
-            && let Some(variant @ VariantInfo::Tuple(some)) = info.variant("Some")
-            && let Some(item_info) = some.field_at(0).and_then(UnnamedField::type_info)
-        {
-            return Ok(DynamicValue::Enum(DynamicEnumValue {
+        self.convert_some(value, type_info)
+            .unwrap_or_else(|| Err(wrong_value(type_info.type_path(), value)))
+    }
+
+    /// Converts a value to an [`Option`] that has the value, if the type is an [`Option`].
+    fn convert_some(
+        &mut self,
+        value: &BsnValue,
+        type_info: &'static TypeInfo,
+    ) -> Option<Result<DynamicValue>> {
+        let TypeInfo::Enum(info) = type_info else {
+            return None;
+        };
+        if !is_core_enum(type_info) {
+            return None;
+        }
+        let variant = info.variant("Some")?;
+        let VariantInfo::Tuple(some) = variant else {
+            return None;
+        };
+        let item_info = some.field_at(0)?.type_info()?;
+        Some(self.convert_value(value, item_info).and_then(|value| {
+            value.check_build()?;
+            Ok(DynamicValue::Enum(DynamicEnumValue {
                 type_info,
                 variant,
-                fields: vec![(0, self.convert_value(value, item_info)?)],
+                fields: vec![(0, value)],
                 defaults: Vec::new(),
                 from_reflect: self.type_data(type_info),
-            }));
-        }
-        Err(wrong_value(type_info.type_path(), value))
+            }))
+        }))
     }
 
     fn convert_type_value(
@@ -639,17 +700,27 @@ impl<'a> BsnConverter<'a> {
                     .find_type(path)
                     .is_ok_and(|registration| registration.type_id() == type_info.type_id())
         };
-        if matches!(type_info, TypeInfo::Enum(_)) && bsn_type.variant.is_none() {
+        if let TypeInfo::Enum(info) = type_info
+            && bsn_type.variant.is_none()
+        {
             let variant = match path.rsplit_once("::") {
                 Some((path, variant)) => is_type(path).then_some(variant),
                 None => is_core_enum(type_info).then_some(path.as_str()),
             };
-            if let Some(variant) = variant {
+            if let Some(variant) = variant
+                && (info.contains_variant(variant) || !is_core_enum(type_info))
+            {
                 return self.convert_fields(&bsn_type.fields, Some(variant), type_info);
             }
         }
-        if !is_type(&path) {
-            return Err(wrong_value(type_info.type_path(), value));
+        let has_fields = matches!(
+            type_info,
+            TypeInfo::Struct(_) | TypeInfo::TupleStruct(_) | TypeInfo::Enum(_)
+        );
+        if !has_fields || !is_type(&path) {
+            return self
+                .convert_some(value, type_info)
+                .unwrap_or_else(|| Err(wrong_value(type_info.type_path(), value)));
         }
         let variant = bsn_type.variant.as_ref().map(|variant| variant.0.as_str());
         self.convert_fields(&bsn_type.fields, variant, type_info)
@@ -745,7 +816,9 @@ fn literal(value: &BsnValue, type_id: TypeId) -> Option<Box<dyn Reflect>> {
             int!(*value, i8, i16, i32, i64, i128, isize, u8, u16, u32, u64, u128, usize);
         }
         BsnValue::Float(value) if type_id == TypeId::of::<f32>() => {
-            return Some(Box::new(*value as f32));
+            let number = *value as f32;
+            let is_in_range = number.is_finite() && (number != 0.0 || *value == 0.0);
+            return is_in_range.then(|| Box::new(number) as Box<dyn Reflect>);
         }
         BsnValue::Float(value) if type_id == TypeId::of::<f64>() => {
             return Some(Box::new(*value));

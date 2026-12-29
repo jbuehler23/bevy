@@ -90,9 +90,9 @@ impl Scene for DynamicSceneEntry {
 /// Related entities in a [`DynamicScene`].
 pub struct DynamicRelatedScenes {
     /// The relationship between the entity and the related entities.
-    pub relationship_target: ReflectRelationshipTarget,
+    pub(crate) relationship_target: ReflectRelationshipTarget,
     /// The scenes of the related entities.
-    pub scenes: Vec<DynamicScene>,
+    pub(crate) scenes: Vec<DynamicScene>,
 }
 
 impl Scene for DynamicRelatedScenes {
@@ -243,13 +243,13 @@ impl ErasedTemplate for ReflectedComponent {
         context: &mut TemplateContext,
         bundle_writer: &mut BundleWriter,
     ) -> Result<(), BevyError> {
-        // SAFETY: the World is only used to register the component, which does not affect the entity location
-        let world = unsafe { context.entity.world_mut() };
-        // SAFETY: the caller always uses `bundle_writer` with the World of `context`
-        unsafe {
-            self.component
-                .push_to_bundle(world, bundle_writer, self.clone_value());
-        }
+        let value = self.clone_value();
+        context.entity.world_scope(|world| {
+            // SAFETY: the caller always uses `bundle_writer` with the World of `context`
+            unsafe {
+                self.component.push_to_bundle(world, bundle_writer, value);
+            }
+        });
         Ok(())
     }
 
@@ -349,6 +349,16 @@ impl DynamicValue {
         Ok(())
     }
 
+    /// Checks whether [`Self::build`] can create the value.
+    pub fn check_build(&self) -> Result<(), DynamicSceneErrorKind> {
+        match self {
+            Self::Whole(_) => Ok(()),
+            Self::Struct(value) => value.check_build(),
+            Self::Enum(value) => check_from_reflect(value.type_info, &value.from_reflect),
+            Self::Array(values) => values.iter().try_for_each(Self::check_build),
+        }
+    }
+
     /// Creates a value that does not depend on an existing one. An array becomes a [`DynamicArray`], as there is no general
     /// way to create the actual array.
     pub fn build(self) -> Result<Box<dyn PartialReflect>, DynamicSceneErrorKind> {
@@ -368,6 +378,27 @@ impl DynamicValue {
 }
 
 impl DynamicStructValue {
+    fn check_build(&self) -> Result<(), DynamicSceneErrorKind> {
+        if self.default.is_some() {
+            return Ok(());
+        }
+        let name = |index| match self.type_info {
+            TypeInfo::Struct(info) => info.field_at(index).map(|field| field.name().to_string()),
+            TypeInfo::TupleStruct(info) => info.field_at(index).map(|_| index.to_string()),
+            _ => None,
+        };
+        for (index, field) in (0..).map_while(|index| Some((index, name(index)?))) {
+            let Some((_, value)) = self.fields.iter().find(|(field, _)| *field == index) else {
+                return Err(DynamicSceneErrorKind::MissingField {
+                    type_path: self.type_info.type_path(),
+                    field,
+                });
+            };
+            value.check_build()?;
+        }
+        check_from_reflect(self.type_info, &self.from_reflect)
+    }
+
     fn build(self) -> Result<Box<dyn Reflect>, DynamicSceneErrorKind> {
         if let Some(default) = &self.default {
             let mut value = default.default();
@@ -467,6 +498,18 @@ fn build_fields(
             })
         })
         .collect()
+}
+
+fn check_from_reflect(
+    type_info: &'static TypeInfo,
+    from_reflect: &Option<ReflectFromReflect>,
+) -> Result<(), DynamicSceneErrorKind> {
+    if from_reflect.is_some() {
+        return Ok(());
+    }
+    Err(DynamicSceneErrorKind::CannotConstruct {
+        type_path: type_info.type_path(),
+    })
 }
 
 pub(crate) fn from_reflect(

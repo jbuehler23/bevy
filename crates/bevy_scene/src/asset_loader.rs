@@ -17,7 +17,7 @@ use thiserror::Error;
 /// An [`AssetLoader`] that loads `.bsn` files as [`ScenePatch`] assets.
 ///
 /// Included scenes are dependencies of the scene. Assets in the fields of components start loading together with the scene,
-/// but the scene does not wait for them.
+/// but the scene does not wait for them. If an included scene is loaded again, the scenes that include it are too.
 #[derive(TypePath)]
 pub struct BsnLoader {
     type_registry: AppTypeRegistry,
@@ -77,7 +77,8 @@ impl AssetLoader for BsnLoader {
 #[cfg(test)]
 mod tests {
     use crate::{
-        self as bevy_scene, bsn, CachedSceneAsset, Scene, ScenePatch, ScenePlugin, WorldSceneExt,
+        self as bevy_scene, bsn, CachedSceneAsset, Scene, ScenePatch, ScenePatchInstance,
+        ScenePlugin, WorldSceneExt,
     };
     use bevy_app::{App, TaskPoolPlugin};
     use bevy_asset::{
@@ -85,10 +86,11 @@ mod tests {
             memory::{Dir, MemoryAssetReader},
             AssetSourceBuilder, AssetSourceId,
         },
-        Asset, AssetApp, AssetPlugin, AssetServer, Handle, LoadState,
+        Asset, AssetApp, AssetPlugin, AssetServer, Assets, Handle, LoadState,
     };
-    use bevy_ecs::{prelude::*, template::TemplateContext};
+    use bevy_ecs::{prelude::*, reflect::ReflectComponentFns, template::TemplateContext};
     use bevy_reflect::{prelude::*, TypePath};
+    use core::any::TypeId;
     use std::path::Path;
 
     #[derive(Component, Reflect, Default, Clone, PartialEq, Debug)]
@@ -103,6 +105,8 @@ mod tests {
         tags: [u32; 2],
         corners: Vec<[Spot; 2]>,
         target: Option<f64>,
+        mark: Option<Spot>,
+        mood: Option<Mood>,
     }
 
     #[derive(Reflect, Default, Clone, PartialEq, Debug)]
@@ -130,6 +134,14 @@ mod tests {
             at: Spot,
         },
         Tired(f32, u32),
+        Lost {
+            need: Need,
+        },
+    }
+
+    #[derive(Reflect, Clone, PartialEq, Debug)]
+    struct Need {
+        a: u32,
     }
 
     #[derive(Component, Reflect, Default, Debug)]
@@ -307,6 +319,8 @@ mod tests {
                 tags: [4, 5],
                 corners: vec![[spot(0.0, 0.0), spot(1.0, 0.0)]],
                 target: Some(6.0),
+                mark: None,
+                mood: None,
             }
         );
         assert_eq!(entity.get::<Pair>(), Some(&Pair(7, 0.0)));
@@ -334,9 +348,29 @@ mod tests {
             ),
             ("Mood::Tired(1.0)", Mood::Tired(1.0, 0)),
             ("Mood::Tired(1.0, 2) Mood::Tired(3.0)", Mood::Tired(3.0, 2)),
+            (
+                "Mood::Lost { need: Need { a: 1 } }",
+                Mood::Lost {
+                    need: Need { a: 1 },
+                },
+            ),
         ] {
             let (app, entity) = spawn_text(text);
             assert_eq!(app.world().get::<Mood>(entity), Some(&mood), "{text}");
+        }
+    }
+
+    #[test]
+    fn optional_structs_and_enums() {
+        for text in [
+            "Stats { mark: Spot { x: 1.0 }, mood: Mood::Tired(2.0) }",
+            "Stats { mark: Some(Spot { x: 1.0 }), mood: Some(Mood::Tired(2.0)) }",
+            "Stats { mark: Option::Some(Spot { x: 1.0 }), mood: Mood::Tired(2.0), target: None }",
+        ] {
+            let (app, entity) = spawn_text(text);
+            let stats = app.world().get::<Stats>(entity).unwrap();
+            assert_eq!(stats.mark, Some(Spot { x: 1.0, y: 0.0 }));
+            assert_eq!(stats.mood, Some(Mood::Tired(2.0, 0)));
         }
     }
 
@@ -466,6 +500,204 @@ mod tests {
         assert_eq!(app.world().get::<Pair>(after).unwrap().0, 2);
     }
 
+    fn set(dir: &Dir, app: &App, path: &'static str, text: &str) {
+        dir.insert_asset_text(Path::new(path), text);
+        app.world().resource::<AssetServer>().reload(path);
+    }
+
+    /// Spawns `a.bsn` and returns its [`Pair`] and whether it has a [`Marker`].
+    fn spawn_a(app: &mut App) -> (Option<Pair>, bool) {
+        let entity = spawn(app, CachedSceneAsset::from("a.bsn"));
+        let entity = app.world().entity(entity);
+        (entity.get::<Pair>().cloned(), entity.contains::<Marker>())
+    }
+
+    #[test]
+    fn scenes_are_loaded_again_when_an_included_file_changes() {
+        let (mut app, dir) = test_app(&[
+            ("c.bsn", "Pair(1, 1.0)"),
+            ("b.bsn", ":\"c.bsn\""),
+            ("a.bsn", ":\"b.bsn\" Pair(2)"),
+        ]);
+        let _handle: Handle<ScenePatch> = app.world().resource::<AssetServer>().load("a.bsn");
+        assert_eq!(spawn_a(&mut app), (Some(Pair(2, 1.0)), false));
+        set(&dir, &app, "c.bsn", "Pair(1, 9.0) Marker");
+        update(&mut app);
+        assert_eq!(spawn_a(&mut app), (Some(Pair(2, 9.0)), true));
+        set(&dir, &app, "c.bsn", "Marker");
+        update(&mut app);
+        assert_eq!(spawn_a(&mut app), (Some(Pair(2, 0.0)), true));
+
+        for (value, paths) in [
+            (3, ["a.bsn", "c.bsn"]),
+            (4, ["c.bsn", "a.bsn"]),
+            (5, ["c.bsn", "b.bsn"]),
+        ] {
+            let c = format!("Pair(0, {value}.0)");
+            let a = format!(":\"b.bsn\" Pair({value})");
+            dir.insert_asset_text(Path::new("a.bsn"), &a);
+            dir.insert_asset_text(Path::new("c.bsn"), &c);
+            for path in paths {
+                app.world().resource::<AssetServer>().reload(path);
+            }
+            update(&mut app);
+            assert_eq!(spawn_a(&mut app), (Some(Pair(value, value as f32)), false));
+        }
+    }
+
+    #[test]
+    fn a_scene_is_not_mixed_with_a_file_that_is_loading() {
+        let (mut app, dir) = test_app(&[
+            ("b.bsn", "Pair(1, 1.0) Mood::Tired(1.0, 1)"),
+            ("a.bsn", ":\"b.bsn\" Pair(0)"),
+        ]);
+        let _handle: Handle<ScenePatch> = app.world().resource::<AssetServer>().load("a.bsn");
+        update(&mut app);
+        set(&dir, &app, "b.bsn", "Pair(1, 2.0) Mood::Tired(2.0, 2)");
+        let mut entities = Vec::new();
+        for _ in 0..20 {
+            app.update();
+            std::thread::sleep(core::time::Duration::from_millis(1));
+            let scene = CachedSceneAsset::from("a.bsn");
+            entities.push(app.world_mut().queue_spawn_scene(scene).id());
+        }
+        update(&mut app);
+        for entity in &entities {
+            let pair = app.world().get::<Pair>(*entity).unwrap();
+            let mood = app.world().get::<Mood>(*entity).unwrap();
+            assert_eq!(mood, &Mood::Tired(pair.1, pair.1 as u32));
+        }
+        let last = app.world().get::<Pair>(*entities.last().unwrap());
+        assert_eq!(last, Some(&Pair(0, 2.0)));
+    }
+
+    #[test]
+    fn a_broken_included_file_can_be_repaired() {
+        let (mut app, dir) = test_app(&[("b.bsn", "Pair("), ("a.bsn", ":\"b.bsn\" Marker")]);
+        let _handle: Handle<ScenePatch> = app.world().resource::<AssetServer>().load("a.bsn");
+        update(&mut app);
+        set(&dir, &app, "b.bsn", "Pair(1)");
+        update(&mut app);
+        assert_eq!(spawn_a(&mut app), (Some(Pair(1, 0.0)), true));
+        set(&dir, &app, "b.bsn", "Pair(");
+        update(&mut app);
+        assert_eq!(spawn_a(&mut app), (Some(Pair(1, 0.0)), true));
+    }
+
+    #[test]
+    fn files_that_include_themselves_are_not_resolved() {
+        for files in [
+            [("a.bsn", ":\"a.bsn\" Pair(1)"), ("b.bsn", "Marker")],
+            [
+                ("a.bsn", "Pair(1) Children [ :\"a.bsn\" ]"),
+                ("b.bsn", "Marker"),
+            ],
+            [("a.bsn", ":\"b.bsn\" Pair(1)"), ("b.bsn", ":\"a.bsn\"")],
+        ] {
+            let (mut app, dir) = test_app(&files);
+            let handle: Handle<ScenePatch> = app.world().resource::<AssetServer>().load("a.bsn");
+            assert_eq!(spawn_a(&mut app), (None, false));
+            let patches = app.world().resource::<Assets<ScenePatch>>();
+            assert!(patches.get(&handle).unwrap().resolved.is_none());
+            set(&dir, &app, "a.bsn", "Pair(2)");
+            update(&mut app);
+            assert_eq!(spawn_a(&mut app), (Some(Pair(2, 0.0)), false));
+        }
+    }
+
+    #[test]
+    fn a_changed_file_can_start_or_stop_including_itself() {
+        let (mut app, dir) = test_app(&[("b.bsn", "Marker"), ("a.bsn", ":\"b.bsn\" Pair(1)")]);
+        let assets = app.world().resource::<AssetServer>();
+        let _handles: [Handle<ScenePatch>; 2] = [assets.load("a.bsn"), assets.load("b.bsn")];
+        update(&mut app);
+        set(&dir, &app, "b.bsn", ":\"a.bsn\"");
+        update(&mut app);
+        assert_eq!(spawn_a(&mut app), (Some(Pair(1, 0.0)), true));
+        let error = app
+            .world_mut()
+            .spawn_scene(CachedSceneAsset::from("b.bsn"))
+            .err()
+            .unwrap();
+        assert_eq!(
+            error.to_string(),
+            "The cached scene b.bsn has not been resolved."
+        );
+        set(&dir, &app, "a.bsn", "Pair(3)");
+        update(&mut app);
+        let entity = app.world_mut().spawn_scene(CachedSceneAsset::from("b.bsn"));
+        assert_eq!(entity.unwrap().get::<Pair>(), Some(&Pair(3, 0.0)));
+    }
+
+    #[test]
+    fn variants_replace_the_value_of_a_file() {
+        let (mut app, _) = test_app(&[("scene.bsn", "Mood::Tired(1.0) Pair(1)")]);
+        let entity = spawn(
+            &mut app,
+            bsn! { :"scene.bsn" Mood::Angry { level: 2, at: Spot { x: 1.0 } } },
+        );
+        assert_eq!(
+            app.world().get::<Mood>(entity),
+            Some(&Mood::Angry {
+                level: 2,
+                at: Spot { x: 1.0, y: 0.0 }
+            })
+        );
+        assert_eq!(app.world().get::<Pair>(entity), Some(&Pair(1, 0.0)));
+    }
+
+    #[test]
+    fn deep_files_can_be_spawned() {
+        let levels = 47;
+        let text = format!(
+            "{}Pair(1){}",
+            "Children [".repeat(levels),
+            "]".repeat(levels)
+        );
+        let (mut app, mut entity) = spawn_text(&text);
+        for _ in 0..levels {
+            entity = app.world().get::<Children>(entity).unwrap()[0];
+        }
+        assert!(app.world_mut().get::<Pair>(entity).is_some());
+    }
+
+    #[test]
+    fn an_entity_can_move_while_its_components_are_registered() {
+        #[derive(Component, Default)]
+        struct Extra;
+
+        let (mut app, _) = test_app(&[("scene.bsn", "Marker Pair(1)")]);
+        let registry = app.world().resource::<AppTypeRegistry>().clone();
+        let mut functions = ReflectComponentFns::new::<Pair>();
+        functions.register_component = |world| {
+            let entities = world
+                .query_filtered::<Entity, With<ScenePatchInstance>>()
+                .iter(world)
+                .collect::<Vec<_>>();
+            for entity in entities {
+                world.entity_mut(entity).insert(Extra);
+            }
+            world.register_component::<Pair>()
+        };
+        registry
+            .write()
+            .get_mut(TypeId::of::<Pair>())
+            .unwrap()
+            .insert(ReflectComponent::new(functions));
+        let handle: Handle<ScenePatch> = app.world().resource::<AssetServer>().load("scene.bsn");
+        let entities = [(); 3].map(|_| {
+            app.world_mut()
+                .spawn(ScenePatchInstance(handle.clone()))
+                .id()
+        });
+        update(&mut app);
+        for entity in entities {
+            let entity = app.world().entity(entity);
+            assert_eq!(entity.get::<Pair>(), Some(&Pair(1, 0.0)));
+            assert!(entity.contains::<Marker>() && entity.contains::<Extra>());
+        }
+    }
+
     #[test]
     fn load_errors_name_the_file_and_the_place() {
         const TESTS: &str = "bevy_scene::asset_loader::tests";
@@ -529,6 +761,46 @@ mod tests {
             (
                 "Marker\n:\"b.bsn\"",
                 "The scene \"b.bsn\" must be included before all other entries of the entity. Line 2, column 1",
+            ),
+            (
+                "Stats { armor: 1, title: \"a\", armor: 2 }",
+                "The field `armor` of `{TESTS}::Stats` is written twice. Line 1, column 31",
+            ),
+            (
+                "Stats { health: 1e39 }",
+                "In the field `health` of `{TESTS}::Stats`: Expected `f32`, found the number `1e39`. Line 1, column 9",
+            ),
+            (
+                "Stats { health: 1.0e-60 }",
+                "In the field `health` of `{TESTS}::Stats`: Expected `f32`, found the number `1e-60`. Line 1, column 9",
+            ),
+            (
+                "Stats { armor: u8 }",
+                "In the field `armor` of `{TESTS}::Stats`: Expected `u8`, found `u8`. Line 1, column 9",
+            ),
+            (
+                "Stats { title: String }",
+                "In the field `title` of `{TESTS}::Stats`: Expected `alloc::string::String`, found `String`. Line 1, column 9",
+            ),
+            (
+                "Stats { path: Vec }",
+                "In the field `path` of `{TESTS}::Stats`: Expected `alloc::vec::Vec<{TESTS}::Spot>`, found `Vec`. Line 1, column 9",
+            ),
+            (
+                "Stats { mark: Pair }",
+                "In the field `mark` of `{TESTS}::Stats`: Expected `{TESTS}::Spot`, found `Pair`. Line 1, column 9",
+            ),
+            (
+                "Mood::Lost",
+                "The field `Lost.need` of `{TESTS}::Mood` is missing and has no reflected `Default`. Line 1, column 1",
+            ),
+            (
+                "Mood::Lost { need: Need }",
+                "In the field `Lost.need` of `{TESTS}::Mood`: The field `a` of `{TESTS}::Need` is missing and has no reflected `Default`. Line 1, column 14",
+            ),
+            (
+                "Children Children [ Marker ]",
+                "`Children` needs a list of related entities, such as `Children [ #Name ]`. Line 1, column 1",
             ),
             (
                 "Poster(\"a.png#\")",
