@@ -320,7 +320,64 @@ impl EditorStatusItems {
     }
 }
 
-/// Adds and removes rows of the editor presentation and items of its status bar on an [`App`].
+/// A tool at the right of the scene pane header, such as a button that chooses what a drag in the
+/// viewport does, built by a scene function.
+pub struct ScenePaneTool {
+    order: i32,
+    scene: SceneFn,
+}
+
+impl ScenePaneTool {
+    /// A tool placed by `order` among the others, lowest first from the left.
+    pub fn new<S: Scene>(order: i32, scene: impl Fn() -> S + Send + Sync + 'static) -> Self {
+        Self {
+            order,
+            scene: boxed_scene(scene),
+        }
+    }
+}
+
+/// The tools at the right of the scene pane header by key.
+///
+/// They are shown left to right by ascending order, and tools of equal order in registration
+/// order. [`EditorViewportPlugin`](crate::EditorViewportPlugin) registers buttons under
+/// [`MOVE`](Self::MOVE), [`ROTATE`](Self::ROTATE), [`SCALE`](Self::SCALE) and
+/// [`GRID`](Self::GRID) with the orders 0, 10, 20 and 30. A tool whose registration did not change
+/// keeps its entities when this changes.
+#[derive(Resource, Default)]
+pub struct ScenePaneTools {
+    slots: Slots<()>,
+}
+
+impl ScenePaneTools {
+    /// The key of the button that shows the handles for moving.
+    pub const MOVE: &'static str = "editor.tool.move";
+    /// The key of the button that shows the handles for rotating.
+    pub const ROTATE: &'static str = "editor.tool.rotate";
+    /// The key of the button that shows the handles for scaling.
+    pub const SCALE: &'static str = "editor.tool.scale";
+    /// The key of the button that shows and hides the grid.
+    pub const GRID: &'static str = "editor.viewport.grid";
+
+    /// Registers `tool` under `key`, replacing the tool registered there.
+    pub fn insert(&mut self, key: impl Into<String>, tool: ScenePaneTool) -> &mut Self {
+        self.slots.insert(key.into(), (), tool.order, tool.scene);
+        self
+    }
+
+    /// Removes the tool under `key`. Returns whether there was one.
+    pub fn remove(&mut self, key: &str) -> bool {
+        self.slots.remove(key)
+    }
+
+    /// The keys of the tools, left to right.
+    pub fn keys(&self) -> Vec<&str> {
+        self.slots.keys(())
+    }
+}
+
+/// Adds and removes rows of the editor presentation, items of its status bar and tools of its scene
+/// pane on an [`App`].
 pub trait EditorShellAppExt {
     /// Registers `row` in [`EditorRows`] under `key`.
     fn add_editor_row(&mut self, key: impl Into<String>, row: EditorRow) -> &mut Self;
@@ -337,6 +394,12 @@ pub trait EditorShellAppExt {
 
     /// Removes the item under `key` from [`EditorStatusItems`].
     fn remove_editor_status_item(&mut self, key: &str) -> &mut Self;
+
+    /// Registers `tool` in [`ScenePaneTools`] under `key`.
+    fn add_scene_pane_tool(&mut self, key: impl Into<String>, tool: ScenePaneTool) -> &mut Self;
+
+    /// Removes the tool under `key` from [`ScenePaneTools`].
+    fn remove_scene_pane_tool(&mut self, key: &str) -> &mut Self;
 }
 
 impl EditorShellAppExt for App {
@@ -371,6 +434,20 @@ impl EditorShellAppExt for App {
             .remove(key);
         self
     }
+
+    fn add_scene_pane_tool(&mut self, key: impl Into<String>, tool: ScenePaneTool) -> &mut Self {
+        self.world_mut()
+            .get_resource_or_init::<ScenePaneTools>()
+            .insert(key, tool);
+        self
+    }
+
+    fn remove_scene_pane_tool(&mut self, key: &str) -> &mut Self {
+        self.world_mut()
+            .get_resource_or_init::<ScenePaneTools>()
+            .remove(key);
+        self
+    }
 }
 
 /// The container of the rows at one position of the editor presentation.
@@ -380,6 +457,33 @@ pub(crate) struct EditorRowSlot(pub(crate) EditorRowPosition);
 /// The container of the items on one side of the status bar.
 #[derive(Component, Clone, Copy, Debug, Default)]
 pub(crate) struct EditorStatusSlot(pub(crate) EditorStatusSide);
+
+/// The container of the tools in the scene pane header.
+#[derive(Component, Clone, Copy, Debug, Default)]
+pub(crate) struct ScenePaneToolSlot;
+
+pub(crate) fn build_scene_pane_tools(
+    tools: Res<ScenePaneTools>,
+    mut containers: Query<(Entity, Ref<ScenePaneToolSlot>, &mut BuiltSlots)>,
+    mut focus: Option<ResMut<InputFocus>>,
+    parents: Query<&ChildOf>,
+    mut commands: Commands,
+) {
+    for (container, slot, mut built) in &mut containers {
+        if tools.is_changed() || slot.is_added() {
+            let built = &mut *built;
+            rebuild(
+                &tools.slots,
+                (),
+                container,
+                built,
+                &mut focus,
+                &parents,
+                &mut commands,
+            );
+        }
+    }
+}
 
 pub(crate) fn build_rows(
     rows: Res<EditorRows>,
@@ -441,6 +545,14 @@ impl core::fmt::Debug for EditorStatusItems {
         f.debug_struct("EditorStatusItems")
             .field("left", &self.keys(EditorStatusSide::Left))
             .field("right", &self.keys(EditorStatusSide::Right))
+            .finish()
+    }
+}
+
+impl core::fmt::Debug for ScenePaneTools {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("ScenePaneTools")
+            .field("keys", &self.keys())
             .finish()
     }
 }

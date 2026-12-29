@@ -70,7 +70,7 @@ use crate::{
     EditorPlugin, EditorShellAppExt, Quit, ScenePaneMenus, ScenePaneSelector,
 };
 
-fn test_app() -> App {
+pub(crate) fn test_app() -> App {
     test_app_with(|_| {})
 }
 
@@ -133,7 +133,7 @@ fn inherit_visibility(
     }
 }
 
-fn show_editor(app: &mut App) {
+pub(crate) fn show_editor(app: &mut App) {
     app.update();
     let world = app.world_mut();
     world
@@ -147,19 +147,19 @@ fn show_editor(app: &mut App) {
     app.update();
 }
 
-fn single<F: bevy_ecs::query::QueryFilter>(app: &mut App) -> Entity {
+pub(crate) fn single<F: bevy_ecs::query::QueryFilter>(app: &mut App) -> Entity {
     let world = app.world_mut();
     world.query_filtered::<Entity, F>().single(world).unwrap()
 }
 
-fn text_under(world: &World, entity: Entity) -> String {
+pub(crate) fn text_under(world: &World, entity: Entity) -> String {
     core::iter::once(entity)
         .chain(descendants(world, entity))
         .find_map(|entity| world.get::<Text>(entity).map(|text| text.0.clone()))
         .unwrap_or_default()
 }
 
-fn descendants(world: &World, entity: Entity) -> Vec<Entity> {
+pub(crate) fn descendants(world: &World, entity: Entity) -> Vec<Entity> {
     let mut found = Vec::new();
     for &child in world.get::<Children>(entity).into_iter().flatten() {
         found.push(child);

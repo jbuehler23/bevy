@@ -105,6 +105,8 @@ plugin_group! {
         bevy_inspector::diagnostic_list:::InspectorDiagnosticsPlugin,
         #[cfg(feature = "bevy_editor")]
         bevy_editor:::EditorPlugin,
+        #[cfg(feature = "bevy_editor")]
+        bevy_editor:::EditorViewportPlugin,
         #[plugin_group]
         #[cfg(feature = "bevy_ui_widgets")]
         bevy_ui_widgets:::UiWidgetsPlugins,

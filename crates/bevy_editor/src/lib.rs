@@ -23,6 +23,9 @@
 //! [`EditorStatusItems`]: the [`InspectorMode`], and the frame rate and frame time when
 //! `FrameTimeDiagnosticsPlugin` is added.
 //!
+//! [`EditorViewportPlugin`] fills the scene pane in the middle with a viewport that shows the scene
+//! through a camera of the editor. Without it the pane shows the app.
+//!
 //! [`InspectorMode`]: bevy_inspector::InspectorMode
 
 extern crate alloc;
@@ -30,6 +33,7 @@ extern crate alloc;
 mod menu;
 mod rows;
 mod status;
+mod viewport;
 
 #[cfg(test)]
 mod tests;
@@ -38,12 +42,16 @@ pub use bevy_operations as operations;
 pub use menu::*;
 pub use rows::{
     EditorRow, EditorRowPosition, EditorRows, EditorShellAppExt, EditorStatusItem,
-    EditorStatusItems, EditorStatusSide,
+    EditorStatusItems, EditorStatusSide, ScenePaneTool, ScenePaneTools,
 };
 pub use status::EditorStatusBar;
+pub use viewport::*;
 
 use menu::{build_menu_row, EditorMenuBar, ScenePaneMenuBar};
-use rows::{build_rows, build_status_items, BuiltSlots, EditorRowSlot};
+use rows::{
+    build_rows, build_scene_pane_tools, build_status_items, BuiltSlots, EditorRowSlot,
+    ScenePaneToolSlot,
+};
 
 use bevy_app::{App, AppExit, Plugin, PostUpdate, PreUpdate, Update};
 use bevy_asset::embedded_asset;
@@ -91,7 +99,7 @@ use bevy_scene::prelude::*;
 use bevy_text::{FontSourceTemplate, FontWeight};
 use bevy_ui::{
     px, widget::ImageNode, AlignItems, FlexDirection, InteractionDisabled, JustifyContent, Node,
-    PositionType, UiRect, UiSystems,
+    Overflow, UiRect, UiSystems,
 };
 use bevy_ui_widgets::{popover::PopoverSide, DockSystems};
 
@@ -126,6 +134,7 @@ impl Plugin for EditorPlugin {
             .init_resource::<ScenePaneMenus>()
             .init_resource::<EditorRows>()
             .init_resource::<EditorStatusItems>()
+            .init_resource::<ScenePaneTools>()
             .add_editor_row(EditorRows::MENU_BAR, EditorRow::above(0, menu_bar))
             .add_editor_row(
                 EditorRows::STATUS_BAR,
@@ -184,6 +193,7 @@ impl Plugin for EditorPlugin {
                 (
                     build_rows.run_if(any_with_component::<EditorRowSlot>),
                     build_status_items.run_if(any_with_component::<rows::EditorStatusSlot>),
+                    build_scene_pane_tools.run_if(any_with_component::<ScenePaneToolSlot>),
                     build_menu_row::<EditorMenuBar>,
                     build_menu_row::<ScenePaneMenuBar>,
                 )
@@ -336,7 +346,8 @@ fn scene_pane_header() -> impl Scene {
             flex_grow: 1.0,
             flex_direction: FlexDirection::Row,
             align_items: AlignItems::Center,
-            justify_content: JustifyContent::Center,
+            column_gap: px(8),
+            min_width: px(0),
         }
         InheritableThemeTextColor(tokens::PANE_HEADER_TEXT)
         InheritableFont {
@@ -347,8 +358,8 @@ fn scene_pane_header() -> impl Scene {
         Children [
             @FeathersMenu
             Node {
-                position_type: PositionType::Absolute,
-                left: px(0),
+                flex_grow: 1.0,
+                flex_basis: px(0),
                 height: px(PANE_SELECTOR_HEIGHT),
             }
             Children [
@@ -382,10 +393,25 @@ fn scene_pane_header() -> impl Scene {
             --
             ScenePaneMenuBar
             Node {
+                min_width: px(0),
+                overflow: Overflow::clip(),
                 flex_direction: FlexDirection::Row,
                 align_items: AlignItems::Center,
                 column_gap: px(2),
             }
+            --
+            ScenePaneToolSlot
+            BuiltSlots
+            Node {
+                flex_grow: 1.0,
+                flex_basis: px(0),
+                height: px(PANE_SELECTOR_HEIGHT),
+                flex_direction: FlexDirection::Row,
+                align_items: AlignItems::Center,
+                justify_content: JustifyContent::End,
+                column_gap: px(2),
+            }
+            Pickable::IGNORE
         ]
     }
 }

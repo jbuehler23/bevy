@@ -1,0 +1,622 @@
+//! The viewport of the scene pane, which shows the scene through a camera of the editor.
+//!
+//! See [`EditorViewportPlugin`].
+
+mod camera;
+mod gizmo;
+mod operations;
+
+#[cfg(test)]
+mod tests;
+
+pub use camera::EditorViewportControls;
+pub use operations::{
+    EditorGrid, FrameSelection, MoveTool, RotateTool, ScaleTool, ToggleGrid, NO_VIEWPORT,
+};
+
+use alloc::{string::String, vec::Vec};
+use core::mem;
+
+use bevy_app::{App, Plugin, PostUpdate, PreUpdate, Update};
+use bevy_asset::{Assets, Handle};
+use bevy_camera::{
+    visibility::{RenderLayers, Visibility},
+    Camera, Camera2d, Camera3d, ImageRenderTarget, RenderTarget,
+};
+use bevy_camera_controller::pan_orbit_camera::{
+    prelude::{MinimalPanOrbitCameraPlugin, PanOrbitCamera},
+    SyncCameraPosition,
+};
+use bevy_dev_tools::infinite_grid::InfiniteGridPlugin;
+use bevy_ecs::{
+    change_detection::DetectChangesMut,
+    component::Component,
+    entity::Entity,
+    hierarchy::ChildOf,
+    query::{Has, With, Without},
+    resource::Resource,
+    schedule::{common_conditions::any_with_component, IntoScheduleConfigs},
+    system::{Commands, Query, Res, ResMut, SystemParam},
+    world::World,
+};
+use bevy_gizmos::transform_gizmo::{
+    TransformGizmoFocus, TransformGizmoMode, TransformGizmoOverlayCamera, TransformGizmoPlugin,
+    TransformGizmoSystems,
+};
+use bevy_image::Image;
+use bevy_input::InputSystems;
+use bevy_inspector::{
+    details_panel::InspectorHiddenComponents,
+    entity_tree::InspectorUi,
+    overlay::{InspectorOverlay, InspectorPresentation, InspectorPresentations},
+    pane_header::InspectorCenterBody,
+    InspectorMode, InspectorSource, InspectorSources,
+};
+use bevy_math::Vec3;
+use bevy_operations::{
+    keys::{
+        ActiveOperationContexts, KeyBinding, KeyChord, OperationContextSystems,
+        OperationKeymapAppExt,
+    },
+    run::OperationsAppExt,
+};
+use bevy_picking::{
+    pointer::{PointerId, PointerInteraction, PointerLocation, PointerPressState},
+    Pickable, PickingSystems,
+};
+use bevy_platform::collections::HashMap;
+use bevy_render::{render_resource::TextureFormat, view::Msaa, RenderApp};
+use bevy_scene::prelude::*;
+use bevy_transform::{components::Transform, helper::TransformHelper};
+use bevy_ui::{
+    px, widget::ViewportNode, Display, NeverDefaultUiCamera, Node, UiSystems, UiTargetCamera,
+};
+use bevy_ui_widgets::DockSystems;
+use bevy_window::{PrimaryWindow, Window, WindowRef};
+
+use crate::{
+    EditorMenuAppExt, EditorMenuEntry, EditorPlugin, EditorShellAppExt, ScenePaneMenus,
+    ScenePaneTool, ScenePaneTools,
+};
+use camera::{control_cameras, hide_pointer_from_app};
+use gizmo::{hide_gizmo_entities, keep_handles_from_picking, sync_gizmo, EditorGizmo};
+use operations::{sync_grid, sync_tool_buttons, tool_button, ToolButton};
+
+/// Shows the scene in the scene pane through a camera of the editor.
+///
+/// The viewport is there in the editor presentation, in
+/// [`InspectorMode::Edit`], while the scene pane holds no tabs. The editor camera then draws the
+/// scene to an image the size of the pane, and the app's own cameras on the primary window draw
+/// nothing. They keep all their components, so the app sees no change, and draw again as soon as
+/// the mode is [`InspectorMode::Preview`], the inspector is hidden or another presentation is
+/// chosen. App cameras that draw to an image are left alone.
+///
+/// The editor camera starts where the app's 3D camera is and remembers where it was moved. In an
+/// app without a camera it starts beside the origin and looks at it. An app whose cameras are all
+/// 2D has no viewport, and the pane shows what those cameras draw.
+///
+/// The camera moves with a [`PanOrbitCamera`] and the buttons in [`EditorViewportControls`]. A
+/// click selects an entity for the inspector and a click on nothing clears the selection. The
+/// selected entity gets the handles of
+/// [`TransformGizmoPlugin`](bevy_gizmos::transform_gizmo::TransformGizmoPlugin). The pointer over a
+/// viewport is hidden from the app's `ButtonInput<MouseButton>` and accumulated mouse motion and
+/// scroll.
+///
+/// [`FrameSelection`] and [`ToggleGrid`] are in the View menu of the scene pane, and
+/// [`MoveTool`], [`RotateTool`] and [`ScaleTool`] are in its [`ScenePaneTools`]. Their key bindings
+/// are active in [`KEY_CONTEXT`](Self::KEY_CONTEXT).
+///
+/// `DefaultPlugins` adds this plugin after [`EditorPlugin`]. Disable it to leave the viewport out,
+/// and put [`editor_viewport`] in an inspector panel to add another one.
+#[derive(Default)]
+pub struct EditorViewportPlugin;
+
+impl EditorViewportPlugin {
+    /// The key binding context that is active while a viewport is shown.
+    pub const KEY_CONTEXT: &'static str = "editor.viewport";
+}
+
+/// A node that shows the scene through its own editor camera while the inspector is in
+/// [`InspectorMode::Edit`]. Spawn it with [`editor_viewport`].
+#[derive(Component, Clone, Debug, Default, PartialEq, Eq)]
+pub struct EditorViewport {
+    /// The name the position of the camera is remembered under while the viewport is not shown.
+    pub key: String,
+}
+
+/// The camera of an [`EditorViewport`]. It exists while the viewport is shown.
+#[derive(Component, Clone, Debug)]
+pub struct EditorViewportCamera {
+    /// The entity with the [`EditorViewport`].
+    pub viewport: Entity,
+    key: String,
+    placed_like: Option<Entity>,
+    moved: bool,
+}
+
+/// The camera that draws the inspector's own UI while the app's cameras draw nothing.
+#[derive(Component)]
+struct EditorUiCamera;
+
+/// The app's cameras that draw nothing while a viewport is shown.
+#[derive(Resource, Default, Debug, PartialEq, Eq)]
+struct PausedCameras(Vec<Entity>);
+
+/// Where the cameras of the viewports were when they were last shown, by [`EditorViewport::key`].
+#[derive(Resource, Default)]
+struct EditorViews(HashMap<String, (Transform, PanOrbitCamera)>);
+
+/// The render layer of the grid, on top of the layers of the app's camera.
+const GRID_LAYER: usize = 14;
+
+/// The orders of the editor's cameras, after every camera of the app, so that images the app draws
+/// are up to date in the viewport. The handles of the gizmo take the order after the scene.
+const SCENE_ORDER: isize = isize::MAX - 2;
+const UI_ORDER: isize = isize::MAX;
+
+impl Plugin for EditorViewportPlugin {
+    fn build(&self, app: &mut App) {
+        if !app.is_plugin_added::<EditorPlugin>() {
+            app.add_plugins(EditorPlugin);
+        }
+        app.world_mut()
+            .get_resource_or_init::<InspectorPresentations>()
+            .update(EditorPlugin::KEY, |editor| {
+                editor.with_center_body(InspectorCenterBody::new(|| editor_viewport("scene")))
+            });
+        app.world_mut()
+            .get_resource_or_init::<InspectorHiddenComponents>()
+            .hide::<TransformGizmoFocus>();
+        app.init_resource::<EditorViews>()
+            .init_resource::<PausedCameras>()
+            .init_resource::<EditorViewportControls>()
+            .init_resource::<EditorGrid>()
+            .init_resource::<EditorGizmo>()
+            .register_operation::<FrameSelection>()
+            .register_operation::<ToggleGrid>()
+            .register_operation::<MoveTool>()
+            .register_operation::<RotateTool>()
+            .register_operation::<ScaleTool>()
+            .add_key_binding(
+                KeyBinding::of::<FrameSelection>(KeyChord::character('f'))
+                    .in_context(Self::KEY_CONTEXT),
+            )
+            .add_key_binding(
+                KeyBinding::of::<ToggleGrid>(KeyChord::character('g'))
+                    .in_context(Self::KEY_CONTEXT),
+            )
+            .add_key_binding(
+                KeyBinding::of::<MoveTool>(KeyChord::character('w')).in_context(Self::KEY_CONTEXT),
+            )
+            .add_key_binding(
+                KeyBinding::of::<RotateTool>(KeyChord::character('e'))
+                    .in_context(Self::KEY_CONTEXT),
+            )
+            .add_key_binding(
+                KeyBinding::of::<ScaleTool>(KeyChord::character('r')).in_context(Self::KEY_CONTEXT),
+            )
+            .add_scene_pane_menu_entry(
+                ScenePaneMenus::VIEW,
+                EditorMenuEntry::operation::<FrameSelection>(),
+            )
+            .add_scene_pane_menu_entry(
+                ScenePaneMenus::VIEW,
+                EditorMenuEntry::operation::<ToggleGrid>(),
+            )
+            .add_scene_pane_tool(
+                ScenePaneTools::MOVE,
+                ScenePaneTool::new(0, || {
+                    tool_button::<MoveTool>(ToolButton::Mode(TransformGizmoMode::Translate))
+                }),
+            )
+            .add_scene_pane_tool(
+                ScenePaneTools::ROTATE,
+                ScenePaneTool::new(10, || {
+                    tool_button::<RotateTool>(ToolButton::Mode(TransformGizmoMode::Rotate))
+                }),
+            )
+            .add_scene_pane_tool(
+                ScenePaneTools::SCALE,
+                ScenePaneTool::new(20, || {
+                    tool_button::<ScaleTool>(ToolButton::Mode(TransformGizmoMode::Scale))
+                }),
+            )
+            .add_scene_pane_tool(
+                ScenePaneTools::GRID,
+                ScenePaneTool::new(30, || tool_button::<ToggleGrid>(ToolButton::Grid)),
+            )
+            .add_systems(
+                PreUpdate,
+                (
+                    activate_key_context.in_set(OperationContextSystems),
+                    (control_cameras, hide_pointer_from_app)
+                        .run_if(any_with_component::<EditorViewportCamera>)
+                        .after(InputSystems)
+                        .after(PickingSystems::Last)
+                        .before(SyncCameraPosition),
+                ),
+            )
+            .add_systems(
+                Update,
+                sync_tool_buttons.run_if(any_with_component::<ToolButton>),
+            )
+            .add_systems(
+                PostUpdate,
+                (
+                    (
+                        sync_viewports,
+                        sync_ui_camera,
+                        pause_app_cameras,
+                        sync_grid,
+                        hide_gizmo_entities,
+                        sync_gizmo,
+                    )
+                        .chain()
+                        .after(DockSystems::Panels)
+                        .before(UiSystems::Prepare)
+                        .before(TransformGizmoSystems),
+                    keep_handles_from_picking.after(TransformGizmoSystems),
+                ),
+            );
+    }
+
+    fn finish(&self, app: &mut App) {
+        if !app.is_plugin_added::<TransformGizmoPlugin>() {
+            TransformGizmoPlugin.build(app);
+        }
+        if !app.is_plugin_added::<MinimalPanOrbitCameraPlugin>() {
+            MinimalPanOrbitCameraPlugin.build(app);
+        }
+        if !app.is_plugin_added::<InfiniteGridPlugin>() {
+            InfiniteGridPlugin.build(app);
+            InfiniteGridPlugin.finish(app);
+        }
+        if let Some(render_app) = app.get_sub_app_mut(RenderApp)
+            && let Some(mut extract) = render_app.take_extract()
+        {
+            render_app.set_extract(move |main_world, render_world| {
+                with_paused_cameras(main_world, |main_world| extract(main_world, render_world));
+            });
+        }
+    }
+}
+
+/// A viewport for the scene pane or for an inspector panel, which shows the scene through an
+/// editor camera of its own.
+///
+/// `key` names the position its camera is remembered under. While the viewport shows nothing, as
+/// in [`InspectorMode::Preview`] or in another presentation, the node is empty and lets the pointer
+/// through. Clicking in one
+/// of several viewports, or moving the pointer over it, moves the handles of the selection to it.
+pub fn editor_viewport(key: &str) -> impl Scene {
+    let viewport = EditorViewport { key: key.into() };
+    bsn! {
+        viewport
+        Node {
+            flex_grow: 1.0,
+            min_width: px(0),
+            min_height: px(0),
+        }
+        Pickable::IGNORE
+    }
+}
+
+type AppCamera = (Without<InspectorUi>, Without<TransformGizmoOverlayCamera>);
+
+/// The app's cameras that draw to the primary window.
+#[derive(SystemParam)]
+struct AppCameras<'w, 's> {
+    cameras: Query<
+        'w,
+        's,
+        (
+            Entity,
+            &'static Camera,
+            &'static RenderTarget,
+            Has<Camera3d>,
+            Has<Camera2d>,
+            Option<&'static RenderLayers>,
+        ),
+        AppCamera,
+    >,
+    primary_window: Query<'w, 's, Entity, With<PrimaryWindow>>,
+}
+
+impl AppCameras<'_, '_> {
+    fn on_window(&self) -> impl Iterator<Item = (Entity, &Camera, bool, bool, &RenderTarget)> {
+        self.cameras
+            .iter()
+            .filter(|(_, _, target, ..)| match target {
+                RenderTarget::Window(WindowRef::Primary) => true,
+                RenderTarget::Window(WindowRef::Entity(window)) => {
+                    self.primary_window.contains(*window)
+                }
+                _ => false,
+            })
+            .map(|(entity, camera, target, is_3d, is_2d, _)| (entity, camera, is_3d, is_2d, target))
+    }
+
+    fn active_3d(&self) -> Option<Entity> {
+        self.on_window()
+            .filter(|(_, camera, is_3d, ..)| camera.is_active && *is_3d)
+            .min_by_key(|(_, camera, ..)| camera.order)
+            .map(|(entity, ..)| entity)
+    }
+
+    fn only_2d(&self) -> bool {
+        self.active_3d().is_none()
+            && self
+                .on_window()
+                .any(|(_, camera, _, is_2d, _)| camera.is_active && is_2d)
+    }
+
+    fn layers(&self, camera: Entity) -> RenderLayers {
+        self.cameras
+            .get(camera)
+            .ok()
+            .and_then(|(.., layers)| layers.cloned())
+            .unwrap_or_default()
+    }
+}
+
+#[derive(SystemParam)]
+struct Shown<'w, 's> {
+    presentation: Res<'w, InspectorPresentation>,
+    mode: Res<'w, InspectorMode>,
+    sources: Res<'w, InspectorSources>,
+    visibilities: Query<'w, 's, &'static Visibility>,
+    nodes: Query<'w, 's, &'static Node>,
+    parents: Query<'w, 's, &'static ChildOf>,
+}
+
+impl Shown<'_, '_> {
+    fn contains(&self, node: Entity) -> bool {
+        *self.presentation == EditorPlugin::PRESENTATION
+            && *self.mode == InspectorMode::Edit
+            && self.sources.sources.contains(&InspectorSource::Local)
+            && core::iter::once(node)
+                .chain(self.parents.iter_ancestors(node))
+                .all(|entity| {
+                    self.visibilities.get(entity) != Ok(&Visibility::Hidden)
+                        && self
+                            .nodes
+                            .get(entity)
+                            .is_ok_and(|node| node.display != Display::None)
+                })
+    }
+}
+
+/// Spawns a camera for each viewport that is shown and despawns the cameras of the others.
+fn sync_viewports(
+    viewports: Query<(Entity, &EditorViewport)>,
+    mut cameras: Query<
+        (
+            Entity,
+            &mut EditorViewportCamera,
+            &Transform,
+            &mut PanOrbitCamera,
+            &mut RenderTarget,
+            &mut RenderLayers,
+        ),
+        With<InspectorUi>,
+    >,
+    app_cameras: AppCameras,
+    shown: Shown,
+    transforms: TransformHelper<'_, '_>,
+    windows: Query<&Window, With<PrimaryWindow>>,
+    mut views: ResMut<EditorViews>,
+    mut images: ResMut<Assets<Image>>,
+    mut commands: Commands,
+) {
+    let only_2d = app_cameras.only_2d();
+    let is_shown = |viewport: Entity| !only_2d && shown.contains(viewport);
+    let scale_factor = windows.single().map_or(1.0, Window::scale_factor);
+    let app_camera = app_cameras.active_3d();
+    let place = || {
+        let transform = app_camera
+            .and_then(|camera| transforms.compute_global_transform(camera).ok())
+            .map(|transform| {
+                Transform::from_translation(transform.translation())
+                    .with_rotation(transform.rotation())
+            })
+            .unwrap_or_else(|| Transform::from_xyz(4.0, 3.0, 6.0).looking_at(Vec3::ZERO, Vec3::Y));
+        let ahead = (-transform.translation).dot(*transform.forward());
+        let depth = if ahead > 0.5 { ahead } else { 5.0 };
+        (transform, depth)
+    };
+    let layers = app_camera
+        .map(|camera| app_cameras.layers(camera))
+        .unwrap_or_default()
+        .with(GRID_LAYER);
+
+    let mut with_camera = Vec::new();
+    for (entity, mut camera, transform, mut orbit, mut target, mut camera_layers) in &mut cameras {
+        if viewports.contains(camera.viewport) && is_shown(camera.viewport) {
+            with_camera.push(camera.viewport);
+            if !camera.moved && camera.placed_like.is_none() && app_camera.is_some() {
+                let (place, depth) = place();
+                commands.entity(entity).insert(place);
+                orbit.last_anchor_depth = -f64::from(depth);
+                camera.placed_like = app_camera;
+            }
+            camera_layers.set_if_neq(layers.clone());
+            let changed = matches!(
+                &*target,
+                RenderTarget::Image(image) if image.scale_factor != scale_factor
+            );
+            if changed && let RenderTarget::Image(image) = &mut *target {
+                image.scale_factor = scale_factor;
+            }
+            continue;
+        }
+        if camera.moved {
+            let mut orbit = orbit.clone();
+            orbit.current_motion = Default::default();
+            views.0.insert(camera.key.clone(), (*transform, orbit));
+        }
+        commands.entity(entity).despawn();
+        if let Ok(mut viewport) = commands.get_entity(camera.viewport) {
+            viewport
+                .remove::<(
+                    ViewportNode,
+                    PointerId,
+                    PointerLocation,
+                    PointerPressState,
+                    PointerInteraction,
+                )>()
+                .insert(Pickable::IGNORE);
+        }
+    }
+
+    for (viewport, EditorViewport { key }) in &viewports {
+        if with_camera.contains(&viewport) || !is_shown(viewport) {
+            continue;
+        }
+        let (view, moved) = match views.0.get(key) {
+            Some(view) => (view.clone(), true),
+            None => {
+                let (transform, depth) = place();
+                let orbit = PanOrbitCamera::default().with_initial_anchor_depth(f64::from(depth));
+                ((transform, orbit), false)
+            }
+        };
+        let image: Handle<Image> = images.add(Image::new_target_texture(
+            1,
+            1,
+            TextureFormat::Bgra8UnormSrgb,
+            None,
+        ));
+        let camera = commands
+            .spawn((
+                EditorViewportCamera {
+                    viewport,
+                    key: key.clone(),
+                    placed_like: app_camera,
+                    moved,
+                },
+                InspectorUi,
+                Camera3d::default(),
+                Camera {
+                    order: SCENE_ORDER,
+                    ..Default::default()
+                },
+                RenderTarget::Image(ImageRenderTarget {
+                    handle: image,
+                    scale_factor,
+                }),
+                layers.clone(),
+                view,
+            ))
+            .id();
+        commands
+            .entity(viewport)
+            .insert((ViewportNode::new(camera), Pickable::default()));
+    }
+}
+
+/// Keeps a camera of the editor drawing the inspector's UI while no camera of the app does.
+fn sync_ui_camera(
+    viewport_cameras: Query<(), With<EditorViewportCamera>>,
+    app_cameras: AppCameras,
+    presentation: Res<InspectorPresentation>,
+    overlays: Query<&Visibility, With<InspectorOverlay>>,
+    ui_cameras: Query<Entity, With<EditorUiCamera>>,
+    roots: Query<
+        (Entity, Option<&UiTargetCamera>),
+        (With<InspectorUi>, With<Node>, Without<ChildOf>),
+    >,
+    mut commands: Commands,
+) {
+    let editor_shown = *presentation == EditorPlugin::PRESENTATION
+        && overlays
+            .iter()
+            .any(|visibility| *visibility != Visibility::Hidden);
+    let needed = !viewport_cameras.is_empty()
+        || (editor_shown
+            && !app_cameras
+                .on_window()
+                .any(|(_, camera, ..)| camera.is_active));
+    let existing = ui_cameras.iter().next();
+    if !needed {
+        let Some(camera) = existing else {
+            return;
+        };
+        for (root, target) in &roots {
+            if target.is_some_and(|target| target.0 == camera) {
+                commands.entity(root).remove::<UiTargetCamera>();
+            }
+        }
+        commands.entity(camera).despawn();
+        return;
+    }
+    let camera = existing.unwrap_or_else(|| {
+        commands
+            .spawn((
+                EditorUiCamera,
+                InspectorUi,
+                NeverDefaultUiCamera,
+                Camera2d,
+                Camera {
+                    order: UI_ORDER,
+                    ..Default::default()
+                },
+                RenderLayers::none(),
+                Msaa::Off,
+            ))
+            .id()
+    });
+    for (root, target) in &roots {
+        if target.is_none() {
+            commands.entity(root).insert(UiTargetCamera(camera));
+        }
+    }
+}
+
+fn pause_app_cameras(
+    viewport_cameras: Query<(), With<EditorViewportCamera>>,
+    app_cameras: AppCameras,
+    mut paused: ResMut<PausedCameras>,
+) {
+    let cameras = if viewport_cameras.is_empty() {
+        Vec::new()
+    } else {
+        app_cameras
+            .on_window()
+            .filter(|(_, camera, ..)| camera.is_active)
+            .map(|(entity, ..)| entity)
+            .collect()
+    };
+    paused.set_if_neq(PausedCameras(cameras));
+}
+
+/// Runs `extract` with the [`PausedCameras`] inactive and makes them active again after it, so
+/// that no system of the app ever sees the difference.
+fn with_paused_cameras(main_world: &mut World, extract: impl FnOnce(&mut World)) {
+    let mut paused = main_world
+        .get_resource::<PausedCameras>()
+        .map(|paused| paused.0.clone())
+        .unwrap_or_default();
+    paused.retain(|camera| {
+        main_world
+            .get_mut::<Camera>(*camera)
+            .is_some_and(|mut camera| {
+                mem::replace(&mut camera.bypass_change_detection().is_active, false)
+            })
+    });
+    extract(main_world);
+    for camera in paused {
+        if let Some(mut camera) = main_world.get_mut::<Camera>(camera) {
+            camera.bypass_change_detection().is_active = true;
+        }
+    }
+}
+
+fn activate_key_context(
+    cameras: Query<(), With<EditorViewportCamera>>,
+    mut contexts: ResMut<ActiveOperationContexts>,
+) {
+    let shown = !cameras.is_empty();
+    if contexts.is_active(EditorViewportPlugin::KEY_CONTEXT) != shown {
+        contexts.set(EditorViewportPlugin::KEY_CONTEXT, shown);
+    }
+}
