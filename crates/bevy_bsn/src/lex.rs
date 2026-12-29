@@ -324,8 +324,15 @@ fn lex_string(input: Span) -> IResult<Span, SpannedToken> {
 #[derive(Error, Debug)]
 pub enum LexError {
     /// Occurs when an unexpected character is encountered during lexing.
-    #[error("Unexpected character: {0}")]
-    UnexpectedChar(char),
+    #[error("Unexpected character: {character}. Line {line}, column {column}")]
+    UnexpectedChar {
+        /// The unexpected character.
+        character: char,
+        /// The line of the character. Starts at 1.
+        line: u32,
+        /// The column of the character. Starts at 1.
+        column: u32,
+    },
 }
 
 impl<'a> Iterator for Span<'a> {
@@ -344,9 +351,11 @@ impl<'a> Iterator for Span<'a> {
                 *self = rest;
                 Some(Ok(token))
             }
-            Err(_) => Some(Err(LexError::UnexpectedChar(
-                start.fragment.chars().next().unwrap(),
-            ))),
+            Err(_) => Some(Err(LexError::UnexpectedChar {
+                character: start.fragment.chars().next().unwrap(),
+                line: start.line,
+                column: start.column,
+            })),
         }
     }
 }

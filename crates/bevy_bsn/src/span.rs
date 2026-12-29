@@ -16,6 +16,8 @@ pub struct Span<'a> {
     pub offset: usize,
     /// The line number of the fragment relative to the input of the parser. Starts at 1.
     pub line: u32,
+    /// The column of the fragment within its line, counted in characters. Starts at 1.
+    pub column: u32,
 }
 
 /// An owned reference to a range of characters within a source string.
@@ -29,6 +31,8 @@ pub struct OwnedSpan {
     pub offset: usize,
     /// The line number of the fragment relative to the input of the parser. Starts at 1.
     pub line: u32,
+    /// The column of the fragment within its line, counted in characters. Starts at 1.
+    pub column: u32,
 }
 
 impl OwnedSpan {
@@ -38,6 +42,7 @@ impl OwnedSpan {
             fragment: &self.fragment,
             offset: self.offset,
             line: self.line,
+            column: self.column,
         }
     }
 }
@@ -47,6 +52,7 @@ impl<'a> From<Span<'a>> for OwnedSpan {
         Self {
             fragment: value.fragment.to_owned(),
             line: value.line,
+            column: value.column,
             offset: value.offset,
         }
     }
@@ -63,7 +69,8 @@ impl<'a> From<&'a str> for Span<'a> {
         Self {
             fragment: value,
             offset: 0,
-            line: 0,
+            line: 1,
+            column: 1,
         }
     }
 }
@@ -72,7 +79,10 @@ impl<'a> Span<'a> {
     // TODO: Improve the formatting of this
     /// Formats a message string that references this current span.
     pub fn message(&self, message: &str) -> String {
-        format!("{message}. Line {}: {}", self.line, self.fragment)
+        format!(
+            "{message}. Line {}, column {}: {}",
+            self.line, self.column, self.fragment
+        )
     }
 
     pub(crate) fn slice_by(&self, next_fragment: &'a str) -> Self {
@@ -80,6 +90,7 @@ impl<'a> Span<'a> {
         if consumed_len == 0 {
             return Self {
                 line: self.line,
+                column: self.column,
                 offset: self.offset,
                 fragment: next_fragment,
             };
@@ -94,9 +105,14 @@ impl<'a> Span<'a> {
         let iter = Memchr::new(b'\n', consumed_as_bytes);
         let number_of_lines = iter.count() as u32;
         let next_line = self.line + number_of_lines;
+        let next_column = match consumed.rsplit_once('\n') {
+            Some((_, last_line)) => 1 + last_line.chars().count() as u32,
+            None => self.column + consumed.chars().count() as u32,
+        };
 
         Self {
             line: next_line,
+            column: next_column,
             offset: next_offset,
             fragment: next_fragment,
         }

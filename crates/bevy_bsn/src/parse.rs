@@ -12,7 +12,11 @@ use crate::{
 
 impl Parse for BsnRoot {
     fn parse<'a>(input: &mut ParseStream<'a>) -> Result<Self, ParseError> {
-        Ok(BsnRoot(input.parse::<Bsn>()?))
+        let bsn = input.parse::<Bsn>()?;
+        match input.next_token()? {
+            Some(token) => Err(ParseError::UnexpectedToken(token.into())),
+            None => Ok(BsnRoot(bsn)),
+        }
     }
 }
 
@@ -194,6 +198,45 @@ mod tests {
             BsnSceneListItems, BsnType, BsnValue, Path, StringLit,
         },
     };
+
+    fn parse_error(text: &str) -> String {
+        ParseStream::from(Span::from(text))
+            .parse::<BsnRoot>()
+            .unwrap_err()
+            .to_string()
+    }
+
+    #[test]
+    fn errors_name_the_line_and_column() {
+        assert_eq!(
+            parse_error("A\nB { a: , }"),
+            "Expected a value type. Line 2, column 8: ,"
+        );
+        assert_eq!(
+            parse_error("A {\n    b 1\n}"),
+            "Unexpected Token Int(1). Line 2, column 7: 1"
+        );
+        assert_eq!(
+            parse_error("A(\"\u{e9}\", $)"),
+            "Unexpected character: $. Line 1, column 8"
+        );
+    }
+
+    #[test]
+    fn input_after_the_scene_is_an_error() {
+        assert_eq!(
+            parse_error("A\n] B"),
+            "Unexpected Token RBracket. Line 2, column 1: ]"
+        );
+        assert_eq!(
+            parse_error("A -- B"),
+            "Unexpected Token DoubleMinus. Line 1, column 3: --"
+        );
+        assert_eq!(
+            parse_error("A\n$ B"),
+            "Unexpected character: $. Line 2, column 1"
+        );
+    }
 
     #[test]
     fn parse_bsn() {
