@@ -78,7 +78,7 @@ pub fn default_dynamic(ty: TypeSchema<'_>) -> Box<dyn PartialReflect> {
 
 /// Builds a value of the type `ty` of which nothing is known. The structs in it have their fields, and
 /// everything else is an empty [`OpaqueJson`].
-fn unknown_dynamic(ty: TypeSchema<'_>) -> Box<dyn PartialReflect> {
+pub fn unknown_dynamic(ty: TypeSchema<'_>) -> Box<dyn PartialReflect> {
     unknown(ty, &mut Visited::default())
 }
 
