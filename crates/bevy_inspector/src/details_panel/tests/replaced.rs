@@ -1,4 +1,6 @@
 use super::*;
+use bevy_operations::menu::OperationContextMenu;
+
 use crate::{DetailsGroup, InspectorDetails};
 
 #[test]
@@ -43,4 +45,24 @@ fn a_field_can_be_written_into_a_value() {
     assert_eq!(subject.scale, 3.0);
     assert!(!write_field(&mut subject, "name", &number, &registry));
     assert!(!write_field(&mut subject, "gone", &number, &registry));
+}
+
+#[test]
+fn component_headers_have_a_menu_for_the_selected_entity() {
+    let mut app = test_app();
+    app.world_mut().spawn((InspectorUi, InspectorDetailsBody));
+    let entities = [(); 2].map(|()| app.world_mut().spawn(Subject::default()).id());
+    for entity in entities {
+        let selected = InspectableEntity::new(entity, InspectorSource::Local);
+        select(&mut app, Some(selected));
+        app.update();
+        let mut menus = app.world_mut().query::<&OperationContextMenu>();
+        let key = ComponentKey::of(app.world(), app.world().component_id::<Subject>().unwrap());
+        let menu = menus
+            .iter(app.world())
+            .find(|menu| menu.args.get::<String>("component").map(String::as_str) == Some(&*key.0))
+            .unwrap();
+        assert_eq!(menu.context, COMPONENT_CONTEXT_MENU);
+        assert_eq!(menu.args.get::<Entity>("entity"), Some(&entity));
+    }
 }

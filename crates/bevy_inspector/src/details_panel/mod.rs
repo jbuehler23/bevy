@@ -98,6 +98,17 @@ const CARD_PADDING: f32 = 6.0;
 #[reflect(Component, Debug, Default, Clone)]
 pub struct InspectorDetailsBody;
 
+/// Marker for the empty node below the scrolling component groups of the details panel. An app can add
+/// its own controls to it, such as a button.
+#[derive(Component, Debug, Default, Clone, Copy, Reflect)]
+#[reflect(Component, Debug, Default, Clone)]
+pub struct InspectorDetailsFooter;
+
+/// The name of the context menu on the headers of the component groups of the local world. The
+/// operations in it get the entity as the argument `entity` and the [`ComponentKey`] as the text
+/// `component`.
+pub const COMPONENT_CONTEXT_MENU: &str = "inspector.component";
+
 /// Marker for the body of a component group, which holds the field rows of that component.
 #[derive(Component, Debug, Default, Clone, Copy, Reflect)]
 #[reflect(Component, Debug, Default, Clone)]
@@ -633,6 +644,13 @@ pub fn details_body() -> impl Scene {
                 top: px(0),
                 bottom: px(0),
                 width: px(4),
+            }
+            --
+            InspectorDetailsFooter
+            Node {
+                flex_direction: FlexDirection::Column,
+                align_items: AlignItems::Stretch,
+                flex_shrink: 0.0,
             }
         ]
     }

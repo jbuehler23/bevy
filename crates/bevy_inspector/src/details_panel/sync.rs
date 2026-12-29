@@ -61,12 +61,14 @@ use super::{
     CollapseState, ComponentDetails, ComponentKey, DetailsCollapsed, DetailsColumnSplits,
     DetailsIndex, DetailsPanelSync, EmptyState, FieldEntry, FieldValue, GroupWidget,
     InspectorDetailsBody, InspectorDetailsComponent, InspectorDetailsFields,
-    InspectorHiddenComponents, RowLayout, CARD_PADDING, CARD_RADIUS,
+    InspectorHiddenComponents, RowLayout, CARD_PADDING, CARD_RADIUS, COMPONENT_CONTEXT_MENU,
 };
 use crate::{
     column_split::ColumnSplit, entity_tree::InspectorUi, InspectableEntity, InspectorDetails,
     InspectorSelection, InspectorSource,
 };
+use bevy_operations::{args::OperationArgs, menu::OperationContextMenu};
+use bevy_ui_widgets::HasContextMenu;
 
 fn empty_message(text: &'static str) -> impl Scene {
     bsn! {
@@ -408,8 +410,45 @@ fn sync_groups(
     if reordered {
         order_groups(world, body, components);
     }
+    offer_context_menus(world);
     if let Some(control) = focused {
         refocus(world, &control);
+    }
+}
+
+/// Gives the headers of the local world's groups a context menu.
+fn offer_context_menus(world: &mut World) {
+    let index = world.resource::<DetailsIndex>();
+    let local = index
+        .selection
+        .as_ref()
+        .filter(|selection| selection.source == InspectorSource::Local);
+    let headers: Vec<_> = index
+        .groups
+        .iter()
+        .filter_map(|(key, group)| {
+            let menu = local.map(|selection| {
+                let args = OperationArgs::new()
+                    .with("entity", selection.entity)
+                    .with("component", String::from(&*key.0));
+                OperationContextMenu::new(COMPONENT_CONTEXT_MENU).with_args(args)
+            });
+            Some((group.header?, menu))
+        })
+        .collect();
+    for (header, menu) in headers {
+        let Ok(mut header) = world.get_entity_mut(header) else {
+            continue;
+        };
+        match menu {
+            Some(menu) if header.get() != Some(&menu) => {
+                header.insert(menu);
+            }
+            None if header.contains::<OperationContextMenu>() => {
+                header.remove::<(OperationContextMenu, HasContextMenu)>();
+            }
+            _ => {}
+        }
     }
 }
 
