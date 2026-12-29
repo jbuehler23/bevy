@@ -1,6 +1,6 @@
 use super::*;
 
-type Done = Result<(), ()>;
+type Done = Result<(), String>;
 
 impl Fixture {
     fn step(&mut self, label: &str, change: impl FnOnce(&mut World, Entity)) {
@@ -189,9 +189,9 @@ fn a_failed_edit_leaves_nothing_behind() {
         rename(world, well, "Spring");
         duplicate_scene_entity(world, well).unwrap();
         world.despawn(well);
-        Done::Err(())
+        Done::Err("broken".into())
     });
-    assert_eq!(failed, Err(()));
+    assert_eq!(failed, Err("broken".into()));
     assert_eq!(fixture.text(root), SCENE);
     assert_eq!(fixture.labels(), (vec![], 0));
     assert_eq!(fixture.count::<SceneNode>(), nodes);
@@ -213,7 +213,7 @@ fn an_edit_inside_of_another_is_part_of_it() {
         assert!(kept.is_ok());
         let failed = edit_scene(world, root, inner, |world| {
             rename(world, well, "Lake");
-            Done::Err(())
+            Done::Err("broken".into())
         });
         assert!(failed.is_err());
         assert_eq!(undo_scene_edit(world, root), None);

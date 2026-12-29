@@ -19,7 +19,7 @@ use bevy_platform::collections::HashSet;
 use core::mem;
 use thiserror::Error;
 
-use crate::{history::note_detached, mark_scene_saved, SceneHistory};
+use crate::{history::note_detached, mark_scene_saved, RefusedEdit, SceneHistory};
 
 /// An entity of an open scene, with the entries it is written with.
 ///
@@ -58,6 +58,15 @@ pub struct OpenSceneError {
     pub message: String,
     /// Where it is in the text.
     pub location: Location,
+}
+
+impl From<RefusedEdit> for OpenSceneError {
+    fn from(refused: RefusedEdit) -> Self {
+        Self {
+            message: refused.to_string(),
+            location: Location { line: 1, column: 1 },
+        }
+    }
 }
 
 /// Why an entity cannot be placed in a scene.

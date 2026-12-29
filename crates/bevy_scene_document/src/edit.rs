@@ -3,7 +3,7 @@ use crate::{
     preview::include_of,
     resolve::{component_parts, ComponentPart, Include},
     value::{child, unwritable_value_reason, UnwritableValue, ValueType},
-    DescribedPart, SceneNode, SceneTypes,
+    DescribedPart, RefusedEdit, SceneNode, SceneTypes,
 };
 use alloc::{
     string::{String, ToString},
@@ -47,6 +47,9 @@ pub enum EditSceneError {
     /// The field has to be written, as its type does not have a default for it.
     #[error("The field `{0}` has no default")]
     Required(String),
+    /// The scene could not be saved after the edit.
+    #[error(transparent)]
+    Refused(#[from] RefusedEdit),
 }
 
 /// How much is written of a field that is not in the scene yet.

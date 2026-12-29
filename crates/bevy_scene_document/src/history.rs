@@ -1,5 +1,10 @@
 use crate::{scene_root, InSceneList, SceneDocument, SceneNode};
-use alloc::{string::String, sync::Arc, vec::Vec};
+use alloc::{
+    string::{String, ToString},
+    sync::Arc,
+    vec::Vec,
+};
+use bevy_bsn::{parse_stream::MAX_NESTING, print::PrintError, types::BsnRoot};
 use bevy_ecs::{
     change_detection::{DetectChanges, Tick},
     entity::{EntityHashMap, EntityHashSet},
@@ -9,6 +14,7 @@ use bevy_ecs::{
     world::DeferredWorld,
 };
 use core::mem;
+use thiserror::Error;
 
 /// The steps of an open scene that can be undone and redone, on its root. It is dropped with the
 /// scene.
@@ -36,6 +42,17 @@ pub struct SceneHistory {
 
 /// The entity and the name of an interaction, see [`SceneEdit::in_gesture`].
 type Gesture = (Entity, String);
+
+/// Why [`edit_scene`] took back an edit: the scene could not be saved and opened again after it.
+#[derive(Error, Clone, Debug, PartialEq, Eq)]
+#[error("The scene could not be saved after this: {0}")]
+pub struct RefusedEdit(pub String);
+
+impl From<RefusedEdit> for String {
+    fn from(refused: RefusedEdit) -> Self {
+        refused.to_string()
+    }
+}
 
 /// What an edit of a scene is called, and which interaction it is part of. See [`edit_scene`].
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -96,11 +113,15 @@ struct NodeState {
     node: SceneNode,
     /// The entities in the scene lists, sorted by their list.
     children: Vec<(usize, Entity)>,
+    /// The [`Bsn::nesting`](bevy_bsn::types::Bsn::nesting) of the node.
+    nesting: usize,
 }
 
 #[derive(Clone)]
 struct Snapshot {
     nodes: EntityHashMap<Arc<NodeState>>,
+    /// The [`Bsn::nesting`](bevy_bsn::types::Bsn::nesting) of the whole scene.
+    nesting: usize,
     tick: Tick,
 }
 
@@ -301,6 +322,7 @@ impl SceneHistory {
         }
         self.known = Some(Snapshot {
             nodes: mem::take(nodes),
+            nesting: 0,
             tick: next_tick(world),
         });
         changed.sort_unstable();
@@ -353,8 +375,9 @@ impl Snapshot {
     fn take(world: &mut World, root: Entity, old: Option<&Snapshot>) -> Self {
         let now = world.change_tick();
         let mut nodes = EntityHashMap::default();
-        let mut open = Vec::from([root]);
-        while let Some(entity) = open.pop() {
+        let mut nesting = 0;
+        let mut open = Vec::from([(root, 0)]);
+        while let Some((entity, depth)) = open.pop() {
             let Some(node) = world
                 .get_entity(entity)
                 .ok()
@@ -363,7 +386,7 @@ impl Snapshot {
                 continue;
             };
             let children = placed_children(world, entity);
-            open.extend(children.iter().map(|(_, child)| *child));
+            open.extend(children.iter().map(|(_, child)| (*child, depth + 1)));
             let same = old.and_then(|old| {
                 old.nodes.get(&entity).filter(|state| {
                     let is_changed = node.last_changed().is_newer_than(old.tick, now);
@@ -374,12 +397,15 @@ impl Snapshot {
                 Arc::new(NodeState {
                     node: SceneNode::clone(&node),
                     children,
+                    nesting: node.nesting(),
                 })
             });
+            nesting = nesting.max(depth + state.nesting);
             nodes.insert(entity, state);
         }
         Self {
             nodes,
+            nesting,
             tick: next_tick(world),
         }
     }
@@ -583,14 +609,14 @@ fn put_back(world: &mut World, root: Entity, history: SceneHistory) {
 }
 
 /// Changes the open scene that `entity` is part of, and adds one step to its [`SceneHistory`] for all
-/// that `change` does to it. If `change` fails, what it did to the scene is taken back and there is no
-/// step.
+/// that `change` does to it. If `change` fails, or if the scene has no text that can be read again
+/// afterwards, what it did to the scene is taken back and there is no step.
 ///
 /// An edit inside of another one becomes part of the step of the outer one. If it fails, only what it
 /// did itself is taken back. Changes to anything but the scene are not kept in a step.
 ///
 /// If `entity` is not part of an open scene, `change` only runs.
-pub fn edit_scene<R, E>(
+pub fn edit_scene<R, E: From<RefusedEdit>>(
     world: &mut World,
     entity: Entity,
     edit: SceneEdit,
@@ -608,7 +634,7 @@ pub fn edit_scene<R, E>(
     history.editing.extend(history.known.clone());
     put_back(world, root, history);
 
-    let result = change(world);
+    let mut result = change(world);
     world.flush();
 
     if world.get::<SceneNode>(root).is_none() {
@@ -621,6 +647,11 @@ pub fn edit_scene<R, E>(
         return result;
     };
     let changes = changes(&before, &after);
+    if result.is_ok()
+        && let Err(error) = check_text(&before, &after, &changes)
+    {
+        result = Err(RefusedEdit(error.to_string()).into());
+    }
     history.known = Some(after);
     if result.is_err() {
         let added = changes.iter().filter(|change| change.before.is_none());
@@ -643,6 +674,26 @@ pub fn edit_scene<R, E>(
     }
     put_back(world, root, history);
     result
+}
+
+/// Checks that the changed entities can be printed, and that the scene is not nested too deep. An
+/// entity that could not be printed before does not have to be.
+fn check_text(before: &Snapshot, after: &Snapshot, changes: &[Change]) -> Result<(), PrintError> {
+    if after.nesting > MAX_NESTING && after.nesting > before.nesting {
+        return Err(PrintError::TooDeep);
+    }
+    for change in changes {
+        let print = |state: &Option<Arc<NodeState>>| match state {
+            Some(state) => BsnRoot(state.node.0.clone()).to_text().map(|_| ()),
+            None => Ok(()),
+        };
+        if let Err(error) = print(&change.after)
+            && print(&change.before).is_ok()
+        {
+            return Err(error);
+        }
+    }
+    Ok(())
 }
 
 /// Takes back the last step of the scene that `root` is the root of. Returns `None` if there is none,
