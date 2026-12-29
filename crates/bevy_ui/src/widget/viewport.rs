@@ -26,7 +26,7 @@ use bevy_math::UVec2;
 use bevy_picking::{
     events::PointerState,
     hover::HoverMap,
-    pointer::{Location, PointerId, PointerInput, PointerLocation},
+    pointer::{Location, PointerAction, PointerId, PointerInput, PointerLocation},
 };
 use bevy_reflect::Reflect;
 #[cfg(feature = "bevy_picking")]
@@ -92,6 +92,8 @@ pub fn viewport_picking(
     time: Res<Time<Real>>,
 ) {
     use bevy_camera::NormalizedRenderTarget;
+    let inputs: Vec<&PointerInput> = pointer_inputs.read().collect();
+
     // Handle hovered entities.
     let mut viewport_picks: EntityHashMap<PointerId> = hover_map
         .iter()
@@ -152,34 +154,42 @@ pub fn viewport_picking(
             continue;
         };
 
-        let Some(target) = render_target.as_image() else {
+        let Some(target @ NormalizedRenderTarget::Image(_)) = render_target.normalize(None) else {
             continue;
         };
 
-        for input in pointer_inputs
-            .read()
+        let window_to_node = global_transform.inverse();
+        let scale_factor = ui_camera.target_scaling_factor().unwrap_or(1.);
+        let node_to_viewport = cam_viewport_size / visual_box.size();
+
+        for input in inputs
+            .iter()
             .filter(|input| &input.pointer_id == pick_pointer_id)
         {
-            let mut pointer_pos =
-                input.location.position * ui_camera.target_scaling_factor().unwrap_or(1.);
+            let mut pointer_pos = input.location.position * scale_factor;
             if let Some(ui_viewport) = ui_camera.physical_viewport_rect() {
                 pointer_pos -= ui_viewport.min.as_vec2();
             }
-            let position = (global_transform.inverse().transform_point2(pointer_pos)
-                - visual_box.min)
-                / visual_box.size()
-                * cam_viewport_size;
+            let position =
+                (window_to_node.transform_point2(pointer_pos) - visual_box.min) * node_to_viewport;
+            let action = match input.action {
+                PointerAction::Move { delta } => PointerAction::Move {
+                    delta: window_to_node.transform_vector2(delta * scale_factor)
+                        * node_to_viewport,
+                },
+                action => action,
+            };
 
             let location = Location {
                 position,
-                target: NormalizedRenderTarget::Image(target.clone().into()),
+                target: target.clone(),
             };
             viewport_pointer_location.location = Some(location.clone());
 
             commands.write_message(PointerInput {
                 location,
                 pointer_id: viewport_pointer_id,
-                action: input.action,
+                action,
                 timestamp: time.elapsed(),
             });
         }
@@ -290,6 +300,148 @@ mod tests {
                     .size(),
                 expected
             );
+        }
+    }
+
+    #[cfg(feature = "bevy_picking")]
+    mod picking {
+        use super::*;
+        use bevy_camera::{ImageRenderTarget, NormalizedRenderTarget, RenderTargetInfo};
+        use bevy_ecs::message::Messages;
+        use bevy_picking::backend::HitData;
+
+        fn camera(size: UVec2, scale_factor: f32) -> Camera {
+            let mut camera = Camera::default();
+            camera.computed.target_info = Some(RenderTargetInfo {
+                physical_size: size,
+                scale_factor,
+            });
+            camera
+        }
+
+        fn world() -> (World, Entity) {
+            let mut world = World::new();
+            world.init_resource::<bevy_picking::pointer::PointerMap>();
+            world.init_resource::<HoverMap>();
+            world.init_resource::<PointerState>();
+            world.init_resource::<Time<Real>>();
+            world.init_resource::<Messages<PointerInput>>();
+            let ui_camera = world
+                .spawn((
+                    camera(UVec2::new(800, 600), 2.0),
+                    RenderTarget::None { size: UVec2::ONE },
+                ))
+                .id();
+            (world, ui_camera)
+        }
+
+        fn viewport(world: &mut World, ui_camera: Entity, center: Vec2) -> (Entity, RenderTarget) {
+            let target = RenderTarget::Image(ImageRenderTarget {
+                handle: Handle::default(),
+                scale_factor: 2.0,
+            });
+            let camera = world
+                .spawn((camera(UVec2::new(200, 100), 2.0), target.clone()))
+                .id();
+            let viewport = world
+                .spawn((
+                    ViewportNode::new(camera),
+                    ComputedNode {
+                        size: Vec2::new(200., 100.),
+                        ..Default::default()
+                    },
+                    UiGlobalTransform::from_translation(center),
+                    ComputedUiTargetCamera {
+                        camera: Some(ui_camera),
+                    },
+                ))
+                .id();
+            (viewport, target)
+        }
+
+        fn mouse(world: &mut World, position: Vec2, action: PointerAction) {
+            let location = Location {
+                target: NormalizedRenderTarget::None {
+                    width: 1,
+                    height: 1,
+                },
+                position,
+            };
+            world.write_message(PointerInput::new(
+                PointerId::Mouse,
+                location,
+                action,
+                Default::default(),
+            ));
+        }
+
+        fn forwarded(world: &mut World, viewport: Entity) -> Vec<PointerInput> {
+            let id = *world.get::<PointerId>(viewport).unwrap();
+            world.run_system_once(viewport_picking).unwrap();
+            world
+                .resource_mut::<Messages<PointerInput>>()
+                .drain()
+                .filter(|input| input.pointer_id == id)
+                .collect()
+        }
+
+        #[test]
+        fn viewport_input_uses_the_scale_factor_of_the_render_target() {
+            let (mut world, ui_camera) = world();
+            let (viewport, target) = viewport(&mut world, ui_camera, Vec2::new(300., 250.));
+            world.resource_mut::<HoverMap>().insert(
+                PointerId::Mouse,
+                [(viewport, HitData::new(ui_camera, 0.0, None, None))]
+                    .into_iter()
+                    .collect(),
+            );
+            let delta = Vec2::new(4., 2.);
+            mouse(
+                &mut world,
+                Vec2::new(125., 110.),
+                PointerAction::Move { delta },
+            );
+
+            let inputs = forwarded(&mut world, viewport);
+            assert_eq!(inputs.len(), 1);
+            assert_eq!(
+                Some(&inputs[0].location.target),
+                target.normalize(None).as_ref()
+            );
+            assert_eq!(inputs[0].location.position, Vec2::new(25., 10.));
+            assert!(matches!(
+                inputs[0].action,
+                PointerAction::Move { delta: moved } if moved == delta
+            ));
+        }
+
+        #[test]
+        fn a_drag_over_another_viewport_reaches_both() {
+            let (mut world, ui_camera) = world();
+            let (first, _) = viewport(&mut world, ui_camera, Vec2::new(100., 50.));
+            let (second, _) = viewport(&mut world, ui_camera, Vec2::new(300., 50.));
+            for (pointer, hovered) in [(PointerId::Mouse, first), (PointerId::Mouse, second)] {
+                world
+                    .resource_mut::<HoverMap>()
+                    .entry(pointer)
+                    .or_default()
+                    .insert(hovered, HitData::new(ui_camera, 0.0, None, None));
+            }
+            mouse(
+                &mut world,
+                Vec2::new(150., 25.),
+                PointerAction::Move { delta: Vec2::ONE },
+            );
+            let ids = [first, second].map(|entity| *world.get::<PointerId>(entity).unwrap());
+            world.run_system_once(viewport_picking).unwrap();
+            let inputs: Vec<_> = world
+                .resource_mut::<Messages<PointerInput>>()
+                .drain()
+                .map(|input| input.pointer_id)
+                .collect();
+            for id in ids {
+                assert!(inputs.contains(&id));
+            }
         }
     }
 }
