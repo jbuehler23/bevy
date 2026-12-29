@@ -158,7 +158,10 @@ fn an_included_scene_does_not_change_after_it_is_resolved() {
         .err()
         .unwrap()
         .to_string();
-    assert_eq!(error, "The cached scene base.scene has not been resolved.");
+    assert!(
+        error.contains("the asset dependency base.scene is not present"),
+        "{error}"
+    );
 }
 
 fn middle() -> Box<dyn Scene> {
@@ -476,7 +479,10 @@ fn scenes_that_include_themselves_are_not_spawned() {
         .err()
         .unwrap()
         .to_string();
-    assert_eq!(error, "The cached scene first.scene has not been resolved.");
+    assert!(
+        error.contains("the asset dependency first.scene is not present"),
+        "{error}"
+    );
     let queued = world.queue_spawn_scene(bsn! { :"itself.scene" }).id();
     update(&mut app);
     assert!(app.world().get::<Marker>(queued).is_none());
