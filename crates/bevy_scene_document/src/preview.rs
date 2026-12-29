@@ -3,7 +3,10 @@ use crate::{
     resolve::{include_only, include_path, relationship, resolve, Include, Part, SceneProblem},
     InSceneList, SceneDocument, SceneNode, SceneTypes,
 };
-use alloc::{string::ToString, vec::Vec};
+use alloc::{
+    string::{String, ToString},
+    vec::Vec,
+};
 use bevy_app::{App, Plugin, SceneSpawnerSystems, SpawnScene};
 use bevy_asset::{AssetPath, AssetServer, Assets};
 use bevy_bsn::types::BsnEntry;
@@ -131,7 +134,7 @@ fn is_outdated(
     assets: Res<AssetServer>,
     patches: Res<Assets<ScenePatch>>,
     types: Option<Res<SceneTypes>>,
-    is_part: Query<(), With<SceneNode>>,
+    is_part: Query<(), Or<(With<SceneNode>, With<PreviewLink>)>>,
 ) -> bool {
     let removed = changes
         .parents
@@ -279,32 +282,40 @@ impl Sync<'_> {
                     .all(|(old, _)| parts.iter().any(|(new, _)| old == new))
         });
         let unusable = resolved.problems.len();
-        let preview = match kept {
-            Some((preview, state)) => {
-                for (part, written) in resolved.parts.iter().zip(&parts) {
-                    if !state.parts.contains(written)
-                        && let Err(error) = apply_part(world, preview, part)
-                    {
-                        resolved.problems.push(part_problem(&node, part, &error));
-                    }
+        let mut preview = None;
+        if let Some((kept, state)) = kept {
+            let mut failed = Vec::new();
+            for (part, written) in resolved.parts.iter().zip(&parts) {
+                if !state.parts.contains(written)
+                    && world.get_entity(kept).is_ok()
+                    && let Err(error) = apply_part(world, kept, part)
+                {
+                    failed.push(part_problem(&node, part, error.to_string()));
                 }
-                preview
             }
-            None => {
-                if let Some(existing) = existing {
-                    world.entity_mut(existing).remove::<PreviewOf>();
-                    self.replaced.push(existing);
-                }
-                spawn(
-                    world,
-                    scene,
-                    &node,
-                    &resolved.parts,
-                    include.as_ref(),
-                    &mut resolved.problems,
-                )
+            let is_failed = |part: &Part| {
+                let mut failed = failed.iter();
+                failed.any(|problem| part.entries.contains(&problem.entry))
+            };
+            let is_whole = world.get_entity(kept).is_ok_and(|kept| {
+                let mut parts = resolved.parts.iter();
+                parts.all(|part| is_failed(part) || kept.contains_type_id(part.component))
+            });
+            if is_whole {
+                resolved.problems.append(&mut failed);
+                preview = Some(kept);
             }
-        };
+        }
+        let preview = preview.unwrap_or_else(|| {
+            if let Some(existing) = existing
+                && let Ok(mut entity) = world.get_entity_mut(existing)
+            {
+                entity.remove::<PreviewOf>();
+                self.replaced.push(existing);
+            }
+            let (parts, problems) = (&resolved.parts, &mut resolved.problems);
+            spawn(world, scene, &node, parts, include.as_ref(), problems)
+        });
         let failed = resolved.problems[unusable..].iter();
         let failed = failed.map(|problem| problem.entry).collect::<Vec<_>>();
         for part in &resolved.parts {
@@ -380,11 +391,13 @@ fn scene_lists(world: &World, scene: Entity) -> Vec<Option<ReflectRelationshipTa
         .collect()
 }
 
-fn part_problem(node: &SceneNode, part: &Part, error: &ApplySceneError) -> SceneProblem {
+const DESPAWNED: &str = "The entity is despawned when this is added";
+
+fn part_problem(node: &SceneNode, part: &Part, message: String) -> SceneProblem {
     let entry = *part.entries.last().expect("a part has an entry");
     SceneProblem {
         entry,
-        message: error.to_string(),
+        message,
         location: node.entries[entry].location,
     }
 }
@@ -415,29 +428,54 @@ fn spawn(
         whole.insert_erased_template(part.template_type, part.template.clone_template());
     }
     let entity = world.spawn(PreviewOf(scene)).id();
-    if apply(world, entity, whole).is_ok() {
+    let is_applied = apply(world, entity, whole).is_ok();
+    if is_applied && world.get_entity(entity).is_ok() {
         return entity;
     }
-    world.despawn(entity);
 
-    let mut entity = world.spawn(PreviewOf(scene)).id();
-    if include.is_some()
-        && let Err(error) = apply(world, entity, include_only(include))
-    {
-        problems.push(SceneProblem {
-            entry: 0,
-            message: error.to_string(),
-            location: node.entries[0].location,
-        });
-        world.despawn(entity);
-        entity = world.spawn(PreviewOf(scene)).id();
-    }
-    for part in parts {
-        if let Err(error) = apply_part(world, entity, part) {
-            problems.push(part_problem(node, part, &error));
+    let mut include = include;
+    let mut parts = parts.iter().collect::<Vec<_>>();
+    let mut old = entity;
+    'again: loop {
+        if let Ok(old) = world.get_entity_mut(old) {
+            old.despawn();
         }
+        let entity = world.spawn(PreviewOf(scene)).id();
+        old = entity;
+        if include.is_some() {
+            let applied = apply(world, entity, include_only(include));
+            if let Some(message) = failure(world, entity, applied) {
+                problems.push(SceneProblem {
+                    entry: 0,
+                    message,
+                    location: node.entries[0].location,
+                });
+                include = None;
+                continue;
+            }
+        }
+        let mut index = 0;
+        while let Some(part) = parts.get(index) {
+            let applied = apply_part(world, entity, part);
+            let Some(message) = failure(world, entity, applied) else {
+                index += 1;
+                continue;
+            };
+            problems.push(part_problem(node, part, message));
+            parts.remove(index);
+            if world.get_entity(entity).is_err() {
+                continue 'again;
+            }
+        }
+        return entity;
     }
-    entity
+}
+
+fn failure(world: &World, entity: Entity, applied: Result<(), ApplySceneError>) -> Option<String> {
+    match applied {
+        Err(error) => Some(error.to_string()),
+        Ok(()) => (world.get_entity(entity).is_err()).then(|| DESPAWNED.to_string()),
+    }
 }
 
 /// Relates `entity` to `target` as the scene list it is in says.
@@ -455,8 +493,14 @@ fn link(
         target,
         relationship: relationship.relationship_type_id(),
     };
-    let old = world.get::<PreviewLink>(entity).copied();
-    if old == Some(link) {
+    let Ok(linked) = world.get_entity(entity) else {
+        return;
+    };
+    if world.get_entity(target).is_err() {
+        return;
+    }
+    let old = linked.get::<PreviewLink>().copied();
+    if old == Some(link) && linked.contains_type_id(link.relationship) {
         return;
     }
     if let Some(old) = old
@@ -472,7 +516,9 @@ fn link(
         relationship.push_relationship(&mut writer, &mut world.components_registrator(), target);
         writer.write(&mut world.entity_mut(entity));
     }
-    world.entity_mut(entity).insert(link);
+    if let Ok(mut entity) = world.get_entity_mut(entity) {
+        entity.insert(link);
+    }
 }
 
 /// Puts the children from the scene in its order, after those from an included scene.
