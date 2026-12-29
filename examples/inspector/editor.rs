@@ -1,6 +1,11 @@
 //! Shows the inspector as an editor, with a menu bar across the top, the inspector's panels in a
-//! dock around the app, and a status bar along the bottom. F12 hides and shows it, and the
+//! dock around a viewport, and a status bar along the bottom. F12 hides and shows it, and the
 //! dropdown at the right of the menu bar switches to the other presentations of the inspector.
+//!
+//! The viewport shows the scene through a camera of the editor. Drag with the right button to orbit
+//! and with the middle button to pan, and scroll to zoom. Click an object to select it and drag its
+//! handles to move it. W, E and R choose between moving, rotating and scaling, F frames the
+//! selection and G hides the grid. Preview in the menu bar shows the camera of the app.
 //!
 //! The app adds a "Spin" panel below the scene, an entry to the Debug menu that turns the cube
 //! back, and an item at the right of the status bar that shows the cube's angle.
@@ -123,6 +128,39 @@ fn setup(
         Spinner,
         Mesh3d(meshes.add(Cuboid::new(1.0, 1.0, 1.0))),
         MeshMaterial3d(materials.add(Color::srgb(0.8, 0.5, 0.3))),
+        Transform::from_xyz(0.0, 0.5, 0.0),
+    ));
+    commands.spawn((
+        Name::new("Ball"),
+        Mesh3d(meshes.add(Sphere::new(0.6))),
+        MeshMaterial3d(materials.add(Color::srgb(0.3, 0.6, 0.8))),
+        Transform::from_xyz(-2.0, 0.6, -0.5),
+    ));
+    let wood = materials.add(Color::srgb(0.55, 0.4, 0.25));
+    commands.spawn((
+        Name::new("Table"),
+        Transform::from_xyz(2.2, 0.0, -0.8),
+        Visibility::default(),
+        children![
+            (
+                Name::new("Top"),
+                Mesh3d(meshes.add(Cuboid::new(1.6, 0.1, 1.0))),
+                MeshMaterial3d(wood.clone()),
+                Transform::from_xyz(0.0, 0.8, 0.0),
+            ),
+            (
+                Name::new("Leg"),
+                Mesh3d(meshes.add(Cylinder::new(0.1, 0.75))),
+                MeshMaterial3d(wood),
+                Transform::from_xyz(0.0, 0.375, 0.0),
+            ),
+            (
+                Name::new("Cone"),
+                Mesh3d(meshes.add(Cone::new(0.2, 0.5))),
+                MeshMaterial3d(materials.add(Color::srgb(0.4, 0.7, 0.4))),
+                Transform::from_xyz(0.4, 1.1, 0.0),
+            ),
+        ],
     ));
 }
 
