@@ -77,6 +77,8 @@ pub use operations::{
     RenameEntity, UndoSceneEdit,
 };
 
+pub(crate) use operations::{edit, NO_OPEN_SCENE};
+
 /// The entity of a scene that is selected again when its tab is.
 #[derive(Component)]
 struct LastSelected(Option<Entity>);

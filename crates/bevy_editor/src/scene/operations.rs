@@ -30,7 +30,7 @@ use bevy_scene_document::{
 use super::{active_scene, rename::open_rename_dialog};
 use crate::{EditorMenuAppExt, EditorMenuEntry, EditorMenus, EditorPlugin, ScenePaneMenus};
 
-const NO_SCENE: &str = "No scene is open";
+pub(crate) const NO_OPEN_SCENE: &str = "No scene is open";
 const NO_ENTITY: &str = "No entity of the scene is selected";
 const EMPTY_ENTITY: &str = "#Entity\nTransform\nVisibility::Inherited";
 
@@ -120,7 +120,7 @@ pub(super) fn label_of(world: &World, entity: Entity) -> String {
 }
 
 /// Makes `change` one step and selects the entity it returns.
-pub(super) fn edit(
+pub(crate) fn edit(
     world: &mut World,
     entity: Entity,
     label: String,
@@ -148,7 +148,7 @@ pub(super) fn with_target() -> AvailabilitySystem {
 
 pub(super) fn no_target() -> ReasonSystem {
     ReasonSystem::new(|_: InRef<OperationArgs>, world: &World| {
-        let reason = active_scene(world).map_or(NO_SCENE, |_| NO_ENTITY);
+        let reason = active_scene(world).map_or(NO_OPEN_SCENE, |_| NO_ENTITY);
         Some(reason.to_string())
     })
 }
@@ -163,7 +163,7 @@ fn with_placed_target() -> AvailabilitySystem {
 fn no_placed_target(root_reason: &'static str) -> ReasonSystem {
     ReasonSystem::new(move |InRef(args): InRef<OperationArgs>, world: &World| {
         let reason = match (active_scene(world), target(world, args)) {
-            (None, _) => NO_SCENE,
+            (None, _) => NO_OPEN_SCENE,
             (_, None) => NO_ENTITY,
             _ => root_reason,
         };
@@ -176,7 +176,7 @@ fn with_scene() -> AvailabilitySystem {
 }
 
 fn no_scene() -> ReasonSystem {
-    ReasonSystem::new(|_: InRef<OperationArgs>| Some(NO_SCENE.to_string()))
+    ReasonSystem::new(|_: InRef<OperationArgs>| Some(NO_OPEN_SCENE.to_string()))
 }
 
 pub(super) const ENTITY: OperationParam = OperationParam::new::<Entity>(
@@ -250,7 +250,7 @@ fn can_travel(label: fn(&SceneHistory) -> Option<&str>) -> AvailabilitySystem {
 fn cannot_travel(no_step: &'static str) -> ReasonSystem {
     ReasonSystem::new(move |_: InRef<OperationArgs>, world: &World| {
         let reason = match active_scene(world) {
-            None => NO_SCENE,
+            None => NO_OPEN_SCENE,
             Some(_) if is_dragging(world) => "The handles are being dragged",
             Some(_) => no_step,
         };

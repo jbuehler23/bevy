@@ -1,0 +1,803 @@
+use alloc::{
+    borrow::ToOwned,
+    format,
+    string::{String, ToString},
+    vec::Vec,
+};
+use core::{
+    sync::atomic::{AtomicU32, Ordering},
+    time::Duration,
+};
+use std::{env, fs, path::PathBuf, process, thread};
+
+use bevy_app::{App, PreUpdate};
+use bevy_asset::AssetApp;
+use bevy_ecs::prelude::*;
+use bevy_input::{
+    keyboard::{Key, KeyCode, KeyboardInput},
+    ButtonState,
+};
+use bevy_input_focus::FocusedInput;
+use bevy_inspector::entity_tree::{InspectorEntityRow, TreeReveal};
+use bevy_math::{Quat, Vec2, Vec3};
+use bevy_operations::run::OperationsWorldExt;
+use bevy_picking::{
+    backend::{HitData, PointerHits},
+    pointer::{Location, PointerAction, PointerButton, PointerId, PointerInput},
+    PickingSystems,
+};
+use bevy_reflect::prelude::*;
+use bevy_scene_document::{
+    free_scene_name, open_scene, preview_of, scene_text, spawn_scene_text, SceneHistory, SceneNode,
+};
+use bevy_text::{EditableText, TextEdit};
+use bevy_transform::components::{GlobalTransform, Transform};
+use bevy_ui::ComputedNode;
+use bevy_ui_widgets::{VirtualList, VirtualListItem, VirtualListPlugin};
+use bevy_window::{PrimaryWindow, WindowRef};
+use bevy_world_serialization::{WorldAsset, WorldAssetRoot};
+
+use super::{
+    drag::FileDrag,
+    panel::{FileList, FileTile, FilesNote, FilesPanel, FilesSearch, FolderRow, ShownFiles},
+    *,
+};
+use crate::{
+    activate_document,
+    scene::active_scene,
+    tests::single,
+    viewport::tests::{app_with, cube, point, select, selected, viewport_camera, CENTER},
+    EditorDocument, EditorScenePlugin, EditorViewportCamera, RedoSceneEdit, UndoSceneEdit,
+};
+
+/// A folder that is removed when the test ends.
+struct TestFolder(PathBuf);
+
+impl TestFolder {
+    fn new(files: &[&str]) -> Self {
+        static COUNT: AtomicU32 = AtomicU32::new(0);
+        let count = COUNT.fetch_add(1, Ordering::Relaxed);
+        let name = format!("bevy_editor_files_{}_{count}", process::id());
+        let folder = env::temp_dir().join(name);
+        fs::create_dir_all(&folder).unwrap();
+        let folder = Self(folder);
+        for file in files {
+            folder.write(file, "");
+        }
+        folder
+    }
+
+    fn write(&self, file: &str, text: &str) {
+        let file = self.0.join(file);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, text).unwrap();
+    }
+}
+
+impl Drop for TestFolder {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+#[derive(Component, Reflect, Default, Clone, PartialEq, Debug)]
+#[reflect(Component, Default)]
+struct Lamp {
+    power: f32,
+}
+
+/// What the mouse is over.
+#[derive(Resource, Default)]
+struct Over(Vec<Entity>);
+
+fn hit_what_is_over(over: Res<Over>, mut hits: MessageWriter<PointerHits>) {
+    let picks = over.0.iter().map(|entity| {
+        let hit = HitData::new(Entity::PLACEHOLDER, 0.0, None, None);
+        (*entity, hit)
+    });
+    hits.write(PointerHits::new(PointerId::Mouse, picks.collect(), 1.0));
+}
+
+fn size_lists(mut lists: Query<&mut ComputedNode, With<VirtualList>>) {
+    for mut node in &mut lists {
+        node.bypass_change_detection().size = Vec2::new(400.0, 240.0);
+    }
+}
+
+const SCENE: &str = "#Room\nTransform\nVisibility::Inherited\n";
+
+fn files_app(folder: &TestFolder, setup: impl FnOnce(&mut App)) -> App {
+    let mut app = app_with(|app| {
+        app.add_plugins((
+            EditorScenePlugin,
+            VirtualListPlugin,
+            ProjectFilesPlugin::new(&folder.0),
+        ))
+        .init_asset::<WorldAsset>()
+        .register_type::<Name>()
+        .register_type::<Children>()
+        .register_type::<Transform>()
+        .register_type::<Lamp>()
+        .register_type::<WorldAssetRoot>()
+        .init_resource::<Over>()
+        .add_systems(
+            PreUpdate,
+            (hit_what_is_over.in_set(PickingSystems::Backend), size_lists),
+        );
+        app.world_mut().resource_mut::<FolderReader>().pause = Duration::ZERO;
+        app.world_mut().spawn(PointerId::Mouse);
+        setup(app);
+    });
+    wait_until(&mut app, |app| {
+        app.world().resource::<FolderReader>().next.is_some()
+    });
+    app
+}
+
+fn open(app: &mut App, text: &str, location: &str) -> Entity {
+    let world = app.world_mut();
+    let scene = open_scene(world, text).unwrap();
+    let document = EditorDocument::new("room").with_location(location);
+    world.entity_mut(scene).insert(document);
+    activate_document(world, scene);
+    for _ in 0..3 {
+        app.update();
+    }
+    scene
+}
+
+fn wait_until(app: &mut App, is_done: impl Fn(&mut App) -> bool) {
+    for _ in 0..2000 {
+        app.update();
+        if is_done(app) {
+            app.update();
+            return;
+        }
+        thread::sleep(Duration::from_millis(1));
+    }
+    panic!("it did not happen");
+}
+
+fn change_files(app: &mut App, change: impl FnOnce(&mut ProjectFiles)) {
+    change(&mut app.world_mut().resource_mut::<ProjectFiles>());
+    app.update();
+    app.update();
+}
+
+fn shown_files(app: &App) -> Vec<String> {
+    let shown = app.world().resource::<ShownFiles>();
+    shown.files.iter().map(|file| file.path.clone()).collect()
+}
+
+fn tiles(app: &mut App) -> Vec<(String, Entity)> {
+    let world = app.world_mut();
+    let mut tiles = world.query::<(&FileTile, Entity)>();
+    let tiles = tiles.iter(world);
+    tiles
+        .map(|(tile, entity)| (tile.0.clone(), entity))
+        .collect()
+}
+
+fn tile(app: &mut App, path: &str) -> Entity {
+    let found = tiles(app).into_iter().find(|(tile, _)| tile == path);
+    found.unwrap_or_else(|| panic!("no tile for {path}")).1
+}
+
+fn mouse(app: &mut App, over: Entity, action: PointerAction) {
+    let window = single::<With<PrimaryWindow>>(app);
+    let target = WindowRef::Primary.normalize(Some(window)).unwrap();
+    let world = app.world_mut();
+    world.resource_mut::<Over>().0 = Vec::from([over]);
+    world.write_message(PointerInput::new(
+        PointerId::Mouse,
+        Location {
+            target: bevy_camera::NormalizedRenderTarget::Window(target),
+            position: Vec2::ZERO,
+        },
+        action,
+        Duration::ZERO,
+    ));
+    app.update();
+}
+
+const MOVE: PointerAction = PointerAction::Move {
+    delta: Vec2::new(5.0, 0.0),
+};
+const PRESS: PointerAction = PointerAction::Press(PointerButton::Primary);
+const RELEASE: PointerAction = PointerAction::Release(PointerButton::Primary);
+
+fn viewport(app: &mut App) -> Entity {
+    let camera = viewport_camera(app);
+    let camera = app.world().get::<EditorViewportCamera>(camera).unwrap();
+    camera.viewport
+}
+
+fn start_drag(app: &mut App, path: &str) {
+    let tile = tile(app, path);
+    mouse(app, tile, MOVE);
+    mouse(app, tile, PRESS);
+    mouse(app, tile, MOVE);
+    assert!(app.world().contains_resource::<FileDrag>());
+}
+
+fn drag_over_viewport(app: &mut App, position: Vec2) {
+    let viewport = viewport(app);
+    point(app, position, MOVE);
+    for _ in 0..3 {
+        mouse(app, viewport, MOVE);
+    }
+}
+
+/// The preview of the file that is shown while it is dragged.
+fn shown_model(app: &mut App) -> Option<Entity> {
+    let world = app.world_mut();
+    let mut scenes = world.query_filtered::<Entity, (
+        With<bevy_scene_document::PreviewScene>,
+        Without<EditorDocument>,
+    )>();
+    let scene = scenes.iter(world).next()?;
+    preview_of(app.world(), scene)
+}
+
+fn place_of(app: &App, preview: Entity) -> GlobalTransform {
+    *app.world().get::<GlobalTransform>(preview).unwrap()
+}
+
+fn text(app: &App, scene: Entity) -> String {
+    scene_text(app.world(), scene).unwrap().unwrap()
+}
+
+fn steps(app: &App, scene: Entity) -> Vec<String> {
+    let history = app.world().get::<SceneHistory>(scene).unwrap();
+    history.steps().0.map(ToString::to_string).collect()
+}
+
+fn is_near(a: &GlobalTransform, b: &GlobalTransform) -> bool {
+    a.affine().abs_diff_eq(b.affine(), 1e-4)
+}
+
+fn press_key(app: &mut App, list: Entity, key: KeyCode) {
+    let window = single::<With<PrimaryWindow>>(app);
+    let input = KeyboardInput {
+        key_code: key,
+        logical_key: Key::Unidentified(bevy_input::keyboard::NativeKey::Unidentified),
+        state: ButtonState::Pressed,
+        text: None,
+        repeat: false,
+        window,
+        timestamp: Default::default(),
+    };
+    let world = app.world_mut();
+    world.write_message(input.clone());
+    world.trigger(FocusedInput::new(list, input, window));
+    app.update();
+    app.update();
+}
+
+#[test]
+fn a_dragged_model_is_shown_and_lands_under_the_pointer() {
+    let folder = TestFolder::new(&["models/old rock.glb"]);
+    let mut app = files_app(&folder, |_| {});
+    let scene = open(&mut app, SCENE, "");
+    change_files(&mut app, |files| files.open_folder("models"));
+    let before = text(&app, scene);
+
+    start_drag(&mut app, "models/old rock.glb");
+    drag_over_viewport(&mut app, CENTER);
+    let shown = shown_model(&mut app).unwrap();
+    let place = place_of(&app, shown);
+    assert!(
+        place.translation().abs_diff_eq(Vec3::ZERO, 0.01),
+        "{place:?}"
+    );
+    assert!(app.world().get::<WorldAssetRoot>(shown).is_some());
+    drag_over_viewport(&mut app, CENTER + Vec2::new(60.0, 40.0));
+    let place = place_of(&app, shown);
+    assert!(place.translation().x > 0.1 && place.translation().y == 0.0);
+    assert_eq!(text(&app, scene), before);
+    assert_eq!(steps(&app, scene), [""; 0]);
+
+    let viewport = viewport(&mut app);
+    mouse(&mut app, viewport, RELEASE);
+    app.update();
+    assert_eq!(shown_model(&mut app), None);
+    assert!(!app.world().contains_resource::<FileDrag>());
+    assert_eq!(steps(&app, scene), ["Place old rock.glb"]);
+    let rock = app.world().get::<Children>(scene).unwrap()[0];
+    assert_eq!(selected(&app), Some(rock));
+    let landed = place_of(&app, preview_of(app.world(), rock).unwrap());
+    assert!(is_near(&landed, &place));
+    let after = text(&app, scene);
+    let entity = scene_text(app.world(), rock).unwrap().unwrap();
+    assert!(entity.starts_with("#old_rock\nTransform {"), "{entity}");
+    assert!(entity.contains("WorldAssetRoot(\"models/old rock.glb#Scene0\")"));
+
+    let world = app.world_mut();
+    let loaded = spawn_scene_text(world, &after).unwrap();
+    assert_eq!(scene_text(world, loaded).unwrap().unwrap(), after);
+    world.run_operation::<UndoSceneEdit>().unwrap();
+    app.update();
+    assert_eq!(text(&app, scene), before);
+    app.world_mut().run_operation::<RedoSceneEdit>().unwrap();
+    app.update();
+    assert_eq!(text(&app, scene), after);
+}
+
+#[test]
+fn a_model_lands_on_what_is_drawn_under_the_pointer() {
+    let folder = TestFolder::new(&["rock.glb"]);
+    let mut app = files_app(&folder, |_| {});
+    open(&mut app, SCENE, "");
+    cube(&mut app, Vec3::ZERO);
+    start_drag(&mut app, "rock.glb");
+    drag_over_viewport(&mut app, CENTER);
+    let shown = shown_model(&mut app).unwrap();
+    let place = place_of(&app, shown).translation();
+    assert!((place.abs().max_element() - 0.5).abs() < 0.01, "{place}");
+}
+
+#[test]
+fn a_model_lands_where_it_was_shown_below_a_turned_and_scaled_parent() {
+    let folder = TestFolder::new(&["rock.glb", "lamp.lamp"]);
+    let mut app = files_app(&folder, |app| {
+        app.register_file_type(
+            "lamp",
+            FileType::new("Lamp", ["lamp"]).placed_as(|_| {
+                "Lamp { power: 2.0 }\nTransform { scale: Vec3 { x: 3.0, y: 3.0, z: 3.0 } }".into()
+            }),
+        );
+    });
+    let scene = open(&mut app, SCENE, "");
+    let preview = preview_of(app.world(), scene).unwrap();
+    let turned = Transform::from_xyz(1.0, 2.0, 3.0)
+        .with_rotation(Quat::from_rotation_y(0.7) * Quat::from_rotation_x(0.3))
+        .with_scale(Vec3::splat(2.0));
+    app.world_mut().entity_mut(preview).insert(turned);
+    app.update();
+    app.update();
+
+    for (index, (file, scale)) in [("rock.glb", 1.0), ("lamp.lamp", 3.0)].iter().enumerate() {
+        start_drag(&mut app, file);
+        drag_over_viewport(&mut app, CENTER);
+        let shown = shown_model(&mut app).unwrap();
+        let place = place_of(&app, shown);
+        let expected = GlobalTransform::from_scale(Vec3::splat(*scale));
+        assert!(
+            place.affine().abs_diff_eq(expected.affine(), 0.01),
+            "{file}: {place:?}"
+        );
+        let viewport = viewport(&mut app);
+        mouse(&mut app, viewport, RELEASE);
+        app.update();
+        let entity = app.world().get::<Children>(scene).unwrap()[index];
+        let landed = place_of(&app, preview_of(app.world(), entity).unwrap());
+        assert!(is_near(&landed, &place), "{file}: {landed:?} {place:?}");
+    }
+}
+
+#[test]
+fn an_interrupted_drag_changes_nothing() {
+    let folder = TestFolder::new(&["rock.glb"]);
+    let mut app = files_app(&folder, |_| {});
+    let scene = open(&mut app, SCENE, "");
+    let before = text(&app, scene);
+    let panel = single::<With<FilesPanel>>(&mut app);
+    let viewport = viewport(&mut app);
+
+    start_drag(&mut app, "rock.glb");
+    drag_over_viewport(&mut app, CENTER);
+    assert!(shown_model(&mut app).is_some());
+    mouse(&mut app, panel, MOVE);
+    assert_eq!(shown_model(&mut app), None);
+    mouse(&mut app, viewport, MOVE);
+    app.update();
+    assert!(shown_model(&mut app).is_some());
+    press_key(&mut app, panel, KeyCode::Escape);
+    assert_eq!(shown_model(&mut app), None);
+    assert!(!app.world().contains_resource::<FileDrag>());
+    mouse(&mut app, viewport, RELEASE);
+
+    start_drag(&mut app, "rock.glb");
+    mouse(&mut app, viewport, MOVE);
+    mouse(&mut app, viewport, PointerAction::Cancel);
+    assert!(!app.world().contains_resource::<FileDrag>());
+
+    start_drag(&mut app, "rock.glb");
+    mouse(&mut app, viewport, MOVE);
+    mouse(&mut app, panel, RELEASE);
+    app.update();
+    assert_eq!(shown_model(&mut app), None);
+    assert_eq!(text(&app, scene), before);
+    assert_eq!(steps(&app, scene), [""; 0]);
+}
+
+#[test]
+fn a_drop_on_a_row_of_the_tree_adds_a_child() {
+    let folder = TestFolder::new(&["rock.glb"]);
+    let mut app = files_app(&folder, |_| {});
+    let scene = open(
+        &mut app,
+        "#Room\nChildren [\n    #Table\n    Transform { translation: Vec3 { x: 4.0 } }\n]\n",
+        "",
+    );
+    let table = app.world().get::<Children>(scene).unwrap()[0];
+    select(&mut app, table);
+    app.world_mut().resource_mut::<TreeReveal>().0 = Some(table);
+    let row_of = |app: &mut App| {
+        let world = app.world_mut();
+        let mut rows = world.query::<(Entity, &InspectorEntityRow)>();
+        let row = rows.iter(world).find(|(_, row)| row.inspected == table);
+        row.map(|(entity, _)| entity)
+    };
+    wait_until(&mut app, |app| row_of(app).is_some());
+    let row = row_of(&mut app).unwrap();
+
+    start_drag(&mut app, "rock.glb");
+    mouse(&mut app, row, MOVE);
+    assert_eq!(shown_model(&mut app), None);
+    mouse(&mut app, row, RELEASE);
+    app.update();
+    let rock = app.world().get::<Children>(table).unwrap()[0];
+    let rock_text = scene_text(app.world(), rock).unwrap().unwrap();
+    assert_eq!(
+        rock_text.trim_end(),
+        "#rock\nTransform\nWorldAssetRoot(\"rock.glb#Scene0\")"
+    );
+    assert_eq!(steps(&app, scene), ["Place rock.glb"]);
+}
+
+#[test]
+fn placed_files_get_free_names() {
+    let folder = TestFolder::new(&["rock.glb", "2 rocks.glb"]);
+    let mut app = files_app(&folder, |_| {});
+    let scene = open(&mut app, SCENE, "");
+    for file in ["rock.glb", "rock.glb", "2 rocks.glb"] {
+        let world = app.world_mut();
+        world
+            .run_operation_with::<PlaceFile>(PlaceFile::args(file))
+            .unwrap();
+    }
+    let world = app.world();
+    let children = world.get::<Children>(scene).unwrap().iter();
+    let names = children.map(|child| world.get::<SceneNode>(child).unwrap().name().unwrap());
+    assert_eq!(names.collect::<Vec<_>>(), ["rock", "rock2", "_2_rocks"]);
+    assert_eq!(free_scene_name(world, scene, "rock"), "rock3");
+}
+
+#[test]
+fn a_scene_cannot_include_itself() {
+    let folder = TestFolder::new(&[]);
+    folder.write("room.bsn", SCENE);
+    folder.write("house.bsn", "#House\nChildren [ :\"sub/floor.bsn\" ]\n");
+    folder.write("sub/floor.bsn", ":\"room.bsn\"\n");
+    folder.write("tree.bsn", "#Tree\nTransform\n");
+    folder.write("loop.bsn", ":\"loop.bsn\"\n");
+    folder.write("broken.bsn", "#Tree {{{\n");
+    let mut app = files_app(&folder, |app| {
+        app.insert_resource(StartScene(|_| None));
+    });
+    let scene = open(&mut app, SCENE, "room.bsn");
+    let problem = |app: &App, path| place::placing_problem(app.world(), path, Some(scene));
+    assert!(problem(&app, "room.bsn").unwrap().contains("itself"));
+    assert!(problem(&app, "house.bsn").unwrap().contains("house.bsn"));
+    assert!(problem(&app, "broken.bsn").unwrap().contains("not a scene"));
+    assert_eq!(problem(&app, "tree.bsn"), None);
+    assert_eq!(problem(&app, "loop.bsn"), None);
+    assert_eq!(place::placing_problem(app.world(), "house.bsn", None), None);
+
+    start_drag(&mut app, "house.bsn");
+    drag_over_viewport(&mut app, CENTER);
+    assert_eq!(shown_model(&mut app), None);
+    let viewport = viewport(&mut app);
+    mouse(&mut app, viewport, RELEASE);
+    assert_eq!(steps(&app, scene), [""; 0]);
+
+    app.world_mut()
+        .run_operation_with::<PlaceFile>(PlaceFile::args("tree.bsn"))
+        .unwrap();
+    let tree = app.world().get::<Children>(scene).unwrap()[0];
+    let tree = scene_text(app.world(), tree).unwrap().unwrap();
+    assert!(tree.starts_with(":\"tree.bsn\"\n#tree"), "{tree}");
+
+    let house = open(&mut app, "#House\nTransform\n", "house.bsn");
+    assert_eq!(
+        place::placing_problem(app.world(), "room.bsn", Some(house)),
+        None
+    );
+    let children = ":\"house.bsn\"\n";
+    let room = spawn_scene_text(app.world_mut(), children).unwrap();
+    app.world_mut().entity_mut(room).insert((
+        bevy_scene_document::SceneDocument,
+        EditorDocument::new("room").with_location("sub/../tree.bsn"),
+    ));
+    let problem = place::placing_problem(app.world(), "tree.bsn", Some(house));
+    assert!(problem.is_some(), "the unsaved scene includes the house");
+}
+
+#[test]
+fn a_plugin_adds_a_type_with_its_own_drop() {
+    let folder = TestFolder::new(&["night.mood", "bad.mood", "readme"]);
+    let mut app = files_app(&folder, |app| {
+        app.register_file_type(
+            "mood",
+            FileType::new("Mood", ["mood"])
+                .with_badge("Mood")
+                .on_drop(|world, drop| {
+                    assert!(drop.transform.is_some());
+                    let name = drop.path.trim_end_matches(".mood");
+                    bevy_scene_document::rename_scene_entity(world, drop.parent, name)
+                        .map_err(|error| error.to_string())?;
+                    match name {
+                        "bad" => Err("it is bad".to_owned()),
+                        _ => Ok(Some(drop.parent)),
+                    }
+                })
+                .on_open(|world, path| {
+                    world.spawn(Name::new(path.to_owned()));
+                }),
+        );
+    });
+    let scene = open(&mut app, SCENE, "");
+    let night = tile(&mut app, "night.mood");
+    assert!(crate::tests::text_under(app.world(), night).contains("Mood"));
+
+    let viewport = viewport(&mut app);
+    for file in ["bad.mood", "night.mood"] {
+        start_drag(&mut app, file);
+        drag_over_viewport(&mut app, CENTER);
+        mouse(&mut app, viewport, RELEASE);
+        app.update();
+    }
+    assert!(text(&app, scene).starts_with("#night"));
+    assert_eq!(steps(&app, scene), ["Place night.mood"]);
+    assert_eq!(selected(&app), Some(scene));
+
+    app.world_mut()
+        .run_operation_with::<OpenFile>(OpenFile::args("night.mood"))
+        .unwrap();
+    let world = app.world_mut();
+    let mut names = world.query::<&Name>();
+    assert!(names.iter(world).any(|name| name.as_str() == "night.mood"));
+
+    start_drag(&mut app, "readme");
+    drag_over_viewport(&mut app, CENTER);
+    mouse(&mut app, viewport, RELEASE);
+    assert_eq!(steps(&app, scene).len(), 1);
+}
+
+#[test]
+fn a_double_click_and_enter_place_a_model_in_front_of_the_camera() {
+    let folder = TestFolder::new(&["rock.glb", "stone.glb"]);
+    let mut app = files_app(&folder, |_| {});
+    let scene = open(&mut app, SCENE, "");
+    let rock = tile(&mut app, "rock.glb");
+    for _ in 0..2 {
+        mouse(&mut app, rock, PRESS);
+        mouse(&mut app, rock, RELEASE);
+    }
+    app.update();
+    assert_eq!(steps(&app, scene), ["Place rock.glb"]);
+    let entity = app.world().get::<Children>(scene).unwrap()[0];
+    let place = place_of(&app, preview_of(app.world(), entity).unwrap());
+    assert!(place.translation().abs_diff_eq(Vec3::ZERO, 0.01));
+
+    let list = single::<With<FileList>>(&mut app);
+    press_key(&mut app, list, KeyCode::ArrowRight);
+    let files = app.world().resource::<ProjectFiles>();
+    assert_eq!(files.selected(), Some("stone.glb"));
+    press_key(&mut app, list, KeyCode::Enter);
+    assert_eq!(steps(&app, scene).len(), 2);
+}
+
+#[test]
+fn a_file_dropped_without_a_scene_starts_one_that_is_seen_from_the_same_place() {
+    fn start(world: &mut World) -> Option<Entity> {
+        let scene = open_scene(world, SCENE).ok()?;
+        world
+            .entity_mut(scene)
+            .insert(EditorDocument::new("Untitled"));
+        activate_document(world, scene);
+        Some(scene)
+    }
+    let folder = TestFolder::new(&["rock.glb"]);
+    let mut app = files_app(&folder, |app| {
+        app.insert_resource(StartScene(start));
+    });
+    let camera = viewport_camera(&mut app);
+    let place = Transform::from_xyz(0.0, 9.0, 1.0).looking_at(Vec3::ZERO, Vec3::Y);
+    app.world_mut().entity_mut(camera).insert(place);
+    app.update();
+
+    start_drag(&mut app, "rock.glb");
+    drag_over_viewport(&mut app, CENTER);
+    let shown = shown_model(&mut app).unwrap();
+    let shown = place_of(&app, shown);
+    assert_eq!(active_scene(app.world()), None);
+    let viewport = viewport(&mut app);
+    mouse(&mut app, viewport, RELEASE);
+    app.update();
+    let scene = active_scene(app.world()).unwrap();
+    assert_eq!(steps(&app, scene), ["Place rock.glb"]);
+    let rock = app.world().get::<Children>(scene).unwrap()[0];
+    let landed = place_of(&app, preview_of(app.world(), rock).unwrap());
+    assert!(is_near(&landed, &shown));
+    let camera = viewport_camera(&mut app);
+    assert_eq!(app.world().get::<Transform>(camera), Some(&place));
+}
+
+#[test]
+fn the_panel_lists_searches_and_filters() {
+    let folder = TestFolder::new(&[
+        "a.glb",
+        "a.glb.meta",
+        ".hidden/b.glb",
+        "models/Big Rock.glb",
+        "models/small/rock.bsn",
+        "models/notes.md",
+    ]);
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&folder.0, folder.0.join("models/loop")).unwrap();
+    let mut app = files_app(&folder, |_| {});
+    assert_eq!(shown_files(&app), ["a.glb"]);
+    let files = app.world().resource::<ProjectFiles>().files();
+    let files = files.map(|file| file.path.as_str()).collect::<Vec<_>>();
+    assert_eq!(
+        files,
+        [
+            "a.glb",
+            "models/Big Rock.glb",
+            "models/notes.md",
+            "models/small/rock.bsn"
+        ]
+    );
+
+    change_files(&mut app, |files| files.open_folder("models/small"));
+    assert_eq!(shown_files(&app), ["models/small/rock.bsn"]);
+    let world = app.world_mut();
+    let mut rows = world.query::<&FolderRow>();
+    assert_eq!(rows.iter(world).count(), 3);
+
+    let search = single::<With<FilesSearch>>(&mut app);
+    let mut input = app.world_mut().get_mut::<EditableText>(search).unwrap();
+    input.queue_edit(TextEdit::Insert("ROCK".into()));
+    app.update();
+    app.update();
+    assert_eq!(
+        shown_files(&app),
+        ["models/Big Rock.glb", "models/small/rock.bsn"]
+    );
+    let toggle = |app: &mut App, key| {
+        app.world_mut()
+            .run_operation_with::<ToggleFileType>(ToggleFileType::args(key))
+            .unwrap();
+        app.update();
+    };
+    toggle(&mut app, FileTypes::SCENE);
+    assert_eq!(shown_files(&app), ["models/small/rock.bsn"]);
+    toggle(&mut app, FileTypes::SCENE);
+    assert_eq!(shown_files(&app).len(), 2);
+}
+
+#[test]
+fn the_panel_follows_changes_on_disk() {
+    let folder = TestFolder::new(&["models/a.glb", "models/b.glb"]);
+    let mut app = files_app(&folder, |_| {});
+    change_files(&mut app, |files| {
+        files.open_folder("models");
+        files.select(Some("models/b.glb".into()));
+    });
+    folder.write("models/c.glb", "");
+    wait_until(&mut app, |app| shown_files(app).len() == 3);
+    fs::rename(folder.0.join("models/b.glb"), folder.0.join("models/d.glb")).unwrap();
+    wait_until(&mut app, |app| {
+        shown_files(app) == ["models/a.glb", "models/c.glb", "models/d.glb"]
+    });
+    let mut shown = tiles(&mut app);
+    shown.sort();
+    let shown = shown.iter().map(|(path, _)| path.as_str());
+    assert_eq!(
+        shown.collect::<Vec<_>>(),
+        ["models/a.glb", "models/c.glb", "models/d.glb"]
+    );
+    assert_eq!(app.world().resource::<ProjectFiles>().selected(), None);
+    fs::remove_dir_all(folder.0.join("models")).unwrap();
+    wait_until(&mut app, |app| shown_files(app).is_empty());
+    let files = app.world().resource::<ProjectFiles>();
+    assert_eq!(files.open_folder, "");
+}
+
+#[test]
+#[cfg(unix)]
+fn a_folder_that_cannot_be_read_says_so() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let folder = TestFolder::new(&["locked/a.glb", "b.glb"]);
+    let locked = folder.0.join("locked");
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+    if fs::read_dir(&locked).is_ok() {
+        return;
+    }
+    let mut app = files_app(&folder, |_| {});
+    assert_eq!(shown_files(&app), ["b.glb"]);
+    change_files(&mut app, |files| files.open_folder("locked"));
+    let note = single::<With<FilesNote>>(&mut app);
+    let text = crate::tests::text_under(app.world(), note);
+    assert!(text.contains("This folder cannot be read"), "{text}");
+
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
+    wait_until(&mut app, |app| shown_files(app) == ["locked/a.glb"]);
+}
+
+#[test]
+fn only_the_files_in_view_have_tiles() {
+    let names = (0..3000).map(|number| format!("rock{number}.glb"));
+    let names = names.collect::<Vec<_>>();
+    let names = names.iter().map(String::as_str).collect::<Vec<_>>();
+    let folder = TestFolder::new(&names);
+    let mut app = files_app(&folder, |_| {});
+    assert_eq!(shown_files(&app).len(), 3000);
+    assert_eq!(shown_files(&app)[10], "rock10.glb");
+    let count = tiles(&mut app).len();
+    assert!((8..40).contains(&count), "{count}");
+    let list = single::<With<FileList>>(&mut app);
+    press_key(&mut app, list, KeyCode::End);
+    app.update();
+    let world = app.world_mut();
+    let mut items = world.query::<&VirtualListItem>();
+    let items = items.iter(world).filter(|item| item.list == list).count();
+    assert!(items < 40, "{items}");
+    tile(&mut app, "rock2999.glb");
+
+    app.world_mut()
+        .run_operation_with::<SetFilesView>(SetFilesView::args(FilesView::List))
+        .unwrap();
+    app.update();
+    app.update();
+    let count = tiles(&mut app).len();
+    assert!((8..40).contains(&count), "{count}");
+}
+
+#[test]
+fn images_are_loaded_only_while_they_can_be_seen() {
+    let folder = TestFolder::new(&["notes.md"]);
+    let image = bevy_image::Image::new_fill(
+        bevy_render::render_resource::Extent3d {
+            width: 300,
+            height: 150,
+            depth_or_array_layers: 1,
+        },
+        bevy_render::render_resource::TextureDimension::D2,
+        &[255, 0, 0, 255],
+        bevy_render::render_resource::TextureFormat::Rgba8UnormSrgb,
+        bevy_asset::RenderAssetUsages::MAIN_WORLD,
+    );
+    let image = image.try_into_dynamic().unwrap();
+    fs::create_dir(folder.0.join("images")).unwrap();
+    image.save(folder.0.join("images/red.png")).unwrap();
+    folder.write("images/broken.png", "no image");
+    let mut app = files_app(&folder, |_| {});
+    let images = |app: &App| {
+        app.world()
+            .resource::<bevy_asset::Assets<bevy_image::Image>>()
+            .len()
+    };
+    let before = images(&app);
+    change_files(&mut app, |files| files.open_folder("images"));
+    wait_until(&mut app, |app| {
+        let world = app.world_mut();
+        let mut shown = world.query::<(&ImageThumbnail, &bevy_ui::widget::ImageNode)>();
+        let shown = shown
+            .iter(world)
+            .map(|(thumbnail, _)| thumbnail.path.clone());
+        shown.collect::<Vec<_>>() == ["images/red.png"]
+    });
+    assert_eq!(images(&app), before + 1);
+    let world = app.world();
+    let thumbnails = world.resource::<bevy_asset::Assets<bevy_image::Image>>();
+    assert!(thumbnails.iter().any(|(_, image)| image.size().x == 128));
+    let broken = tile(&mut app, "images/broken.png");
+    assert!(crate::tests::text_under(app.world(), broken).contains("PNG"));
+
+    change_files(&mut app, |files| files.open_folder(""));
+    wait_until(&mut app, |app| images(app) == before);
+}

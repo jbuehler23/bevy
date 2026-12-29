@@ -32,11 +32,15 @@
 //! [`EditorScenePlugin`] is for a program that edits scene files. The panels then show the scene
 //! of [`scene_document`] in the selected tab in place of the entities of the app.
 //!
+//! [`ProjectFilesPlugin`] adds a panel with the files of a folder. Models and other files are dragged
+//! from it into the open scene.
+//!
 //! [`InspectorMode`]: bevy_inspector::InspectorMode
 
 extern crate alloc;
 
 mod documents;
+mod files;
 mod menu;
 mod rows;
 mod scene;
@@ -49,6 +53,7 @@ mod tests;
 pub use bevy_operations as operations;
 pub use bevy_scene_document as scene_document;
 pub use documents::*;
+pub use files::*;
 pub use menu::*;
 pub use rows::{
     EditorRow, EditorRowPosition, EditorRows, EditorShellAppExt, EditorStatusItem,

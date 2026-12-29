@@ -102,7 +102,7 @@ fn count<F: QueryFilter>(app: &mut App) -> usize {
     world.query_filtered::<(), F>().iter(world).count()
 }
 
-fn viewport_camera(app: &mut App) -> Entity {
+pub(crate) fn viewport_camera(app: &mut App) -> Entity {
     single::<With<EditorViewportCamera>>(app)
 }
 
@@ -122,7 +122,7 @@ fn present(app: &mut App, presentation: InspectorPresentation) {
     app.update();
 }
 
-fn cube(app: &mut App, at: Vec3) -> Entity {
+pub(crate) fn cube(app: &mut App, at: Vec3) -> Entity {
     let mesh = app
         .world_mut()
         .resource_mut::<Assets<Mesh>>()
@@ -142,7 +142,7 @@ fn cube(app: &mut App, at: Vec3) -> Entity {
     cube
 }
 
-fn point(app: &mut App, position: Vec2, action: PointerAction) {
+pub(crate) fn point(app: &mut App, position: Vec2, action: PointerAction) {
     let camera = viewport_camera(app);
     let world = app.world_mut();
     let viewport = world.get::<EditorViewportCamera>(camera).unwrap().viewport;

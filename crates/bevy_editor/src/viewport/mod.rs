@@ -165,6 +165,23 @@ impl EditorViews {
     }
 }
 
+/// Shows `document` from where the cameras of the viewports are, once it is the active one.
+pub(crate) fn keep_view(world: &mut World, document: Entity) {
+    let mut cameras = world.query::<(&EditorViewportCamera, &Transform, &PanOrbitCamera)>();
+    let views = cameras
+        .iter(world)
+        .filter(|(camera, ..)| camera.document != Some(document))
+        .map(|(camera, transform, orbit)| {
+            let mut orbit = orbit.clone();
+            orbit.current_motion = Default::default();
+            ((camera.key.clone(), Some(document)), (*transform, orbit))
+        })
+        .collect::<Vec<_>>();
+    if let Some(mut kept) = world.get_resource_mut::<EditorViews>() {
+        kept.0.extend(views);
+    }
+}
+
 /// The render layer of the grid, on top of the layers of the app's camera.
 const GRID_LAYER: usize = 14;
 
