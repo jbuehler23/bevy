@@ -405,6 +405,36 @@ fn gestures_that_go_on_at_the_same_time_are_one_step_each() {
     assert_eq!(fixture.text(root), after);
 }
 
+#[test]
+fn an_entity_added_and_removed_in_one_edit_is_despawned() {
+    let mut fixture = Fixture::new(&[]);
+    let root = fixture.open(SCENE);
+    let count = fixture.count::<SceneNode>();
+    let (gate, well) = (fixture.scene("Gate"), fixture.scene("Well"));
+    fixture.step("Copy", |world, _| {
+        let copy = duplicate_scene_entity(world, well).unwrap();
+        remove_scene_entity(world, copy);
+    });
+    assert_eq!(fixture.count::<SceneNode>(), count);
+    assert_eq!(fixture.labels().1, 0);
+
+    fixture.step("Put Away", |world, _| {
+        let copy = duplicate_scene_entity(world, well).unwrap();
+        let list = children_list(world, copy).unwrap();
+        let place = ScenePlace {
+            parent: copy,
+            list,
+            index: 0,
+        };
+        move_scene_entity(world, gate, place).unwrap();
+        remove_scene_entity(world, copy);
+    });
+    assert_eq!(fixture.count::<SceneNode>(), count);
+    fixture.undo().unwrap();
+    assert_eq!(fixture.text(root), SCENE);
+    assert_eq!(fixture.scene("Gate"), gate);
+}
+
 struct Dice(u64);
 
 impl Dice {

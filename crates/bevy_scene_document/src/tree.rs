@@ -19,7 +19,7 @@ use bevy_platform::collections::HashSet;
 use core::mem;
 use thiserror::Error;
 
-use crate::{mark_scene_saved, SceneHistory};
+use crate::{history::note_detached, mark_scene_saved, SceneHistory};
 
 /// An entity of an open scene, with the entries it is written with.
 ///
@@ -348,7 +348,11 @@ pub fn move_scene_entity(
 /// it was. [`move_scene_entity`] puts it back.
 pub fn detach_scene_entity(world: &mut World, entity: Entity) -> Option<ScenePlace> {
     let place = scene_place(world, entity)?;
+    let root = scene_root(world, entity);
     world.entity_mut(entity).remove::<(ChildOf, InSceneList)>();
+    if let Some(root) = root {
+        note_detached(world, root, entity);
+    }
     Some(place)
 }
 

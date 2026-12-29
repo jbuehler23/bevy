@@ -29,6 +29,8 @@ pub struct SceneHistory {
     known: Option<Snapshot>,
     /// The scene as it was before each edit that is being made now.
     editing: Vec<Snapshot>,
+    /// The entities that were taken out of the scene during the edit that is being made now.
+    detached: Vec<Entity>,
 }
 
 /// The entity and the name of an interaction, see [`SceneEdit::in_gesture`].
@@ -110,6 +112,7 @@ impl Default for SceneHistory {
             gestures: Vec::new(),
             known: None,
             editing: Vec::new(),
+            detached: Vec::new(),
         }
     }
 }
@@ -216,6 +219,33 @@ impl SceneHistory {
             if !self.is_known(entity)
                 && let Ok(entity) = world.get_entity_mut(entity)
             {
+                entity.despawn();
+            }
+        }
+    }
+
+    /// Despawns those of `detached`, and of the entities below them, that no step can bring back.
+    fn despawn_detached(&self, world: &mut World, detached: Vec<Entity>) {
+        let mut unused = Vec::new();
+        let mut open = detached;
+        let kept = entities_of(&self.steps);
+        while let Some(entity) = open.pop() {
+            let Ok(entity_ref) = world.get_entity(entity) else {
+                continue;
+            };
+            let is_part = entity_ref.contains::<SceneNode>();
+            if !is_part || self.is_known(entity) || scene_root(world, entity).is_some() {
+                continue;
+            }
+            if kept.contains(&entity) {
+                world.entity_mut(entity).remove::<ChildOf>();
+                continue;
+            }
+            open.extend(world.get::<Children>(entity).into_iter().flatten());
+            unused.push(entity);
+        }
+        for entity in unused {
+            if let Ok(entity) = world.get_entity_mut(entity) {
                 entity.despawn();
             }
         }
@@ -480,6 +510,16 @@ fn despawn_unused_entities(mut world: DeferredWorld, context: HookContext) {
     }
 }
 
+/// Keeps `entity`, which was taken out of the scene of `root`, in mind until the edit that is being
+/// made ends.
+pub(crate) fn note_detached(world: &mut World, root: Entity, entity: Entity) {
+    if let Some(mut history) = world.get_mut::<SceneHistory>(root)
+        && !history.editing.is_empty()
+    {
+        history.detached.push(entity);
+    }
+}
+
 /// Takes the history out while the world is changed. [`put_back`] has to follow.
 fn take_out(world: &mut World, root: Entity) -> SceneHistory {
     let mut root = world.entity_mut(root);
@@ -553,6 +593,10 @@ pub fn edit_scene<R, E>(
     } else if history.editing.is_empty() && !changes.is_empty() {
         let selected = selected_before.zip(selected(world)).map(<[_; 2]>::from);
         history.push(world, edit, changes, selected);
+    }
+    if history.editing.is_empty() {
+        let detached = mem::take(&mut history.detached);
+        history.despawn_detached(world, detached);
     }
     put_back(world, root, history);
     result
