@@ -25,7 +25,12 @@
 //! [`OperationRan`](run::OperationRan).
 //!
 //! With the `ui` feature, a `RunOperation` component binds a button or menu item to an operation:
-//! activating it runs the operation, and it is disabled while the operation is unavailable.
+//! activating it runs the operation, and it is disabled while the operation is unavailable. The
+//! `menu` module describes menus and context menus of such items.
+//!
+//! With the `keys` feature, an `OperationKeymap` runs operations from key chords, and the
+//! `settings` feature can save the bindings the user changes. The [`palette`] module lists the
+//! operations a command palette offers.
 //!
 //! ```
 //! use bevy_app::App;
@@ -82,11 +87,20 @@
 //! ```
 
 extern crate alloc;
+#[cfg(feature = "std")]
+extern crate std;
 
 pub mod args;
+#[cfg(feature = "keys")]
+pub mod keys;
+#[cfg(feature = "ui")]
+pub mod menu;
 pub mod operation;
+pub mod palette;
 pub mod registry;
 pub mod run;
+#[cfg(feature = "settings")]
+pub mod settings;
 #[cfg(feature = "ui")]
 pub mod ui;
 
@@ -95,6 +109,8 @@ mod tests;
 
 /// The types and traits needed to declare, register and run operations.
 pub mod prelude {
+    #[cfg(feature = "keys")]
+    pub use crate::keys::{KeyBinding, KeyChord, OperationKeymap, OperationKeymapAppExt};
     #[cfg(feature = "ui")]
     pub use crate::ui::{OperationUnavailableReason, RunOperation};
     pub use crate::{
@@ -115,14 +131,30 @@ pub mod prelude {
 use bevy_app::{App, Plugin};
 
 /// Adds the [`Operations`](registry::Operations) registry, and with the `ui` feature the
-/// `RunOperation` binding.
+/// `RunOperation` binding and context menus, and with the `keys` feature the keymap. Adding it
+/// again does nothing.
 #[derive(Default)]
 pub struct OperationsPlugin;
 
 impl Plugin for OperationsPlugin {
+    fn is_unique(&self) -> bool {
+        false
+    }
+
     fn build(&self, app: &mut App) {
-        app.init_resource::<registry::Operations>();
+        if app.is_plugin_added::<Self>() {
+            return;
+        }
+        app.init_resource::<registry::Operations>()
+            .init_resource::<palette::OperationPalette>();
         #[cfg(feature = "ui")]
-        ui::build(app);
+        {
+            ui::build(app);
+            menu::build(app);
+        }
+        #[cfg(feature = "keys")]
+        keys::build(app);
+        #[cfg(all(feature = "keys", feature = "ui"))]
+        keys::build_text_focus(app);
     }
 }

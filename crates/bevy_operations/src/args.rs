@@ -73,6 +73,16 @@ impl OperationArgs {
         }
     }
 
+    /// Sets `name` to the value `other` has for it, unless `name` is already set.
+    #[cfg(feature = "ui")]
+    pub(crate) fn set_shared(&mut self, name: &str, other: &Self) {
+        if self.get_reflect(name).is_none()
+            && let Some(entry) = other.values.iter().find(|(key, _)| key == name)
+        {
+            self.values.push(entry.clone());
+        }
+    }
+
     /// Returns the value of `name` if it is set and is a `T`.
     pub fn get<T: Reflect>(&self, name: &str) -> Option<&T> {
         self.get_reflect(name)?.try_downcast_ref::<T>()

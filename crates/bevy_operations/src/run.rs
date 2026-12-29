@@ -638,7 +638,11 @@ impl OperationsCommandsExt for Commands<'_, '_> {
     }
 }
 
-fn run_queued(world: &mut World, id: &str, args: OperationArgs) -> Result<(), OperationError> {
+pub(crate) fn run_queued(
+    world: &mut World,
+    id: &str,
+    args: OperationArgs,
+) -> Result<(), OperationError> {
     match world.run_operation_by_id_with(id, args) {
         Ok(_) => Ok(()),
         Err(OperationError::Unavailable(id)) => {

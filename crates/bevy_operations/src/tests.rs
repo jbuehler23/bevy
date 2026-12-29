@@ -1865,4 +1865,210 @@ mod ui {
         app.update();
         assert_eq!(checks(&app) - before, 1);
     }
+
+    mod context_menus {
+        use bevy_ui_widgets::ContextMenuRequest;
+
+        use super::*;
+        use crate::menu::{
+            OperationContextMenu, OperationContextMenuAppExt, OperationMenuEntry,
+            OperationMenuItem, ShowOperationContextMenu,
+        };
+
+        const CONTEXT: &str = "test.context";
+
+        #[derive(Resource, Default)]
+        struct Shown(Vec<Vec<OperationMenuItem>>);
+
+        fn context_app() -> App {
+            let mut app = test_app();
+            app.register_operation::<Scale>()
+                .init_resource::<Shown>()
+                .add_observer(
+                    |show: On<ShowOperationContextMenu>, mut shown: ResMut<Shown>| {
+                        shown.0.push(show.items.clone());
+                    },
+                );
+            app
+        }
+
+        fn open(app: &mut App, args: OperationArgs) -> Option<Vec<OperationMenuItem>> {
+            let target = app
+                .world_mut()
+                .spawn(OperationContextMenu::new(CONTEXT).with_args(args))
+                .id();
+            app.world_mut().trigger(ContextMenuRequest {
+                entity: target,
+                position: Vec2::ZERO,
+                target,
+                hit: None,
+            });
+            app.world_mut().flush();
+            app.world_mut().resource_mut::<Shown>().0.pop()
+        }
+
+        fn runs(items: &[OperationMenuItem]) -> Vec<RunOperation> {
+            items
+                .iter()
+                .filter_map(|item| match item {
+                    OperationMenuItem::Operation { run, .. } => Some(run.clone()),
+                    _ => None,
+                })
+                .collect()
+        }
+
+        fn activate_all(app: &mut App, items: &[OperationMenuItem]) {
+            for run in runs(items) {
+                let item = app.world_mut().spawn(run).id();
+                app.world_mut().trigger(Activate { entity: item });
+            }
+            app.world_mut().flush();
+        }
+
+        #[test]
+        fn items_run_their_operations_with_target_args_filling_unset_parameters() {
+            let mut app = context_app();
+            app.add_context_menu_entry(CONTEXT, OperationMenuEntry::operation::<Greet>())
+                .add_context_menu_entry(CONTEXT, OperationMenuEntry::Separator)
+                .add_context_menu_entry(
+                    CONTEXT,
+                    OperationMenuEntry::operation::<Scale>()
+                        .with_args(OperationArgs::new().with("factor", 2.0_f32))
+                        .with_label("Double"),
+                );
+
+            let items = open(
+                &mut app,
+                OperationArgs::new()
+                    .with("name", String::from("target"))
+                    .with("factor", 9.0_f32),
+            )
+            .unwrap();
+
+            assert_eq!(items.len(), 3);
+            assert!(
+                matches!(&items[0], OperationMenuItem::Operation { label, .. } if label == "Greet")
+            );
+            assert_eq!(items[1], OperationMenuItem::Separator);
+            assert!(
+                matches!(&items[2], OperationMenuItem::Operation { label, .. } if label == "Double")
+            );
+            activate_all(&mut app, &items);
+            assert_eq!(log(&app), ["hello target", "Some(2.0)"]);
+        }
+
+        #[test]
+        fn target_arg_the_operation_does_not_declare_is_not_passed() {
+            let mut app = context_app();
+            app.add_context_menu_entry(CONTEXT, OperationMenuEntry::operation::<Decline>());
+            let failed = count_failures(&mut app);
+
+            let items = open(
+                &mut app,
+                OperationArgs::new().with("name", String::from("target")),
+            )
+            .unwrap();
+
+            assert_eq!(runs(&items), [RunOperation::new::<Decline>()]);
+            activate_all(&mut app, &items);
+            assert!(!failed());
+        }
+
+        #[test]
+        fn items_of_unavailable_operations_are_disabled() {
+            let mut app = context_app();
+            app.add_context_menu_entry(CONTEXT, OperationMenuEntry::operation::<Greet>())
+                .add_context_menu_entry(CONTEXT, OperationMenuEntry::operation::<Decline>())
+                .insert_resource(Enabled(false));
+            let items = open(&mut app, OperationArgs::new()).unwrap();
+
+            let widgets: Vec<Entity> = runs(&items)
+                .into_iter()
+                .map(|run| app.world_mut().spawn(run).id())
+                .collect();
+            app.update();
+
+            assert!(app
+                .world()
+                .entity(widgets[0])
+                .contains::<InteractionDisabled>());
+            assert!(!app
+                .world()
+                .entity(widgets[1])
+                .contains::<InteractionDisabled>());
+        }
+
+        #[test]
+        fn target_arg_of_another_type_is_not_passed() {
+            let mut app = context_app();
+            app.add_context_menu_entry(CONTEXT, OperationMenuEntry::operation::<Greet>());
+
+            let items = open(&mut app, OperationArgs::new().with("name", 3_i64)).unwrap();
+
+            assert_eq!(runs(&items), [RunOperation::new::<Greet>()]);
+        }
+
+        #[test]
+        fn item_missing_a_required_argument_is_left_out() {
+            let mut app = context_app();
+            app.add_context_menu_entry(CONTEXT, OperationMenuEntry::operation::<Scale>())
+                .add_context_menu_entry(CONTEXT, OperationMenuEntry::operation::<Decline>());
+
+            let items = open(&mut app, OperationArgs::new()).unwrap();
+            assert_eq!(runs(&items), [RunOperation::new::<Decline>()]);
+
+            let items = open(&mut app, OperationArgs::new().with("factor", 3.0_f32)).unwrap();
+            assert_eq!(
+                runs(&items),
+                [
+                    RunOperation::new::<Scale>()
+                        .with_args(OperationArgs::new().with("factor", 3.0_f32)),
+                    RunOperation::new::<Decline>()
+                ]
+            );
+        }
+
+        #[test]
+        fn context_without_entries_opens_nothing() {
+            let mut app = context_app();
+            app.add_context_menu_entry("test.other", OperationMenuEntry::operation::<Greet>());
+
+            assert_eq!(open(&mut app, OperationArgs::new()), None);
+        }
+
+        #[test]
+        fn entry_added_later_shows_in_the_next_menu() {
+            let mut app = context_app();
+            app.add_context_menu_entry(CONTEXT, OperationMenuEntry::operation::<Greet>());
+            assert_eq!(open(&mut app, OperationArgs::new()).unwrap().len(), 1);
+
+            app.add_context_menu_entry(CONTEXT, OperationMenuEntry::operation::<Decline>());
+
+            assert_eq!(open(&mut app, OperationArgs::new()).unwrap().len(), 2);
+        }
+
+        #[test]
+        fn submenu_items_get_target_args_and_empty_submenus_are_left_out() {
+            let mut app = context_app();
+            app.add_context_menu_entry(
+                CONTEXT,
+                OperationMenuEntry::submenu("Say", [OperationMenuEntry::operation::<Greet>()]),
+            )
+            .add_context_menu_entry(CONTEXT, OperationMenuEntry::submenu("Empty", []));
+
+            let items = open(
+                &mut app,
+                OperationArgs::new().with("name", String::from("nested")),
+            )
+            .unwrap();
+
+            assert_eq!(items.len(), 1);
+            let OperationMenuItem::Submenu { title, items } = &items[0] else {
+                panic!("expected a submenu, got {:?}", items[0]);
+            };
+            assert_eq!(title, "Say");
+            activate_all(&mut app, items);
+            assert_eq!(log(&app), ["hello nested"]);
+        }
+    }
 }
