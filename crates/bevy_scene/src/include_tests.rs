@@ -1,5 +1,6 @@
 use crate::{
-    self as bevy_scene, prelude::*, CachedSceneAsset, PatchTemplate, ScenePatch, ScenePlugin,
+    self as bevy_scene, prelude::*, CachedSceneAsset, EntityScene, PatchTemplate, ScenePatch,
+    ScenePlugin,
 };
 use bevy_app::{App, TaskPoolPlugin};
 use bevy_asset::{
@@ -340,6 +341,101 @@ fn observers_of_included_scenes_are_kept() {
 
 fn fail(_: &mut TemplateContext) -> Result<Marker> {
     Err("no marker".into())
+}
+
+/// Refers to an entity of the scene.
+#[derive(Component, FromTemplate)]
+struct Target(#[expect(dead_code, reason = "only creates the entity")] Entity);
+
+fn entity_count(world: &mut World) -> usize {
+    world.query::<Entity>().iter(world).count()
+}
+
+#[test]
+fn a_scene_that_cannot_be_applied_leaves_no_related_entities() {
+    let failing = || {
+        bsn! {
+            Size { x: 1 }
+            Target(#Last)
+            Children [
+                #First Marker(1)
+                --
+                Children [ Marker(2) -- { EntityScene(FnTemplate(fail)) } ]
+                --
+                #Last
+            ]
+        }
+    };
+    let (mut app, _handles) = test_app(&[]);
+    let world = app.world_mut();
+    let root = world.spawn_empty().id();
+    let count = entity_count(world);
+
+    let error = world.spawn_scene(failing()).err().unwrap().to_string();
+    assert!(error.contains("no marker"), "{error}");
+    assert_eq!(entity_count(world), count);
+
+    assert!(world.entity_mut(root).apply_scene(failing()).is_err());
+    assert_eq!(entity_count(world), count);
+    assert!(children(world, root).is_empty());
+
+    let error = world.spawn_scene_list((EntityScene(bsn! { Marker(1) }), EntityScene(failing())));
+    assert!(error.is_err());
+    assert_eq!(entity_count(world), count);
+}
+
+#[derive(Component, FromTemplate)]
+#[relationship(relationship_target = HeldBy)]
+struct Holds(Entity);
+
+#[derive(Component)]
+#[relationship_target(relationship = Holds, linked_spawn)]
+struct HeldBy(Vec<Entity>);
+
+#[test]
+fn entities_that_hold_a_related_entity_remain() {
+    let failing = || {
+        bsn! {
+            Marker(1)
+            Holds(#Kid)
+            Children [
+                #Kid Marker(2)
+                --
+                { EntityScene(FnTemplate(fail)) }
+            ]
+        }
+    };
+    let (mut app, _handles) = test_app(&[]);
+    let world = app.world_mut();
+    let parent = world.spawn_empty().id();
+    let root = world.spawn((Size::square(3), ChildOf(parent))).id();
+    let count = entity_count(world);
+    assert!(world.entity_mut(root).apply_scene(failing()).is_err());
+    assert_eq!(entity_count(world), count);
+    let entity = world.entity(root);
+    assert_eq!(entity.get::<Size>(), Some(&Size::square(3)));
+    assert_eq!(entity.get::<Marker>(), Some(&Marker(1)));
+    assert_eq!(entity.get::<ChildOf>(), Some(&ChildOf(parent)));
+    assert!(!entity.contains::<Holds>());
+
+    assert!(world.spawn_scene(failing()).is_err());
+    assert_eq!(entity_count(world), count);
+}
+
+#[test]
+fn entities_that_hold_a_child_of_a_related_entity_remain() {
+    let (mut app, _handles) = test_app(&[]);
+    let world = app.world_mut();
+    let root = world.spawn_empty().id();
+    world.add_observer(move |add: On<Add<Marker>>, mut commands: Commands| {
+        let child = commands.spawn(ChildOf(add.entity)).id();
+        commands.entity(root).insert(Holds(child));
+    });
+    let count = entity_count(world);
+    let failing = bsn! { Children [ Marker(1) -- { EntityScene(FnTemplate(fail)) } ] };
+    assert!(world.entity_mut(root).apply_scene(failing).is_err());
+    assert_eq!(entity_count(world), count);
+    assert!(!world.entity(root).contains::<Holds>());
 }
 
 #[test]

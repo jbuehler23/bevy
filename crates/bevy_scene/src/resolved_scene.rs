@@ -3,10 +3,10 @@ use alloc::sync::Arc;
 use bevy_asset::{AssetPath, AssetServer, Assets, Handle, UntypedAssetId};
 use bevy_ecs::{
     bundle::{Bundle, BundleScratch, BundleWriter},
-    component::{Component, ComponentsRegistrator},
-    entity::Entity,
+    component::{Component, ComponentId, ComponentInfo, ComponentsRegistrator},
+    entity::{Entity, EntityHashSet},
     error::{BevyError, Result},
-    relationship::{Relationship, RelationshipTarget},
+    relationship::{Relationship, RelationshipAccessor, RelationshipTarget},
     template::{
         FromTemplate, SceneEntityReference, SceneEntityReferences, Template, TemplateContext,
     },
@@ -58,20 +58,37 @@ impl ResolvedSceneRoot {
     /// spawn all of this [`ResolvedScene`]'s related entities.
     ///
     /// If this root [`ResolvedScene`] includes a cached scene, that scene will be applied _first_.
+    ///
+    /// If this fails, the entities that were already spawned for the scene will be despawned. The given entity will remain,
+    /// with the components that were added to it. A relationship to a despawned entity is removed from it, even if the
+    /// relationship despawns related entities together.
     pub fn apply(
         &self,
         entity: &mut EntityWorldMut,
         bundle_scratch: &mut BundleScratch,
     ) -> Result<(), ApplySceneError> {
         let mut entity_references = SceneEntityReferences::default();
+        let mut spawned = Vec::new();
         let mut context = TemplateContext::new(entity, &mut entity_references);
 
-        let result = self.scene.apply(&mut context, bundle_scratch);
+        let result = self.scene.apply(&mut context, bundle_scratch, &mut spawned);
         if !bundle_scratch.is_empty() {
             // SAFETY: Components comes from the same world as the `context` passed in to self.scene.apply above
             unsafe {
                 bundle_scratch.manual_drop(entity.world().components());
             }
+        }
+        if result.is_err() {
+            let root = entity.id();
+            entity.world_scope(|world| {
+                let mut entities = spawned
+                    .into_iter()
+                    .chain(entity_references.entities())
+                    .collect::<EntityHashSet>();
+                entities.remove(&root);
+                unlink(world, root, &entities);
+                despawn_all(world, entities);
+            });
         }
         result
     }
@@ -101,6 +118,7 @@ impl ResolvedSceneListRoot {
         })
     }
     /// Spawns a new [`Entity`] for each [`ResolvedScene`] in the list, and applies that [`ResolvedScene`] to them.
+    /// If this fails, all entities that were already spawned will be despawned.
     pub fn spawn<'w>(&self, world: &'w mut World) -> Result<Vec<Entity>, ApplySceneError> {
         self.spawn_with(world, |_| {})
     }
@@ -111,6 +129,7 @@ impl ResolvedSceneListRoot {
         func: impl Fn(&mut EntityWorldMut),
     ) -> Result<Vec<Entity>, ApplySceneError> {
         let mut entities = Vec::new();
+        let mut spawned = Vec::new();
         let mut entity_references = SceneEntityReferences::default();
         let mut bundle_scratch = BundleScratch::default();
         for scene in self.scenes.iter() {
@@ -126,17 +145,93 @@ impl ResolvedSceneListRoot {
             let result = scene.apply(
                 &mut TemplateContext::new(&mut entity, &mut entity_references),
                 &mut bundle_scratch,
+                &mut spawned,
             );
             if let Err(err) = result {
                 // SAFETY: Components comes from the same world as the `context` passed in to self.scene.apply above
                 unsafe {
                     bundle_scratch.manual_drop(entity.world().components());
                 }
+                despawn_all(
+                    world,
+                    entities
+                        .into_iter()
+                        .chain(spawned)
+                        .chain(entity_references.entities()),
+                );
                 return Err(err);
             }
         }
 
         Ok(entities)
+    }
+}
+
+/// Removes the relationships of `entity` that would despawn it together with one of the `despawned` entities.
+fn unlink(world: &mut World, entity: Entity, despawned: &EntityHashSet) {
+    let relationships = linked_relationships(world, entity)
+        .into_iter()
+        .filter(|(_, target)| is_despawned_with(world, *target, entity, despawned))
+        .map(|(relationship, _)| relationship)
+        .collect::<Vec<_>>();
+    if !relationships.is_empty() {
+        world.entity_mut(entity).remove_by_ids(&relationships);
+    }
+}
+
+/// Whether `entity` is one of the `despawned` entities, or is despawned together with one of them. Relationships of `ignored`
+/// do not count.
+fn is_despawned_with(
+    world: &World,
+    entity: Entity,
+    ignored: Entity,
+    despawned: &EntityHashSet,
+) -> bool {
+    let mut visited = EntityHashSet::from_iter([ignored]);
+    let mut pending = vec![entity];
+    while let Some(entity) = pending.pop() {
+        if despawned.contains(&entity) {
+            return true;
+        }
+        if visited.insert(entity) {
+            pending.extend(
+                linked_relationships(world, entity)
+                    .into_iter()
+                    .map(|(_, target)| target),
+            );
+        }
+    }
+    false
+}
+
+/// Returns the relationships that despawn `entity` together with their target.
+fn linked_relationships(world: &World, entity: Entity) -> Vec<(ComponentId, Entity)> {
+    let Ok(entity) = world.get_entity(entity) else {
+        return Vec::new();
+    };
+    let is_linked = |component: &ComponentId| {
+        let info = world.components().get_info(*component);
+        matches!(
+            info.and_then(ComponentInfo::relationship_accessor),
+            Some(RelationshipAccessor::Relationship {
+                linked_spawn: true,
+                ..
+            })
+        )
+    };
+    entity
+        .archetype()
+        .iter_components()
+        .filter(is_linked)
+        .filter_map(|component| Some((component, entity.related_by_id(component)?)))
+        .collect()
+}
+
+fn despawn_all(world: &mut World, entities: impl IntoIterator<Item = Entity>) {
+    for entity in entities {
+        if let Ok(entity) = world.get_entity_mut(entity) {
+            entity.despawn();
+        }
     }
 }
 
@@ -196,8 +291,9 @@ impl ResolvedScene {
         &self,
         context: &mut TemplateContext,
         bundle_scratch: &mut BundleScratch,
+        spawned: &mut Vec<Entity>,
     ) -> Result<(), ApplySceneError> {
-        self.apply_with(context, bundle_scratch, |_, _| {})
+        self.apply_with(context, bundle_scratch, spawned, |_, _| {})
     }
 
     /// Applies this scene to the given [`TemplateContext`] (which holds an already-spawned [`EntityWorldMut`]).
@@ -207,6 +303,8 @@ impl ResolvedScene {
     ///
     /// If this [`ResolvedScene`] includes a cached scene, that scene will be applied _first_.
     ///
+    /// Related entities are added to `spawned` before their scene is applied.
+    ///
     /// This will call `writer_ops` right before calling [`BundleWriter::write`]. This will pass in the `context` value,
     /// which is the same context used to write all of the scene components to the [`BundleWriter`]. This ensures that
     /// writing to [`BundleWriter`] with the [`TemplateContext`] is safe (although those functions, if they are called, are still
@@ -215,6 +313,7 @@ impl ResolvedScene {
         &self,
         context: &mut TemplateContext,
         bundle_scratch: &mut BundleScratch,
+        spawned: &mut Vec<Entity>,
         writer_ops: impl FnOnce(&mut TemplateContext, &mut BundleWriter),
     ) -> Result<(), ApplySceneError> {
         let mut bundle_writer = bundle_scratch.writer();
@@ -243,7 +342,7 @@ impl ResolvedScene {
             bundle_writer.write(context.entity);
         }
 
-        self.apply_related(context, bundle_scratch)?;
+        self.apply_related(context, bundle_scratch, spawned)?;
 
         let entity = context.entity.id();
         context.entity.world_scope(|world| {
@@ -312,12 +411,13 @@ impl ResolvedScene {
         &self,
         context: &mut TemplateContext,
         bundle_scratch: &mut BundleScratch,
+        spawned: &mut Vec<Entity>,
     ) -> Result<(), ApplySceneError> {
         if let Some(cached) = &self.cached {
             cached
                 .resolved
                 .scene
-                .apply_related(context, bundle_scratch)?;
+                .apply_related(context, bundle_scratch, spawned)?;
         }
 
         for related_resolved_scenes in self.related.values() {
@@ -335,11 +435,13 @@ impl ResolvedScene {
                         } else {
                             world.spawn_empty()
                         };
+                    spawned.push(entity.id());
 
                     scene
                         .apply_with(
                             &mut TemplateContext::new(&mut entity, entity_references),
                             bundle_scratch,
+                            spawned,
                             |context, bundle_writer| {
                                 // SAFETY: `context` is used to write all previous `bundle_writer` components
                                 // and is also used to write this relationship component
