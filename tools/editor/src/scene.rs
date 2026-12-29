@@ -170,7 +170,13 @@ impl Operation for SaveScene {
 fn show_result(world: &mut World, result: Result<(), Problem>) {
     let problem = result.err();
     if let Some(problem) = &problem {
-        error!("{}", problem.message);
+        match &problem.place {
+            Some(Place { file, line, column }) => error!(
+                "{} ({file}:{line}:{column}): {}",
+                problem.message, problem.details
+            ),
+            None => error!("{}: {}", problem.message, problem.details),
+        }
         if let Some(mut panels) = world.get_resource_mut::<InspectorPanels>() {
             panels.set_open(PROBLEMS_PANEL, true);
         }

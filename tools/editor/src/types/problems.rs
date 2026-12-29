@@ -124,7 +124,7 @@ fn show_problems(
         commands
             .entity(entity)
             .despawn_children()
-            .queue_spawn_related_scenes::<Children>(rows);
+            .spawn_related_scenes::<Children>(rows);
     }
 }
 
@@ -161,5 +161,36 @@ fn problem_row(problem: &Problem) -> impl Scene + use<> {
             PropagateOver<TextFont>
             ThemeTextColor(tokens::LISTROW_TEXT)
         ]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn problems_that_change_twice_are_listed_once() {
+        let mut app = App::new();
+        app.add_plugins((
+            TaskPoolPlugin::default(),
+            AssetPlugin::default(),
+            bevy::scene::ScenePlugin,
+        ))
+        .init_asset::<Font>()
+        .init_resource::<ProjectTypes>()
+        .init_resource::<SceneFileProblems>()
+        .add_systems(Update, show_problems);
+        app.finish();
+        app.cleanup();
+        let list = app.world_mut().spawn(ProblemList::default()).id();
+        for message in ["first", "second"] {
+            app.world_mut().resource_mut::<SceneFileProblems>().file =
+                Some(Problem::new(message, ""));
+            app.update();
+        }
+        for _ in 0..5 {
+            app.update();
+        }
+        assert_eq!(app.world().get::<Children>(list).unwrap().len(), 1);
     }
 }
