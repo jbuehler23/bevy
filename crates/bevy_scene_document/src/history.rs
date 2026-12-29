@@ -23,19 +23,22 @@ pub struct SceneHistory {
     position: usize,
     /// The position at which the scene was saved, while it can be reached.
     saved: Option<usize>,
-    /// The interaction that the last step belongs to, while it goes on.
-    gesture: Option<(Entity, String)>,
+    /// The interactions that go on, and the position of the step of each.
+    gestures: Vec<(Gesture, usize)>,
     /// The scene as it was after the last edit.
     known: Option<Snapshot>,
     /// The scene as it was before each edit that is being made now.
     editing: Vec<Snapshot>,
 }
 
+/// The entity and the name of an interaction, see [`SceneEdit::in_gesture`].
+type Gesture = (Entity, String);
+
 /// What an edit of a scene is called, and which interaction it is part of. See [`edit_scene`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SceneEdit {
     label: String,
-    gesture: Option<(Entity, String)>,
+    gesture: Option<Gesture>,
 }
 
 impl SceneEdit {
@@ -47,8 +50,9 @@ impl SceneEdit {
         }
     }
 
-    /// Adds the edit to the step before it if that has the same `entity` and `gesture`, so that a
-    /// drag is one step. The step ends at any other edit and with [`end_scene_gesture`].
+    /// Adds the edit to the step that has the same `entity` and `gesture`, so that a drag is one step.
+    /// Another gesture can go on at the same time if it changes other entities. The step ends at an
+    /// edit without a gesture and with [`end_scene_gesture`].
     pub fn in_gesture(mut self, entity: Entity, gesture: impl Into<String>) -> Self {
         self.gesture = Some((entity, gesture.into()));
         self
@@ -103,7 +107,7 @@ impl Default for SceneHistory {
             steps: Vec::new(),
             position: 0,
             saved: Some(0),
-            gesture: None,
+            gestures: Vec::new(),
             known: None,
             editing: Vec::new(),
         }
@@ -160,25 +164,47 @@ impl SceneHistory {
         if self.saved > Some(self.position) {
             self.saved = None;
         }
-        let continues = edit.gesture.is_some() && self.gesture == edit.gesture;
-        self.gesture = edit.gesture;
-        match self.steps.last_mut() {
-            Some(last) if continues => {
-                unused.extend(last.changes.iter().map(|change| change.entity));
-                last.add(changes, selected);
-                if last.changes.is_empty() {
-                    self.steps.pop();
-                    self.gesture = None;
+        let continued = self.continued(&edit, &changes);
+        if edit.gesture.is_none() {
+            self.gestures.clear();
+        }
+        match continued {
+            Some(index) => {
+                let step = &mut self.steps[index];
+                unused.extend(step.changes.iter().map(|change| change.entity));
+                step.add(changes, selected);
+                if step.changes.is_empty() {
+                    self.steps.remove(index);
+                    self.gestures.retain(|(_, step)| *step != index);
+                    for (_, step) in &mut self.gestures {
+                        *step -= usize::from(*step > index);
+                    }
                 }
             }
-            _ => self.steps.push(Step {
-                label: edit.label,
-                changes,
-                selected,
-            }),
+            None => {
+                if let Some(gesture) = edit.gesture {
+                    self.gestures.retain(|(known, _)| *known != gesture);
+                    self.gestures.push((gesture, self.steps.len()));
+                }
+                self.steps.push(Step {
+                    label: edit.label,
+                    changes,
+                    selected,
+                });
+            }
         }
         self.position = self.steps.len();
         self.despawn_unused(world, unused);
+    }
+
+    /// The step that an edit is added to: that of its gesture, unless a later step changes one of the
+    /// same entities.
+    fn continued(&self, edit: &SceneEdit, changes: &[Change]) -> Option<usize> {
+        let gesture = edit.gesture.as_ref()?;
+        let (_, index) = self.gestures.iter().find(|(known, _)| known == gesture)?;
+        let later = entities_of(self.steps.get(index + 1..)?);
+        let mut changes = changes.iter();
+        (!changes.any(|change| later.contains(&change.entity))).then_some(*index)
     }
 
     /// Despawns those of `entities` that are not in the scene and that no step can bring back.
@@ -550,7 +576,7 @@ fn travel(world: &mut World, root: Entity, back: bool) -> Option<SceneTravel> {
     }
     let mut history = take_out(world, root);
     history.catch_up(world, root);
-    history.gesture = None;
+    history.gestures.clear();
     let index = match back {
         true => history.position.checked_sub(1),
         false => Some(history.position),
@@ -584,9 +610,9 @@ fn travel(world: &mut World, root: Entity, back: bool) -> Option<SceneTravel> {
 /// [`SceneEdit::in_gesture`].
 pub fn end_scene_gesture(world: &mut World, root: Entity) {
     if let Some(mut history) = world.get_mut::<SceneHistory>(root)
-        && history.gesture.is_some()
+        && !history.gestures.is_empty()
     {
-        history.gesture = None;
+        history.gestures.clear();
     }
 }
 
@@ -597,7 +623,7 @@ pub fn mark_scene_saved(world: &mut World, root: Entity) {
     }
     let mut history = take_out(world, root);
     history.catch_up(world, root);
-    history.gesture = None;
+    history.gestures.clear();
     history.saved = Some(history.position);
     put_back(world, root, history);
 }

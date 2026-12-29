@@ -189,9 +189,9 @@ fn a_failed_edit_leaves_nothing_behind() {
         rename(world, well, "Spring");
         duplicate_scene_entity(world, well).unwrap();
         world.despawn(well);
-        Err::<(), _>("broken")
+        Done::Err(())
     });
-    assert_eq!(failed, Err("broken"));
+    assert_eq!(failed, Err(()));
     assert_eq!(fixture.text(root), SCENE);
     assert_eq!(fixture.labels(), (vec![], 0));
     assert_eq!(fixture.count::<SceneNode>(), nodes);
@@ -374,6 +374,35 @@ fn a_problem_of_a_pasted_entity_has_no_line_in_the_file() {
     assert!(!problems.0.is_empty());
     assert!(problems.0.iter().all(|problem| problem.location.is_none()));
     assert!(fixture.world().get::<SceneProblems>(root).is_none());
+}
+
+#[test]
+fn gestures_that_go_on_at_the_same_time_are_one_step_each() {
+    let mut fixture = Fixture::new(&[]);
+    let root = fixture.open(SCENE);
+    let gate = fixture.scene("Gate");
+    let before = fixture.text(root);
+    for number in 0..20 {
+        fixture.set_health(
+            SceneEdit::new("Health").in_gesture(root, "health"),
+            number as f32,
+        );
+        let edit = SceneEdit::new("Pair").in_gesture(gate, "pair");
+        edit_scene(fixture.world(), gate, edit, |world| {
+            edit_component(world, gate, TypeId::of::<Pair>(), |value| {
+                value.downcast_mut::<Pair>().unwrap().0 = number + 10;
+            })
+        })
+        .unwrap();
+    }
+    let after = fixture.text(root);
+    assert_eq!(fixture.labels(), (vec!["Health".into(), "Pair".into()], 2));
+    fixture.undo().unwrap();
+    fixture.undo().unwrap();
+    assert_eq!(fixture.text(root), before);
+    fixture.redo().unwrap();
+    fixture.redo().unwrap();
+    assert_eq!(fixture.text(root), after);
 }
 
 struct Dice(u64);
