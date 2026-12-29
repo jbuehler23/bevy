@@ -722,10 +722,9 @@ pub struct RelatedResolvedScenes {
     /// The related resolved scenes. Each entry in the list corresponds to a new related entity that will be spawned with the given scene.
     pub scenes: Vec<ResolvedScene>,
     /// The function that will be called to add the relationship to the spawned related scene.
-    pub insert_relationship:
-        unsafe fn(&mut BundleWriter, &mut ComponentsRegistrator, target: Entity),
+    insert_relationship: unsafe fn(&mut BundleWriter, &mut ComponentsRegistrator, target: Entity),
     /// The function that will be called to add the relationship target to the spawned scene with the given capacity.
-    pub insert_relationship_target: unsafe fn(&mut BundleWriter, &mut ComponentsRegistrator, usize),
+    insert_relationship_target: unsafe fn(&mut BundleWriter, &mut ComponentsRegistrator, usize),
     /// The type name of the relationship. This is used for more helpful error message.
     pub relationship_name: &'static str,
 }
@@ -773,5 +772,44 @@ struct SkipTemplates<'a> {
 impl SkipTemplates<'_> {
     fn should_skip(&self, type_id: TypeId) -> bool {
         self.types.contains(&type_id) || self.next.is_some_and(|next| next.should_skip(type_id))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bevy_ecs::template::template;
+
+    #[derive(Component)]
+    struct Number(u32);
+
+    #[test]
+    #[should_panic(expected = "a template must not replace the entity")]
+    fn templates_that_change_the_world_are_rejected() {
+        let mut scene = ResolvedScene::default();
+        scene.push_template(template(|context| {
+            let other: &'static mut World = Box::leak(Box::new(World::new()));
+            *context.entity = other.spawn_empty();
+            Ok(Number(1))
+        }));
+        let _ = ResolvedSceneRoot { scene }.spawn(&mut World::new());
+    }
+
+    #[test]
+    fn effects_can_add_other_components() {
+        struct Double(u32);
+
+        impl SceneEffect for Double {
+            unsafe fn apply(self, context: &mut TemplateContext, bundle_writer: &mut BundleWriter) {
+                // SAFETY: the arguments are the ones that were passed in by the caller
+                unsafe { Number(self.0 * 2).apply(context, bundle_writer) };
+            }
+        }
+
+        let mut scene = ResolvedScene::default();
+        scene.push_template(template(|_| Ok(Double(4))));
+        let mut world = World::new();
+        let entity = ResolvedSceneRoot { scene }.spawn(&mut world).unwrap();
+        assert_eq!(entity.get::<Number>().unwrap().0, 8);
     }
 }

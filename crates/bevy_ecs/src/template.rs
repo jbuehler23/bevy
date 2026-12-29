@@ -627,8 +627,15 @@ impl<T: Template<Output: SceneEffect> + Send + Sync + 'static> ErasedTemplate fo
         context: &mut TemplateContext,
         bundle_writer: &mut BundleWriter,
     ) -> Result<(), BevyError> {
+        let world_id = context.entity.world().id();
         let output = self.build_template(context)?;
-        output.apply(context, bundle_writer);
+        assert_eq!(
+            context.entity.world().id(),
+            world_id,
+            "a template must not replace the entity with an entity of another World"
+        );
+        // SAFETY: the caller only uses `bundle_writer` with the World of `context`, which is the same after `build_template`
+        unsafe { output.apply(context, bundle_writer) };
         Ok(())
     }
 
@@ -652,7 +659,12 @@ impl<T: Template<Output: SceneEffect> + Send + Sync + 'static> ErasedTemplate fo
 /// Something that has an effect on the final applied scene. This is usually a [`Component`].
 pub trait SceneEffect {
     /// Applies the scene effect to the current context.
-    fn apply(self, context: &mut TemplateContext, bundle_writer: &mut BundleWriter);
+    ///
+    /// # Safety
+    ///
+    /// `bundle_writer` must either be empty or only contain components registered with the World of `context`,
+    /// and it must be written to an entity of that World.
+    unsafe fn apply(self, context: &mut TemplateContext, bundle_writer: &mut BundleWriter);
 
     /// The type of the [`Component`] this effect adds, if it is one. A scene that includes another scene uses this to
     /// replace the components of that scene.
@@ -669,11 +681,11 @@ pub struct EmptySceneEffect;
 
 impl SceneEffect for EmptySceneEffect {
     #[inline]
-    fn apply(self, _context: &mut TemplateContext, _bundle_writer: &mut BundleWriter) {}
+    unsafe fn apply(self, _context: &mut TemplateContext, _bundle_writer: &mut BundleWriter) {}
 }
 
 impl<C: Component> SceneEffect for C {
-    fn apply(self, context: &mut TemplateContext, bundle_writer: &mut BundleWriter) {
+    unsafe fn apply(self, context: &mut TemplateContext, bundle_writer: &mut BundleWriter) {
         // SAFETY: world_mut is only used to register components, which does not affect entity location
         let mut components = unsafe { context.entity.world_mut().components_registrator() };
         // SAFETY: The caller verifies that `bundle_writer` is always used with the same World.
