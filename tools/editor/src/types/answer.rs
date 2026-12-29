@@ -1,9 +1,12 @@
 //! Asks a built program for its types.
 
 use alloc::sync::Arc;
-use bevy::remote::{
-    builtin_methods::BrpJsonSchemaResponse,
-    schemas::{export::SCHEMA_EXPORT_VAR, index::SchemaRegistry},
+use bevy::{
+    remote::{
+        builtin_methods::BrpJsonSchemaResponse,
+        schemas::{export::SCHEMA_EXPORT_VAR, index::SchemaRegistry},
+    },
+    scene::{ASSET_OVERLAY_VAR, LAUNCH_SCENE_VAR},
 };
 use std::{
     env, fs,
@@ -34,24 +37,34 @@ pub fn read_answer(path: &Path) -> io::Result<SchemaRegistry> {
     Ok(SchemaRegistry::from_schemas(answer.schema))
 }
 
+/// A command that runs `program` as `cargo run` does. `program` is the one of `built` or a copy.
+pub fn program_command(project: &Project, built: &Built, program: &Path) -> Command {
+    let mut command = Command::new(program);
+    forget_own_build(&mut command);
+    command
+        .current_dir(&project.folder)
+        .env("CARGO_MANIFEST_DIR", &project.folder);
+    for variable in [SCHEMA_EXPORT_VAR, LAUNCH_SCENE_VAR, ASSET_OVERLAY_VAR] {
+        command.env_remove(variable);
+    }
+    add_library_folders(&mut command, project, &built.libraries);
+    command
+}
+
 /// Runs the program with the export turned on, reads its answer and keeps it in
-/// [`kept_answer`]. The program is ended after `limit`.
+/// [`kept_answer`]. The program is ended after `limit`, or when `is_wanted` returns `false`.
 pub fn ask(
     project: &Project,
     built: &Built,
     processes: &Processes,
     limit: Duration,
+    is_wanted: impl FnMut() -> bool,
 ) -> Result<SchemaRegistry, Problem> {
-    let mut command = Command::new(&built.program);
-    forget_own_build(&mut command);
-    command
-        .current_dir(&project.folder)
-        .env("CARGO_MANIFEST_DIR", &project.folder);
-    add_library_folders(&mut command, project, &built.libraries);
+    let command = program_command(project, built, &built.program);
     let answer = project
         .editor_files()
         .join(format!("answer-{}.json", std::process::id()));
-    let types = ask_command(command, &answer, processes, limit);
+    let types = ask_command(command, &answer, processes, limit, is_wanted);
     if types.is_ok() {
         let _ = fs::rename(&answer, kept_answer(project));
     } else {
@@ -65,6 +78,7 @@ fn ask_command(
     answer: &Path,
     processes: &Processes,
     limit: Duration,
+    mut is_wanted: impl FnMut() -> bool,
 ) -> Result<SchemaRegistry, Problem> {
     let _ = fs::remove_file(answer);
     command
@@ -83,7 +97,9 @@ fn ask_command(
     let status = loop {
         match child.try_wait() {
             Ok(Some(status)) => break Some(status),
-            Ok(None) if started.elapsed() < limit => thread::sleep(Duration::from_millis(10)),
+            Ok(None) if started.elapsed() < limit && is_wanted() => {
+                thread::sleep(Duration::from_millis(10));
+            }
             _ => {
                 end(child.id());
                 let _ = child.wait();

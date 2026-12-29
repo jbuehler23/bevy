@@ -50,7 +50,7 @@ const LIMIT: Duration = Duration::from_secs(20);
 fn build_and_ask(project: &Project, limit: Duration) -> Result<SchemaRegistry, Vec<Problem>> {
     let processes = Processes::default();
     let built = build(project, &processes, |_, _| {}).built?;
-    ask(project, &built, &processes, limit).map_err(|problem| vec![problem])
+    ask(project, &built, &processes, limit, || true).map_err(|problem| vec![problem])
 }
 
 #[test]
@@ -123,9 +123,15 @@ fn a_program_that_hangs_is_ended_after_the_limit() {
     let processes = Processes::default();
     let built = build(&project, &processes, |_, _| {}).built.unwrap();
     let started = Instant::now();
-    let problem = ask(&project, &built, &processes, Duration::from_millis(500))
-        .err()
-        .unwrap();
+    let problem = ask(
+        &project,
+        &built,
+        &processes,
+        Duration::from_millis(500),
+        || true,
+    )
+    .err()
+    .unwrap();
     assert!(started.elapsed() < Duration::from_secs(5));
     assert!(problem.message.contains("within 0.5 seconds"));
     assert!(problem.details.contains("loading"));
@@ -162,8 +168,9 @@ fn a_program_that_is_missing_is_a_problem() {
     let built = Built {
         program: folder.0.join("missing"),
         libraries: Vec::new(),
+        takes_scene: false,
     };
-    let problem = ask(&project, &built, &Processes::default(), LIMIT)
+    let problem = ask(&project, &built, &Processes::default(), LIMIT, || true)
         .err()
         .unwrap();
     assert!(problem.message.contains("does not start"));

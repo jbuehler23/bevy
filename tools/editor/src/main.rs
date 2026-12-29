@@ -1,5 +1,5 @@
 //! The Bevy editor. It opens the folder of a project, edits its scene files, builds it in the
-//! background and lists its component types.
+//! background, lists its component types and plays it with the open scene.
 //!
 //! ```text
 //! bevy-editor [folder]
@@ -10,6 +10,7 @@
 extern crate alloc;
 
 mod open;
+mod play;
 mod project;
 mod scene;
 mod settings;
@@ -37,6 +38,7 @@ use std::{
 };
 
 use open::{take_next_project, OpenProjectPlugin};
+use play::PlayPlugin;
 use project::Project;
 use scene::SceneFilePlugin;
 use settings::RecentProjects;
@@ -131,6 +133,8 @@ fn editor(project: Project) -> App {
             .set(InspectorOverlayPlugin {
                 presentation: EditorPlugin::PRESENTATION,
                 show_at_startup: true,
+                pause_key: None,
+                step_key: None,
                 ..default()
             }),
     )
@@ -143,6 +147,7 @@ fn editor(project: Project) -> App {
         ProjectShellPlugin,
         ProjectTypesPlugin,
         SceneFilePlugin,
+        PlayPlugin,
         files,
     ));
     app

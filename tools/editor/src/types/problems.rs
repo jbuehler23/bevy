@@ -24,6 +24,10 @@ use crate::scene::SceneFileProblems;
 /// The key of the Problems panel.
 pub const PROBLEMS_PANEL: &str = "project.problems";
 
+/// How the game that was played last failed, for the Problems panel.
+#[derive(Resource, Default)]
+pub struct GameProblem(pub Option<Problem>);
+
 pub fn build(app: &mut App) {
     app.register_inspector_panel(
         PROBLEMS_PANEL,
@@ -34,6 +38,7 @@ pub fn build(app: &mut App) {
         ),
     )
     .init_resource::<SceneFileProblems>()
+    .init_resource::<GameProblem>()
     .add_systems(Update, (open_panel, show_problems).chain());
 }
 
@@ -81,6 +86,7 @@ pub(super) fn problems_panel() -> impl Scene {
 fn open_panel(
     types: Res<ProjectTypes>,
     scene: Res<SceneFileProblems>,
+    game: Res<GameProblem>,
     mut panels: ResMut<InspectorPanels>,
     mut last: Local<Option<bool>>,
 ) {
@@ -91,7 +97,7 @@ fn open_panel(
     };
     if *last != Some(failed) {
         *last = Some(failed);
-        if !failed && !scene.files.is_empty() {
+        if !failed && (!scene.files.is_empty() || game.0.is_some()) {
             return;
         }
         if panels.is_open(PROBLEMS_PANEL) != failed {
@@ -103,12 +109,14 @@ fn open_panel(
 fn show_problems(
     types: Res<ProjectTypes>,
     scene: Res<SceneFileProblems>,
+    game: Res<GameProblem>,
     mut lists: Query<(Entity, &mut ProblemList)>,
     mut commands: Commands,
 ) {
     for (entity, mut list) in &mut lists {
         let files = scene.files.iter().map(|(_, problem)| problem);
-        let problems = files.chain(&types.problems).chain(&scene.entries);
+        let problems = files.chain(&game.0).chain(&types.problems);
+        let problems = problems.chain(&scene.entries);
         if list
             .shown
             .as_ref()
@@ -176,6 +184,7 @@ mod tests {
         .init_asset::<Font>()
         .init_resource::<ProjectTypes>()
         .init_resource::<SceneFileProblems>()
+        .init_resource::<GameProblem>()
         .add_systems(Update, show_problems);
         app.finish();
         app.cleanup();

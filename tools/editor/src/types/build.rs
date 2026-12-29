@@ -15,7 +15,9 @@ use super::process::{low_priority, Processes};
 use crate::project::{forget_own_build, Project};
 
 /// The feature of Bevy that lets a program describe its types.
-const FEATURE: &str = "schema_export";
+const DESCRIBES_TYPES: &str = "schema_export";
+/// The feature of Bevy that lets a program start with a scene of the editor.
+const TAKES_SCENE: &str = "launch_scene";
 
 /// An error to show in the Problems panel.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -57,6 +59,8 @@ pub struct Built {
     pub program: PathBuf,
     /// The folders of the dynamic libraries the program may load.
     pub libraries: Vec<PathBuf>,
+    /// Whether the program can start with a scene of the editor.
+    pub takes_scene: bool,
 }
 
 /// The result of a build, and the packages on disk it was made from.
@@ -65,62 +69,103 @@ pub struct BuildResult {
     pub built: Result<Built, Vec<Problem>>,
     /// The folders of the packages that are not downloaded ones.
     pub packages: Vec<PathBuf>,
+    /// The feature that cannot be turned on for the project.
+    missing: Option<&'static str>,
 }
 
-/// Builds the program of `project`. Calls `progress` with the finished and total units.
-pub fn build(
-    project: &Project,
-    processes: &Processes,
-    progress: impl Fn(u32, u32) + Send,
-) -> BuildResult {
-    let failed = |problem| BuildResult {
-        built: Err(vec![problem]),
-        packages: Vec::new(),
-    };
-    let command = match build_command(project) {
-        Ok(command) => command,
-        Err(problem) => return failed(problem),
-    };
-    match run(command, project, processes, progress) {
-        Ok(result) => result,
-        Err(error) => failed(Problem::new(format!("Cannot run cargo: {error}"), "")),
+impl BuildResult {
+    fn failed(problem: Problem) -> Self {
+        Self {
+            built: Err(vec![problem]),
+            packages: Vec::new(),
+            missing: None,
+        }
+    }
+
+    /// Whether the build failed only because the editor cannot turn on the features it needs.
+    pub fn is_unsupported(&self) -> bool {
+        self.missing == Some(DESCRIBES_TYPES)
     }
 }
 
-fn build_command(project: &Project) -> Result<Command, Problem> {
-    let Some(program) = &project.program else {
-        let message = format!(
-            "{} has no program that can describe its types",
-            project.name
-        );
-        return Err(Problem::new(message, ""));
-    };
-    let Some(bevy) = &project.bevy_dependency else {
+/// Builds the program of `project` so that it can describe its types, and start with a scene if its
+/// Bevy version can do that. Calls `progress` with the finished and total units.
+pub fn build(
+    project: &Project,
+    processes: &Processes,
+    progress: impl Fn(u32, u32) + Sync,
+) -> BuildResult {
+    if project.program.is_some() && project.bevy_dependency.is_none() {
         let message = format!("{} does not depend on Bevy directly", project.name);
         let details = "The editor turns on a feature of Bevy from the command line, which cargo \
             allows only for a dependency in the Cargo.toml of the package itself.";
-        return Err(Problem::new(message, details));
+        return BuildResult {
+            missing: Some(DESCRIBES_TYPES),
+            ..BuildResult::failed(Problem::new(message, details))
+        };
+    }
+    let features = [DESCRIBES_TYPES, TAKES_SCENE];
+    let result = build_with(&features, project, processes, &progress);
+    if result.missing == Some(TAKES_SCENE) {
+        return build_with(&[DESCRIBES_TYPES], project, processes, &progress);
+    }
+    result
+}
+
+/// Builds the program of `project` without the features the editor needs.
+pub fn build_plain(
+    project: &Project,
+    processes: &Processes,
+    progress: impl Fn(u32, u32) + Sync,
+) -> BuildResult {
+    build_with(&[], project, processes, &progress)
+}
+
+fn build_with(
+    features: &[&'static str],
+    project: &Project,
+    processes: &Processes,
+    progress: &(impl Fn(u32, u32) + Sync),
+) -> BuildResult {
+    let Some(program) = &project.program else {
+        let message = format!("{} has no program", project.name);
+        let details =
+            "The editor builds a program of the project to read its types and to play it.";
+        return BuildResult::failed(Problem::new(message, details));
     };
+    let command = build_command(program, features, project);
+    match run(command, features, project, processes, progress) {
+        Ok(result) => result,
+        Err(error) => BuildResult::failed(Problem::new(format!("Cannot run cargo: {error}"), "")),
+    }
+}
+
+fn build_command(program: &str, features: &[&str], project: &Project) -> Command {
     let threads = thread::available_parallelism().map_or(1, |threads| threads.get() / 2);
     let mut command = low_priority("cargo");
     forget_own_build(&mut command);
     command
         .current_dir(&project.folder)
         .args(["build", "--message-format", "json", "--bin", program])
-        .args(["--features", &format!("{bevy}/{FEATURE}")])
         .args(["--jobs", &threads.max(1).to_string()])
         .env("CARGO_TARGET_DIR", &project.target)
         .env("CARGO_TERM_COLOR", "never")
         .env("CARGO_TERM_PROGRESS_WHEN", "always")
         .env("CARGO_TERM_PROGRESS_WIDTH", "80");
-    Ok(command)
+    if let Some(bevy) = &project.bevy_dependency {
+        for feature in features {
+            command.args(["--features", &format!("{bevy}/{feature}")]);
+        }
+    }
+    command
 }
 
 fn run(
     mut command: Command,
+    features: &[&'static str],
     project: &Project,
     processes: &Processes,
-    progress: impl Fn(u32, u32) + Send,
+    progress: &(impl Fn(u32, u32) + Sync),
 ) -> io::Result<BuildResult> {
     command
         .stdin(Stdio::null())
@@ -136,7 +181,7 @@ fn run(
     });
     let status = child.wait();
     processes.finished();
-    Ok(result(messages, status?.success(), &text))
+    Ok(result(messages, features, status?.success(), &text))
 }
 
 #[derive(Default)]
@@ -196,12 +241,19 @@ fn keep_program(executable: &Path, project: &Project) -> PathBuf {
     }
 }
 
-fn result(messages: Messages, success: bool, terminal: &str) -> BuildResult {
+fn result(
+    messages: Messages,
+    features: &[&'static str],
+    success: bool,
+    terminal: &str,
+) -> BuildResult {
     let packages = messages.packages.into_iter().collect();
+    let mut missing = None;
     let built = match messages.program {
         Some(program) if success => Ok(Built {
             program,
             libraries: messages.libraries.into_iter().collect(),
+            takes_scene: features.contains(&TAKES_SCENE),
         }),
         _ if !messages.problems.is_empty() => {
             let mut seen = HashSet::new();
@@ -209,10 +261,16 @@ fn result(messages: Messages, success: bool, terminal: &str) -> BuildResult {
             problems.retain(|problem| seen.insert(problem.clone()));
             Err(problems)
         }
-        _ if terminal.contains(FEATURE) => Err(vec![Problem::new(
-            "The project's Bevy version cannot describe its types",
-            format!("It has no feature named {FEATURE}. Cargo says:\n{terminal}"),
-        )]),
+        _ if let Some(feature) = features
+            .iter()
+            .find(|feature| terminal.contains(&format!("`{feature}`"))) =>
+        {
+            missing = Some(*feature);
+            Err(vec![Problem::new(
+                "The project's Bevy version cannot describe its types",
+                format!("It has no feature named {feature}. Cargo says:\n{terminal}"),
+            )])
+        }
         _ => {
             let first = terminal
                 .lines()
@@ -221,7 +279,11 @@ fn result(messages: Messages, success: bool, terminal: &str) -> BuildResult {
             Err(vec![Problem::new(first, terminal)])
         }
     };
-    BuildResult { built, packages }
+    BuildResult {
+        built,
+        packages,
+        missing,
+    }
 }
 
 fn problem(message: CompilerMessage) -> Option<Problem> {

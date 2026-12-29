@@ -46,6 +46,14 @@ impl Processes {
         state.running = None;
     }
 
+    /// Ends the running child and everything it started.
+    pub fn end_running(&self) {
+        let mut state = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(running) = state.running.take() {
+            end(running);
+        }
+    }
+
     /// Ends the running child and everything it started, and starts no other.
     pub fn stop(&self) {
         let mut state = self.0.lock().unwrap_or_else(PoisonError::into_inner);
@@ -67,22 +75,40 @@ impl Processes {
 /// Ends the process group that `leader` leads.
 pub fn end(leader: u32) {
     #[cfg(unix)]
-    let mut command = {
-        let mut command = Command::new("kill");
-        command.args(["-KILL", "--", &format!("-{leader}")]);
-        command
-    };
+    run("kill", &["-KILL", "--", &format!("-{leader}")]);
     #[cfg(not(unix))]
-    let mut command = {
-        let mut command = Command::new("taskkill");
-        command.args(["/T", "/F", "/PID", &leader.to_string()]);
-        command
-    };
+    run("taskkill", &["/T", "/F", "/PID", &leader.to_string()]);
+}
+
+/// Asks the process group that `leader` leads to end by itself.
+pub fn ask_to_end(leader: u32) {
+    #[cfg(unix)]
+    run("kill", &["-INT", "--", &format!("-{leader}")]);
+    #[cfg(not(unix))]
+    run("taskkill", &["/T", "/PID", &leader.to_string()]);
+}
+
+fn run(program: &str, arguments: &[&str]) {
+    let mut command = Command::new(program);
+    hide_console(&mut command);
     let _ = command
+        .args(arguments)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status();
+}
+
+/// Keeps Windows from opening a console window for `command`.
+pub fn hide_console(command: &mut Command) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    #[cfg(not(windows))]
+    let _ = command;
 }
 
 /// A command that runs `program` at a low priority.

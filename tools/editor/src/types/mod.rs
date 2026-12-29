@@ -25,9 +25,12 @@ use bevy::{
 };
 
 use crate::project::Project;
-pub use build::{Place, Problem};
-pub use problems::PROBLEMS_PANEL;
-use worker::{Report, Worker};
+pub use answer::program_command;
+pub use build::{Built, Place, Problem};
+pub use problems::{GameProblem, PROBLEMS_PANEL};
+pub use process::{ask_to_end, end, hide_console};
+use worker::Report;
+pub use worker::Worker;
 
 /// Builds the open [`Project`] and keeps [`ProjectTypes`] up to date. It adds the Types and
 /// Problems panels, a status item and an entry to the Project menu.
@@ -36,6 +39,7 @@ pub struct ProjectTypesPlugin;
 impl Plugin for ProjectTypesPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<ProjectTypes>()
+            .add_message::<ProgramAnswer>()
             .register_operation::<BuildProject>()
             .add_editor_menu_entry(
                 EditorMenus::PROJECT,
@@ -70,6 +74,15 @@ impl ProjectTypes {
     }
 }
 
+/// The answer to [`Worker::request_program`].
+#[derive(Message, Clone, Debug)]
+pub enum ProgramAnswer {
+    /// The program built from the current source files.
+    Ready(Built),
+    /// The program cannot be built. [`ProjectTypes::problems`] say why.
+    Failed,
+}
+
 /// What the background build is doing.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub enum Activity {
@@ -90,7 +103,11 @@ fn start_worker(project: Res<Project>, mut commands: Commands) {
     commands.insert_resource(Worker::start(project.clone()));
 }
 
-fn read_reports(worker: Res<Worker>, mut project_types: ResMut<ProjectTypes>) {
+fn read_reports(
+    worker: Res<Worker>,
+    mut project_types: ResMut<ProjectTypes>,
+    mut answers: MessageWriter<ProgramAnswer>,
+) {
     for report in worker.reports() {
         match report {
             Report::Kept(types) => project_types.set_types(types),
@@ -116,6 +133,12 @@ fn read_reports(worker: Res<Worker>, mut project_types: ResMut<ProjectTypes>) {
             Report::Failed(problems) => {
                 project_types.problems = problems;
                 project_types.activity = Activity::Failed;
+            }
+            Report::Program(program) => {
+                answers.write(ProgramAnswer::Ready(program));
+            }
+            Report::NoProgram => {
+                answers.write(ProgramAnswer::Failed);
             }
         }
     }
@@ -159,6 +182,14 @@ impl Operation for BuildProject {
             Some("The project is being built".to_owned())
         }))
     }
+}
+
+/// Reads the reports of a [`Worker`] without the panels.
+#[cfg(all(test, unix))]
+pub fn read_reports_plugin(app: &mut App) {
+    app.init_resource::<ProjectTypes>()
+        .add_message::<ProgramAnswer>()
+        .add_systems(PreUpdate, read_reports);
 }
 
 #[derive(Component, Default, Clone)]

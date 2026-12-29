@@ -166,7 +166,7 @@ fn undo(app: &mut App) {
 }
 
 fn is_unsaved(app: &App, scene: Entity) -> bool {
-    bevy::editor::is_document_unsaved(app.world(), scene)
+    is_document_unsaved(app.world(), scene)
 }
 
 fn documents(app: &App) -> Vec<String> {

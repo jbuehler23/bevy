@@ -2,7 +2,7 @@
 
 use bevy::{
     editor::{
-        activate_document,
+        activate_document, is_document_unsaved,
         scene_document::{
             mark_scene_saved, open_scene, scene_bsn, scene_root, scene_text, spawn_scene_text,
             OpenSceneError, SceneDocument, SceneHistory, SceneNode, SceneProblems,
@@ -28,7 +28,8 @@ use crate::{
 };
 use dialogs::{ask_about_change, ask_for_path, OpenSceneDialog};
 use disk::{look_at_file, DiskChange, DiskCheckInterval};
-use files::{asset_file, is_same_file, replace_file, scene_files, Stamp};
+pub use files::asset_file;
+use files::{is_same_file, replace_file, scene_files, Stamp};
 use session::{add_recent, ProjectScenes};
 
 mod dialogs;
@@ -261,7 +262,8 @@ impl Operation for SaveSceneAs {
     }
 }
 
-fn active_scene(world: &World) -> Option<Entity> {
+/// The scene in the active tab.
+pub fn active_scene(world: &World) -> Option<Entity> {
     let active = world.resource::<EditorDocuments>().active()?;
     world.get::<SceneDocument>(active).map(|_| active)
 }
@@ -385,19 +387,57 @@ fn save_scene(world: &mut World, scene: Entity) -> DocumentSave {
     saved
 }
 
+/// The text of `scene`, after a check that it is the same scene when it is read again.
+fn checked_text(world: &World, scene: Entity) -> Result<String, String> {
+    let text = scene_text(world, scene)
+        .ok_or_else(|| NO_SCENE.to_owned())?
+        .map_err(|error| error.to_string())?;
+    let mut check = World::new();
+    let read = spawn_scene_text(&mut check, &text)
+        .map_err(|error| format!("It could not be opened again: {error}"))?;
+    if scene_bsn(&check, read) != scene_bsn(world, scene) {
+        return Err("It would not be the same scene when it is opened again".to_owned());
+    }
+    Ok(text)
+}
+
+/// An open scene that is not in the project's files as it is in the editor.
+pub struct EditedScene {
+    pub scene: Entity,
+    /// The path of its file in the asset folder. A new scene has none.
+    pub path: Option<String>,
+    pub text: String,
+}
+
+/// The open scenes with unsaved changes, without a file, or with a file that another program changed.
+pub fn edited_scenes(world: &World) -> Result<Vec<EditedScene>, Problem> {
+    let mut edited = Vec::new();
+    for scene in world.resource::<EditorDocuments>().iter() {
+        let file = world.get::<SceneFile>(scene);
+        let is_changed = file.is_none_or(|file| file.change.is_some());
+        if world.get::<SceneDocument>(scene).is_none()
+            || !is_changed && !is_document_unsaved(world, scene)
+        {
+            continue;
+        }
+        let text = checked_text(world, scene).map_err(|details| {
+            let name = world.get::<EditorDocument>(scene).map(|tab| &*tab.name);
+            let name = name.unwrap_or(NEW_NAME);
+            Problem::new(format!("{name} cannot be played"), details)
+        })?;
+        edited.push(EditedScene {
+            scene,
+            path: file.map(|file| file.path.clone()),
+            text,
+        });
+    }
+    Ok(edited)
+}
+
 fn write_scene(world: &mut World, scene: Entity, path: &str) -> Result<(), Problem> {
     let (path, file) = asset_file(world, path)?;
     let failed = |details: String| Problem::new(format!("{path} cannot be saved"), details);
-    let text = scene_text(world, scene)
-        .ok_or_else(|| failed(NO_SCENE.to_owned()))?
-        .map_err(|error| failed(error.to_string()))?;
-    let mut check = World::new();
-    let read = spawn_scene_text(&mut check, &text)
-        .map_err(|error| failed(format!("It could not be opened again: {error}")))?;
-    if scene_bsn(&check, read) != scene_bsn(world, scene) {
-        let details = "It would not be the same scene when it is opened again";
-        return Err(failed(details.to_owned()));
-    }
+    let text = checked_text(world, scene).map_err(failed)?;
     replace_file(&file, &text).map_err(|error| failed(error.to_string()))?;
     let stamp = Stamp::of(&file);
     mark_scene_saved(world, scene);
