@@ -599,6 +599,10 @@ fn components_are_added_and_removed() {
     assert_eq!(fixture.text(root), text);
 }
 
+#[derive(Component, Reflect, Clone, PartialEq, Debug, Default)]
+#[reflect(Component, Default)]
+struct Gap(u8, #[reflect(skip_serializing)] u16, f32);
+
 const BASE: &str =
     "Lamp { small: 3.0, spare: Bulb { power: 3.0 }, limit: 2.0 } Triple(5.0, 5, \"x\")";
 
@@ -686,4 +690,16 @@ fn fields_over_a_missing_include_are_unknown_and_always_written() {
     let part = fixture.part(root);
     let limit = "limit.0".reflect_element(part.value()).unwrap();
     assert_eq!(limit.try_downcast_ref::<f32>(), Some(&2.0));
+}
+
+#[test]
+fn a_field_after_one_that_is_not_described_cannot_be_written() {
+    let mut fixture = Fixture::new(&[]);
+    let types = Program::default().with::<Gap>().describe();
+    fixture.world().insert_resource(types);
+    let root = fixture.open("Gap");
+    let set = fixture.set::<Gap>(root, "2", &7.5f32);
+    assert_eq!(set, Err(EditSceneError::AfterUnknown(1)));
+    assert_eq!(fixture.set::<Gap>(root, "0", &7u8), Ok(true));
+    assert_eq!(load::<Gap>(&fixture.text(root)).0, 7);
 }

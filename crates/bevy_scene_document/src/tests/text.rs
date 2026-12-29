@@ -13,6 +13,26 @@ fn parse(text: &str) -> BsnRoot {
     ParseStream::from(Span::from(text)).parse().unwrap()
 }
 
+#[derive(Component, Reflect, Default, Clone, PartialEq, Debug)]
+#[reflect(Component, Default)]
+struct Holder<T: Reflect + TypePath + Default>(T, u32);
+
+#[derive(Component, Reflect, Clone, PartialEq, Debug)]
+#[reflect(Component, Default)]
+struct Unset {
+    a: f32,
+    b: f32,
+}
+
+impl Default for Unset {
+    fn default() -> Self {
+        Self {
+            a: f32::NAN,
+            b: 1.0,
+        }
+    }
+}
+
 #[test]
 fn a_component_before_a_path_with_leading_colons_can_be_changed() {
     let mut fixture = Fixture::new(&[]);
@@ -105,6 +125,47 @@ fn an_edit_without_a_text_is_taken_back() {
     });
     assert_eq!(kept, Ok(()));
     assert_eq!(fixture.text(root), text.replace("#A", "#Z"));
+}
+
+#[test]
+fn a_type_with_parameters_cannot_be_written() {
+    let mut fixture = Fixture::new(&[]);
+    fixture.app.register_type::<Holder<u32>>();
+    let root = fixture.open("#A");
+    let edited = fixture.edit::<Holder<u32>>("A", |holder| holder.1 = 4);
+    assert!(matches!(edited, Err(EditSceneError::Unwritable(_))));
+    let added = add_scene_component(fixture.world(), root, &own::<Holder<u32>>());
+    assert!(matches!(added, Err(EditSceneError::Unwritable(_))));
+    assert_eq!(fixture.text(root), "#A\n");
+}
+
+#[test]
+fn a_default_that_is_not_a_number_is_not_a_change() {
+    let mut fixture = Fixture::new(&[]);
+    fixture.app.register_type::<Unset>();
+    let root = fixture.open("#A Unset");
+    assert_eq!(fixture.edit::<Unset>("A", |unset| unset.b = 4.0), Ok(true));
+    assert_eq!(fixture.text(root), "#A\nUnset { b: 4.0 }\n");
+}
+
+#[test]
+fn the_name_has_no_field_to_reset() {
+    let mut fixture = Fixture::new(&[]);
+    let root = fixture.open("#A Pair(1)");
+    let reset = reset_scene_field(fixture.world(), root, &own::<Name>(), "0");
+    assert_eq!(reset, Err(EditSceneError::UnknownComponent));
+}
+
+#[test]
+fn a_component_with_a_broken_entry_does_not_get_another() {
+    let mut fixture = Fixture::new(&[]);
+    let root = fixture.open("#A Pair(1, \"x\")");
+    let text = fixture.text(root);
+    let edited = fixture.edit::<Pair>("A", |pair| pair.0 = 4);
+    assert!(matches!(edited, Err(EditSceneError::Unusable(_))));
+    let added = add_scene_component(fixture.world(), root, &own::<Pair>());
+    assert!(matches!(added, Err(EditSceneError::Unusable(_))));
+    assert_eq!(fixture.text(root), text);
 }
 
 #[test]
