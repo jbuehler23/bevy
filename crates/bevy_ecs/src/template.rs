@@ -113,6 +113,11 @@ impl SceneEntityReferences {
         }
     }
 
+    /// Iterates over the entities of all known references. An entity can occur more than once.
+    pub fn entities(&self) -> impl Iterator<Item = Entity> {
+        self.0.values().copied()
+    }
+
     /// Set the [`Entity`] associated with a [`SceneEntityReference`]
     pub fn set(&mut self, reference: SceneEntityReference, entity: Entity) {
         let inner = reference.0;

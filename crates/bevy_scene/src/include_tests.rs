@@ -1,5 +1,6 @@
 use crate::{
-    self as bevy_scene, prelude::*, CachedSceneAsset, PatchTemplate, ScenePatch, ScenePlugin,
+    self as bevy_scene, prelude::*, CachedSceneAsset, EntityScene, PatchTemplate, ScenePatch,
+    ScenePlugin,
 };
 use bevy_app::{App, TaskPoolPlugin};
 use bevy_asset::{
@@ -12,7 +13,7 @@ use bevy_asset::{
 use bevy_ecs::{
     name::Name,
     prelude::*,
-    template::{template, TemplateContext},
+    template::{template, FnTemplate, TemplateContext},
 };
 use bevy_platform::collections::HashMap;
 use bevy_reflect::TypePath;
@@ -310,4 +311,64 @@ fn observers_of_included_scenes_are_kept() {
         .id();
     world.trigger(Hit(entity));
     assert_eq!(world.resource::<Hits>().0, 2);
+}
+
+fn fail(_: &mut TemplateContext) -> Result<Marker> {
+    Err("no marker".into())
+}
+
+/// Refers to an entity of the scene.
+#[derive(Component, FromTemplate)]
+struct Target(#[expect(dead_code, reason = "only creates the entity")] Entity);
+
+fn entity_count(world: &mut World) -> usize {
+    world.query::<Entity>().iter(world).count()
+}
+
+#[test]
+fn a_scene_that_cannot_be_applied_leaves_no_related_entities() {
+    let failing = || {
+        bsn! {
+            Size { x: 1 }
+            Target(#Last)
+            Children [
+                #First Marker(1)
+                --
+                Children [ Marker(2) -- { EntityScene(FnTemplate(fail)) } ]
+                --
+                #Last
+            ]
+        }
+    };
+    let (mut app, _handles) = test_app(&[]);
+    let world = app.world_mut();
+    let root = world.spawn_empty().id();
+    let count = entity_count(world);
+
+    let error = world.spawn_scene(failing()).err().unwrap().to_string();
+    assert!(error.contains("no marker"), "{error}");
+    assert_eq!(entity_count(world), count);
+
+    assert!(world.entity_mut(root).apply_scene(failing()).is_err());
+    assert_eq!(entity_count(world), count);
+    assert!(children(world, root).is_empty());
+
+    let error = world.spawn_scene_list((EntityScene(bsn! { Marker(1) }), EntityScene(failing())));
+    assert!(error.is_err());
+    assert_eq!(entity_count(world), count);
+}
+
+#[test]
+fn queued_scenes_that_cannot_be_applied_are_logged() {
+    let (mut app, _handles) = test_app(&[("team.scene", team)]);
+    let world = app.world_mut();
+    let failed = world.queue_spawn_scene(FnTemplate(fail)).id();
+    let despawned = world.queue_spawn_scene(bsn! { :"team.scene" }).id();
+    let spawned = world.queue_spawn_scene(bsn! { :"team.scene" }).id();
+    world.despawn(despawned);
+    update(&mut app);
+    let world = app.world();
+    assert!(world.get_entity(failed).is_ok());
+    assert!(world.get_entity(despawned).is_err());
+    assert_eq!(world.get::<Team>(spawned), Some(&Team::Red));
 }
