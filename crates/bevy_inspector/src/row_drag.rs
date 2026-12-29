@@ -13,6 +13,7 @@ use bevy_ecs::{
     resource::Resource,
     schedule::common_conditions::resource_exists,
     system::{Commands, Query, Res, ResMut, SystemParam},
+    world::World,
 };
 use bevy_feathers::{controls::FeathersTreeItemHeader, theme::ThemeBorderColor, tokens};
 use bevy_math::Vec2;
@@ -179,6 +180,14 @@ fn place_at(height: f32, is_root: bool, expanded: bool) -> EntityRowPlace {
     } else {
         EntityRowPlace::Inside
     }
+}
+
+/// Marks a place at `row`, the entity with an [`InspectorEntityRow`], as an [`EntityRowDropMarker`]
+/// does. Returns the marker, which is there until it is despawned.
+pub fn mark_row(world: &mut World, row: Entity, place: EntityRowPlace) -> Option<Entity> {
+    let mut children = world.get::<Children>(row)?.iter().copied();
+    let header = children.find(|child| world.get::<FeathersTreeItemHeader>(*child).is_some())?;
+    Some(world.spawn((drop_marker(place), ChildOf(header))).id())
 }
 
 fn drop_marker(place: EntityRowPlace) -> impl Bundle {
