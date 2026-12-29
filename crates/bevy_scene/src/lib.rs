@@ -1032,6 +1032,9 @@ pub struct Ready {
 }
 
 #[cfg(test)]
+mod include_tests;
+
+#[cfg(test)]
 mod tests {
     use crate::{
         self as bevy_scene, prelude::*, Ready, ResolvedSceneListRoot, ResolvedSceneRoot,

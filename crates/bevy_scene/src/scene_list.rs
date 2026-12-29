@@ -93,7 +93,9 @@ impl<S: Scene> SceneList for EntityScene<S> {
         context: &mut ResolveContext,
         scenes: &mut Vec<ResolvedScene>,
     ) -> Result<(), ResolveSceneError> {
-        scenes.push(context.resolve_entity(self.0)?);
+        let mut resolved_scene = ResolvedScene::default();
+        self.0.resolve(context, &mut resolved_scene)?;
+        scenes.push(resolved_scene);
         Ok(())
     }
 
@@ -136,7 +138,9 @@ impl<S: Scene, const N: usize> SceneList for SmallVec<[S; N]> {
         scenes: &mut Vec<ResolvedScene>,
     ) -> Result<(), ResolveSceneError> {
         for scene in self {
-            scenes.push(context.resolve_entity(scene)?);
+            let mut resolved_scene = ResolvedScene::default();
+            scene.resolve(context, &mut resolved_scene)?;
+            scenes.push(resolved_scene);
         }
         Ok(())
     }
@@ -174,7 +178,9 @@ impl<S: Scene> SceneList for Vec<S> {
         scenes: &mut Vec<ResolvedScene>,
     ) -> Result<(), ResolveSceneError> {
         for scene in self {
-            scenes.push(context.resolve_entity(scene)?);
+            let mut resolved_scene = ResolvedScene::default();
+            scene.resolve(context, &mut resolved_scene)?;
+            scenes.push(resolved_scene);
         }
         Ok(())
     }
@@ -211,7 +217,9 @@ impl<S: Scene> SceneList for SceneScope<S> {
         context: &mut ResolveContext,
         scenes: &mut Vec<ResolvedScene>,
     ) -> Result<(), ResolveSceneError> {
-        scenes.push(context.resolve_entity(self)?);
+        let mut resolved_scene = ResolvedScene::default();
+        self.resolve(context, &mut resolved_scene)?;
+        scenes.push(resolved_scene);
         Ok(())
     }
 

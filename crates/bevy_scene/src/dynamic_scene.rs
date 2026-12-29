@@ -104,7 +104,9 @@ impl Scene for DynamicRelatedScenes {
         let related =
             scene.get_or_insert_reflected_related_resolved_scenes(&self.relationship_target);
         for scene in self.scenes {
-            related.scenes.push(context.resolve_entity(scene)?);
+            let mut resolved_scene = ResolvedScene::default();
+            scene.resolve(context, &mut resolved_scene)?;
+            related.scenes.push(resolved_scene);
         }
         Ok(())
     }
@@ -258,6 +260,10 @@ impl ErasedTemplate for ReflectedComponent {
             from_reflect: self.from_reflect.clone(),
             default: self.default.clone(),
         })
+    }
+
+    fn component_type_id(&self) -> Option<TypeId> {
+        Some(self.value.as_any().type_id())
     }
 
     fn as_any(&self) -> &dyn Any {

@@ -3,11 +3,11 @@ use crate::{
     SpawnSceneError,
 };
 use alloc::sync::Arc;
-use bevy_asset::{AssetEvent, AssetServer, Assets, Handle};
+use bevy_asset::{AssetEvent, AssetId, AssetServer, Assets, Handle};
 use bevy_ecs::{
     bundle::BundleScratch, message::MessageCursor, prelude::*, relationship::Relationship,
 };
-use bevy_platform::collections::HashMap;
+use bevy_platform::collections::{HashMap, HashSet};
 use tracing::error;
 
 /// Adds scene spawning functionality to [`World`].
@@ -641,8 +641,23 @@ pub fn resolve_scene_patches(
 ) {
     for event in events.read() {
         match *event {
+            AssetEvent::Added { id } | AssetEvent::Modified { id } => {
+                if assets.get_path(id).is_some()
+                    && patches.get(id).is_some_and(|patch| patch.scene.is_some())
+                    && let Some(cycle) = find_include_cycle(id, &patches)
+                {
+                    error!("Failed to load a scene because it includes itself: {cycle}");
+                }
+            }
             AssetEvent::LoadedWithDependencies { id } => {
+                let cycle = assets
+                    .get_path(id)
+                    .and_then(|_| find_include_cycle(id, &patches));
                 if let Some(scene) = patches.get_mut(id).and_then(|mut p| p.scene.take()) {
+                    if let Some(cycle) = cycle {
+                        error!("Failed to resolve a scene because it includes itself: {cycle}");
+                        continue;
+                    }
                     match ResolvedSceneRoot::resolve(scene, &assets, &patches) {
                         Ok(resolved) => {
                             let mut patch = patches.get_mut(id).unwrap();
@@ -700,6 +715,44 @@ pub fn resolve_scene_patches(
     }
 }
 
+/// Returns the paths that lead from the given scene back to itself, if it includes itself.
+fn find_include_cycle(id: AssetId<ScenePatch>, patches: &Assets<ScenePatch>) -> Option<String> {
+    fn visit(
+        id: AssetId<ScenePatch>,
+        target: AssetId<ScenePatch>,
+        patches: &Assets<ScenePatch>,
+        visited: &mut HashSet<AssetId<ScenePatch>>,
+        paths: &mut Vec<String>,
+    ) -> bool {
+        let Some(patch) = patches.get(id) else {
+            return false;
+        };
+        for dependency in &patch.dependencies {
+            let Ok(included) = dependency.id().try_typed::<ScenePatch>() else {
+                continue;
+            };
+            if included != target && !visited.insert(included) {
+                continue;
+            }
+            paths.push(match dependency.path() {
+                Some(path) => path.to_string(),
+                None => included.to_string(),
+            });
+            if included == target || visit(included, target, patches, visited, paths) {
+                return true;
+            }
+            paths.pop();
+        }
+        false
+    }
+
+    let mut paths = Vec::new();
+    visit(id, id, patches, &mut HashSet::default(), &mut paths).then(|| {
+        paths.insert(0, paths[paths.len() - 1].clone());
+        paths.join(" -> ")
+    })
+}
+
 /// A [`Resource`] that tracks entities / scenes that have been queued to spawn.
 #[derive(Resource, Default)]
 pub struct QueuedScenes {
@@ -737,7 +790,6 @@ pub fn on_add_scene_patch_instance(
 /// A system that spawns queued scenes when they are loaded.
 pub fn spawn_queued(
     world: &mut World,
-    scene_patch_instances: &mut QueryState<&ScenePatchInstance>,
     mut queued: Local<QueuedScenes>,
     mut bundle_scratch: Local<BundleScratch>,
     mut reader: Local<MessageCursor<AssetEvent<ScenePatch>>>,
@@ -805,13 +857,7 @@ pub fn spawn_queued(
                 if queued.is_empty() {
                     break;
                 }
-                queued.spawn_queued(
-                    world,
-                    &mut waiting,
-                    scene_patch_instances,
-                    &mut bundle_scratch,
-                    &list_patches,
-                );
+                queued.spawn_queued(world, &mut waiting, &mut bundle_scratch, &list_patches);
             }
         });
     });
@@ -828,17 +874,15 @@ impl QueuedScenes {
         &mut self,
         world: &mut World,
         waiting_scenes: &mut WaitingScenes,
-        scene_patch_instances: &mut QueryState<&ScenePatchInstance>,
         bundle_scratch: &mut BundleScratch,
         list_patches: &Assets<SceneListPatch>,
     ) {
         for (entity, handle) in core::mem::take(&mut self.new_scene_entities) {
             let patches = world.resource::<Assets<ScenePatch>>();
             if let Some(resolved) = patches.get(&handle).and_then(|p| p.resolved.clone()) {
-                let mut entity_mut = world.get_entity_mut(entity).unwrap();
-                if let Err(err) = resolved.apply(&mut entity_mut, bundle_scratch) {
-                    let scene_patch_instance = scene_patch_instances.get(world, entity).unwrap();
-                    let handle = &scene_patch_instance.0;
+                if let Ok(mut entity_mut) = world.get_entity_mut(entity)
+                    && let Err(err) = resolved.apply(&mut entity_mut, bundle_scratch)
+                {
                     let id = handle.id();
                     let path = handle.path();
                     error!(
@@ -897,10 +941,10 @@ impl QueuedScenes {
 
 #[cfg(test)]
 mod tests {
-    use super::EntityWorldMutSceneExt;
-    use crate::{self as bevy_scene, bsn, ScenePlugin};
+    use super::{find_include_cycle, EntityWorldMutSceneExt};
+    use crate::{self as bevy_scene, bsn, ScenePatch, ScenePlugin};
     use bevy_app::{App, TaskPoolPlugin};
-    use bevy_asset::AssetPlugin;
+    use bevy_asset::{AssetPlugin, AssetServer, Assets, Handle};
     use bevy_ecs::{name::Name, prelude::*, template::FromTemplate};
 
     fn test_app() -> App {
@@ -951,5 +995,30 @@ mod tests {
         // Pre-existing child entity still exists, but is no longer listed under root.
         assert!(world.get_entity(pre_existing).is_ok());
         assert!(!children.contains(&pre_existing));
+    }
+
+    /// Tests that a cycle is found wherever it starts, and that including a scene twice is not a cycle.
+    #[test]
+    fn include_cycles_are_found() {
+        let mut app = test_app();
+        let world = app.world_mut();
+        let assets = world.resource::<AssetServer>().clone();
+        let handles: [Handle<ScenePatch>; 4] =
+            ["a.scene", "b.scene", "c.scene", "d.scene"].map(|path| assets.load(path));
+        let mut patches = world.resource_mut::<Assets<ScenePatch>>();
+        let scenes = [
+            ScenePatch::load(&assets, bsn! { Children [ :"b.scene" -- :"d.scene" ] }),
+            ScenePatch::load(&assets, bsn! { :"d.scene" Children [ :"c.scene" ] }),
+            ScenePatch::load(&assets, bsn! { :"d.scene" Children [ :"b.scene" ] }),
+            ScenePatch::load(&assets, bsn! { SceneChild }),
+        ];
+        for (handle, scene) in handles.iter().zip(scenes) {
+            patches.insert(handle, scene).unwrap();
+        }
+        let cycles = handles.map(|handle| find_include_cycle(handle.id(), &patches));
+        assert_eq!(cycles[0], None);
+        assert_eq!(cycles[1].as_deref(), Some("b.scene -> c.scene -> b.scene"));
+        assert_eq!(cycles[2].as_deref(), Some("c.scene -> b.scene -> c.scene"));
+        assert_eq!(cycles[3], None);
     }
 }

@@ -1,7 +1,11 @@
 //! Functionality that relates to the [`Template`] trait.
 pub use bevy_ecs_macros::FromTemplate;
 
-use core::{any::Any, hash::Hash, ops::Deref};
+use core::{
+    any::{Any, TypeId},
+    hash::Hash,
+    ops::Deref,
+};
 
 use crate::{
     bundle::{Bundle, BundleWriter},
@@ -112,6 +116,11 @@ impl SceneEntityReferences {
                 entity
             }
         }
+    }
+
+    /// Iterates over the entities of all known references. An entity can occur more than once.
+    pub fn entities(&self) -> impl Iterator<Item = Entity> {
+        self.0.values().copied()
     }
 
     /// Set the [`Entity`] associated with a [`SceneEntityReference`]
@@ -601,6 +610,9 @@ pub trait ErasedTemplate: Any + Send + Sync {
     /// Clones this template. See [`Clone`].
     fn clone_template(&self) -> Box<dyn ErasedTemplate>;
 
+    /// The type of the [`Component`] this template produces. See [`SceneEffect::component_type_id`].
+    fn component_type_id(&self) -> Option<TypeId>;
+
     /// Returns the [`Template`] as [`Any`]. If the type of the [`Template`] is only known through reflection,
     /// this is the reflected value.
     fn as_any(&self) -> &dyn Any;
@@ -624,6 +636,10 @@ impl<T: Template<Output: SceneEffect> + Send + Sync + 'static> ErasedTemplate fo
         Box::new(Template::clone_template(self))
     }
 
+    fn component_type_id(&self) -> Option<TypeId> {
+        T::Output::component_type_id()
+    }
+
     fn as_any(&self) -> &dyn Any {
         self
     }
@@ -637,6 +653,15 @@ impl<T: Template<Output: SceneEffect> + Send + Sync + 'static> ErasedTemplate fo
 pub trait SceneEffect {
     /// Applies the scene effect to the current context.
     fn apply(self, context: &mut TemplateContext, bundle_writer: &mut BundleWriter);
+
+    /// The type of the [`Component`] this effect adds, if it is one. A scene that includes another scene uses this to
+    /// replace the components of that scene.
+    fn component_type_id() -> Option<TypeId>
+    where
+        Self: Sized,
+    {
+        None
+    }
 }
 
 /// A scene effect that does nothing.
@@ -653,6 +678,10 @@ impl<C: Component> SceneEffect for C {
         let mut components = unsafe { context.entity.world_mut().components_registrator() };
         // SAFETY: The caller verifies that `bundle_writer` is always used with the same World.
         unsafe { bundle_writer.push_component(&mut components, self) };
+    }
+
+    fn component_type_id() -> Option<TypeId> {
+        Some(TypeId::of::<C>())
     }
 }
 
