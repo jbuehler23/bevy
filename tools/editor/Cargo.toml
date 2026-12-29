@@ -15,6 +15,7 @@ bevy = { path = "../..", features = [
   "bevy_editor",
   "bevy_remote",
   "bevy_settings",
+  "file_watcher",
 ] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

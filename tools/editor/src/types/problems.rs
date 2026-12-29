@@ -1,4 +1,4 @@
-//! The panel that shows why the project does not build.
+//! The panel that shows why the project does not build, and what is wrong with the open scene.
 
 use bevy::{
     app::PropagateOver,
@@ -19,6 +19,7 @@ use bevy::{
 };
 
 use super::{build::Problem, Activity, ProjectTypes};
+use crate::scene::SceneFileProblems;
 
 /// The key of the Problems panel.
 pub const PROBLEMS_PANEL: &str = "project.problems";
@@ -32,6 +33,7 @@ pub fn build(app: &mut App) {
             problems_panel,
         ),
     )
+    .init_resource::<SceneFileProblems>()
     .add_systems(Update, (open_panel, show_problems).chain());
 }
 
@@ -78,6 +80,7 @@ pub(super) fn problems_panel() -> impl Scene {
 /// Opens the panel when a build fails and closes it after a good one.
 fn open_panel(
     types: Res<ProjectTypes>,
+    scene: Res<SceneFileProblems>,
     mut panels: ResMut<InspectorPanels>,
     mut last: Local<Option<bool>>,
 ) {
@@ -88,6 +91,9 @@ fn open_panel(
     };
     if *last != Some(failed) {
         *last = Some(failed);
+        if !failed && scene.file.is_some() {
+            return;
+        }
         if panels.is_open(PROBLEMS_PANEL) != failed {
             panels.set_open(PROBLEMS_PANEL, failed);
         }
@@ -96,15 +102,25 @@ fn open_panel(
 
 fn show_problems(
     types: Res<ProjectTypes>,
+    scene: Res<SceneFileProblems>,
     mut lists: Query<(Entity, &mut ProblemList)>,
     mut commands: Commands,
 ) {
     for (entity, mut list) in &mut lists {
-        if list.shown.as_ref() == Some(&types.problems) {
+        let problems = scene
+            .file
+            .iter()
+            .chain(&types.problems)
+            .chain(&scene.entries);
+        if list
+            .shown
+            .as_ref()
+            .is_some_and(|shown| problems.clone().eq(shown))
+        {
             continue;
         }
-        list.shown = Some(types.problems.clone());
-        let rows: Vec<_> = types.problems.iter().map(problem_row).collect();
+        list.shown = Some(problems.clone().cloned().collect());
+        let rows: Vec<_> = problems.map(problem_row).collect();
         commands
             .entity(entity)
             .despawn_children()

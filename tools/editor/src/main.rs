@@ -1,5 +1,5 @@
-//! The Bevy editor. It opens the folder of a project, shows its assets, builds it in the background
-//! and lists its component types.
+//! The Bevy editor. It opens the folder of a project, edits its scene files, builds it in the
+//! background and lists its component types.
 //!
 //! ```text
 //! bevy-editor [folder]
@@ -11,6 +11,7 @@ extern crate alloc;
 
 mod open;
 mod project;
+mod scene;
 mod settings;
 mod shell;
 mod types;
@@ -26,6 +27,7 @@ use bevy::{
     inspector::overlay::InspectorOverlayPlugin,
     operations::settings::KeyBindingSettingsPlugin,
     prelude::*,
+    scene::UnresolvedEntries,
     settings::SettingsPlugin,
 };
 use std::{
@@ -36,6 +38,7 @@ use std::{
 
 use open::{take_next_project, OpenProjectPlugin};
 use project::Project;
+use scene::SceneFilePlugin;
 use settings::RecentProjects;
 use shell::ProjectShellPlugin;
 use types::ProjectTypesPlugin;
@@ -116,6 +119,7 @@ fn project_assets(project: &Project) -> AssetPlugin {
 
 fn editor(project: Project) -> App {
     let mut app = App::new();
+    app.insert_resource(UnresolvedEntries::LeaveOut);
     app.add_plugins(
         DefaultPlugins
             .set(window(format!("{} - Bevy Editor", project.name)))
@@ -134,17 +138,9 @@ fn editor(project: Project) -> App {
         OpenProjectPlugin,
         ProjectShellPlugin,
         ProjectTypesPlugin,
-    ))
-    .add_systems(Startup, add_scene_camera);
-    app
-}
-
-fn add_scene_camera(mut commands: Commands) {
-    commands.spawn((
-        Name::new("Camera"),
-        Camera3d::default(),
-        Transform::from_xyz(4.0, 4.0, 8.0).looking_at(Vec3::ZERO, Vec3::Y),
+        SceneFilePlugin,
     ));
+    app
 }
 
 fn start() -> App {

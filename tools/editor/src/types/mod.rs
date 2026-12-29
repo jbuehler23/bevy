@@ -21,7 +21,8 @@ use bevy::{
 };
 
 use crate::project::Project;
-use build::Problem;
+pub use build::{Place, Problem};
+pub use problems::PROBLEMS_PANEL;
 use worker::{Report, Worker};
 
 /// Builds the open [`Project`] and keeps [`ProjectTypes`] up to date. It adds the Types and
