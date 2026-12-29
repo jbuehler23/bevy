@@ -469,7 +469,7 @@ impl ResolvedScene {
         };
         if is_replaced {
             warn!(
-                "All fields of `{}` are replaced, as its template is not reflected.",
+                "The earlier value of `{}` is replaced, as it was written for another template of the component",
                 core::any::type_name::<T::Output>()
             );
         }

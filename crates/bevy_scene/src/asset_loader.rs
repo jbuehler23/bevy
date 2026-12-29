@@ -722,7 +722,7 @@ mod tests {
             ),
             (
                 "Stats { home: Pair(1) }",
-                "In the field `home` of `{TESTS}::Stats`: Expected `{TESTS}::Spot`, found `Pair`. Line 1, column 9",
+                "In the field `home` of `{TESTS}::Stats`: Expected `{TESTS}::Spot`, found the path `Pair`. Line 1, column 9",
             ),
             (
                 "Stats { armor: 256 }",
@@ -776,19 +776,19 @@ mod tests {
             ),
             (
                 "Stats { armor: u8 }",
-                "In the field `armor` of `{TESTS}::Stats`: Expected `u8`, found `u8`. Line 1, column 9",
+                "In the field `armor` of `{TESTS}::Stats`: Expected `u8`, found the path `u8`. Line 1, column 9",
             ),
             (
                 "Stats { title: String }",
-                "In the field `title` of `{TESTS}::Stats`: Expected `alloc::string::String`, found `String`. Line 1, column 9",
+                "In the field `title` of `{TESTS}::Stats`: Expected `alloc::string::String`, found the path `String`. Line 1, column 9",
             ),
             (
                 "Stats { path: Vec }",
-                "In the field `path` of `{TESTS}::Stats`: Expected `alloc::vec::Vec<{TESTS}::Spot>`, found `Vec`. Line 1, column 9",
+                "In the field `path` of `{TESTS}::Stats`: Expected `alloc::vec::Vec<{TESTS}::Spot>`, found the path `Vec`. Line 1, column 9",
             ),
             (
                 "Stats { mark: Pair }",
-                "In the field `mark` of `{TESTS}::Stats`: Expected `{TESTS}::Spot`, found `Pair`. Line 1, column 9",
+                "In the field `mark` of `{TESTS}::Stats`: Expected `{TESTS}::Spot`, found the path `Pair`. Line 1, column 9",
             ),
             (
                 "Mood::Lost",

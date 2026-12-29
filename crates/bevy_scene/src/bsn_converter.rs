@@ -852,7 +852,7 @@ fn wrong_value(expected: &'static str, value: &BsnValue) -> DynamicSceneError {
         BsnValue::Int(value) => format!("the integer `{value}`"),
         BsnValue::Bool(value) => format!("`{value}`"),
         BsnValue::String(value) => format!("the string {value:?}"),
-        BsnValue::Type(value) => format!("`{}`", value.path.to_type_path()),
+        BsnValue::Type(value) => format!("the path `{}`", value.path.to_type_path()),
         BsnValue::List(_) => "a list".to_string(),
     };
     DynamicSceneErrorKind::WrongValue { expected, found }.into()
