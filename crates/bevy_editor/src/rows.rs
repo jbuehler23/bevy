@@ -376,8 +376,62 @@ impl ScenePaneTools {
     }
 }
 
-/// Adds and removes rows of the editor presentation, items of its status bar and tools of its scene
-/// pane on an [`App`].
+/// An item at the right of the title bar, such as a button, built by a scene function.
+pub struct EditorTitleItem {
+    order: i32,
+    scene: SceneFn,
+}
+
+impl EditorTitleItem {
+    /// An item placed by `order` among the others, lowest first from the left.
+    pub fn new<S: Scene>(order: i32, scene: impl Fn() -> S + Send + Sync + 'static) -> Self {
+        Self {
+            order,
+            scene: boxed_scene(scene),
+        }
+    }
+}
+
+/// The items at the right of the title bar by key.
+///
+/// They are shown left to right by ascending order, and items of equal order in registration
+/// order. [`EditorPlugin`](crate::EditorPlugin) registers the Edit and Preview toggle under
+/// [`MODE`](Self::MODE), the dropdown with the presentation under
+/// [`PRESENTATION`](Self::PRESENTATION) and the time controls under
+/// [`TIME_CONTROLS`](Self::TIME_CONTROLS) with the orders 0, 10 and 20. An item whose registration did
+/// not change keeps its entities when this changes.
+#[derive(Resource, Default)]
+pub struct EditorTitleItems {
+    slots: Slots<()>,
+}
+
+impl EditorTitleItems {
+    /// The key of the Edit and Preview toggle.
+    pub const MODE: &'static str = "editor.title.mode";
+    /// The key of the dropdown with the presentation.
+    pub const PRESENTATION: &'static str = "editor.title.presentation";
+    /// The key of the controls for the time of the app the editor runs in.
+    pub const TIME_CONTROLS: &'static str = "editor.title.time_controls";
+
+    /// Registers `item` under `key`, replacing the item registered there.
+    pub fn insert(&mut self, key: impl Into<String>, item: EditorTitleItem) -> &mut Self {
+        self.slots.insert(key.into(), (), item.order, item.scene);
+        self
+    }
+
+    /// Removes the item under `key`. Returns whether there was one.
+    pub fn remove(&mut self, key: &str) -> bool {
+        self.slots.remove(key)
+    }
+
+    /// The keys of the items, left to right.
+    pub fn keys(&self) -> Vec<&str> {
+        self.slots.keys(())
+    }
+}
+
+/// Adds and removes rows of the editor presentation, items of its title and status bar and tools of its
+/// scene pane on an [`App`].
 pub trait EditorShellAppExt {
     /// Registers `row` in [`EditorRows`] under `key`.
     fn add_editor_row(&mut self, key: impl Into<String>, row: EditorRow) -> &mut Self;
@@ -394,6 +448,13 @@ pub trait EditorShellAppExt {
 
     /// Removes the item under `key` from [`EditorStatusItems`].
     fn remove_editor_status_item(&mut self, key: &str) -> &mut Self;
+
+    /// Registers `item` in [`EditorTitleItems`] under `key`.
+    fn add_editor_title_item(&mut self, key: impl Into<String>, item: EditorTitleItem)
+        -> &mut Self;
+
+    /// Removes the item under `key` from [`EditorTitleItems`].
+    fn remove_editor_title_item(&mut self, key: &str) -> &mut Self;
 
     /// Registers `tool` in [`ScenePaneTools`] under `key`.
     fn add_scene_pane_tool(&mut self, key: impl Into<String>, tool: ScenePaneTool) -> &mut Self;
@@ -435,6 +496,24 @@ impl EditorShellAppExt for App {
         self
     }
 
+    fn add_editor_title_item(
+        &mut self,
+        key: impl Into<String>,
+        item: EditorTitleItem,
+    ) -> &mut Self {
+        self.world_mut()
+            .get_resource_or_init::<EditorTitleItems>()
+            .insert(key, item);
+        self
+    }
+
+    fn remove_editor_title_item(&mut self, key: &str) -> &mut Self {
+        self.world_mut()
+            .get_resource_or_init::<EditorTitleItems>()
+            .remove(key);
+        self
+    }
+
     fn add_scene_pane_tool(&mut self, key: impl Into<String>, tool: ScenePaneTool) -> &mut Self {
         self.world_mut()
             .get_resource_or_init::<ScenePaneTools>()
@@ -458,6 +537,10 @@ pub(crate) struct EditorRowSlot(pub(crate) EditorRowPosition);
 #[derive(Component, Clone, Copy, Debug, Default)]
 pub(crate) struct EditorStatusSlot(pub(crate) EditorStatusSide);
 
+/// The container of the items at the right of the title bar.
+#[derive(Component, Clone, Copy, Debug, Default)]
+pub(crate) struct TitleItemSlot;
+
 /// The container of the tools in the scene pane header.
 #[derive(Component, Clone, Copy, Debug, Default)]
 pub(crate) struct ScenePaneToolSlot;
@@ -474,6 +557,29 @@ pub(crate) fn build_scene_pane_tools(
             let built = &mut *built;
             rebuild(
                 &tools.slots,
+                (),
+                container,
+                built,
+                &mut focus,
+                &parents,
+                &mut commands,
+            );
+        }
+    }
+}
+
+pub(crate) fn build_title_items(
+    items: Res<EditorTitleItems>,
+    mut containers: Query<(Entity, Ref<TitleItemSlot>, &mut BuiltSlots)>,
+    mut focus: Option<ResMut<InputFocus>>,
+    parents: Query<&ChildOf>,
+    mut commands: Commands,
+) {
+    for (container, slot, mut built) in &mut containers {
+        if items.is_changed() || slot.is_added() {
+            let built = &mut *built;
+            rebuild(
+                &items.slots,
                 (),
                 container,
                 built,
@@ -552,6 +658,14 @@ impl core::fmt::Debug for EditorStatusItems {
 impl core::fmt::Debug for ScenePaneTools {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("ScenePaneTools")
+            .field("keys", &self.keys())
+            .finish()
+    }
+}
+
+impl core::fmt::Debug for EditorTitleItems {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("EditorTitleItems")
             .field("keys", &self.keys())
             .finish()
     }

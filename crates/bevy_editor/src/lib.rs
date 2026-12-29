@@ -15,8 +15,8 @@
 //!
 //! The rows come from [`EditorRows`], where the plugin registers the menu bar and the status bar
 //! like an app registers a row of its own. The menu bar holds, from left to right, the Bevy logo,
-//! the menus of [`EditorMenus`], the Edit and Preview toggle, a dropdown with the current
-//! presentation, and the time controls. Each menu entry runs an operation, is disabled while
+//! the menus of [`EditorMenus`] and the items of [`EditorTitleItems`]: the Edit and Preview toggle, a
+//! dropdown with the current presentation, and the time controls. Each menu entry runs an operation, is disabled while
 //! the operation is unavailable and shows the chord bound to it. Its tooltip shows the operation's
 //! description and why it is unavailable. While the editor is shown, the key
 //! bindings of [`EditorPlugin::KEY_CONTEXT`] are active. The status bar shows the items of
@@ -57,7 +57,8 @@ pub use files::*;
 pub use menu::*;
 pub use rows::{
     EditorRow, EditorRowPosition, EditorRows, EditorShellAppExt, EditorStatusItem,
-    EditorStatusItems, EditorStatusSide, ScenePaneTool, ScenePaneTools,
+    EditorStatusItems, EditorStatusSide, EditorTitleItem, EditorTitleItems, ScenePaneTool,
+    ScenePaneTools,
 };
 pub use scene::*;
 pub use status::EditorStatusBar;
@@ -65,8 +66,8 @@ pub use viewport::*;
 
 use menu::{build_menu_row, EditorMenuBar, ScenePaneMenuBar};
 use rows::{
-    build_rows, build_scene_pane_tools, build_status_items, BuiltSlots, EditorRowSlot,
-    ScenePaneToolSlot,
+    build_rows, build_scene_pane_tools, build_status_items, build_title_items, BuiltSlots,
+    EditorRowSlot, ScenePaneToolSlot, TitleItemSlot,
 };
 
 use bevy_app::{App, AppExit, Plugin, PostUpdate, PreUpdate, Update};
@@ -150,6 +151,7 @@ impl Plugin for EditorPlugin {
             .init_resource::<ScenePaneMenus>()
             .init_resource::<EditorRows>()
             .init_resource::<EditorStatusItems>()
+            .init_resource::<EditorTitleItems>()
             .init_resource::<ScenePaneTools>()
             .add_editor_row(EditorRows::MENU_BAR, EditorRow::above(0, menu_bar))
             .add_editor_row(
@@ -163,6 +165,15 @@ impl Plugin for EditorPlugin {
             .add_editor_status_item(
                 EditorStatusItems::FRAME_TIME,
                 EditorStatusItem::left(10, status::frame_time_item),
+            )
+            .add_editor_title_item(EditorTitleItems::MODE, EditorTitleItem::new(0, title_mode))
+            .add_editor_title_item(
+                EditorTitleItems::PRESENTATION,
+                EditorTitleItem::new(10, title_presentation),
+            )
+            .add_editor_title_item(
+                EditorTitleItems::TIME_CONTROLS,
+                EditorTitleItem::new(20, title_time_controls),
             )
             .register_inspector_presentation(
                 Self::KEY,
@@ -209,6 +220,7 @@ impl Plugin for EditorPlugin {
                 (
                     build_rows.run_if(any_with_component::<EditorRowSlot>),
                     build_status_items.run_if(any_with_component::<rows::EditorStatusSlot>),
+                    build_title_items.run_if(any_with_component::<TitleItemSlot>),
                     build_scene_pane_tools.run_if(any_with_component::<ScenePaneToolSlot>),
                     build_menu_row::<EditorMenuBar>,
                     build_menu_row::<ScenePaneMenuBar>,
@@ -347,23 +359,44 @@ fn menu_bar() -> impl Scene {
             --
             @flex_spacer()
             --
-            @mode_toggle()
+            TitleItemSlot
+            BuiltSlots
             Node {
+                flex_direction: FlexDirection::Row,
+                align_items: AlignItems::Center,
+                column_gap: px(8),
                 flex_shrink: 0.0,
             }
-            --
-            @presentation_dropdown()
-            Node {
-                min_width: px(130),
-                flex_shrink: 0.0,
-                margin: UiRect::horizontal(px(6)),
-            }
-            --
-            @time_controls()
-            Node {
-                flex_shrink: 0.0,
-            }
+            Pickable::IGNORE
         ]
+    }
+}
+
+fn title_mode() -> impl Scene {
+    bsn! {
+        @mode_toggle()
+        Node {
+            flex_shrink: 0.0,
+        }
+    }
+}
+
+fn title_presentation() -> impl Scene {
+    bsn! {
+        @presentation_dropdown()
+        Node {
+            min_width: px(130),
+            flex_shrink: 0.0,
+        }
+    }
+}
+
+fn title_time_controls() -> impl Scene {
+    bsn! {
+        @time_controls()
+        Node {
+            flex_shrink: 0.0,
+        }
     }
 }
 

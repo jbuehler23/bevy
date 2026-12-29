@@ -59,6 +59,26 @@ impl EditorMenu {
         self
     }
 
+    /// Removes the entries that run the operation with `id`, and the separators that no longer separate
+    /// anything. Submenus keep theirs. Returns whether there was one.
+    pub fn remove_operation(&mut self, id: &str) -> bool {
+        let before = self.entries.len();
+        self.entries.retain(
+            |entry| !matches!(entry, EditorMenuEntry::Operation { id: known, .. } if known == id),
+        );
+        if self.entries.len() == before {
+            return false;
+        }
+        let mut is_after_separator = true;
+        self.entries.retain(|entry| {
+            let is_separator = matches!(entry, EditorMenuEntry::Separator);
+            !(core::mem::replace(&mut is_after_separator, is_separator) && is_separator)
+        });
+        self.entries
+            .pop_if(|entry| matches!(entry, EditorMenuEntry::Separator));
+        true
+    }
+
     /// Changes the entries of the submenu titled `title`. If there is none, it is added in front of
     /// the entry at `index`. Without entries it is removed.
     pub fn set_submenu(

@@ -67,7 +67,8 @@ use crate::{
     menu::{EditorMenuBar, EditorMenuItem, EditorPanelMenu, ScenePaneMenuBar},
     status::{StatusFrameRate, StatusMode},
     EditorLogo, EditorMenu, EditorMenuAppExt, EditorMenuBarRow, EditorMenuEntry, EditorMenus,
-    EditorPlugin, EditorShellAppExt, Quit, ScenePaneMenus, ScenePaneSelector,
+    EditorPlugin, EditorShellAppExt, EditorTitleItem, EditorTitleItems, Quit, ScenePaneMenus,
+    ScenePaneSelector,
 };
 
 pub(crate) fn test_app() -> App {
@@ -411,6 +412,49 @@ fn the_menu_bar_shows_the_standard_menus_with_the_panel_menu_and_the_presentatio
         .into_iter()
         .any(|entity| world.get::<TimeControls>(entity).is_some()));
     assert!(world.get::<InspectorUi>(root).is_some());
+}
+
+#[test]
+fn an_app_changes_the_items_of_the_title_bar_and_the_entries_of_a_menu() {
+    #[derive(Component, Clone, Default)]
+    struct Launch;
+
+    let mut app = test_app();
+    show_editor(&mut app);
+    let has_time_controls = |app: &mut App| {
+        let bar = menu_bar(app);
+        let world = app.world();
+        descendants(world, bar)
+            .into_iter()
+            .any(|entity| world.get::<TimeControls>(entity).is_some())
+    };
+    assert!(has_time_controls(&mut app));
+    app.remove_editor_title_item(EditorTitleItems::TIME_CONTROLS)
+        .add_editor_title_item("launch", EditorTitleItem::new(-1, || bsn! { Launch Node }));
+    app.update();
+    assert!(!has_time_controls(&mut app));
+    let launch = single::<With<Launch>>(&mut app);
+    let world = app.world();
+    let row = world.get::<ChildOf>(launch).unwrap().parent();
+    assert_eq!(world.get::<Children>(row).unwrap()[0], launch);
+    assert_eq!(
+        world.resource::<EditorTitleItems>().keys(),
+        [
+            "launch",
+            EditorTitleItems::MODE,
+            EditorTitleItems::PRESENTATION
+        ]
+    );
+
+    let mut menus = app.world_mut().resource_mut::<EditorMenus>();
+    let debug = menus.menu_mut(EditorMenus::DEBUG);
+    let count = debug.entries().len();
+    for id in [PlayTime::ID, PauseTime::ID, StepTime::ID] {
+        assert!(debug.remove_operation(id));
+        assert!(!debug.remove_operation(id));
+    }
+    assert_eq!(debug.entries().len(), count - 4);
+    assert!(!debug.entries().contains(&EditorMenuEntry::Separator));
 }
 
 #[test]
