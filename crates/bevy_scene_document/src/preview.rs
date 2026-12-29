@@ -1,4 +1,5 @@
 use crate::{
+    history::find_direct_changes,
     resolve::{include_only, include_path, relationship, resolve, Include, Part, SceneProblem},
     InSceneList, SceneDocument, SceneNode, SceneTypes,
 };
@@ -25,7 +26,11 @@ impl Plugin for SceneDocumentPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<PreviewStates>().add_systems(
             SpawnScene,
-            (name_scene_entities, sync_previews.run_if(is_outdated))
+            (
+                find_direct_changes,
+                name_scene_entities,
+                sync_previews.run_if(is_outdated),
+            )
                 .chain()
                 .before(SceneSpawnerSystems::WorldInstanceSpawn),
         );

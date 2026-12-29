@@ -1,10 +1,11 @@
-use crate::{scene_root, InSceneList, SceneNode};
+use crate::{scene_root, InSceneList, SceneDocument, SceneNode};
 use alloc::{string::String, sync::Arc, vec::Vec};
 use bevy_ecs::{
     change_detection::{DetectChanges, Tick},
     entity::{EntityHashMap, EntityHashSet},
     lifecycle::HookContext,
     prelude::*,
+    system::SystemChangeTick,
     world::DeferredWorld,
 };
 use core::mem;
@@ -135,7 +136,8 @@ impl SceneHistory {
     }
 
     /// Whether the scene is another one than when it was opened or [`mark_scene_saved`] was called.
-    /// Undoing back to that point counts as saved.
+    /// Undoing back to that point counts as saved. A change that was made without [`edit_scene`] counts
+    /// from the next update of the app on.
     pub fn is_unsaved(&self) -> bool {
         self.saved != Some(self.position)
     }
@@ -507,6 +509,47 @@ fn despawn_unused_entities(mut world: DeferredWorld, context: HookContext) {
     let mut commands = world.commands();
     for entity in unused {
         commands.entity(entity).try_despawn();
+    }
+}
+
+/// Notes a change that was made without [`edit_scene`], so that [`SceneHistory::is_unsaved`] knows.
+pub(crate) fn find_direct_changes(
+    changed: Query<
+        (
+            Entity,
+            Ref<SceneNode>,
+            Option<Ref<Children>>,
+            Option<Ref<InSceneList>>,
+        ),
+        Or<(Changed<SceneNode>, Changed<Children>, Changed<InSceneList>)>,
+    >,
+    mut emptied: RemovedComponents<Children>,
+    nodes: Query<(), With<SceneNode>>,
+    parents: Query<&ChildOf>,
+    scenes: Query<&SceneHistory, With<SceneDocument>>,
+    ticks: SystemChangeTick,
+    mut commands: Commands,
+) {
+    let changed = changed.iter().filter_map(|(entity, node, children, list)| {
+        let root = parents.root_ancestor(entity);
+        let known = scenes.get(root).ok()?.known.as_ref()?.tick;
+        let is_new = |tick: Tick| tick.is_newer_than(known, ticks.this_run());
+        let is_changed = is_new(node.last_changed())
+            || children.is_some_and(|children| is_new(children.last_changed()))
+            || list.is_some_and(|list| is_new(list.last_changed()));
+        is_changed.then_some(root)
+    });
+    let emptied = emptied.read().filter(|entity| nodes.contains(*entity));
+    let emptied = emptied.map(|entity| parents.root_ancestor(entity));
+    let roots = changed.chain(emptied).collect::<EntityHashSet>();
+    for root in roots.into_iter().filter(|root| scenes.contains(*root)) {
+        commands.queue(move |world: &mut World| {
+            if world.get::<SceneNode>(root).is_some() {
+                let mut history = take_out(world, root);
+                history.catch_up(world, root);
+                put_back(world, root, history);
+            }
+        });
     }
 }
 

@@ -406,6 +406,33 @@ fn gestures_that_go_on_at_the_same_time_are_one_step_each() {
 }
 
 #[test]
+fn a_change_without_a_step_is_unsaved() {
+    let mut fixture = Fixture::new(&[]);
+    let root = fixture.open(SCENE);
+    assert!(!fixture.history().is_unsaved());
+    let mut node = fixture.world().get_mut::<SceneNode>(root).unwrap();
+    node.entries.remove(1);
+    fixture.app.update();
+    assert!(fixture.history().is_unsaved());
+    fixture.undo().unwrap();
+    assert!(!fixture.history().is_unsaved());
+
+    let well = fixture.scene("Well");
+    let bucket = fixture.scene("Bucket");
+    detach_scene_entity(fixture.world(), bucket).unwrap();
+    fixture.app.update();
+    assert!(fixture.history().is_unsaved());
+    fixture.undo().unwrap();
+    assert_eq!(fixture.text(root), SCENE);
+    assert_eq!(
+        scene_place(fixture.app.world(), bucket).unwrap().parent,
+        well
+    );
+    fixture.update();
+    assert_eq!(fixture.labels().1, 0);
+}
+
+#[test]
 fn an_entity_added_and_removed_in_one_edit_is_despawned() {
     let mut fixture = Fixture::new(&[]);
     let root = fixture.open(SCENE);
