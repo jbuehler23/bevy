@@ -103,6 +103,21 @@ pub struct Bsn {
     pub entries: Vec<Commented<BsnEntry>>,
 }
 
+impl Bsn {
+    /// The largest number of brackets, braces and parentheses that are open at once in the text of this definition.
+    pub fn nesting(&self) -> usize {
+        let entries = self.entries.iter().map(|entry| match &entry.node {
+            BsnEntry::Name(_) | BsnEntry::CachedScene(_) => 0,
+            BsnEntry::FromTemplatePatch(patch) => patch.fields.nesting(),
+            BsnEntry::RelatedSceneList { scene_list, .. } => {
+                let scenes = scene_list.0 .0.iter();
+                1 + scenes.map(|scene| scene.nesting()).max().unwrap_or(0)
+            }
+        });
+        entries.max().unwrap_or(0)
+    }
+}
+
 /// An entry within a [`Bsn`] that defines something inside of it.
 #[derive(Debug, Clone, PartialEq)]
 pub enum BsnEntry {
@@ -159,6 +174,22 @@ pub enum BsnFields {
     Unit,
 }
 
+impl BsnFields {
+    fn nesting(&self) -> usize {
+        match self {
+            BsnFields::NamedFields(fields) => {
+                1 + fields
+                    .iter()
+                    .map(|field| field.value.nesting())
+                    .max()
+                    .unwrap_or(0)
+            }
+            BsnFields::UnnamedFields(items) => 1 + nesting_of(items),
+            BsnFields::Unit => 0,
+        }
+    }
+}
+
 /// A named field. Ex: field: "value"
 #[derive(Debug, Clone, PartialEq)]
 pub struct BsnNamedField {
@@ -183,6 +214,20 @@ pub enum BsnValue {
     Type(BsnType),
     /// A list of values: [1.0, 2.0]
     List(Vec<Commented<BsnValue>>),
+}
+
+impl BsnValue {
+    fn nesting(&self) -> usize {
+        match self {
+            BsnValue::Float(_) | BsnValue::Int(_) | BsnValue::Bool(_) | BsnValue::String(_) => 0,
+            BsnValue::Type(value) => value.fields.nesting(),
+            BsnValue::List(items) => 1 + nesting_of(items),
+        }
+    }
+}
+
+fn nesting_of(items: &[Commented<BsnValue>]) -> usize {
+    items.iter().map(|item| item.nesting()).max().unwrap_or(0)
 }
 
 /// A path to a type. This follows Rust conventions.

@@ -1,5 +1,6 @@
 use crate::{
     lex::Token,
+    parse_stream::MAX_NESTING,
     span::Span,
     types::{
         Bsn, BsnEntry, BsnFields, BsnNamedField, BsnRoot, BsnScene, BsnSceneList, BsnType,
@@ -14,6 +15,9 @@ const MAX_WIDTH: usize = 100;
 /// An error that occurs when printing something that BSN text cannot express.
 #[derive(Error, Debug, Clone, PartialEq)]
 pub enum PrintError {
+    /// More brackets, braces and parentheses are open at once than [`MAX_NESTING`].
+    #[error("The scene is nested more than {MAX_NESTING} levels deep")]
+    TooDeep,
     /// A name, field name or path segment is not an identifier.
     #[error("`{0}` is not a valid BSN identifier")]
     InvalidIdent(String),
@@ -34,6 +38,9 @@ impl BsnRoot {
     /// A [`BsnType::variant`] is printed as the last segment of the type's path. The `::` at the start of a path is left out
     /// in a value and after a type without fields, where it would not be read as the start of the path.
     pub fn to_text(&self) -> Result<String, PrintError> {
+        if self.0.nesting() > MAX_NESTING {
+            return Err(PrintError::TooDeep);
+        }
         let mut printer = Printer::default();
         printer.bsn(&self.0)?;
         if !printer.text.is_empty() {
@@ -376,12 +383,12 @@ impl Printer {
 #[cfg(test)]
 mod tests {
     use crate::{
-        parse_stream::ParseStream,
+        parse_stream::{ParseStream, MAX_NESTING},
         print::PrintError,
         span::Span,
         types::{
-            Bsn, BsnEntry, BsnFields, BsnRoot, BsnType, BsnValue, Comment, Commented, Comments,
-            Path,
+            Bsn, BsnEntry, BsnFields, BsnRoot, BsnSceneList, BsnSceneListItems, BsnType, BsnValue,
+            Comment, Commented, Comments, Path,
         },
     };
 
@@ -601,6 +608,33 @@ Children [
             "A(1) ::b::B [ ::c::C ] ::d::D",
             "A(1)\n::b::B [\n    ::c::C\n]\n::d::D\n",
         );
+    }
+
+    #[test]
+    fn only_what_can_be_read_again_is_printed() {
+        let nested = |levels: usize| {
+            let mut entry = BsnEntry::FromTemplatePatch(BsnType::new(
+                ["A"],
+                BsnFields::UnnamedFields(vec![BsnValue::List(Vec::new()).into()]),
+            ));
+            for _ in 2..levels {
+                let entries = vec![entry.into()];
+                entry = BsnEntry::RelatedSceneList {
+                    relationship_target_path: ["Children"].into(),
+                    scene_list: BsnSceneList(BsnSceneListItems(vec![Bsn { entries }.into()])),
+                };
+            }
+            BsnRoot(
+                Bsn {
+                    entries: vec![entry.into()],
+                }
+                .into(),
+            )
+        };
+        let deepest = nested(MAX_NESTING);
+        assert_eq!(deepest.0.nesting(), MAX_NESTING);
+        assert_eq!(parse(&deepest.to_text().unwrap()), deepest);
+        assert_eq!(nested(MAX_NESTING + 1).to_text(), Err(PrintError::TooDeep));
     }
 
     #[test]

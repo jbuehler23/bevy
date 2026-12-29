@@ -63,7 +63,7 @@ impl From<LexError> for ParseError {
 
 /// The number of brackets, braces and parentheses that can be open at once. Deeper input is an error, as the code that
 /// handles scenes is recursive.
-pub(crate) const MAX_NESTING: usize = 48;
+pub const MAX_NESTING: usize = 48;
 
 /// A peek-able stream of tokens to be parsed. Comments are collected on the side.
 pub struct ParseStream<'a> {
