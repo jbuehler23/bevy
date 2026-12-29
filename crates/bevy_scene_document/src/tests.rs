@@ -326,7 +326,7 @@ fn edits_write_every_kind_of_value() {
     let root = fixture.open("#A Stats { path: [Spot { x: 1.0 }] } Mood::Angry { level: 1 }");
     let edit = |fixture: &mut Fixture, change: fn(&mut Stats)| fixture.edit("A", change).unwrap();
     edit(&mut fixture, |stats| {
-        stats.mark = Some(Spot { x: 0.1, y: 0.0 })
+        stats.mark = Some(Spot { x: 0.1, y: 0.0 });
     });
     edit(&mut fixture, |stats| stats.path[0].y = 3.0);
     edit(&mut fixture, |stats| stats.path.push(Spot::default()));
@@ -437,6 +437,20 @@ fn added_and_removed_entries_reach_the_preview() {
         others.collect::<Vec<_>>()
     };
     assert_eq!(unchanged(fixture.snapshot()), unchanged(before));
+}
+
+#[test]
+fn an_entity_is_renamed() {
+    let mut fixture = Fixture::new(&[]);
+    let root = fixture.open("Pair(1)");
+    assert_eq!(fixture.scene("Pair"), root);
+    rename_scene_entity(fixture.world(), root, "Two").unwrap();
+    rename_scene_entity(fixture.world(), root, "Three").unwrap();
+    assert!(rename_scene_entity(fixture.world(), root, "two words").is_err());
+    fixture.update();
+    assert_eq!(fixture.scene("Three"), root);
+    assert_eq!(fixture.get::<Name>("Three").unwrap().as_str(), "Three");
+    assert_eq!(fixture.text(root), "#Three\nPair(1)\n");
 }
 
 #[test]

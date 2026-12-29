@@ -14,7 +14,7 @@ use bevy_gizmos::transform_gizmo::{
     TransformGizmoSettings, TransformGizmoState,
 };
 use bevy_inspector::{
-    entity_tree::InspectorUi, InspectorSelection, InspectorSource, NoInspectorPick,
+    entity_tree::InspectorUi, InspectorSelection, InspectorSource, NoInspectorPick, StandIns,
 };
 use bevy_picking::pointer::PointerLocation;
 use bevy_transform::components::{GlobalTransform, Transform};
@@ -68,6 +68,7 @@ pub(super) fn sync_gizmo(
     viewport_cameras: Query<(Entity, &EditorViewportCamera, Has<CameraDrag>)>,
     pointers: Query<&PointerLocation, With<EditorViewport>>,
     selection: Res<InspectorSelection>,
+    stand_ins: StandIns,
     movable: Query<(), (With<Transform>, With<GlobalTransform>)>,
     inspector_ui: Query<(), With<InspectorUi>>,
     parents: Query<&ChildOf>,
@@ -136,7 +137,7 @@ pub(super) fn sync_gizmo(
         .0
         .as_ref()
         .filter(|selection| selection.source == InspectorSource::Local)
-        .map(|selection| selection.entity)
+        .map(|selection| stand_ins.in_app(selection.entity))
         .filter(|entity| {
             movable.contains(*entity)
                 && !core::iter::once(*entity)

@@ -14,9 +14,7 @@ use bevy_ecs::{
     world::World,
 };
 
-use super::{
-    tick_log::tick_age, ComponentDetails, ComponentKey, FieldAnnotations, FieldEntry, FieldValue,
-};
+use super::{tick_log::tick_age, ComponentDetails, ComponentKey, FieldEntry};
 
 pub(super) const SECTION_KEY: &str = "#entity";
 
@@ -67,7 +65,10 @@ fn entity_section(world: &World, entity: Entity) -> Option<ComponentDetails> {
         key: ComponentKey::from(SECTION_KEY),
         name: "Entity".to_string(),
         memory: String::new(),
-        fields: rows.into_iter().map(row).collect(),
+        fields: rows
+            .into_iter()
+            .map(|(label, value)| FieldEntry::text(label, value))
+            .collect(),
         ticks: None,
     })
 }
@@ -76,20 +77,5 @@ fn tick_with_age(world: &World, tick: Tick) -> String {
     match tick_age(world, tick) {
         Some(age) => format!("{} ({age})", tick.get()),
         None => tick.get().to_string(),
-    }
-}
-
-fn row((label, value): (&str, String)) -> FieldEntry {
-    FieldEntry {
-        path: label.replace(' ', "_"),
-        label: label.to_string(),
-        depth: 0,
-        value: FieldValue::Label(value),
-        limit: None,
-        annotations: FieldAnnotations {
-            read_only: true,
-            ..Default::default()
-        },
-        unit_enum: false,
     }
 }

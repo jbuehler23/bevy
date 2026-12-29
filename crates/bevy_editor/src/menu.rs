@@ -52,6 +52,12 @@ impl EditorMenu {
         self.entries.push(entry);
         self
     }
+
+    /// Adds an entry in front of the one at `index`, or at the end of the menu if there are fewer.
+    pub fn insert(&mut self, index: usize, entry: EditorMenuEntry) -> &mut Self {
+        self.entries.insert(index.min(self.entries.len()), entry);
+        self
+    }
 }
 
 #[derive(Debug)]

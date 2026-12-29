@@ -26,12 +26,16 @@
 //! [`EditorViewportPlugin`] fills the scene pane in the middle with a viewport that shows the scene
 //! through a camera of the editor. Without it the pane shows the app.
 //!
+//! [`EditorScenePlugin`] is for a program that edits scene files. The panels then show the open scene
+//! of [`scene_document`] in place of the entities of the app.
+//!
 //! [`InspectorMode`]: bevy_inspector::InspectorMode
 
 extern crate alloc;
 
 mod menu;
 mod rows;
+mod scene;
 mod status;
 mod viewport;
 
@@ -39,11 +43,13 @@ mod viewport;
 mod tests;
 
 pub use bevy_operations as operations;
+pub use bevy_scene_document as scene_document;
 pub use menu::*;
 pub use rows::{
     EditorRow, EditorRowPosition, EditorRows, EditorShellAppExt, EditorStatusItem,
     EditorStatusItems, EditorStatusSide, ScenePaneTool, ScenePaneTools,
 };
+pub use scene::{EditorScenePlugin, SceneTitle};
 pub use status::EditorStatusBar;
 pub use viewport::*;
 

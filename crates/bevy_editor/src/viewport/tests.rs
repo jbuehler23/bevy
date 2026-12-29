@@ -47,7 +47,7 @@ use super::*;
 use crate::tests::{show_editor, single, test_app};
 
 const SIZE: UVec2 = UVec2::new(400, 300);
-const CENTER: Vec2 = Vec2::new(200.0, 150.0);
+pub(crate) const CENTER: Vec2 = Vec2::new(200.0, 150.0);
 const MOVE: PointerAction = PointerAction::Move { delta: Vec2::ZERO };
 
 fn size_cameras(mut cameras: Query<(&mut Camera, &Projection), With<EditorViewportCamera>>) {
@@ -83,7 +83,7 @@ fn hidden_app(setup: impl FnOnce(&mut App)) -> App {
     app
 }
 
-fn app_with(setup: impl FnOnce(&mut App)) -> App {
+pub(crate) fn app_with(setup: impl FnOnce(&mut App)) -> App {
     let mut app = hidden_app(setup);
     show_editor(&mut app);
     app.update();
@@ -169,13 +169,13 @@ fn release(app: &mut App, position: Vec2, button: PointerButton) {
     point(app, position, PointerAction::Release(button));
 }
 
-fn click(app: &mut App, position: Vec2) {
+pub(crate) fn click(app: &mut App, position: Vec2) {
     point(app, position, MOVE);
     press(app, position, PointerButton::Primary);
     release(app, position, PointerButton::Primary);
 }
 
-fn selected(app: &App) -> Option<Entity> {
+pub(crate) fn selected(app: &App) -> Option<Entity> {
     app.world()
         .resource::<InspectorSelection>()
         .0
@@ -183,7 +183,7 @@ fn selected(app: &App) -> Option<Entity> {
         .map(|selection| selection.entity)
 }
 
-fn select(app: &mut App, entity: Entity) {
+pub(crate) fn select(app: &mut App, entity: Entity) {
     app.world_mut().resource_mut::<InspectorSelection>().0 =
         Some(InspectableEntity::new(entity, InspectorSource::Local));
     app.update();

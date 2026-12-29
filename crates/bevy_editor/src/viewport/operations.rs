@@ -20,7 +20,7 @@ use bevy_feathers::{
 use bevy_gizmos::transform_gizmo::{TransformGizmoMode, TransformGizmoSettings};
 use bevy_inspector::{
     entity_tree::InspectorUi, operation_tooltip::operation_tooltip, InspectorSelection,
-    InspectorSource,
+    InspectorSource, StandIns,
 };
 use bevy_math::Vec3;
 use bevy_operations::{
@@ -51,12 +51,12 @@ fn viewport_not_shown() -> ReasonSystem {
     ReasonSystem::new(|_: InRef<OperationArgs>| Some(NO_VIEWPORT.into()))
 }
 
-fn selected(selection: &InspectorSelection) -> Option<Entity> {
+fn selected(selection: &InspectorSelection, stand_ins: &StandIns) -> Option<Entity> {
     selection
         .0
         .as_ref()
         .filter(|selection| selection.source == InspectorSource::Local)
-        .map(|selection| selection.entity)
+        .map(|selection| stand_ins.in_app(selection.entity))
 }
 
 /// Moves the camera of the viewport so that the selected entity and its descendants fill it. The
@@ -77,9 +77,11 @@ impl Operation for FrameSelection {
             |_: InRef<OperationArgs>,
              cameras: Query<(), With<EditorViewportCamera>>,
              selection: Res<InspectorSelection>,
+             stand_ins: StandIns,
              transforms: Query<(), With<GlobalTransform>>| {
                 !cameras.is_empty()
-                    && selected(&selection).is_some_and(|entity| transforms.contains(entity))
+                    && selected(&selection, &stand_ins)
+                        .is_some_and(|entity| transforms.contains(entity))
             },
         ))
     }
@@ -109,6 +111,7 @@ const FRAME_MARGIN: f32 = 1.2;
 fn frame_selection(
     _: InRef<OperationArgs>,
     selection: Res<InspectorSelection>,
+    stand_ins: StandIns,
     gizmo: Res<EditorGizmo>,
     bounds: Query<(&Aabb, &GlobalTransform)>,
     transforms: Query<&GlobalTransform>,
@@ -121,7 +124,7 @@ fn frame_selection(
         &Projection,
     )>,
 ) -> OperationOutcome {
-    let Some(entity) = selected(&selection) else {
+    let Some(entity) = selected(&selection, &stand_ins) else {
         return OperationOutcome::Canceled;
     };
     let Ok(at) = transforms.get(entity) else {

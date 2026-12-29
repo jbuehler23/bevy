@@ -69,6 +69,17 @@ pub enum PlaceError {
     MissingList(usize),
 }
 
+/// Why an entity of a scene cannot be renamed.
+#[derive(Error, Clone, Debug, PartialEq)]
+pub enum RenameError {
+    /// The entity has no [`SceneNode`].
+    #[error("{0} is not an entity of a scene")]
+    NotInScene(Entity),
+    /// The name cannot be written.
+    #[error(transparent)]
+    Unwritable(#[from] PrintError),
+}
+
 impl SceneNode {
     /// The name in the entries.
     pub fn name(&self) -> Option<&str> {
@@ -312,6 +323,32 @@ pub fn detach_scene_entity(world: &mut World, entity: Entity) -> Option<ScenePla
     let place = scene_place(world, entity)?;
     world.entity_mut(entity).remove::<(ChildOf, InSceneList)>();
     Some(place)
+}
+
+/// Gives `entity` another name in its scene. Fails if the name is not an identifier or `entity` is not
+/// part of a scene.
+pub fn rename_scene_entity(
+    world: &mut World,
+    entity: Entity,
+    name: &str,
+) -> Result<(), RenameError> {
+    let entry = BsnEntry::Name(name.into());
+    let entries = Vec::from([entry.clone().into()]);
+    BsnRoot(Bsn { entries }.into()).to_text()?;
+    let mut node = world
+        .get_mut::<SceneNode>(entity)
+        .ok_or(RenameError::NotInScene(entity))?;
+    let named = |entry: &Commented<BsnEntry>| matches!(entry.node, BsnEntry::Name(_));
+    match node.entries.iter().rposition(named) {
+        Some(index) => node.entries[index].node = entry,
+        None => {
+            let included =
+                |entry: &Commented<BsnEntry>| matches!(entry.node, BsnEntry::CachedScene(_));
+            let index = usize::from(node.entries.first().is_some_and(included));
+            node.entries.insert(index, entry.into());
+        }
+    }
+    Ok(())
 }
 
 /// Finds the first `Children` list of `entity`, or adds one after its other entries.

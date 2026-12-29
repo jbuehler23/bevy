@@ -7,7 +7,7 @@ mod gizmo;
 mod operations;
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 pub use camera::EditorViewportControls;
 pub use operations::{

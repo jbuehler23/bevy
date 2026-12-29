@@ -289,6 +289,22 @@ pub struct FieldEntry {
 }
 
 impl FieldEntry {
+    /// A read-only row that shows `text`.
+    pub fn text(label: &str, text: String) -> Self {
+        Self {
+            path: label.replace(' ', "_"),
+            label: label.to_string(),
+            depth: 0,
+            value: FieldValue::Label(text),
+            limit: None,
+            annotations: FieldAnnotations {
+                read_only: true,
+                ..Default::default()
+            },
+            unit_enum: false,
+        }
+    }
+
     /// This entry in its read-only caption form, with the unit of a number appended and the
     /// display name of a variant.
     fn into_read_only(self) -> Self {
