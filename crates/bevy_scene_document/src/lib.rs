@@ -19,10 +19,13 @@
 //! The tree is changed by changing a [`SceneNode`], or with [`edit_component`], which works on the
 //! reflected value of a component, and with the functions that place entities, such as
 //! [`move_scene_entity`].
+//!
+//! [`edit_scene`] makes such changes a step that [`undo_scene_edit`] takes back.
 
 extern crate alloc;
 
 mod edit;
+mod history;
 mod preview;
 mod resolve;
 mod tree;
@@ -32,6 +35,7 @@ mod value;
 mod tests;
 
 pub use edit::*;
+pub use history::*;
 pub use preview::*;
 pub use resolve::{scene_parts, ComponentPart, ScenePart};
 pub use tree::*;

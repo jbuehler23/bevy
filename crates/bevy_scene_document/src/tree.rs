@@ -1,4 +1,5 @@
 use alloc::{
+    format,
     string::{String, ToString},
     vec::Vec,
 };
@@ -14,8 +15,11 @@ use bevy_bsn::{
 };
 use bevy_derive::{Deref, DerefMut};
 use bevy_ecs::prelude::*;
+use bevy_platform::collections::HashSet;
 use core::mem;
 use thiserror::Error;
+
+use crate::{mark_scene_saved, SceneHistory};
 
 /// An entity of an open scene, with the entries it is written with.
 ///
@@ -32,6 +36,7 @@ pub struct InSceneList(pub usize);
 
 /// Marker for the entity at the root of an open scene.
 #[derive(Component, Clone, Copy, Debug, Default)]
+#[require(SceneHistory)]
 pub struct SceneDocument;
 
 /// Where an entity is written in a scene.
@@ -67,6 +72,17 @@ pub enum PlaceError {
     /// The parent has no such list.
     #[error("The entity has no scene list {0}")]
     MissingList(usize),
+}
+
+/// Why text cannot be pasted into a scene.
+#[derive(Error, Clone, Debug, PartialEq, Eq)]
+pub enum PasteError {
+    /// The text is not a scene.
+    #[error("The text is not a scene: {0}")]
+    NotAScene(#[from] OpenSceneError),
+    /// There is no such place.
+    #[error(transparent)]
+    Place(#[from] PlaceError),
 }
 
 /// Why an entity of a scene cannot be renamed.
@@ -141,15 +157,26 @@ fn type_name(path: &Path) -> Option<&str> {
 
 /// Spawns the scene in `text` and returns its root, which has the [`SceneDocument`] component.
 pub fn open_scene(world: &mut World, text: &str) -> Result<Entity, OpenSceneError> {
+    let root = spawn_scene_text(world, text)?;
+    world.entity_mut(root).insert(SceneDocument);
+    mark_scene_saved(world, root);
+    Ok(root)
+}
+
+/// Spawns the entities of the scene in `text` without a place in an open scene.
+/// [`move_scene_entity`] gives them one.
+pub fn spawn_scene_text(world: &mut World, text: &str) -> Result<Entity, OpenSceneError> {
+    Ok(spawn_scene_entity(world, parse_scene(text)?))
+}
+
+fn parse_scene(text: &str) -> Result<Commented<Bsn>, OpenSceneError> {
     let BsnRoot(bsn) = ParseStream::from(Span::from(text))
         .parse::<BsnRoot>()
         .map_err(|error| OpenSceneError {
             location: error_location(&error).unwrap_or_else(|| end_of(text)),
             message: error.to_string(),
         })?;
-    let root = spawn_scene_entity(world, bsn);
-    world.entity_mut(root).insert(SceneDocument);
-    Ok(root)
+    Ok(bsn)
 }
 
 fn error_location(error: &ParseError) -> Option<Location> {
@@ -323,6 +350,93 @@ pub fn detach_scene_entity(world: &mut World, entity: Entity) -> Option<ScenePla
     let place = scene_place(world, entity)?;
     world.entity_mut(entity).remove::<(ChildOf, InSceneList)>();
     Some(place)
+}
+
+/// Takes `entity`, with everything below it, out of its scene like [`detach_scene_entity`]. The list it
+/// was in is removed from its parent if it is empty afterwards and has no comments.
+pub fn remove_scene_entity(world: &mut World, entity: Entity) -> Option<ScenePlace> {
+    let place = detach_scene_entity(world, entity)?;
+    remove_empty_list(world, place.parent, place.list);
+    Some(place)
+}
+
+/// Removes a scene list without entities and comments. The lists after it move up by one.
+pub fn remove_empty_list(world: &mut World, parent: Entity, list: usize) -> bool {
+    let entry = world
+        .get::<SceneNode>(parent)
+        .and_then(|node| node.lists().nth(list).map(|(entry, _)| (node, entry)))
+        .filter(|(node, entry)| node.entries[*entry].comments.is_empty())
+        .map(|(_, entry)| entry);
+    entry.is_some_and(|entry| remove_entry(world, parent, entry).is_some())
+}
+
+/// Places a copy of `entity`, with everything below it, behind it in its scene. If it has a name, the
+/// copy gets a [`free_scene_name`]. Returns `None` for an entity without a place.
+pub fn duplicate_scene_entity(world: &mut World, entity: Entity) -> Option<Entity> {
+    let root = scene_root(world, entity)?;
+    let mut place = scene_place(world, entity)?;
+    place.index += 1;
+    let mut bsn = scene_bsn(world, entity)?;
+    use_free_name(world, root, &mut bsn);
+    clear_locations(&mut bsn);
+    let copy = spawn_scene_entity(world, bsn);
+    move_scene_entity(world, copy, place).ok()?;
+    Some(copy)
+}
+
+/// Places the entities of the scene in `text` at `place`. If the first one has a name, it gets a
+/// [`free_scene_name`].
+pub fn paste_scene_text(
+    world: &mut World,
+    text: &str,
+    place: ScenePlace,
+) -> Result<Entity, PasteError> {
+    let root = scene_root(world, place.parent).ok_or(PlaceError::NotInScene(place.parent))?;
+    let mut bsn = parse_scene(text)?;
+    use_free_name(world, root, &mut bsn);
+    clear_locations(&mut bsn);
+    let entity = spawn_scene_entity(world, bsn);
+    if let Err(error) = move_scene_entity(world, entity, place) {
+        world.despawn(entity);
+        return Err(error.into());
+    }
+    Ok(entity)
+}
+
+fn clear_locations(bsn: &mut Commented<Bsn>) {
+    bsn.location = None;
+    for entry in &mut bsn.entries {
+        entry.location = None;
+        if let BsnEntry::RelatedSceneList { scene_list, .. } = &mut entry.node {
+            scene_list.0 .0.iter_mut().for_each(clear_locations);
+        }
+    }
+}
+
+fn use_free_name(world: &World, root: Entity, bsn: &mut Commented<Bsn>) {
+    for entry in &mut bsn.entries {
+        if let BsnEntry::Name(name) = &mut entry.node {
+            name.0 = free_scene_name(world, root, &name.0);
+        }
+    }
+}
+
+/// Returns `name` if no entity of the scene has it, or else the name with the lowest free number.
+pub fn free_scene_name(world: &World, root: Entity, name: &str) -> String {
+    let mut used = HashSet::<&str>::default();
+    let mut open = Vec::from([root]);
+    while let Some(entity) = open.pop() {
+        used.extend(world.get::<SceneNode>(entity).and_then(SceneNode::name));
+        open.extend(world.get::<Children>(entity).into_iter().flatten());
+    }
+    if !used.contains(name) {
+        return name.to_string();
+    }
+    let base = name.trim_end_matches(|digit: char| digit.is_ascii_digit());
+    (2..)
+        .map(|number: u32| format!("{base}{number}"))
+        .find(|name| !used.contains(name.as_str()))
+        .unwrap_or_else(|| name.to_string())
 }
 
 /// Gives `entity` another name in its scene. Fails if the name is not an identifier or `entity` is not

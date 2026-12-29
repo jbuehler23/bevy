@@ -19,6 +19,8 @@ use bevy_scene::ScenePlugin;
 use core::any::TypeId;
 use std::{collections::HashMap, path::Path};
 
+mod history;
+
 #[derive(Component, Reflect, Default, Clone, PartialEq, Debug)]
 #[reflect(Component, Default)]
 struct Stats {

@@ -183,14 +183,17 @@ fn resolve_entries(
         let ((component, template), converted) = match converted {
             Ok(converted) => converted,
             Err(mut error) => {
-                error.location = error.location.or(entry.location);
+                error.location = entry.location.map(|entry| error.location.unwrap_or(entry));
                 resolved.problems.push(problem(index, error));
                 continue;
             }
         };
         if let Err(error) = converted.resolve(context, &mut scene) {
             return Err(match error {
-                ResolveSceneError::DynamicSceneError(error) => problem(index, error),
+                ResolveSceneError::DynamicSceneError(mut error) => {
+                    error.location = entry.location.and(error.location);
+                    problem(index, error)
+                }
                 error => SceneProblem {
                     entry: index,
                     message: error.to_string(),
