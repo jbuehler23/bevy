@@ -254,6 +254,14 @@ fn lex_int(input: Span) -> IResult<Span, SpannedToken> {
     }
 }
 
+/// Whether a digit in front of the exponent of a number is not zero.
+fn has_nonzero_digit(number: &str) -> bool {
+    number
+        .split(['e', 'E'])
+        .next()
+        .is_some_and(|digits| digits.contains(|digit| matches!(digit, '1'..='9')))
+}
+
 fn lex_float(input: Span) -> IResult<Span, SpannedToken> {
     let (rest, raw) = recognize((
         opt(one_of("+-")),
@@ -273,7 +281,9 @@ fn lex_float(input: Span) -> IResult<Span, SpannedToken> {
     }
 
     match raw.fragment.parse::<f64>() {
-        Ok(value) if value.is_finite() => Ok((rest, Token::Float(value).spanned(raw))),
+        Ok(value) if value.is_finite() && (value != 0.0 || !has_nonzero_digit(raw.fragment)) => {
+            Ok((rest, Token::Float(value).spanned(raw)))
+        }
         Ok(_) => Err(nom::Err::Failure(nom::error::Error::new(
             input,
             nom::error::ErrorKind::Float,
@@ -528,6 +538,11 @@ mod tests {
     fn floats_out_of_range_are_rejected() {
         assert!(Span::from("1e999").lex_all().is_err());
         assert!(Span::from("1.0e999").lex_all().is_err());
+        assert!(Span::from("1.0e-999").lex_all().is_err());
+        assert_eq!(
+            Span::from("0.0e-999 -0.0").lex_all().unwrap(),
+            vec![Token::Float(0.0), Token::Float(-0.0)]
+        );
     }
 
     #[test]
