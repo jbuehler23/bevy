@@ -2,7 +2,7 @@ use crate::{Ready, ResolveContext, ResolveSceneError, Scene, SceneList, ScenePat
 use bevy_asset::{AssetId, AssetPath, AssetServer, Assets, Handle, UntypedAssetId};
 use bevy_ecs::{
     bundle::{Bundle, BundleScratch, BundleWriter},
-    component::{Component, ComponentsRegistrator},
+    component::ComponentsRegistrator,
     entity::Entity,
     error::{BevyError, Result},
     relationship::{Relationship, RelationshipTarget},
@@ -15,6 +15,8 @@ use bevy_platform::collections::HashSet;
 use bevy_utils::{TypeIdHashMap, TypeIdIndexMap};
 use core::any::{Any, TypeId};
 use thiserror::Error;
+
+pub use bevy_ecs::template::{EmptySceneEffect, ErasedBundleTemplate, ErasedTemplate, SceneEffect};
 
 /// A final "spawnable" root [`ResolvedScene`].
 pub struct ResolvedSceneRoot {
@@ -696,87 +698,6 @@ impl RelatedResolvedScenes {
             },
             relationship_name: core::any::type_name::<R>(),
         }
-    }
-}
-
-/// A type-erased, object-safe, downcastable version of [`Template`] that produces a [`Component`], which will be added to the
-/// given [`BundleWriter`].
-pub trait ErasedTemplate: Any + Send + Sync {
-    /// Applies this template to the given `entity`.
-    ///
-    /// # Safety
-    ///
-    /// `bundle_writer` must always be used with the same World that is stored in `context`. This
-    /// is intended to be used by a scene system in a scoped / controlled / easily verifiable context.
-    /// If you are calling it outside of that context, you are almost certainly doing something wrong!
-    unsafe fn apply(
-        &self,
-        context: &mut TemplateContext,
-        bundle_writer: &mut BundleWriter,
-    ) -> Result<(), BevyError>;
-
-    /// Clones this template. See [`Clone`].
-    fn clone_template(&self) -> Box<dyn ErasedTemplate>;
-}
-
-impl<T: Template<Output: SceneEffect> + Send + Sync + 'static> ErasedTemplate for T {
-    unsafe fn apply(
-        &self,
-        context: &mut TemplateContext,
-        bundle_writer: &mut BundleWriter,
-    ) -> Result<(), BevyError> {
-        let output = self.build_template(context)?;
-        output.apply(context, bundle_writer);
-        Ok(())
-    }
-
-    fn clone_template(&self) -> Box<dyn ErasedTemplate> {
-        Box::new(Template::clone_template(self))
-    }
-}
-
-/// Something that has an effect on the final applied scene. This is usually a [`Component`].
-pub trait SceneEffect {
-    /// Applies the scene effect to the current context.
-    fn apply(self, context: &mut TemplateContext, bundle_writer: &mut BundleWriter);
-}
-
-/// A scene effect that does nothing.
-pub struct EmptySceneEffect;
-
-impl SceneEffect for EmptySceneEffect {
-    #[inline]
-    fn apply(self, _context: &mut TemplateContext, _bundle_writer: &mut BundleWriter) {}
-}
-
-impl<C: Component> SceneEffect for C {
-    fn apply(self, context: &mut TemplateContext, bundle_writer: &mut BundleWriter) {
-        // SAFETY: world_mut is only used to register components, which does not affect entity location
-        let mut components = unsafe { context.entity.world_mut().components_registrator() };
-        // SAFETY: The caller verifies that `bundle_writer` is always used with the same World.
-        unsafe { bundle_writer.push_component(&mut components, self) };
-    }
-}
-
-/// A type-erased, object-safe, downcastable version of [`Template`] that produces a [`Bundle`], which will be added
-/// immediately to a given `entity`.
-pub trait ErasedBundleTemplate: Any + Send + Sync {
-    /// Applies this template to the given `entity`.
-    fn apply(&self, context: &mut TemplateContext) -> Result<(), BevyError>;
-
-    /// Clones this template. See [`Clone`].
-    fn clone_template(&self) -> Box<dyn ErasedBundleTemplate>;
-}
-
-impl<T: Template<Output: Bundle> + Send + Sync + 'static> ErasedBundleTemplate for T {
-    fn apply(&self, context: &mut TemplateContext) -> Result<(), BevyError> {
-        let bundle = self.build_template(context)?;
-        context.entity.insert(bundle);
-        Ok(())
-    }
-
-    fn clone_template(&self) -> Box<dyn ErasedBundleTemplate> {
-        Box::new(Template::clone_template(self))
     }
 }
 
