@@ -362,10 +362,7 @@ impl<'a> BsnConverter<'a> {
     }
 
     /// Finds the registered type that a path in a scene stands for.
-    pub(crate) fn find_type(
-        &self,
-        path: &str,
-    ) -> Result<&'a TypeRegistration, DynamicSceneErrorKind> {
+    pub fn find_type(&self, path: &str) -> Result<&'a TypeRegistration, DynamicSceneErrorKind> {
         if let Some(registration) = self
             .type_registry
             .get_with_type_path(path)
@@ -453,8 +450,8 @@ impl<'a> BsnConverter<'a> {
         })
     }
 
-    /// Finds a type by a path that can end with a variant.
-    fn find_type_and_variant(
+    /// Finds the registered type that a patch or value stands for, and the variant if its path ends with one.
+    pub fn find_type_and_variant(
         &self,
         bsn_type: &BsnType,
     ) -> Result<(&'a TypeRegistration, Option<String>)> {
@@ -876,6 +873,35 @@ mod tests {
         fn load_from_path_erased(&mut self, _: TypeId, path: AssetPath<'static>) -> UntypedHandle {
             panic!("{path} should not be loaded");
         }
+    }
+
+    #[derive(Component, Reflect, Default)]
+    #[reflect(Component, Default)]
+    enum Choice {
+        #[default]
+        First,
+        Second,
+    }
+
+    #[test]
+    fn finds_the_type_and_variant_of_a_patch() {
+        let mut type_registry = TypeRegistry::default();
+        type_registry.register::<Known>();
+        type_registry.register::<Choice>();
+        let mut assets = NoAssets;
+        let converter = BsnConverter::new(&type_registry, &mut assets);
+        let find = |path: &str| {
+            let path = path.split("::").map(Into::into).collect::<Vec<_>>();
+            let (registration, variant) =
+                converter.find_type_and_variant(&BsnType::path(path)).ok()?;
+            Some((registration.type_id(), variant))
+        };
+        assert_eq!(find("Known"), Some((TypeId::of::<Known>(), None)));
+        assert_eq!(
+            find("Choice::Second"),
+            Some((TypeId::of::<Choice>(), Some("Second".into())))
+        );
+        assert_eq!(find("Gone"), None);
     }
 
     #[test]
