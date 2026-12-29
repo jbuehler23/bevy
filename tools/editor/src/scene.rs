@@ -1,94 +1,150 @@
-//! Opens and saves the scene files of the project.
+//! Opens the scene files of the project in tabs and saves them.
 
 use bevy::{
     editor::{
+        activate_document,
         scene_document::{
-            mark_scene_saved, open_scene, scene_root, scene_text, PreviewScene, SceneDocument,
-            SceneProblems,
+            mark_scene_saved, open_scene, scene_root, scene_text, OpenSceneError, SceneDocument,
+            SceneHistory, SceneNode, SceneProblems,
         },
-        EditorMenuEntry, EditorMenus, EditorPlugin, EditorScenePlugin, SceneTitle,
+        DocumentSave, EditorDocument, EditorDocuments, EditorMenuEntry, EditorMenus, EditorPlugin,
+        EditorScenePlugin,
     },
-    feathers::{
-        controls::{
-            FeathersButton, FeathersDialog, FeathersDialogBody, FeathersDialogClose,
-            FeathersDialogHeader, FeathersScrollbar,
-        },
-        display::{caption, label},
-    },
-    inspector::{
-        overlay::{InspectorOverlay, InspectorPanels},
-        InspectorSelection,
-    },
+    inspector::overlay::{InspectorOverlay, InspectorPanels},
     operations::{
         keys::{KeyBinding, KeyChord, OperationKeymapAppExt},
         operation::{AvailabilitySystem, ReasonSystem},
         prelude::*,
     },
     prelude::*,
-    ui_widgets::{Activate, ControlOrientation, RequestClose, ScrollArea},
+    text::EditableTextSystems,
 };
-use std::{
-    fs, io,
-    io::Write,
-    path::{Component as PathPart, Path, PathBuf},
-};
+use std::{fs, path::Path};
 
 use crate::{
     project::Project,
     shell::spawn_dialog,
     types::{Place, Problem, PROBLEMS_PANEL},
 };
+use dialogs::{ask_about_change, ask_for_path, OpenSceneDialog};
+use disk::{look_at_file, DiskChange, DiskCheckInterval};
+use files::{asset_file, is_same_file, replace_file, scene_files, Stamp};
+use session::{add_recent, ProjectScenes};
+
+mod dialogs;
+mod disk;
+mod files;
+mod session;
 
 const NO_SCENE: &str = "No scene is open";
+const NEW_SCENE: &str = "#Scene\nTransform\nVisibility::Inherited\n";
+const NEW_NAME: &str = "Untitled";
 
-/// Adds the operations, keys, menu entries and the dialog for scene files, and shows the open scene in
-/// the panels.
+/// Adds the operations, keys, menu entries and dialogs for scene files. The open ones are remembered
+/// for each project and opened again at the start.
 pub struct SceneFilePlugin;
 
 impl Plugin for SceneFilePlugin {
     fn build(&self, app: &mut App) {
         app.add_plugins(EditorScenePlugin)
             .init_resource::<SceneFileProblems>()
+            .init_resource::<DiskCheckInterval>()
+            .init_resource::<ProjectScenes>()
+            .register_operation::<NewScene>()
             .register_operation::<OpenScene>()
-            .register_operation::<SaveScene>()
-            .add_key_binding(
-                KeyBinding::of::<OpenScene>(KeyChord::character('o').with_ctrl())
-                    .in_context(EditorPlugin::KEY_CONTEXT),
+            .register_operation::<SaveSceneAs>();
+        let ctrl = |key| KeyChord::character(key).with_ctrl();
+        for binding in [
+            KeyBinding::of::<NewScene>(ctrl('n')),
+            KeyBinding::of::<OpenScene>(ctrl('o')),
+            KeyBinding::of::<SaveSceneAs>(ctrl('s').with_shift()),
+        ] {
+            app.add_key_binding(binding.in_context(EditorPlugin::KEY_CONTEXT));
+        }
+        app.add_systems(Startup, session::restore_scenes)
+            .add_systems(
+                Update,
+                (
+                    disk::check_files,
+                    list_entry_problems,
+                    (session::remember_open_scenes, session::list_recent_scenes).chain(),
+                )
+                    .chain(),
             )
-            .add_key_binding(
-                KeyBinding::of::<SaveScene>(KeyChord::character('s').with_ctrl())
-                    .in_context(EditorPlugin::KEY_CONTEXT),
+            .add_systems(
+                PostUpdate,
+                dialogs::fill_path_input.before(EditableTextSystems),
             )
-            .add_systems(Update, list_entry_problems);
+            .add_systems(Last, session::save_settings_on_exit);
         let mut menus = app.world_mut().get_resource_or_init::<EditorMenus>();
         menus
             .menu_mut(EditorMenus::FILE)
-            .insert(0, EditorMenuEntry::operation::<OpenScene>())
-            .insert(1, EditorMenuEntry::operation::<SaveScene>())
+            .insert(1, EditorMenuEntry::operation::<SaveSceneAs>())
+            .insert(0, EditorMenuEntry::operation::<NewScene>())
+            .insert(1, EditorMenuEntry::operation::<OpenScene>())
             .insert(2, EditorMenuEntry::Separator);
     }
 }
 
-/// The file of the open scene, on the entity with the [`SceneDocument`].
-#[derive(Component, Clone, Debug, PartialEq)]
+/// The file of an open scene, on the entity with the [`SceneDocument`]. A new scene has none until it
+/// is saved.
+#[derive(Component, Clone, Debug)]
 pub struct SceneFile {
     /// The path in the asset folder.
     pub path: String,
-    /// The text of the file when it was read or written last.
+    /// The text the scene was read from or saved as last.
     text: String,
+    stamp: Stamp,
+    /// What another program did to the file since.
+    change: Option<DiskChange>,
 }
 
 /// What is wrong with scene files, for the Problems panel.
 #[derive(Resource, Default)]
 pub struct SceneFileProblems {
-    /// Why the last file could not be opened or saved.
-    pub file: Option<Problem>,
-    /// What is wrong with entries of the open scene.
+    /// Why files could not be opened or saved, with their paths.
+    pub files: Vec<(String, Problem)>,
+    /// What is wrong with entries of the scene in the active tab.
     pub entries: Vec<Problem>,
 }
 
-/// Opens the scene file in the `path` argument in place of the one that is open, or asks for a file
-/// without one. If the file cannot be opened, the scene that is open stays.
+/// Opens a new scene with one entity in a tab. It has no file until it is saved.
+pub struct NewScene;
+
+impl Operation for NewScene {
+    const ID: &'static str = "scene.new";
+    const LABEL: &'static str = "New Scene";
+    const DESCRIPTION: &'static str = "Opens an empty scene in a new tab";
+
+    fn system() -> OperationSystem {
+        OperationSystem::new(|_: InRef<OperationArgs>, world: &mut World| {
+            let scene = match open_scene(world, NEW_SCENE) {
+                Ok(scene) => scene,
+                Err(error) => {
+                    error!("A new scene cannot be opened: {error}");
+                    return OperationOutcome::Canceled;
+                }
+            };
+            let documents = world.resource::<EditorDocuments>().iter();
+            let names = documents
+                .filter_map(|document| world.get::<EditorDocument>(document))
+                .map(|document| document.name.as_str())
+                .collect::<Vec<_>>();
+            let mut name = NEW_NAME.to_owned();
+            let mut number = 2;
+            while names.contains(&name.as_str()) {
+                name = format!("{NEW_NAME} {number}");
+                number += 1;
+            }
+            world.entity_mut(scene).insert(scene_tab(name));
+            activate_document(world, scene);
+            OperationOutcome::Finished
+        })
+    }
+}
+
+/// Opens the scene file in the `path` argument in a tab, or asks for a file without one. A file that is
+/// open already is only shown.
 pub struct OpenScene;
 
 impl OpenScene {
@@ -101,7 +157,7 @@ impl OpenScene {
 impl Operation for OpenScene {
     const ID: &'static str = "scene.open";
     const LABEL: &'static str = "Open Scene...";
-    const DESCRIPTION: &'static str = "Opens a scene file of the project";
+    const DESCRIPTION: &'static str = "Opens a scene file of the project in a tab";
     const PARAMETERS: &'static [OperationParam] =
         &[
             OperationParam::new::<String>("path", "The path of the file in the asset folder")
@@ -121,14 +177,14 @@ impl Operation for OpenScene {
                     }
                     let path = path.trim().to_owned();
                     commands.queue(move |world: &mut World| {
-                        let result = open_file(world, &path);
-                        show_result(world, result);
+                        let problem = open_file(world, &path).err();
+                        show_problem(world, &path, problem);
                     });
                 } else if dialogs.is_empty()
                     && let Ok(overlay) = overlays.single()
                 {
                     let files = scene_files(&project.assets());
-                    spawn_dialog(&mut commands, overlay, open_dialog(files));
+                    spawn_dialog(&mut commands, overlay, dialogs::open_dialog(files));
                 }
                 OperationOutcome::Finished
             },
@@ -136,27 +192,49 @@ impl Operation for OpenScene {
     }
 }
 
-/// Writes the open scene to its file.
-pub struct SaveScene;
+/// Saves the scene in the active tab to the file in the `path` argument, or asks for one without it.
+pub struct SaveSceneAs;
 
-impl Operation for SaveScene {
-    const ID: &'static str = "scene.save";
-    const LABEL: &'static str = "Save Scene";
-    const DESCRIPTION: &'static str = "Writes the open scene to its file";
+impl Operation for SaveSceneAs {
+    const ID: &'static str = "scene.save_as";
+    const LABEL: &'static str = "Save Scene As...";
+    const DESCRIPTION: &'static str = "Saves the scene to another file of the project";
+    const PARAMETERS: &'static [OperationParam] = &[
+        OperationParam::new::<String>("path", "The path of the file in the asset folder")
+            .optional(),
+        OperationParam::with_default::<bool>(
+            "replace",
+            "Whether to replace a file that is there already",
+            &|| false,
+        ),
+    ];
 
     fn system() -> OperationSystem {
-        OperationSystem::new(|_: InRef<OperationArgs>, mut commands: Commands| {
-            commands.queue(|world: &mut World| {
-                let result = save_file(world);
-                show_result(world, result);
-            });
-            OperationOutcome::Finished
+        OperationSystem::new(|InRef(args): InRef<OperationArgs>, world: &mut World| {
+            let Some(scene) = active_scene(world) else {
+                return OperationOutcome::Canceled;
+            };
+            let Some(path) = args.get::<String>("path") else {
+                return match ask_for_path(world, scene) {
+                    Some(_) => OperationOutcome::Finished,
+                    None => OperationOutcome::Canceled,
+                };
+            };
+            let problem = match save_as(world, scene, path, *args.required::<bool>("replace")) {
+                Ok(()) => return OperationOutcome::Finished,
+                Err(SaveAsError::InUse(path)) => {
+                    Problem::new(format!("{path} is there already"), "It was not replaced")
+                }
+                Err(SaveAsError::Failed(problem)) => problem,
+            };
+            show_problem(world, path, Some(problem));
+            OperationOutcome::Canceled
         })
     }
 
     fn run_if() -> Option<AvailabilitySystem> {
         Some(AvailabilitySystem::new(
-            |_: InRef<OperationArgs>, scenes: Query<(), With<SceneFile>>| !scenes.is_empty(),
+            |_: InRef<OperationArgs>, world: &World| active_scene(world).is_some(),
         ))
     }
 
@@ -167,158 +245,191 @@ impl Operation for SaveScene {
     }
 }
 
-/// Shows why a file could not be opened or saved, or clears the last reason.
-fn show_result(world: &mut World, result: Result<(), Problem>) {
-    let problem = result.err();
-    if let Some(problem) = &problem {
-        match &problem.place {
-            Some(Place { file, line, column }) => error!(
-                "{} ({file}:{line}:{column}): {}",
-                problem.message, problem.details
-            ),
-            None => error!("{}: {}", problem.message, problem.details),
-        }
-        if let Some(mut panels) = world.get_resource_mut::<InspectorPanels>() {
-            panels.set_open(PROBLEMS_PANEL, true);
-        }
-    }
-    world.resource_mut::<SceneFileProblems>().file = problem;
+fn active_scene(world: &World) -> Option<Entity> {
+    let active = world.resource::<EditorDocuments>().active()?;
+    world.get::<SceneDocument>(active).map(|_| active)
 }
 
-fn open_file(world: &mut World, path: &str) -> Result<(), Problem> {
-    let (path, file) = asset_file(world, path)?;
-    let text = fs::read_to_string(&file)
-        .map_err(|error| Problem::new(format!("{path} cannot be read"), error.to_string()))?;
-    let root = open_scene(world, &text).map_err(|error| Problem {
+fn scene_tab(name: impl Into<String>) -> EditorDocument {
+    let is_unsaved = |world: &World, scene: Entity| {
+        world
+            .get::<SceneHistory>(scene)
+            .is_some_and(SceneHistory::is_unsaved)
+    };
+    EditorDocument::new(name).with_save(is_unsaved, save_scene)
+}
+
+/// Lists `problem` for the file at `path` and opens the Problems panel, or removes what was listed for
+/// it. Problems of files that are not open are only listed until then.
+fn show_problem(world: &mut World, path: &str, problem: Option<Problem>) {
+    let mut files = world.query::<&SceneFile>();
+    let open = files.iter(world).map(|file| file.path.clone());
+    let open = open.collect::<Vec<_>>();
+    let mut problems = world.resource_mut::<SceneFileProblems>();
+    let is_wrong = problem.is_some();
+    problems
+        .files
+        .retain(|(file, _)| file != path && (is_wrong || open.contains(file)));
+    let Some(problem) = problem else {
+        return;
+    };
+    match &problem.place {
+        Some(Place { file, line, column }) => error!(
+            "{} ({file}:{line}:{column}): {}",
+            problem.message, problem.details
+        ),
+        None => error!("{}: {}", problem.message, problem.details),
+    }
+    problems.files.push((path.to_owned(), problem));
+    if let Some(mut panels) = world.get_resource_mut::<InspectorPanels>() {
+        panels.set_open(PROBLEMS_PANEL, true);
+    }
+}
+
+fn not_a_scene(path: &str, error: OpenSceneError) -> Problem {
+    Problem {
         message: format!("{path} is not a scene"),
         place: Some(Place {
-            file: path.clone(),
+            file: path.to_owned(),
             line: error.location.line,
             column: error.location.column,
         }),
         details: error.message,
-    })?;
-    let old = world
-        .query_filtered::<Entity, With<SceneDocument>>()
-        .iter(world)
-        .filter(|scene| *scene != root)
-        .collect::<Vec<_>>();
-    for old in old {
-        world.despawn(old);
     }
-    world.resource_mut::<InspectorSelection>().0 = None;
-    let title = SceneTitle(path.clone());
-    world
-        .entity_mut(root)
-        .insert((PreviewScene, title, SceneFile { path, text }));
-    Ok(())
 }
 
-fn save_file(world: &mut World) -> Result<(), Problem> {
-    let scene = world
-        .query_filtered::<Entity, With<SceneFile>>()
-        .iter(world)
-        .next()
-        .ok_or_else(|| Problem::new(NO_SCENE, ""))?;
-    let known = world.get::<SceneFile>(scene).unwrap().clone();
-    let (path, file) = asset_file(world, &known.path)?;
+fn file_name(path: &str) -> &str {
+    path.rsplit('/').next().unwrap_or(path)
+}
+
+/// The open scene that was read from or saved to `file`.
+fn scene_of_file(world: &mut World, file: &Path) -> Option<Entity> {
+    let assets = world.resource::<Project>().assets();
+    let mut scenes = world.query::<(Entity, &SceneFile)>();
+    let mut scenes = scenes.iter(world);
+    scenes
+        .find(|(_, open)| is_same_file(&assets.join(&open.path), file))
+        .map(|(scene, _)| scene)
+}
+
+/// Opens the file at `path` in a tab and selects it.
+fn open_file(world: &mut World, path: &str) -> Result<Entity, Problem> {
+    let (path, file) = asset_file(world, path)?;
+    let open = scene_of_file(world, &file);
+    let scene = match open {
+        Some(scene) => scene,
+        None => {
+            let stamp = Stamp::of(&file);
+            let text = fs::read_to_string(&file).map_err(|error| {
+                Problem::new(format!("{path} cannot be read"), error.to_string())
+            })?;
+            let scene = open_scene(world, &text).map_err(|error| not_a_scene(&path, error))?;
+            let document = scene_tab(file_name(&path)).with_location(path.clone());
+            let file = SceneFile {
+                path: path.clone(),
+                text,
+                stamp,
+                change: None,
+            };
+            world.entity_mut(scene).insert((file, document));
+            scene
+        }
+    };
+    activate_document(world, scene);
+    add_recent(world, &path);
+    Ok(scene)
+}
+
+/// Saves `scene` to its file, or asks for one. If another program has changed the file, it asks before
+/// the file is replaced.
+fn save_scene(world: &mut World, scene: Entity) -> DocumentSave {
+    let asking = |dialog: Option<Entity>| dialog.map_or(DocumentSave::Failed, DocumentSave::Asking);
+    look_at_file(world, scene, true);
+    let Some(file) = world.get::<SceneFile>(scene) else {
+        return asking(ask_for_path(world, scene));
+    };
+    if file.change.as_ref().is_some_and(DiskChange::has_text) {
+        return asking(ask_about_change(world, scene, true));
+    }
+    let path = file.path.clone();
+    let problem = write_scene(world, scene, &path).err();
+    let saved = match problem {
+        None => DocumentSave::Saved,
+        Some(_) => DocumentSave::Failed,
+    };
+    show_problem(world, &path, problem);
+    saved
+}
+
+fn write_scene(world: &mut World, scene: Entity, path: &str) -> Result<(), Problem> {
+    let (path, file) = asset_file(world, path)?;
     let failed = |details: String| Problem::new(format!("{path} cannot be saved"), details);
     let text = scene_text(world, scene)
         .ok_or_else(|| failed(NO_SCENE.to_owned()))?
         .map_err(|error| failed(error.to_string()))?;
-    match fs::read_to_string(&file) {
-        Ok(on_disk) if on_disk != known.text => {
-            world.get_mut::<SceneFile>(scene).unwrap().text = on_disk;
-            return Err(Problem::new(
-                format!("{path} was changed by another program"),
-                "It was not saved. Save again to replace the file, or open it again to use it.",
-            ));
-        }
-        Err(error) if error.kind() != io::ErrorKind::NotFound => {
-            return Err(failed(error.to_string()));
-        }
-        _ => {}
-    }
     replace_file(&file, &text).map_err(|error| failed(error.to_string()))?;
-    world.get_mut::<SceneFile>(scene).unwrap().text = text;
+    let stamp = Stamp::of(&file);
     mark_scene_saved(world, scene);
+    if let Some(mut document) = world.get_mut::<EditorDocument>(scene) {
+        document.name = file_name(&path).to_owned();
+        document.location.clone_from(&path);
+        document.note.clear();
+    }
+    let file = SceneFile {
+        path,
+        text,
+        stamp,
+        change: None,
+    };
+    world.entity_mut(scene).insert(file);
     Ok(())
 }
 
-/// Writes a new file next to `file` and moves it there, so that a failure leaves the old one whole.
-fn replace_file(file: &Path, text: &str) -> io::Result<()> {
-    let file = fs::canonicalize(file).unwrap_or_else(|_| file.to_owned());
-    let mut name = file.file_name().unwrap_or_default().to_owned();
-    name.push(".new");
-    let new = file.with_file_name(name);
-    let written = fs::File::create(&new)
-        .and_then(|mut new| {
-            new.write_all(text.as_bytes())?;
-            new.sync_all()
-        })
-        .and_then(|()| match fs::metadata(&file) {
-            Ok(old) => fs::set_permissions(&new, old.permissions()),
-            Err(_) => Ok(()),
-        })
-        .and_then(|()| fs::rename(&new, &file));
-    if written.is_err() {
-        let _ = fs::remove_file(&new);
-    }
-    written
+/// Why a scene was not saved to another file.
+#[derive(Debug, PartialEq)]
+enum SaveAsError {
+    /// There is a file with this path.
+    InUse(String),
+    Failed(Problem),
 }
 
-/// The path in the asset folder with `/` between its parts, and the file it stands for.
-fn asset_file(world: &World, path: &str) -> Result<(String, PathBuf), Problem> {
-    let assets = world.resource::<Project>().assets();
-    let inside = Path::new(path)
-        .strip_prefix(&assets)
-        .unwrap_or(Path::new(path));
-    let parts = inside
-        .components()
-        .map(|part| match part {
-            PathPart::Normal(part) => part.to_str(),
-            _ => None,
-        })
-        .collect::<Option<Vec<_>>>()
-        .filter(|parts| !parts.is_empty())
-        .ok_or_else(|| {
-            let assets = assets.display();
-            Problem::new(
-                format!("{path} is not a file of the project"),
-                format!("Scenes are opened from {assets}"),
-            )
-        })?;
-    Ok((parts.join("/"), assets.join(inside)))
-}
-
-/// The paths of the scene files below `assets`, sorted.
-fn scene_files(assets: &Path) -> Vec<String> {
-    let mut files = Vec::new();
-    let mut folders = vec![assets.to_owned()];
-    while let Some(folder) = folders.pop() {
-        for entry in fs::read_dir(&folder).into_iter().flatten().flatten() {
-            let path = entry.path();
-            if entry.file_name().to_string_lossy().starts_with('.') {
-                continue;
-            }
-            if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
-                folders.push(path);
-            } else if path.extension().is_some_and(|extension| extension == "bsn")
-                && let Ok(inside) = path.strip_prefix(assets)
-            {
-                let parts = inside.iter().map(|part| part.to_string_lossy());
-                files.push(parts.collect::<Vec<_>>().join("/"));
-            }
-        }
+/// Saves `scene` to the file at `path`, which is its file from then on.
+fn save_as(world: &mut World, scene: Entity, path: &str, replace: bool) -> Result<(), SaveAsError> {
+    let mut path = path.trim().to_owned();
+    if !path.is_empty() && !path.ends_with('/') && !path.ends_with(".bsn") {
+        path.push_str(".bsn");
     }
-    files.sort();
-    files
+    let (path, file) = asset_file(world, &path).map_err(SaveAsError::Failed)?;
+    let failed = |details: String| {
+        SaveAsError::Failed(Problem::new(format!("{path} cannot be saved"), details))
+    };
+    if scene_of_file(world, &file).is_some_and(|other| other != scene) {
+        return Err(failed("It is open in another tab".to_owned()));
+    }
+    if !replace && file.symlink_metadata().is_ok() {
+        return Err(SaveAsError::InUse(path));
+    }
+    if let Some(folder) = file.parent() {
+        fs::create_dir_all(folder).map_err(|error| failed(error.to_string()))?;
+    }
+    write_scene(world, scene, &path).map_err(SaveAsError::Failed)?;
+    add_recent(world, &path);
+    show_problem(world, &path, None);
+    Ok(())
 }
 
 fn list_entry_problems(
-    changed: Query<(), Or<(Changed<SceneProblems>, Changed<SceneFile>, Changed<Name>)>>,
+    changed: Query<
+        (),
+        Or<(
+            Changed<SceneProblems>,
+            Changed<SceneFile>,
+            Changed<SceneNode>,
+            Changed<Name>,
+        )>,
+    >,
     mut removed: RemovedComponents<SceneProblems>,
-    scenes: Query<(Entity, &Name, &SceneProblems)>,
+    scenes: Query<(Entity, &Name, &SceneNode, &SceneProblems)>,
     world: &World,
     mut commands: Commands,
 ) {
@@ -326,12 +437,14 @@ fn list_entry_problems(
         return;
     }
     let mut entries = Vec::new();
-    for (entity, name, problems) in &scenes {
+    for (entity, name, node, problems) in &scenes {
         let file = scene_root(world, entity).and_then(|root| world.get::<SceneFile>(root));
         for problem in &problems.0 {
+            let entry = node.entries.get(problem.entry);
+            let location = entry.and_then(|entry| entry.location);
             entries.push(Problem {
                 message: format!("{name}: {}", problem.message),
-                place: file.zip(problem.location).map(|(file, location)| Place {
+                place: file.zip(location).map(|(file, location)| Place {
                     file: file.path.clone(),
                     line: location.line,
                     column: location.column,
@@ -348,89 +461,11 @@ fn list_entry_problems(
             .map(|place| (place.line, place.column))
     });
     commands.queue(move |world: &mut World| {
-        world.resource_mut::<SceneFileProblems>().entries = entries;
+        let mut problems = world.resource_mut::<SceneFileProblems>();
+        if problems.entries != entries {
+            problems.entries = entries;
+        }
     });
-}
-
-/// Marker for the dialog that lists the scene files.
-#[derive(Component, Default, Clone)]
-struct OpenSceneDialog;
-
-fn open_dialog(files: Vec<String>) -> impl Scene {
-    let text = match files.is_empty() {
-        true => "The asset folder has no .bsn files",
-        false => "The scenes in the asset folder",
-    };
-    let rows: Vec<_> = files.into_iter().map(file_row).collect();
-    bsn! {
-        @FeathersDialog {
-            @width: px(520),
-            @contents: bsn_list! {
-                @FeathersDialogHeader Children [
-                    @caption("Open Scene")
-                    --
-                    @FeathersDialogClose
-                ]
-                --
-                @FeathersDialogBody
-                Node {
-                    row_gap: px(8),
-                }
-                Children [
-                    @label(text)
-                    --
-                    Node
-                    Children [
-                        #files
-                        Node {
-                            flex_direction: FlexDirection::Column,
-                            flex_grow: 1.0,
-                            max_height: px(360),
-                            row_gap: px(4),
-                            padding: UiRect::right(px(14)),
-                            overflow: Overflow::scroll_y(),
-                        }
-                        ScrollArea
-                        Children [
-                            {rows}
-                        ]
-                        --
-                        @FeathersScrollbar {
-                            @target: #files,
-                            @orientation: {ControlOrientation::Vertical}
-                        }
-                        Node {
-                            position_type: PositionType::Absolute,
-                            right: px(2),
-                            top: px(0),
-                            bottom: px(0),
-                            width: px(6),
-                        }
-                    ]
-                ]
-            }
-        }
-        OpenSceneDialog
-        on(|close: On<RequestClose>, mut commands: Commands| {
-            commands.entity(close.event_target()).despawn();
-        })
-    }
-}
-
-fn file_row(path: String) -> impl Scene {
-    let shown = path.clone();
-    bsn! {
-        @FeathersButton {
-            @caption: bsn! { @caption(shown) },
-        }
-        Node {
-            justify_content: JustifyContent::Start,
-            flex_shrink: 0.0,
-        }
-        on(move |_: On<Activate>, mut commands: Commands| {
-            commands.run_operation_with::<OpenScene>(OpenScene::args(path.clone()));
-        })
-    }
 }
 
 #[cfg(test)]

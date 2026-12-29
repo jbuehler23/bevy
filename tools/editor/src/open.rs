@@ -1,7 +1,7 @@
 //! The form that opens a project, shown as a start screen and as a dialog.
 
 use bevy::{
-    editor::{EditorMenuAppExt, EditorMenuEntry, EditorMenus},
+    editor::{leave_all_documents, EditorMenuAppExt, EditorMenuEntry, EditorMenus},
     feathers::{
         controls::{
             ButtonVariant, FeathersButton, FeathersDialog, FeathersDialogBody, FeathersDialogClose,
@@ -79,15 +79,18 @@ impl Operation for OpenProject {
              project: Option<Res<Project>>,
              recent: Res<RecentProjects>,
              mut problem: ResMut<OpenProblem>,
-             mut exit: MessageWriter<AppExit>,
              mut commands: Commands| {
                 problem.0.clear();
                 if let Some(folder) = args.get::<String>("folder") {
                     match Project::open(&from_home(folder.trim())) {
                         Ok(project) => {
-                            *NEXT.lock().unwrap_or_else(PoisonError::into_inner) =
-                                Some(project.folder);
-                            exit.write(AppExit::Success);
+                            commands.queue(|world: &mut World| {
+                                leave_all_documents(world, |world| {
+                                    *NEXT.lock().unwrap_or_else(PoisonError::into_inner) =
+                                        Some(project.folder);
+                                    world.write_message(AppExit::Success);
+                                });
+                            });
                             return OperationOutcome::Finished;
                         }
                         Err(error) => problem.0 = error.to_string(),

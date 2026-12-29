@@ -50,7 +50,7 @@ pub fn leave_documents(
     documents: impl IntoIterator<Item = Entity>,
     then: impl FnOnce(&mut World) + Send + Sync + 'static,
 ) {
-    stop_leaving(world);
+    cancel_leaving(world);
     let mut unsaved = documents.into_iter().collect::<Vec<_>>();
     unsaved.retain(|document| is_document_unsaved(world, *document));
     if unsaved.is_empty() {
@@ -107,7 +107,9 @@ pub(super) fn is_asking(world: &mut World) -> bool {
     dialogs.iter(world).next().is_some() || world.contains_resource::<Saving>()
 }
 
-fn stop_leaving(world: &mut World) {
+/// Gives up what [`leave_documents`] and the save operations wait for, and closes their dialogs. What
+/// was to happen after saving does not happen.
+pub fn cancel_leaving(world: &mut World) {
     let mut dialogs = world.query_filtered::<Entity, With<LeaveDialog>>();
     let mut dialogs = dialogs.iter(world).collect::<Vec<_>>();
     if let Some(saving) = world.remove_resource::<Saving>() {
@@ -126,7 +128,7 @@ pub(super) fn save_documents(
     documents: Vec<Entity>,
     then: impl FnOnce(&mut World) + Send + Sync + 'static,
 ) {
-    stop_leaving(world);
+    cancel_leaving(world);
     world.insert_resource(Saving {
         left: documents.iter().copied().collect(),
         documents,

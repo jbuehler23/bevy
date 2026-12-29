@@ -450,7 +450,7 @@ fn sync_viewports(
         .with(GRID_LAYER);
 
     let document = documents.as_ref().and_then(|documents| documents.active());
-    if let Some(documents) = documents.filter(|documents| documents.is_changed()) {
+    if let Some(documents) = documents.filter(DetectChanges::is_changed) {
         views.0.retain(|(_, document), _| {
             document.is_none_or(|document| documents.iter().any(|open| open == document))
         });

@@ -7,7 +7,7 @@ mod tabs;
 #[cfg(test)]
 mod tests;
 
-pub use leave::{leave_all_documents, leave_documents, open_editor_dialog};
+pub use leave::{cancel_leaving, leave_all_documents, leave_documents, open_editor_dialog};
 pub use operations::{CloseDocument, SaveAllDocuments, SaveDocument};
 pub use tabs::{DocumentTab, EditorDocumentTabs};
 

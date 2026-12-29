@@ -31,24 +31,29 @@ use bevy_input::{
 use bevy_input_focus::{FocusLost, FocusedInput, InputFocus};
 use bevy_inspector::{
     details_panel::{sync_details_panel, FieldEdit, FieldMarkEdit, FieldValue, InspectorField},
-    entity_tree::sync_entity_tree,
-    InspectorDetails, InspectorSelection, InspectorSource, InspectorStandIn, InspectorTreeRoots,
+    entity_tree::{sync_entity_tree, EntityTreeSync},
+    InspectableEntity, InspectorDetails, InspectorSelection, InspectorSource, InspectorStandIn,
+    InspectorTreeRoots,
 };
 use bevy_log::warn;
 use bevy_reflect::TypePath;
 use bevy_scene_document::{
     edit_component, edit_scene, end_scene_gesture, rename_scene_entity, reset_scene_field,
-    scene_root, start_scene_field, PreviewOf, SceneDocument, SceneDocumentPlugin, SceneEdit,
-    SceneNode, ScenePreviews, SceneProblems, SceneSelection, SceneTypes,
+    scene_root, start_scene_field, PreviewOf, PreviewScene, SceneDocument, SceneDocumentPlugin,
+    SceneEdit, SceneNode, ScenePreviews, SceneProblems, SceneSelection, SceneTypes,
 };
 use bevy_text::EditableTextSystems;
 use bevy_transform::components::Transform;
 
+use crate::{DocumentActivated, EditorDocument, EditorDocuments, EditorDocumentsPlugin};
 use operations::label_of;
 
-/// Shows and edits the open scene of [`bevy_scene_document`] in the panels of the inspector.
+/// Shows and edits the open scenes of [`bevy_scene_document`] in the panels of the inspector.
 ///
-/// The entity tree shows only the entities of the scene, below a row with the [`SceneTitle`]. The
+/// The root of an open scene becomes a tab with an [`EditorDocument`]. The panels show the scene in the
+/// active tab, and only that one has a [`PreviewScene`]. The others keep their history and selection.
+///
+/// The entity tree shows only the entities of the scene, below a row with the name of the document. The
 /// details panel shows what an entity is written with, and an edit is written into the scene. A click
 /// on the preview in the viewport selects the entity it was spawned for, and moving it with the
 /// handles changes its [`Transform`] in the scene.
@@ -72,10 +77,9 @@ pub use operations::{
     RenameEntity, UndoSceneEdit,
 };
 
-/// The text above the entities of an open scene in the entity tree, on the entity with the
-/// [`SceneDocument`].
-#[derive(Component, Clone, Debug, Default, PartialEq, Eq)]
-pub struct SceneTitle(pub String);
+/// The entity of a scene that is selected again when its tab is.
+#[derive(Component)]
+struct LastSelected(Option<Entity>);
 
 const NO_SCENE: &str = "No scene open";
 
@@ -84,12 +88,16 @@ impl Plugin for EditorScenePlugin {
         if !app.is_plugin_added::<SceneDocumentPlugin>() {
             app.add_plugins(SceneDocumentPlugin);
         }
+        if !app.is_plugin_added::<EditorDocumentsPlugin>() {
+            app.add_plugins(EditorDocumentsPlugin);
+        }
         app.insert_resource(InspectorTreeRoots {
             roots: Vec::new(),
             label: NO_SCENE.into(),
         })
         .insert_resource(SceneSelection(selected_in_scene))
         .add_observer(stand_in_for_scene)
+        .add_observer(show_active_scene)
         .add_observer(edit_field)
         .add_observer(change_field_mark)
         .add_observer(end_typing_on_focus_lost)
@@ -140,19 +148,64 @@ fn stand_in_for_scene(
     }
 }
 
+/// The root of the scene in the active tab.
+pub(crate) fn active_scene(world: &World) -> Option<Entity> {
+    let active = world.get_resource::<EditorDocuments>()?.active()?;
+    world.get::<SceneDocument>(active).map(|_| active)
+}
+
+/// Shows the preview and the selection of a scene when its tab becomes the active one.
+fn show_active_scene(activated: On<DocumentActivated>, mut commands: Commands) {
+    let DocumentActivated { old, new } = *activated;
+    commands.queue(move |world: &mut World| {
+        let is_scene =
+            |world: &World, document: &Entity| world.get::<SceneDocument>(*document).is_some();
+        let selected = world.resource::<InspectorSelection>().0.clone();
+        let selected = selected
+            .filter(|selected| selected.source == InspectorSource::Local)
+            .map(|selected| selected.entity);
+        if let Some(old) = old.filter(|old| is_scene(world, old)) {
+            end_scene_gesture(world, old);
+            let selected = selected.filter(|entity| scene_root(world, *entity) == Some(old));
+            world
+                .entity_mut(old)
+                .insert(LastSelected(selected))
+                .remove::<PreviewScene>();
+        }
+        let new = new.filter(|new| is_scene(world, new));
+        let selected = new
+            .and_then(|new| world.get::<LastSelected>(new)?.0)
+            .filter(|entity| scene_root(world, *entity) == new)
+            .map(|entity| InspectableEntity::new(entity, InspectorSource::Local));
+        world.resource_mut::<InspectorSelection>().0 = selected;
+        if let Some(new) = new {
+            world.entity_mut(new).insert(PreviewScene);
+        }
+    });
+}
+
 fn show_scene_in_tree(
-    scenes: Query<(Entity, Option<&SceneTitle>), With<SceneDocument>>,
+    documents: Res<EditorDocuments>,
+    scenes: Query<&EditorDocument, With<SceneDocument>>,
     mut tree: ResMut<InspectorTreeRoots>,
+    mut sync: Option<ResMut<EntityTreeSync>>,
 ) {
-    let mut roots = scenes.iter().map(|(root, _)| root).collect::<Vec<_>>();
-    roots.sort_unstable();
-    let title = scenes.iter().find_map(|(_, title)| title);
-    let label = match (title, roots.is_empty()) {
-        (Some(title), _) => title.0.clone(),
-        (None, false) => "Scene".into(),
-        (None, true) => NO_SCENE.into(),
+    let active = documents.active();
+    let active = active.and_then(|active| Some((active, scenes.get(active).ok()?)));
+    let label = match active {
+        Some((_, document)) if document.location.is_empty() => &document.name,
+        Some((_, document)) => &document.location,
+        None => NO_SCENE,
     };
-    tree.set_if_neq(InspectorTreeRoots { roots, label });
+    let shown = InspectorTreeRoots {
+        roots: active.iter().map(|(root, _)| *root).collect(),
+        label: label.into(),
+    };
+    if tree.set_if_neq(shown)
+        && let Some(sync) = &mut sync
+    {
+        sync.set_dirty();
+    }
 }
 
 type SceneChanged = Or<(

@@ -23,11 +23,11 @@ use bevy_operations::{
 use bevy_scene_document::{
     children_list, duplicate_scene_entity, edit_scene, entities_in_list, move_scene_entity,
     paste_scene_text, redo_scene_edit, remove_empty_list, remove_scene_entity, rename_scene_entity,
-    scene_place, scene_root, scene_text, undo_scene_edit, SceneDocument, SceneEdit, SceneHistory,
-    SceneNode, ScenePlace, SceneTravel,
+    scene_place, scene_root, scene_text, undo_scene_edit, SceneEdit, SceneHistory, SceneNode,
+    ScenePlace, SceneTravel,
 };
 
-use super::rename::open_rename_dialog;
+use super::{active_scene, rename::open_rename_dialog};
 use crate::{EditorMenuAppExt, EditorMenuEntry, EditorMenus, EditorPlugin, ScenePaneMenus};
 
 const NO_SCENE: &str = "No scene is open";
@@ -85,12 +85,6 @@ pub(super) fn add_scene_operations(app: &mut App) {
         app.add_scene_pane_menu_entry(ScenePaneMenus::ENTITY, entry.clone())
             .add_context_menu_entry(ENTITY_CONTEXT_MENU, entry);
     }
-}
-
-/// The root of the scene that the editor shows.
-fn open_root(world: &World) -> Option<Entity> {
-    let mut roots = world.try_query_filtered::<Entity, With<SceneDocument>>()?;
-    roots.iter(world).min()
 }
 
 pub(super) fn selected(selection: &InspectorSelection) -> Option<Entity> {
@@ -154,7 +148,7 @@ pub(super) fn with_target() -> AvailabilitySystem {
 
 pub(super) fn no_target() -> ReasonSystem {
     ReasonSystem::new(|_: InRef<OperationArgs>, world: &World| {
-        let reason = open_root(world).map_or(NO_SCENE, |_| NO_ENTITY);
+        let reason = active_scene(world).map_or(NO_SCENE, |_| NO_ENTITY);
         Some(reason.to_string())
     })
 }
@@ -168,7 +162,7 @@ fn with_placed_target() -> AvailabilitySystem {
 
 fn no_placed_target(root_reason: &'static str) -> ReasonSystem {
     ReasonSystem::new(move |InRef(args): InRef<OperationArgs>, world: &World| {
-        let reason = match (open_root(world), target(world, args)) {
+        let reason = match (active_scene(world), target(world, args)) {
             (None, _) => NO_SCENE,
             (_, None) => NO_ENTITY,
             _ => root_reason,
@@ -178,7 +172,7 @@ fn no_placed_target(root_reason: &'static str) -> ReasonSystem {
 }
 
 fn with_scene() -> AvailabilitySystem {
-    AvailabilitySystem::new(|_: InRef<OperationArgs>, world: &World| open_root(world).is_some())
+    AvailabilitySystem::new(|_: InRef<OperationArgs>, world: &World| active_scene(world).is_some())
 }
 
 fn no_scene() -> ReasonSystem {
@@ -248,14 +242,14 @@ fn is_dragging(world: &World) -> bool {
 
 fn can_travel(label: fn(&SceneHistory) -> Option<&str>) -> AvailabilitySystem {
     AvailabilitySystem::new(move |_: InRef<OperationArgs>, world: &World| {
-        let history = open_root(world).and_then(|root| world.get::<SceneHistory>(root));
+        let history = active_scene(world).and_then(|root| world.get::<SceneHistory>(root));
         !is_dragging(world) && history.and_then(label).is_some()
     })
 }
 
 fn cannot_travel(no_step: &'static str) -> ReasonSystem {
     ReasonSystem::new(move |_: InRef<OperationArgs>, world: &World| {
-        let reason = match open_root(world) {
+        let reason = match active_scene(world) {
             None => NO_SCENE,
             Some(_) if is_dragging(world) => "The handles are being dragged",
             Some(_) => no_step,
@@ -269,7 +263,7 @@ fn travel(
     travel: fn(&mut World, Entity) -> Option<SceneTravel>,
 ) -> OperationOutcome {
     let Some((root, travelled)) =
-        open_root(world).and_then(|root| Some((root, travel(world, root)?)))
+        active_scene(world).and_then(|root| Some((root, travel(world, root)?)))
     else {
         return OperationOutcome::Canceled;
     };
@@ -297,7 +291,7 @@ pub(super) fn follow_history(
     mut shown: Local<Option<[String; 2]>>,
     mut commands: Commands,
 ) {
-    let history = open_root(world).and_then(|root| world.get::<SceneHistory>(root));
+    let history = active_scene(world).and_then(|root| world.get::<SceneHistory>(root));
     let label = |name: &str, step: Option<&str>| match step {
         Some(step) => format!("{name} {step}"),
         None => name.to_string(),
@@ -361,7 +355,7 @@ impl Operation for AddEntity {
 
     fn system() -> OperationSystem {
         OperationSystem::new(|InRef(args): InRef<OperationArgs>, world: &mut World| {
-            let Some(parent) = target(world, args).or_else(|| open_root(world)) else {
+            let Some(parent) = target(world, args).or_else(|| active_scene(world)) else {
                 return OperationOutcome::Canceled;
             };
             let scene = args.required::<String>("scene");
@@ -637,7 +631,7 @@ impl Operation for PasteEntity {
 
     fn system() -> OperationSystem {
         OperationSystem::new(|InRef(args): InRef<OperationArgs>, world: &mut World| {
-            let Some(target) = target(world, args).or_else(|| open_root(world)) else {
+            let Some(target) = target(world, args).or_else(|| active_scene(world)) else {
                 return OperationOutcome::Canceled;
             };
             let text = args.get::<String>("text").cloned();

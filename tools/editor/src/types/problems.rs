@@ -91,7 +91,7 @@ fn open_panel(
     };
     if *last != Some(failed) {
         *last = Some(failed);
-        if !failed && scene.file.is_some() {
+        if !failed && !scene.files.is_empty() {
             return;
         }
         if panels.is_open(PROBLEMS_PANEL) != failed {
@@ -107,11 +107,8 @@ fn show_problems(
     mut commands: Commands,
 ) {
     for (entity, mut list) in &mut lists {
-        let problems = scene
-            .file
-            .iter()
-            .chain(&types.problems)
-            .chain(&scene.entries);
+        let files = scene.files.iter().map(|(_, problem)| problem);
+        let problems = files.chain(&types.problems).chain(&scene.entries);
         if list
             .shown
             .as_ref()
@@ -184,8 +181,8 @@ mod tests {
         app.cleanup();
         let list = app.world_mut().spawn(ProblemList::default()).id();
         for message in ["first", "second"] {
-            app.world_mut().resource_mut::<SceneFileProblems>().file =
-                Some(Problem::new(message, ""));
+            app.world_mut().resource_mut::<SceneFileProblems>().files =
+                vec![(String::new(), Problem::new(message, ""))];
             app.update();
         }
         for _ in 0..5 {
