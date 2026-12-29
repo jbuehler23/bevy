@@ -584,7 +584,10 @@ impl JsonSchemaBevyType {
 #[serde(rename_all = "camelCase", default)]
 pub struct SchemaAnnotations {
     /// Inclusive `[min, max]` bounds, from [`ValueRange`](bevy_annotations::ValueRange) or a bare numeric range.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_range"
+    )]
     pub range: Option<[f64; 2]>,
     /// Increment per step, from [`Step`].
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -647,6 +650,19 @@ impl SchemaAnnotations {
 
 fn is_false(value: &bool) -> bool {
     !value
+}
+
+/// Deserializes a range, whose open ends are `null` as JSON has no infinity.
+fn deserialize_range<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<[f64; 2]>, D::Error> {
+    let range = Option::<[Option<f64>; 2]>::deserialize(deserializer)?;
+    Ok(range.map(|[min, max]| {
+        [
+            min.unwrap_or(f64::NEG_INFINITY),
+            max.unwrap_or(f64::INFINITY),
+        ]
+    }))
 }
 
 /// Deserializes a present field as `Some`, so a `null` default is kept rather than dropped.
@@ -1711,6 +1727,18 @@ mod tests {
         assert_eq!(first["minimum"], 0.0);
         assert_eq!(first["maximum"], 9.0);
         assert!(schema["prefixItems"][1].get("readOnly").is_none());
+    }
+
+    #[test]
+    fn an_open_range_is_read_back() {
+        let annotations = SchemaAnnotations {
+            range: Some([0.0, f64::INFINITY]),
+            unit: Some("m".into()),
+            ..Default::default()
+        };
+        let json = serde_json::to_string(&annotations).unwrap();
+        let read = serde_json::from_str::<SchemaAnnotations>(&json).unwrap();
+        assert_eq!(read, annotations);
     }
 
     #[test]
