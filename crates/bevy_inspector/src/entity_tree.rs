@@ -43,6 +43,7 @@ use bevy_feathers::{
 };
 use bevy_fuzzy::{segments, FuzzyPattern};
 use bevy_log::warn;
+use bevy_operations::{args::OperationArgs, menu::OperationContextMenu};
 use bevy_picking::{events::PointerClick, pointer::PointerButton, Pickable};
 use bevy_platform::collections::{HashMap, HashSet};
 use bevy_reflect::{prelude::ReflectDefault, Reflect};
@@ -65,6 +66,10 @@ use crate::{
     InspectableEntity, InspectorSelection, InspectorSource, InspectorSources, InspectorTreeRoots,
     PanelSync,
 };
+
+/// The name of the context menu on the rows of the local world. The operations in it get the entity of
+/// the row as the argument `entity`.
+pub const ENTITY_CONTEXT_MENU: &str = "inspector.entity";
 
 /// The minimum height of a row's header line, in logical pixels.
 const ROW_HEIGHT: f32 = 21.0;
@@ -205,8 +210,10 @@ impl TreeRowIndex {
 /// Pacing of the entity tree synchronization pass.
 pub type EntityTreeSync = PanelSync<InspectorTreeView>;
 
+/// The entity whose row is shown by expanding the rows above it and scrolling to it. It has to be the
+/// [`InspectorSelection`], and this is `None` again once its row is in view.
 #[derive(Resource, Debug, Default)]
-pub(crate) struct TreeReveal(pub(crate) Option<Entity>);
+pub struct TreeReveal(pub Option<Entity>);
 
 /// The filter the entity tree last applied, and the rows that were expanded before it.
 #[derive(Resource, Debug, Default)]
@@ -1233,6 +1240,10 @@ fn apply_sync(world: &mut World, plan: SyncPlan) -> bool {
                     },
                     ChildOf(spawn.container),
                 ));
+                if spawn.source == InspectorSource::Local {
+                    let args = OperationArgs::new().with("entity", spawn.inspected);
+                    row.insert(OperationContextMenu::new(ENTITY_CONTEXT_MENU).with_args(args));
+                }
                 if spawn.expanded {
                     row.insert((InspectorRowPopulated, Expanded));
                     descended = true;
@@ -2858,6 +2869,20 @@ mod tests {
         assert_eq!(level(&app, parent), 1);
         assert_eq!(level(&app, child), 2);
         assert_eq!(row_sources(app.world(), row_of(&app, parent)), [child]);
+    }
+
+    #[test]
+    fn a_row_has_a_context_menu_for_its_entity() {
+        let (mut app, _) = tree_app();
+        let lamp = app.world_mut().spawn(Name::new("Lamp")).id();
+        app.update();
+        sync(&mut app);
+        let menu = app
+            .world()
+            .get::<OperationContextMenu>(row_of(&app, lamp))
+            .unwrap();
+        assert_eq!(menu.context, ENTITY_CONTEXT_MENU);
+        assert_eq!(menu.args.get::<Entity>("entity"), Some(&lamp));
     }
 
     fn label_color(app: &App, entity: Entity) -> ThemeToken {
