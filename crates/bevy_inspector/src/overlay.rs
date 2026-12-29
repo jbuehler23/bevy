@@ -52,7 +52,7 @@ use bevy_picking::{cursor::EntityCursor, Pickable};
 use bevy_scene::prelude::*;
 use bevy_ui::{
     percent, px, AlignItems, BackgroundColor, BorderRadius, DefaultUiCamera, Display,
-    FlexDirection, FlexWrap, GlobalZIndex, Node, PositionType, UiRect,
+    FlexDirection, FlexWrap, Node, PositionType, UiLayer, UiRect,
 };
 use bevy_ui_widgets::{
     dock_self_update, Activate, Dialog, DialogDragHandle, DockEdge, DockError, DockLeaf, DockNode,
@@ -149,8 +149,6 @@ impl Plugin for InspectorOverlayPlugin {
 
 #[derive(Resource)]
 struct InspectorOverlayKey(KeyCode);
-
-const OVERLAY_Z: i32 = 40;
 
 /// Marker for the root entity of the inspector overlay.
 #[derive(Component, Clone, Copy, Debug, Default)]
@@ -784,7 +782,7 @@ fn overlay_scene() -> impl Scene {
         InspectorUi
         Name::new("Inspector")
         TabGroup
-        GlobalZIndex(OVERLAY_Z)
+        UiLayer::DEV_TOOLS
         Node {
             position_type: PositionType::Absolute,
             width: percent(100),
@@ -2538,5 +2536,125 @@ mod tests {
         assert!(active.iter().any(|key| key == ENTITIES));
         assert!(active.iter().any(|key| key == DETAILS));
         assert!(!active.iter().any(|key| key == RESOURCES));
+    }
+
+    #[test]
+    fn the_overlay_and_its_popups_are_above_app_ui_with_a_high_global_zindex() {
+        use bevy_asset::AssetApp;
+        use bevy_camera::NormalizedRenderTarget;
+        use bevy_camera::{
+            Camera, CameraPlugin, ComputedCameraValues, RenderTarget, RenderTargetInfo,
+        };
+        use bevy_ecs::message::Messages;
+        use bevy_feathers::controls::FeathersMenuPopup;
+        use bevy_math::{UVec2, Vec2};
+        use bevy_picking::{
+            backend::PointerHits,
+            events::PointerState,
+            hover::HoverMap,
+            pointer::{Location, PointerId, PointerInput, PointerLocation, PointerMap},
+        };
+        use bevy_ui::{
+            ComputedNode, ComputedStackIndex, GlobalZIndex, IsDefaultUiCamera, UiGlobalTransform,
+            UiPlugin,
+        };
+
+        let size = UVec2::new(800, 600);
+        let mut app = test_app_with(|app| {
+            app.add_plugins((
+                bevy_transform::TransformPlugin,
+                CameraPlugin,
+                bevy_text::TextPlugin,
+                UiPlugin,
+            ))
+            .init_asset::<bevy_image::TextureAtlasLayout>()
+            .init_asset::<bevy_mesh::Mesh>()
+            .init_asset::<bevy_mesh::skinning::SkinnedMeshInverseBindposes>()
+            .init_resource::<HoverMap>()
+            .init_resource::<PointerState>()
+            .init_resource::<PointerMap>()
+            .add_message::<PointerInput>()
+            .add_message::<PointerHits>();
+        });
+        app.world_mut().spawn((
+            Camera {
+                computed: ComputedCameraValues {
+                    target_info: Some(RenderTargetInfo {
+                        physical_size: size,
+                        scale_factor: 1.0,
+                    }),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            RenderTarget::None { size },
+            IsDefaultUiCamera,
+        ));
+        let app_ui = app
+            .world_mut()
+            .spawn((
+                Node {
+                    position_type: PositionType::Absolute,
+                    width: percent(100),
+                    height: percent(100),
+                    ..Default::default()
+                },
+                GlobalZIndex(1000),
+            ))
+            .id();
+        press(&mut app);
+        let overlay = overlays(&mut app)[0];
+        let toolbar = single::<With<Dialog>>(&mut app);
+        app.world_mut()
+            .commands()
+            .entity(toolbar)
+            .queue_spawn_related_scenes::<Children>(bsn! {
+                @FeathersMenuPopup
+                Visibility::Visible
+            });
+        app.update();
+        app.update();
+        let popup = single::<With<FeathersMenuPopup>>(&mut app);
+
+        let index = |entity: Entity| {
+            app.world()
+                .get::<ComputedStackIndex>(entity)
+                .unwrap()
+                .get()
+                .unwrap()
+        };
+        assert!(index(overlay) > index(app_ui));
+        assert!(index(popup) > index(app_ui));
+
+        let node = app.world().get::<ComputedNode>(toolbar).unwrap();
+        assert!(node.size().cmpgt(Vec2::ZERO).all());
+        let center = app
+            .world()
+            .get::<UiGlobalTransform>(toolbar)
+            .unwrap()
+            .translation;
+        app.world_mut().spawn((
+            PointerId::Mouse,
+            PointerLocation::new(Location {
+                target: NormalizedRenderTarget::None {
+                    width: size.x,
+                    height: size.y,
+                },
+                position: center,
+            }),
+        ));
+        app.update();
+
+        let hits = app
+            .world()
+            .resource::<Messages<PointerHits>>()
+            .iter_current_update_messages()
+            .flat_map(|hits| hits.picks.iter().map(|(entity, _)| *entity))
+            .collect::<Vec<_>>();
+        let mut first = *hits.first().unwrap();
+        assert_ne!(first, app_ui);
+        while first != overlay {
+            first = app.world().get::<ChildOf>(first).unwrap().parent();
+        }
     }
 }
