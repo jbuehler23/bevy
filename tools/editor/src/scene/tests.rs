@@ -5,7 +5,7 @@ use bevy::{
             children_list, edit_component, edit_scene, paste_scene_text, preview_of,
             undo_scene_edit, PasteError, SceneEdit, ScenePlace,
         },
-        CloseDocument, Quit, SaveDocument,
+        CloseDocument, OpenFile, PlaceFile, ProjectFilesPlugin, Quit, SaveDocument,
     },
     input_focus::InputFocus,
     inspector::{
@@ -17,6 +17,7 @@ use bevy::{
     text::EditableText,
     ui_widgets::{Activate, DockEdge, ModalDialog, RequestClose},
     window::{PrimaryWindow, WindowCloseRequested},
+    world_serialization::WorldAsset,
 };
 use core::{any::TypeId, time::Duration};
 
@@ -783,4 +784,34 @@ fn a_link_without_its_file_stays_a_link() {
     assert!(file_problem(&app).is_some());
     let hall = scene(&mut app).unwrap();
     assert!(is_unsaved(&app, hall));
+}
+
+#[test]
+fn files_of_the_project_are_opened_and_placed() {
+    let folder = project_folder();
+    folder.write("assets/models/rock.glb", "");
+    let mut app = app_with(&folder, Duration::MAX, ProjectScenes::default(), |app| {
+        app.init_asset::<WorldAsset>()
+            .add_plugins(ProjectFilesPlugin::new(folder.0.join("assets")));
+    });
+    let world = app.world_mut();
+    world
+        .run_operation_with::<PlaceFile>(PlaceFile::args("models/rock.glb"))
+        .unwrap();
+    update(&mut app);
+    assert_eq!(documents(&app), ["Untitled"]);
+    let untitled = scene(&mut app).unwrap();
+    let rock = app.world().get::<Children>(untitled).unwrap()[0];
+    let text = scene_text(app.world(), rock).unwrap().unwrap();
+    assert!(text.contains("WorldAssetRoot(\"models/rock.glb#Scene0\")"));
+
+    let world = app.world_mut();
+    world
+        .run_operation_with::<OpenFile>(OpenFile::args("room.bsn"))
+        .unwrap();
+    update(&mut app);
+    assert_eq!(documents(&app), ["Untitled", "room.bsn"]);
+    let world = app.world_mut();
+    let itself = world.run_operation_with::<PlaceFile>(PlaceFile::args("room.bsn"));
+    assert!(itself.is_err());
 }

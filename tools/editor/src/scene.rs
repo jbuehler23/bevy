@@ -8,7 +8,7 @@ use bevy::{
             OpenSceneError, SceneDocument, SceneHistory, SceneNode, SceneProblems,
         },
         DocumentSave, EditorDocument, EditorDocuments, EditorMenuEntry, EditorMenus, EditorPlugin,
-        EditorScenePlugin,
+        EditorScenePlugin, FileTypes, StartScene,
     },
     inspector::overlay::{InspectorOverlay, InspectorPanels},
     operations::{
@@ -50,6 +50,7 @@ impl Plugin for SceneFilePlugin {
             .init_resource::<SceneFileProblems>()
             .init_resource::<DiskCheckInterval>()
             .init_resource::<ProjectScenes>()
+            .insert_resource(StartScene(new_scene))
             .register_operation::<NewScene>()
             .register_operation::<OpenScene>()
             .register_operation::<SaveSceneAs>();
@@ -76,6 +77,14 @@ impl Plugin for SceneFilePlugin {
                 dialogs::fill_path_input.before(EditableTextSystems),
             )
             .add_systems(Last, session::save_settings_on_exit);
+        let mut types = app.world_mut().get_resource_or_init::<FileTypes>();
+        types.update(FileTypes::SCENE, |scene| {
+            scene.on_open(|world, path| {
+                if let Err(error) = world.run_operation_with::<OpenScene>(OpenScene::args(path)) {
+                    error!("{path} cannot be opened: {error}");
+                }
+            })
+        });
         let mut menus = app.world_mut().get_resource_or_init::<EditorMenus>();
         menus
             .menu_mut(EditorMenus::FILE)
@@ -117,30 +126,37 @@ impl Operation for NewScene {
     const DESCRIPTION: &'static str = "Opens an empty scene in a new tab";
 
     fn system() -> OperationSystem {
-        OperationSystem::new(|_: InRef<OperationArgs>, world: &mut World| {
-            let scene = match open_scene(world, NEW_SCENE) {
-                Ok(scene) => scene,
-                Err(error) => {
-                    error!("A new scene cannot be opened: {error}");
-                    return OperationOutcome::Canceled;
-                }
-            };
-            let documents = world.resource::<EditorDocuments>().iter();
-            let names = documents
-                .filter_map(|document| world.get::<EditorDocument>(document))
-                .map(|document| document.name.as_str())
-                .collect::<Vec<_>>();
-            let mut name = NEW_NAME.to_owned();
-            let mut number = 2;
-            while names.contains(&name.as_str()) {
-                name = format!("{NEW_NAME} {number}");
-                number += 1;
-            }
-            world.entity_mut(scene).insert(scene_tab(name));
-            activate_document(world, scene);
-            OperationOutcome::Finished
-        })
+        OperationSystem::new(
+            |_: InRef<OperationArgs>, world: &mut World| match new_scene(world) {
+                Some(_) => OperationOutcome::Finished,
+                None => OperationOutcome::Canceled,
+            },
+        )
     }
+}
+
+fn new_scene(world: &mut World) -> Option<Entity> {
+    let scene = match open_scene(world, NEW_SCENE) {
+        Ok(scene) => scene,
+        Err(error) => {
+            error!("A new scene cannot be opened: {error}");
+            return None;
+        }
+    };
+    let documents = world.resource::<EditorDocuments>().iter();
+    let names = documents
+        .filter_map(|document| world.get::<EditorDocument>(document))
+        .map(|document| document.name.as_str())
+        .collect::<Vec<_>>();
+    let mut name = NEW_NAME.to_owned();
+    let mut number = 2;
+    while names.contains(&name.as_str()) {
+        name = format!("{NEW_NAME} {number}");
+        number += 1;
+    }
+    world.entity_mut(scene).insert(scene_tab(name));
+    activate_document(world, scene);
+    Some(scene)
 }
 
 /// Opens the scene file in the `path` argument in a tab, or asks for a file without one. A file that is
@@ -453,7 +469,11 @@ fn list_entry_problems(
     }
     let mut entries = Vec::new();
     for (entity, name, node, problems) in &scenes {
-        let file = scene_root(world, entity).and_then(|root| world.get::<SceneFile>(root));
+        let root = scene_root(world, entity);
+        if root.is_none_or(|root| world.get::<EditorDocument>(root).is_none()) {
+            continue;
+        }
+        let file = root.and_then(|root| world.get::<SceneFile>(root));
         for problem in &problems.0 {
             let entry = node.entries.get(problem.entry);
             let location = entry.and_then(|entry| entry.location);

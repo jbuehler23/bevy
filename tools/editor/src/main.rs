@@ -22,7 +22,7 @@ mod tests;
 use bevy::{
     asset::UnapprovedPathMode,
     diagnostic::FrameTimeDiagnosticsPlugin,
-    editor::{EditorPlugin, EditorViewportPlugin},
+    editor::{EditorPlugin, EditorViewportPlugin, ProjectFilesPlugin},
     feathers::{dark_theme::create_dark_theme, theme::UiTheme},
     inspector::overlay::InspectorOverlayPlugin,
     operations::settings::KeyBindingSettingsPlugin,
@@ -118,6 +118,7 @@ fn project_assets(project: &Project) -> AssetPlugin {
 }
 
 fn editor(project: Project) -> App {
+    let files = ProjectFilesPlugin::new(project.assets());
     let mut app = App::new();
     app.insert_resource(UnresolvedEntries::LeaveOut);
     app.add_plugins(
@@ -142,6 +143,7 @@ fn editor(project: Project) -> App {
         ProjectShellPlugin,
         ProjectTypesPlugin,
         SceneFilePlugin,
+        files,
     ));
     app
 }
