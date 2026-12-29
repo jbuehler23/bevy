@@ -61,6 +61,10 @@ impl From<LexError> for ParseError {
     }
 }
 
+/// The number of brackets, braces and parentheses that can be open at once. Deeper input is an error, as the code that
+/// handles scenes is recursive.
+pub(crate) const MAX_NESTING: usize = 48;
+
 /// A peek-able stream of tokens to be parsed. Comments are collected on the side.
 pub struct ParseStream<'a> {
     span: Span<'a>,
@@ -72,6 +76,8 @@ pub struct ParseStream<'a> {
     line: u32,
     /// Whether the last token taken from the stream is a closing delimiter.
     after_closing_delimiter: bool,
+    /// The number of delimiters that are open.
+    nesting: usize,
 }
 
 /// A comment that has not been given to a part of the scene yet.
@@ -84,13 +90,18 @@ struct StreamComment {
 }
 
 impl<'a> From<Span<'a>> for ParseStream<'a> {
-    fn from(value: Span<'a>) -> Self {
+    fn from(mut value: Span<'a>) -> Self {
+        if let Some(rest) = value.fragment.strip_prefix('\u{feff}') {
+            value.offset += value.fragment.len() - rest.len();
+            value.fragment = rest;
+        }
         Self {
             peek_buffer: VecDeque::new(),
             comments: Vec::new(),
             position: 0,
             line: value.line,
             after_closing_delimiter: false,
+            nesting: 0,
             span: value,
         }
     }
@@ -234,28 +245,38 @@ impl<'a> ParseStream<'a> {
         }
     }
 
+    /// Parses something between the delimiters `Open` and `Close`.
+    pub(crate) fn delimited<Open: Parse, Close: Parse, T>(
+        &mut self,
+        parse: impl FnOnce(&mut Self) -> Result<T, ParseError>,
+    ) -> Result<T, ParseError> {
+        if self.nesting == MAX_NESTING {
+            return Err(self.error(format!(
+                "Input is nested more than {MAX_NESTING} levels deep"
+            )));
+        }
+        self.parse::<Open>()?;
+        self.nesting += 1;
+        let result = parse(self);
+        self.nesting -= 1;
+        let result = result?;
+        self.parse::<Close>()?;
+        Ok(result)
+    }
+
     /// Parses a type `P` contained within brackets.
     pub fn bracketed<P: Parse>(&mut self) -> Result<P, ParseError> {
-        self.parse::<LBracket>()?;
-        let p = self.parse::<P>()?;
-        self.parse::<RBracket>()?;
-        Ok(p)
+        self.delimited::<LBracket, RBracket, _>(P::parse)
     }
 
     /// Parses a type `P` contained within parentheses.
     pub fn parenthesized<P: Parse>(&mut self) -> Result<P, ParseError> {
-        self.parse::<LParen>()?;
-        let p = self.parse::<P>()?;
-        self.parse::<RParen>()?;
-        Ok(p)
+        self.delimited::<LParen, RParen, _>(P::parse)
     }
 
     /// Parses a type `P` contained within braces.
     pub fn braced<P: Parse>(&mut self) -> Result<P, ParseError> {
-        self.parse::<LBrace>()?;
-        let p = self.parse::<P>()?;
-        self.parse::<RBrace>()?;
-        Ok(p)
+        self.delimited::<LBrace, RBrace, _>(P::parse)
     }
 }
 

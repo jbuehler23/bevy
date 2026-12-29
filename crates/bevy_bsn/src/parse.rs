@@ -143,15 +143,9 @@ impl Parse for BsnType {
 impl Parse for BsnFields {
     fn parse<'a>(input: &mut ParseStream<'a>) -> Result<Self, ParseError> {
         Ok(if input.peek::<LBrace>() {
-            let _ = input.parse::<LBrace>()?;
-            let fields = parse_comma_separated(input)?;
-            let _ = input.parse::<RBrace>()?;
-            BsnFields::NamedFields(fields)
+            BsnFields::NamedFields(input.delimited::<LBrace, RBrace, _>(parse_comma_separated)?)
         } else if input.peek::<LParen>() {
-            let _ = input.parse::<LParen>()?;
-            let fields = parse_comma_separated(input)?;
-            let _ = input.parse::<RParen>()?;
-            BsnFields::UnnamedFields(fields)
+            BsnFields::UnnamedFields(input.delimited::<LParen, RParen, _>(parse_comma_separated)?)
         } else {
             BsnFields::Unit
         })
@@ -188,10 +182,7 @@ impl Parse for BsnValue {
             let value = input.parse::<BsnType>()?;
             BsnValue::Type(value)
         } else if input.peek::<LBracket>() {
-            let _ = input.parse::<LBracket>()?;
-            let items = parse_comma_separated(input)?;
-            let _ = input.parse::<RBracket>()?;
-            BsnValue::List(items)
+            BsnValue::List(input.delimited::<LBracket, RBracket, _>(parse_comma_separated)?)
         } else {
             return Err(input.error("Expected a value type"));
         })
@@ -260,7 +251,7 @@ impl Parse for PathSegment {
 #[cfg(test)]
 mod tests {
     use crate::{
-        parse_stream::ParseStream,
+        parse_stream::{ParseStream, MAX_NESTING},
         span::Span,
         types::{
             Bsn, BsnEntry, BsnFields, BsnNamedField, BsnRoot, BsnScene, BsnSceneList,
@@ -305,6 +296,38 @@ mod tests {
         assert_eq!(
             parse_error("A\n$ B"),
             "Unexpected character: $. Line 2, column 1"
+        );
+    }
+
+    #[test]
+    fn deep_input_is_an_error() {
+        for (open, close) in [("A [", "]"), ("A { a: ", "}"), ("A(", ")")] {
+            let nested = |levels: usize| {
+                let inside = if open == "A { a: " { "A" } else { "" };
+                format!("{}{inside}{}", open.repeat(levels), close.repeat(levels))
+            };
+            ParseStream::from(Span::from(nested(MAX_NESTING).as_str()))
+                .parse::<BsnRoot>()
+                .unwrap();
+            let column = open.len() * MAX_NESTING + open.trim_end_matches(" a: ").len();
+            for levels in [MAX_NESTING + 1, 100_000] {
+                assert_eq!(
+                    parse_error(&nested(levels)),
+                    format!(
+                        "Input is nested more than {MAX_NESTING} levels deep. Line 1, column {column}: {}",
+                        &open.trim_start_matches(['A', ' '])[..1]
+                    )
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn byte_order_marks_are_skipped() {
+        assert_eq!(parse("\u{feff}A(1)"), parse("A(1)"));
+        assert_eq!(
+            parse_error("\u{feff}A\n]"),
+            "Unexpected Token RBracket. Line 2, column 1: ]"
         );
     }
 
