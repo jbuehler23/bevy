@@ -31,6 +31,9 @@ plugin_group! {
         #[cfg(feature = "bevy_asset")]
         #[custom(cfg(any(feature = "http", feature = "https")))]
         bevy_asset::io::web:::WebAssetPlugin,
+        // NOTE: Load this before AssetPlugin so that it can cover files of the default asset source.
+        #[cfg(feature = "launch_scene")]
+        bevy_scene:::LaunchScenePlugin,
         #[cfg(feature = "bevy_asset")]
         bevy_asset:::AssetPlugin,
         #[cfg(feature = "bevy_world_serialization")]
@@ -177,6 +180,8 @@ plugin_group! {
     pub struct MinimalPlugins {
         #[cfg(feature = "schema_export")]
         bevy_remote::schemas::export:::SchemaExportPlugin,
+        #[cfg(feature = "launch_scene")]
+        bevy_scene:::LaunchScenePlugin,
         bevy_app:::TaskPoolPlugin,
         bevy_diagnostic:::FrameCountPlugin,
         bevy_time:::TimePlugin,

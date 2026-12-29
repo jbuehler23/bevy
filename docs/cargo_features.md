@@ -159,6 +159,7 @@ This is the complete `bevy` cargo feature list, without "profiles" or "collectio
 |jpeg|JPEG image format support|
 |keyboard|Keyboard support. Automatically enabled by `bevy_window`.|
 |ktx2|KTX2 compressed texture support|
+|launch_scene|Lets tools start an app with a scene. The app spawns the one in the `BEVY_LAUNCH_SCENE` environment variable and looks for each asset in the folder in `BEVY_ASSET_OVERLAY` first.|
 |libm|Uses the `libm` maths library instead of the one provided in `std` and `core`.|
 |linux_game_mode|Enable Feral Interactive's `GameMode` integration on Linux|
 |mesh_picking|Provides an implementation for picking meshes|
