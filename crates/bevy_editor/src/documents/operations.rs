@@ -1,0 +1,153 @@
+use alloc::string::ToString;
+
+use bevy_app::App;
+use bevy_ecs::prelude::*;
+use bevy_operations::{
+    keys::{KeyBinding, KeyChord, OperationKeymapAppExt},
+    prelude::*,
+};
+
+use super::{
+    is_document_unsaved,
+    leave::{is_asking, leave_documents, save_documents},
+    EditorDocuments,
+};
+use crate::{EditorMenuEntry, EditorMenus, EditorPlugin};
+
+const NO_DOCUMENT: &str = "Nothing is open";
+
+pub(super) fn add_document_operations(app: &mut App) {
+    app.register_operation::<SaveDocument>()
+        .register_operation::<SaveAllDocuments>()
+        .register_operation::<CloseDocument>();
+    for binding in [
+        KeyBinding::of::<SaveDocument>(KeyChord::character('s').with_ctrl()),
+        KeyBinding::of::<SaveAllDocuments>(KeyChord::character('s').with_ctrl().with_alt()),
+        KeyBinding::of::<CloseDocument>(KeyChord::character('w').with_ctrl()),
+    ] {
+        app.add_key_binding(binding.in_context(EditorPlugin::KEY_CONTEXT));
+    }
+    let mut menus = app.world_mut().get_resource_or_init::<EditorMenus>();
+    menus
+        .menu_mut(EditorMenus::FILE)
+        .insert(0, EditorMenuEntry::operation::<SaveDocument>())
+        .insert(1, EditorMenuEntry::operation::<SaveAllDocuments>())
+        .insert(2, EditorMenuEntry::Separator)
+        .insert(3, EditorMenuEntry::operation::<CloseDocument>())
+        .insert(4, EditorMenuEntry::Separator);
+}
+
+fn with_document() -> AvailabilitySystem {
+    AvailabilitySystem::new(|_: InRef<OperationArgs>, documents: Res<EditorDocuments>| {
+        documents.active().is_some()
+    })
+}
+
+fn no_document() -> ReasonSystem {
+    ReasonSystem::new(|_: InRef<OperationArgs>| Some(NO_DOCUMENT.to_string()))
+}
+
+/// Saves the active document.
+pub struct SaveDocument;
+
+impl Operation for SaveDocument {
+    const ID: &'static str = "document.save";
+    const LABEL: &'static str = "Save";
+    const DESCRIPTION: &'static str = "Saves what is open in the selected tab";
+
+    fn system() -> OperationSystem {
+        OperationSystem::new(|_: InRef<OperationArgs>, world: &mut World| {
+            if is_asking(world) {
+                return OperationOutcome::Canceled;
+            }
+            let active = world.resource::<EditorDocuments>().active();
+            save_documents(world, active.into_iter().collect(), |_| {});
+            OperationOutcome::Finished
+        })
+    }
+
+    fn run_if() -> Option<AvailabilitySystem> {
+        Some(with_document())
+    }
+
+    fn unavailable_reason() -> Option<ReasonSystem> {
+        Some(no_document())
+    }
+}
+
+/// Saves every document with unsaved changes.
+pub struct SaveAllDocuments;
+
+impl Operation for SaveAllDocuments {
+    const ID: &'static str = "document.save_all";
+    const LABEL: &'static str = "Save All";
+    const DESCRIPTION: &'static str = "Saves every tab with unsaved changes";
+
+    fn system() -> OperationSystem {
+        OperationSystem::new(|_: InRef<OperationArgs>, world: &mut World| {
+            if is_asking(world) {
+                return OperationOutcome::Canceled;
+            }
+            let open = world.resource::<EditorDocuments>().iter();
+            let unsaved = open.filter(|document| is_document_unsaved(world, *document));
+            let unsaved = unsaved.collect();
+            save_documents(world, unsaved, |_| {});
+            OperationOutcome::Finished
+        })
+    }
+
+    fn run_if() -> Option<AvailabilitySystem> {
+        Some(with_document())
+    }
+
+    fn unavailable_reason() -> Option<ReasonSystem> {
+        Some(no_document())
+    }
+}
+
+/// Closes the document in the argument `document`, or the active one without it. If it has unsaved
+/// changes, the user is asked first.
+pub struct CloseDocument;
+
+impl CloseDocument {
+    /// The arguments that close `document`.
+    pub fn args(document: Entity) -> OperationArgs {
+        OperationArgs::new().with("document", document)
+    }
+}
+
+impl Operation for CloseDocument {
+    const ID: &'static str = "document.close";
+    const LABEL: &'static str = "Close";
+    const DESCRIPTION: &'static str = "Closes the selected tab";
+    const PARAMETERS: &'static [OperationParam] = &[OperationParam::new::<Entity>(
+        "document",
+        "The document. The active one if it is left out",
+    )
+    .optional()];
+
+    fn system() -> OperationSystem {
+        OperationSystem::new(|InRef(args): InRef<OperationArgs>, world: &mut World| {
+            let documents = world.resource::<EditorDocuments>();
+            let document = args.get::<Entity>("document").copied();
+            let document = document
+                .or(documents.active())
+                .filter(|document| documents.iter().any(|open| open == *document));
+            let Some(document) = document else {
+                return OperationOutcome::Canceled;
+            };
+            leave_documents(world, [document], move |world| {
+                world.despawn(document);
+            });
+            OperationOutcome::Finished
+        })
+    }
+
+    fn run_if() -> Option<AvailabilitySystem> {
+        Some(with_document())
+    }
+
+    fn unavailable_reason() -> Option<ReasonSystem> {
+        Some(no_document())
+    }
+}

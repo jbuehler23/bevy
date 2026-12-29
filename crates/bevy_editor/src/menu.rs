@@ -58,6 +58,27 @@ impl EditorMenu {
         self.entries.insert(index.min(self.entries.len()), entry);
         self
     }
+
+    /// Changes the entries of the submenu titled `title`. If there is none, it is added in front of
+    /// the entry at `index`. Without entries it is removed.
+    pub fn set_submenu(
+        &mut self,
+        index: usize,
+        title: &str,
+        entries: Vec<EditorMenuEntry>,
+    ) -> &mut Self {
+        let known = self.entries.iter().position(
+            |entry| matches!(entry, EditorMenuEntry::Submenu { title: known, .. } if known == title),
+        );
+        if let Some(known) = known {
+            self.entries.remove(known);
+        }
+        if !entries.is_empty() {
+            let entry = EditorMenuEntry::submenu(title, entries);
+            self.insert(known.unwrap_or(index), entry);
+        }
+        self
+    }
 }
 
 #[derive(Debug)]

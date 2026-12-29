@@ -29,7 +29,7 @@ use bevy_camera_controller::pan_orbit_camera::{
 };
 use bevy_dev_tools::infinite_grid::InfiniteGridPlugin;
 use bevy_ecs::{
-    change_detection::DetectChangesMut,
+    change_detection::{DetectChanges, DetectChangesMut},
     component::Component,
     entity::Entity,
     hierarchy::ChildOf,
@@ -75,10 +75,10 @@ use bevy_ui_widgets::DockSystems;
 use bevy_window::{PrimaryWindow, Window, WindowRef};
 
 use crate::{
-    EditorMenuAppExt, EditorMenuEntry, EditorPlugin, EditorShellAppExt, ScenePaneMenus,
-    ScenePaneTool, ScenePaneTools,
+    EditorDocuments, EditorMenuAppExt, EditorMenuEntry, EditorPlugin, EditorShellAppExt,
+    ScenePaneMenus, ScenePaneTool, ScenePaneTools,
 };
-use camera::{control_cameras, hide_pointer_from_app};
+use camera::{control_cameras, hide_pointer_from_app, CameraDrag};
 use gizmo::{hide_gizmo_entities, keep_handles_from_picking, sync_gizmo, EditorGizmo};
 use operations::{sync_grid, sync_tool_buttons, tool_button, ToolButton};
 
@@ -91,7 +91,8 @@ use operations::{sync_grid, sync_tool_buttons, tool_button, ToolButton};
 /// the mode is [`InspectorMode::Preview`], the inspector is hidden or another presentation is
 /// chosen. App cameras that draw to an image are left alone.
 ///
-/// The editor camera starts where the app's 3D camera is and remembers where it was moved. In an
+/// The editor camera starts where the app's 3D camera is and remembers where it was moved, for each
+/// [`EditorDocument`](crate::EditorDocument) on its own. In an
 /// app without a camera it starts beside the origin and looks at it. An app whose cameras are all
 /// 2D has no viewport, and the pane shows what those cameras draw.
 ///
@@ -130,8 +131,9 @@ pub struct EditorViewportCamera {
     /// The entity with the [`EditorViewport`].
     pub viewport: Entity,
     key: String,
+    document: Option<Entity>,
     placed_like: Option<Entity>,
-    moved: bool,
+    pub(crate) moved: bool,
 }
 
 /// The camera that draws the inspector's own UI while the app's cameras draw nothing.
@@ -142,9 +144,26 @@ struct EditorUiCamera;
 #[derive(Resource, Default, Debug, PartialEq, Eq)]
 struct PausedCameras(Vec<Entity>);
 
-/// Where the cameras of the viewports were when they were last shown, by [`EditorViewport::key`].
+/// Where the cameras of the viewports were when they were last shown, by [`EditorViewport::key`] and
+/// the active document.
 #[derive(Resource, Default)]
-struct EditorViews(HashMap<String, (Transform, PanOrbitCamera)>);
+struct EditorViews(HashMap<(String, Option<Entity>), (Transform, PanOrbitCamera)>);
+
+impl EditorViews {
+    fn keep(
+        &mut self,
+        camera: &EditorViewportCamera,
+        transform: Transform,
+        orbit: &PanOrbitCamera,
+    ) {
+        if camera.moved {
+            let mut orbit = orbit.clone();
+            orbit.current_motion = Default::default();
+            let key = (camera.key.clone(), camera.document);
+            self.0.insert(key, (transform, orbit));
+        }
+    }
+}
 
 /// The render layer of the grid, on top of the layers of the app's camera.
 const GRID_LAYER: usize = 14;
@@ -404,6 +423,7 @@ fn sync_viewports(
     shown: Shown,
     transforms: TransformHelper<'_, '_>,
     windows: Query<&Window, With<PrimaryWindow>>,
+    documents: Option<Res<EditorDocuments>>,
     mut views: ResMut<EditorViews>,
     mut images: ResMut<Assets<Image>>,
     mut commands: Commands,
@@ -429,11 +449,40 @@ fn sync_viewports(
         .unwrap_or_default()
         .with(GRID_LAYER);
 
+    let document = documents.as_ref().and_then(|documents| documents.active());
+    if let Some(documents) = documents.filter(|documents| documents.is_changed()) {
+        views.0.retain(|(_, document), _| {
+            document.is_none_or(|document| documents.iter().any(|open| open == document))
+        });
+    }
+    let view_of = |views: &EditorViews, key: &str| match views.0.get(&(key.into(), document)) {
+        Some(view) => (view.clone(), true),
+        None => {
+            let (transform, depth) = place();
+            let orbit = PanOrbitCamera::default().with_initial_anchor_depth(f64::from(depth));
+            ((transform, orbit), false)
+        }
+    };
+
     let mut with_camera = Vec::new();
     for (entity, mut camera, transform, mut orbit, mut target, mut camera_layers) in &mut cameras {
         if viewports.contains(camera.viewport) && is_shown(camera.viewport) {
             with_camera.push(camera.viewport);
-            if !camera.moved && camera.placed_like.is_none() && app_camera.is_some() {
+            let is_placed = camera
+                .placed_like
+                .is_some_and(|camera| app_cameras.cameras.contains(camera));
+            if camera.document != document {
+                views.keep(&camera, *transform, &orbit);
+                let ((transform, view), moved) = view_of(&views, &camera.key);
+                commands
+                    .entity(entity)
+                    .insert(transform)
+                    .remove::<CameraDrag>();
+                *orbit = view;
+                camera.document = document;
+                camera.placed_like = app_camera;
+                camera.moved = moved;
+            } else if !camera.moved && !is_placed && app_camera.is_some() {
                 let (place, depth) = place();
                 commands.entity(entity).insert(place);
                 orbit.last_anchor_depth = -f64::from(depth);
@@ -449,11 +498,7 @@ fn sync_viewports(
             }
             continue;
         }
-        if camera.moved {
-            let mut orbit = orbit.clone();
-            orbit.current_motion = Default::default();
-            views.0.insert(camera.key.clone(), (*transform, orbit));
-        }
+        views.keep(&camera, *transform, &orbit);
         commands.entity(entity).despawn();
         if let Ok(mut viewport) = commands.get_entity(camera.viewport) {
             viewport
@@ -472,14 +517,7 @@ fn sync_viewports(
         if with_camera.contains(&viewport) || !is_shown(viewport) {
             continue;
         }
-        let (view, moved) = match views.0.get(key) {
-            Some(view) => (view.clone(), true),
-            None => {
-                let (transform, depth) = place();
-                let orbit = PanOrbitCamera::default().with_initial_anchor_depth(f64::from(depth));
-                ((transform, orbit), false)
-            }
-        };
+        let (view, moved) = view_of(&views, key);
         let image: Handle<Image> = images.add(Image::new_target_texture(
             1,
             1,
@@ -491,6 +529,7 @@ fn sync_viewports(
                 EditorViewportCamera {
                     viewport,
                     key: key.clone(),
+                    document,
                     placed_like: app_camera,
                     moved,
                 },
