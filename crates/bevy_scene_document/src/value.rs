@@ -236,7 +236,7 @@ impl<'a> ValueType<'a> {
 
 /// Why a value of a type of the app cannot be written in a scene. A struct can be written if some of
 /// its fields cannot.
-pub fn unwritable_value_reason(
+pub(crate) fn unwritable_value_reason(
     value: &dyn PartialReflect,
     registry: &TypeRegistry,
 ) -> Option<String> {

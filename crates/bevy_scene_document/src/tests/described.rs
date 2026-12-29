@@ -3,7 +3,7 @@ use alloc::{borrow::Cow, sync::Arc};
 use bevy_ecs::component::Component;
 use bevy_reflect::{enums::DynamicEnum, GetTypeRegistration, ReflectPath, TypeRegistry};
 use bevy_remote::schemas::{
-    dynamic::{default_variant, starting_dynamic, OpaqueJson},
+    dynamic::{default_variant, OpaqueJson},
     index::SchemaRegistry,
     SchemaTypesMetadata,
 };
@@ -452,28 +452,7 @@ fn a_field_without_a_default_has_to_be_written() {
         fixture.reset::<Strict>(root, "size"),
         Err(EditSceneError::Required("size".into()))
     );
-    let start = {
-        let types = fixture.world().resource::<SceneTypes>();
-        starting_dynamic(types.get(Strict::type_path()).unwrap()).unwrap()
-    };
-    assert_eq!(
-        *start
-            .reflect_ref()
-            .as_struct()
-            .unwrap()
-            .field("size")
-            .unwrap()
-            .try_downcast_ref::<f32>()
-            .unwrap(),
-        0.0
-    );
-    let set = set_scene_field(
-        fixture.world(),
-        root,
-        &described::<Strict>(),
-        "name",
-        &String::new(),
-    );
+    let set = start_scene_field(fixture.world(), root, &described::<Strict>(), "name");
     assert_eq!(set, Ok(true));
     fixture.update();
     let text = fixture.text(root);
@@ -548,15 +527,14 @@ fn an_entry_follows_the_description() {
 
 #[test]
 fn what_has_no_text_has_a_reason() {
-    let types = program().describe();
-    let odd = types.get(Odd::type_path()).unwrap();
-    let reasons = odd
-        .fields()
-        .filter_map(|field| Some((field.name.to_string(), unwritable_reason(field.ty?)?)))
-        .collect::<Vec<_>>();
-    let names = reasons.iter().map(|(name, _)| name.as_str());
-    assert_eq!(names.collect::<Vec<_>>(), ["owner", "table", "both"]);
-    assert!(reasons[0].1.contains("entity"));
+    let (fixture, root) = Fixture::described("#A\nOdd\n");
+    let part = fixture.part(root);
+    let reasons = ["owner", "table", "both", "size"].map(|path| {
+        unwritable_field_reason(fixture.app.world(), &described::<Odd>(), part.value(), path)
+    });
+    assert!(reasons[0].as_ref().unwrap().contains("entity"));
+    assert!(reasons[1].is_some() && reasons[2].is_some());
+    assert_eq!(reasons[3], None);
 }
 
 #[test]

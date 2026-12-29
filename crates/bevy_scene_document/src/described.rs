@@ -606,7 +606,7 @@ fn found(value: &BsnValue) -> String {
 
 /// Why a value of a described type cannot be written in a scene. A struct can be written if some of
 /// its fields cannot.
-pub fn unwritable_reason(ty: TypeSchema<'_>) -> Option<String> {
+pub(crate) fn unwritable_reason(ty: TypeSchema<'_>) -> Option<String> {
     reason(ty, 0)
 }
 

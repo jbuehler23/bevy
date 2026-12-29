@@ -1,8 +1,8 @@
 use crate::{
-    described::FindError,
+    described::{unwritable_reason, FindError},
     preview::include_of,
     resolve::{component_parts, ComponentPart, Include},
-    value::{child, UnwritableValue, ValueType},
+    value::{child, unwritable_value_reason, UnwritableValue, ValueType},
     DescribedPart, SceneNode, SceneTypes,
 };
 use alloc::{
@@ -19,7 +19,7 @@ use bevy_reflect::{
     ReflectRef,
 };
 use bevy_remote::schemas::{
-    dynamic::{default_dynamic, replace_dynamic},
+    dynamic::{default_dynamic, replace_dynamic, starting_dynamic},
     json_schema::SchemaKind,
 };
 use bevy_scene::BsnConverter;
@@ -95,26 +95,46 @@ pub fn edit_scene_component(
     edit_part(world, entity, component, |part| change(part.value_mut()))
 }
 
-/// Sets the field at `path` of a component, whatever type it had before. This is for a field of a
-/// type that only [`SceneTypes`] has and that has no known default, as its value is not known until
-/// it is written.
-pub fn set_scene_field(
+/// Writes a field that has no known default, with a value to start from such as zero or an empty
+/// text. This is for a component of a type that only [`SceneTypes`] has.
+pub fn start_scene_field(
     world: &mut World,
     entity: Entity,
     component: &SceneComponent,
     path: &str,
-    value: &dyn PartialReflect,
 ) -> Result<bool, EditSceneError> {
-    edit_part(world, entity, component, |part| match &mut part.part {
-        FoundPart::Own(part) => {
-            let part = part.value_mut().as_partial_reflect_mut();
-            if let Ok(field) = path.reflect_element_mut(part) {
-                field.apply(value);
+    let (node, include) = node_of(world, entity)?;
+    let accesses = parse(path);
+    let start = find_part(world, &node, include.as_ref(), component).and_then(|part| {
+        with_type(world, component, |ty| {
+            match ty.at(part.value(), &accesses) {
+                ValueType::Described(ty) => ty.and_then(starting_dynamic),
+                ValueType::Own(_) => None,
             }
+        })
+    });
+    let start = start.ok_or_else(|| EditSceneError::Required(path.to_string()))?;
+    edit_part(world, entity, component, |part| {
+        if let FoundPart::Described(part) = &mut part.part {
+            part.value = replace_dynamic(&*part.value, &accesses, &*start);
         }
-        FoundPart::Described(part) => {
-            part.value = replace_dynamic(&*part.value, &parse(path), value);
+    })
+}
+
+/// Why the field at `path` of a component cannot be written in a scene, because of its type. `value`
+/// is the value of the component.
+pub fn unwritable_field_reason(
+    world: &World,
+    component: &SceneComponent,
+    value: &dyn PartialReflect,
+    path: &str,
+) -> Option<String> {
+    with_type(world, component, |ty| match ty.at(value, &parse(path)) {
+        ValueType::Own(registry) => {
+            unwritable_value_reason(path.reflect_element(value).ok()?, registry)
         }
+        ValueType::Described(Some(ty)) => unwritable_reason(ty),
+        ValueType::Described(None) => Some("The project does not describe this type".to_string()),
     })
 }
 
@@ -381,8 +401,8 @@ fn find_part(
 fn with_type<T>(
     world: &World,
     component: &SceneComponent,
-    write: impl FnOnce(ValueType<'_>) -> Result<T, EditSceneError>,
-) -> Result<T, EditSceneError> {
+    write: impl FnOnce(ValueType<'_>) -> T,
+) -> T {
     match component {
         SceneComponent::Own(_) => {
             write(ValueType::Own(&world.resource::<AppTypeRegistry>().read()))

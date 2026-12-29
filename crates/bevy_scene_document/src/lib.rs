@@ -38,12 +38,12 @@ mod value;
 #[cfg(test)]
 mod tests;
 
-pub use described::{unwritable_reason, DescribedPart, SceneTypes};
+pub use described::{DescribedPart, SceneTypes};
 pub use edit::*;
 pub use history::*;
 pub use preview::*;
 pub use resolve::{scene_parts, ComponentPart, ScenePart};
 pub use tree::*;
-pub use value::{unwritable_value_reason, value_text, value_to_bsn, UnwritableValue};
+pub use value::{value_text, value_to_bsn, UnwritableValue};
 
 pub use bevy_bsn::types::BsnValue;
