@@ -177,6 +177,25 @@ pub struct ResolveContext<'a> {
     pub cached: Option<&'a ScenePatch>,
 }
 
+impl ResolveContext<'_> {
+    /// Resolves the scene of another entity, which does not share the cached scene of the current entity.
+    pub(crate) fn resolve_entity(
+        &self,
+        scene: impl Scene,
+    ) -> Result<ResolvedScene, ResolveSceneError> {
+        let mut resolved_scene = ResolvedScene::default();
+        scene.resolve(
+            &mut ResolveContext {
+                assets: self.assets,
+                patches: self.patches,
+                cached: None,
+            },
+            &mut resolved_scene,
+        )?;
+        Ok(resolved_scene)
+    }
+}
+
 macro_rules! scene_impl {
     ($($patch: ident),*) => {
         impl<$($patch: Scene),*> Scene for ($($patch,)*) {

@@ -1,19 +1,22 @@
 use crate::{Ready, ResolveContext, ResolveSceneError, Scene, SceneList, ScenePatch};
+use alloc::sync::Arc;
 use bevy_asset::{AssetId, AssetPath, AssetServer, Assets, Handle, UntypedAssetId};
 use bevy_ecs::{
     bundle::{Bundle, BundleScratch, BundleWriter},
     component::ComponentsRegistrator,
     entity::Entity,
     error::{BevyError, Result},
-    relationship::{Relationship, RelationshipTarget},
+    reflect::ReflectRelationshipTarget,
+    relationship::Relationship,
     template::{
         FromTemplate, SceneEntityReference, SceneEntityReferences, Template, TemplateContext,
     },
     world::{EntityWorldMut, World},
 };
 use bevy_platform::collections::HashSet;
+use bevy_reflect::CreateTypeData;
 use bevy_utils::{TypeIdHashMap, TypeIdIndexMap};
-use core::any::{Any, TypeId};
+use core::any::TypeId;
 use thiserror::Error;
 
 pub use bevy_ecs::template::{EmptySceneEffect, ErasedBundleTemplate, ErasedTemplate, SceneEffect};
@@ -235,82 +238,26 @@ impl ResolvedScene {
                 .entity_references
                 .set(entity_reference, context.entity.id());
         }
-        if let Some(cached) = &self.cached {
-            let scene_patches = context.resource::<Assets<ScenePatch>>();
-            let Some(patch) = scene_patches.get(&cached.handle) else {
-                return Err(ApplySceneError::MissingCachedScene {
-                    path: cached.handle.path().cloned(),
-                    id: cached.handle.id(),
-                });
-            };
-            let Some(resolved_cached) = &patch.resolved else {
-                return Err(ApplySceneError::UnresolvedCachedScene {
-                    path: cached.handle.path().cloned(),
-                    id: cached.handle.id(),
-                });
-            };
-            let resolved_cached = resolved_cached.clone();
-            // SAFETY: bundle_writer is used with the same World across all template.apply calls,
-            // and the next bundle_writer.write call
-            unsafe {
-                resolved_cached
-                    .scene
-                    .apply_templates_without_bundle_write(
-                        context,
-                        &mut bundle_writer,
-                        // this will skip building / inserting templates that
-                        // have local copies in the current scene
-                        // (cached templates are copy-on-write)()
-                        &cached.duplicate_templates,
-                    )
-                    .map_err(|e| ApplySceneError::CachedSceneApplyError {
-                        cached: cached.handle.path().cloned(),
-                        error: Box::new(e),
-                    })?;
-                self.apply_templates_without_bundle_write(context, &mut bundle_writer, ())?;
-                // SAFETY: World is only used for component registration, which does not affect
-                // the entity location
-                let components = &mut context.entity.world_mut().components_registrator();
-                // This inserts empty RelationshipTarget collections to avoid archetype moves when then related entities are spawned
-                // It pre-allocates space in the collection to avoid reallocs as related entities are added.
-                for related in self.related.values() {
-                    (related.insert_relationship_target)(
-                        &mut bundle_writer,
-                        components,
-                        related.scenes.len(),
-                    );
-                }
-
-                (writer_ops)(context, &mut bundle_writer);
-
-                bundle_writer.write(context.entity);
-
-                resolved_cached
-                    .scene
-                    .apply_related(context, bundle_scratch)?;
-                self.apply_related(context, bundle_scratch)?;
+        // SAFETY: bundle_writer is used with the same World across all template.apply calls,
+        // and the next bundle_writer.write call
+        unsafe {
+            self.apply_templates_without_bundle_write(context, &mut bundle_writer, None)?;
+            // SAFETY: World is only used for component registration, which does not affect
+            // the entity location
+            let components = &mut context.entity.world_mut().components_registrator();
+            // This inserts empty RelationshipTarget collections to avoid archetype moves when then related entities are spawned
+            // It pre-allocates space in the collection to avoid reallocs as related entities are added.
+            for related in self.related.values() {
+                (related.insert_relationship_target)(
+                    &mut bundle_writer,
+                    components,
+                    related.scenes.len(),
+                );
             }
-        } else {
-            // SAFETY: bundle_writer was used with the same World across all cases in this function,
-            unsafe {
-                self.apply_templates_without_bundle_write(context, &mut bundle_writer, ())?;
-                // SAFETY: World is only used for component registration, which does not affect
-                // the entity location
-                let components = &mut context.entity.world_mut().components_registrator();
-                // This inserts empty RelationshipTarget collections to avoid archetype moves when then related entities are spawned
-                // It pre-allocates space in the collection to avoid reallocs as related entities are added.
-                for related in self.related.values() {
-                    (related.insert_relationship_target)(
-                        &mut bundle_writer,
-                        components,
-                        related.scenes.len(),
-                    );
-                }
-                (writer_ops)(context, &mut bundle_writer);
-                bundle_writer.write(context.entity);
-                self.apply_related(context, bundle_scratch)?;
-            }
-        };
+            (writer_ops)(context, &mut bundle_writer);
+            bundle_writer.write(context.entity);
+        }
+        self.apply_related(context, bundle_scratch)?;
 
         let entity = context.entity.id();
         context.entity.world_scope(|world| {
@@ -320,6 +267,8 @@ impl ResolvedScene {
         Ok(())
     }
 
+    /// Applies the templates of the cached scene, if there is one, and then the templates of this scene.
+    ///
     /// # Safety
     ///
     /// `bundle_writer` must either be empty or only contain components registered with the given
@@ -328,10 +277,33 @@ impl ResolvedScene {
         &self,
         context: &mut TemplateContext,
         bundle_writer: &mut BundleWriter,
-        skip_templates: impl SkipTemplate,
+        skip_templates: Option<&SkipTemplates>,
     ) -> Result<(), ApplySceneError> {
+        if let Some(cached) = &self.cached {
+            let resolved_cached = cached.resolved(context)?;
+            // SAFETY: the caller uses bundle_writer with the World of context
+            unsafe {
+                resolved_cached.scene.apply_templates_without_bundle_write(
+                    context,
+                    bundle_writer,
+                    // this will skip building / inserting templates that
+                    // have local copies in the current scene
+                    // (cached templates are copy-on-write)
+                    Some(&SkipTemplates {
+                        types: &cached.duplicate_templates,
+                        next: skip_templates,
+                    }),
+                )
+            }
+            .map_err(|e| ApplySceneError::CachedSceneApplyError {
+                cached: cached.handle.path().cloned(),
+                error: Box::new(e),
+            })?;
+        }
+
         for template in &self.component_templates {
-            if skip_templates.should_skip((**template).type_id()) {
+            if skip_templates.is_some_and(|skip| skip.should_skip((**template).as_any().type_id()))
+            {
                 continue;
             }
             // SAFETY: bundle_writer is used with the same World across all template.apply calls,
@@ -356,6 +328,12 @@ impl ResolvedScene {
         context: &mut TemplateContext,
         bundle_scratch: &mut BundleScratch,
     ) -> Result<(), ApplySceneError> {
+        if let Some(cached) = &self.cached {
+            let resolved_cached = cached.resolved(context)?;
+            resolved_cached
+                .scene
+                .apply_related(context, bundle_scratch)?;
+        }
         for related_resolved_scenes in self.related.values() {
             let target = context.entity.id();
             let TemplateContext {
@@ -418,8 +396,8 @@ impl ResolvedScene {
         &'a mut self,
         context: &mut ResolveContext,
     ) -> &'a mut T {
-        (self.get_or_insert_erased_template(context, TypeId::of::<T>(), || Box::new(T::default()))
-            as &mut dyn Any)
+        self.get_or_insert_erased_template(context, TypeId::of::<T>(), || Box::new(T::default()))
+            .as_any_mut()
             // PERF: this could be unchecked, given that we control what is stored here
             // The method isn't stable yet, and it would require making get_or_insert_erased_template unsafe
             .downcast_mut()
@@ -475,15 +453,16 @@ impl ResolvedScene {
         &'a mut self,
         context: &mut ResolveContext,
         type_id: TypeId,
-        default: fn() -> Box<dyn ErasedTemplate>,
+        default: impl FnOnce() -> Box<dyn ErasedTemplate>,
     ) -> &'a mut dyn ErasedTemplate {
         let mut is_cached = false;
         let index = self.template_indices.entry(type_id).or_insert_with(|| {
             let index = self.component_templates.len();
-            let value = if let Some(cached_patch) = &mut context.cached
+            let value = if let Some(cached_patch) = context.cached
                 && let Some(resolved_cached) = &cached_patch.resolved
-                && let Some(cached_template) =
-                    resolved_cached.scene.get_direct_erased_template(type_id)
+                && let Some(cached_template) = resolved_cached
+                    .scene
+                    .get_erased_template(type_id, context.patches)
             {
                 is_cached = true;
                 cached_template.clone_template()
@@ -514,6 +493,22 @@ impl ResolvedScene {
     pub fn get_direct_erased_template(&self, type_id: TypeId) -> Option<&dyn ErasedTemplate> {
         let index = self.template_indices.get(&type_id)?;
         Some(&*self.component_templates[*index])
+    }
+
+    /// Returns the [`ErasedTemplate`] for the given `type_id`, if it exists in this [`ResolvedScene`] or its cached scenes.
+    fn get_erased_template<'a>(
+        &'a self,
+        type_id: TypeId,
+        patches: &'a Assets<ScenePatch>,
+    ) -> Option<&'a dyn ErasedTemplate> {
+        self.get_direct_erased_template(type_id).or_else(|| {
+            let cached = patches.get(&self.cached.as_ref()?.handle)?;
+            cached
+                .resolved
+                .as_ref()?
+                .scene
+                .get_erased_template(type_id, patches)
+        })
     }
 
     /// Adds the `template` to the "back" of the [`ResolvedScene`] (it will applied later than earlier [`Template`]s).
@@ -552,6 +547,16 @@ impl ResolvedScene {
             .or_insert_with(RelatedResolvedScenes::new::<R>)
     }
 
+    /// Like [`Self::get_or_insert_related_resolved_scenes`], but for a relationship that is only known through reflection.
+    pub fn get_or_insert_reflected_related_resolved_scenes(
+        &mut self,
+        relationship_target: &ReflectRelationshipTarget,
+    ) -> &mut RelatedResolvedScenes {
+        self.related
+            .entry(relationship_target.relationship_type_id)
+            .or_insert_with(|| RelatedResolvedScenes::from_reflect(relationship_target))
+    }
+
     /// Configures this [`ResolvedScene`] to include the given [`ScenePatch`] cached.
     ///
     /// If this [`ResolvedScene`] already includes a cached scene, it will return [`CachedSceneError::MultipleCached`].
@@ -586,6 +591,28 @@ pub(crate) struct CachedSceneInfo {
     /// This is used to skip insertion of these types when applying the cached
     /// resolved scene.
     pub(crate) duplicate_templates: HashSet<TypeId>,
+}
+
+impl CachedSceneInfo {
+    fn resolved(
+        &self,
+        context: &TemplateContext,
+    ) -> Result<Arc<ResolvedSceneRoot>, ApplySceneError> {
+        let scene_patches = context.resource::<Assets<ScenePatch>>();
+        let Some(patch) = scene_patches.get(&self.handle) else {
+            return Err(ApplySceneError::MissingCachedScene {
+                path: self.handle.path().cloned(),
+                id: self.handle.id(),
+            });
+        };
+        patch
+            .resolved
+            .clone()
+            .ok_or_else(|| ApplySceneError::UnresolvedCachedScene {
+                path: self.handle.path().cloned(),
+                id: self.handle.id(),
+            })
+    }
 }
 
 /// The error returned by [`ResolvedScene::include_cached`].
@@ -680,43 +707,30 @@ impl core::fmt::Debug for RelatedResolvedScenes {
 impl RelatedResolvedScenes {
     /// Creates a new empty [`RelatedResolvedScenes`] for the given relationship type.
     pub fn new<R: Relationship>() -> Self {
+        Self::from_reflect(&<ReflectRelationshipTarget as CreateTypeData<
+            R::RelationshipTarget,
+        >>::create_type_data(()))
+    }
+
+    /// Creates a new empty [`RelatedResolvedScenes`] for a relationship that is only known through reflection.
+    pub fn from_reflect(relationship_target: &ReflectRelationshipTarget) -> Self {
         Self {
             scenes: Vec::new(),
-            insert_relationship: |bundle_writer, components_registrator, target| {
-                // SAFETY: caller ensures bundler_writer is always used with the same World
-                unsafe { bundle_writer.push_component(components_registrator, R::from(target)) };
-            },
-            insert_relationship_target: |bundle_writer, components_registrator, capacity| {
-                let relationship_target =
-                    <<R as Relationship>::RelationshipTarget as RelationshipTarget>::with_capacity(
-                        capacity,
-                    );
-                // SAFETY: caller ensures bundler_writer is always used with the same World
-                unsafe {
-                    bundle_writer.push_component(components_registrator, relationship_target);
-                };
-            },
-            relationship_name: core::any::type_name::<R>(),
+            insert_relationship: relationship_target.insert_relationship,
+            insert_relationship_target: relationship_target.insert_relationship_target,
+            relationship_name: relationship_target.relationship_name,
         }
     }
 }
 
-/// A filter to skip the template for a given `TypeId`
-trait SkipTemplate {
-    /// Returns true if the template with `type_id` should be skipped.
-    fn should_skip(&self, type_id: TypeId) -> bool;
+/// The types of the templates to skip in a cached scene, for each of the scenes that include it.
+struct SkipTemplates<'a> {
+    types: &'a HashSet<TypeId>,
+    next: Option<&'a SkipTemplates<'a>>,
 }
 
-impl SkipTemplate for &HashSet<TypeId> {
-    #[inline]
+impl SkipTemplates<'_> {
     fn should_skip(&self, type_id: TypeId) -> bool {
-        self.contains(&type_id)
-    }
-}
-
-impl SkipTemplate for () {
-    #[inline]
-    fn should_skip(&self, _type_id: TypeId) -> bool {
-        false
+        self.types.contains(&type_id) || self.next.is_some_and(|next| next.should_skip(type_id))
     }
 }
