@@ -5,7 +5,7 @@ use alloc::{
     string::{String, ToString},
     vec::Vec,
 };
-use core::cmp::Ordering;
+use core::{cmp::Ordering, mem};
 
 use bevy_app::Propagate;
 use bevy_camera::visibility::Visibility;
@@ -215,11 +215,12 @@ pub type EntityTreeSync = PanelSync<InspectorTreeView>;
 #[derive(Resource, Debug, Default)]
 pub struct TreeReveal(pub Option<Entity>);
 
-/// The filter the entity tree last applied, and the rows that were expanded before it.
+/// The filter the entity tree last applied, and the entities whose rows were expanded before it or
+/// before they left the tree.
 #[derive(Resource, Debug, Default)]
 pub struct EntityTreeFilterState {
     applied: String,
-    expanded_before: Option<HashSet<InspectableEntity>>,
+    expanded: HashSet<InspectableEntity>,
 }
 
 /// A panel listing the entities of the inspected world as an expandable tree.
@@ -355,12 +356,12 @@ pub fn inspector_tree_expanded(
     };
     if let Some(row) = row
         && !filter.0.trim().is_empty()
-        && let Some(expanded) = &mut filter_state.expanded_before
+        && !filter_state.applied.is_empty()
     {
         let inspected = InspectableEntity::new(row.inspected, row.source);
         match change.expanded {
-            true => expanded.insert(inspected),
-            false => expanded.remove(&inspected),
+            true => filter_state.expanded.insert(inspected),
+            false => filter_state.expanded.remove(&inspected),
         };
     }
     if !change.expanded {
@@ -410,7 +411,8 @@ pub(crate) fn sync_entity_tree_filter_input(
 /// A change to the filter forces a pass. Entering the filtered tree remembers the expanded rows,
 /// and clearing the filter expands those rows and the ancestors of the [`InspectorSelection`]
 /// again, and collapses the others. Rows expanded by a pass are populated in the same pass, so
-/// nested matches and restored rows show at once.
+/// nested matches and restored rows show at once. A row that leaves the tree while its entity exists
+/// is expanded again when it comes back.
 pub fn sync_entity_tree(world: &mut World) {
     let query = world
         .get_resource::<EntityTreeFilter>()
@@ -425,16 +427,17 @@ pub fn sync_entity_tree(world: &mut World) {
     let entering = state.applied.is_empty() && !query.is_empty();
     let leaving = !state.applied.is_empty() && query.is_empty();
     state.applied.clone_from(&query);
-    let mut restore = leaving.then(|| state.expanded_before.take().unwrap_or_default());
+    let mut restore = leaving.then(|| state.expanded.clone());
     if let Some(restore) = &mut restore {
         restore.extend(selection_ancestors(world));
     }
 
     if entering {
-        let expanded = expanded_rows(world);
-        world
-            .resource_mut::<EntityTreeFilterState>()
-            .expanded_before = Some(expanded);
+        let rows = world
+            .query_filtered::<Entity, With<InspectorEntityRow>>()
+            .iter(world)
+            .collect();
+        remember_expanded(world, rows);
     }
     sync_filtered_rows(world, &query, query_changed, restore.as_ref());
 }
@@ -463,6 +466,10 @@ fn sync_filtered_rows(
     // roots, so the inspected tree is the same for every pass of the loop below.
     let roots = Sources::new(world).roots();
     let filter = (!pattern.is_empty()).then(|| FilteredTree::new(world, &roots, &pattern));
+    let expanded = match filter {
+        Some(_) => HashSet::new(),
+        None => world.resource::<EntityTreeFilterState>().expanded.clone(),
+    };
     loop {
         let plan = plan_sync(
             world,
@@ -471,7 +478,17 @@ fn sync_filtered_rows(
             filter.as_ref(),
             query_changed,
             restore,
+            &expanded,
         );
+        if filter.is_none() && !plan.despawn.is_empty() {
+            let mut leaving = plan.despawn.clone();
+            let mut index = 0;
+            while let Some(row) = leaving.get(index) {
+                leaving.extend(world.get::<Children>(*row).into_iter().flatten());
+                index += 1;
+            }
+            remember_expanded(world, leaving);
+        }
         let descended = apply_sync(world, plan);
         rebuild_index(world);
         if !descended {
@@ -659,7 +676,7 @@ fn determine_sources_order(sources: &HashSet<InspectorSource>) -> Vec<InspectorS
 ///
 /// With `query_changed`, the ancestors of matches are expanded even if the user collapsed them.
 /// `restore` holds the entities whose rows to expand when the filter has just been cleared; the
-/// other rows are collapsed.
+/// other rows are collapsed. New rows of the entities in `expanded` start expanded.
 ///
 /// `tree_view` and `roots` are the same for every pass of a synchronization, so the caller
 /// computes them once.
@@ -673,6 +690,7 @@ fn plan_sync(
     filter: Option<&FilteredTree>,
     query_changed: bool,
     restore: Option<&HashSet<InspectableEntity>>,
+    expanded: &HashSet<InspectableEntity>,
 ) -> SyncPlan {
     let mut plan = SyncPlan::default();
     let mut rows = Vec::new();
@@ -712,7 +730,7 @@ fn plan_sync(
     let shown = ShownTree {
         sources: &sources,
         filter,
-        restore,
+        expanded: restore.unwrap_or(expanded),
     };
 
     for (source, roots) in roots {
@@ -919,7 +937,7 @@ impl FilteredTree {
 struct ShownTree<'a> {
     sources: &'a Sources<'a>,
     filter: Option<&'a FilteredTree>,
-    restore: Option<&'a HashSet<InspectableEntity>>,
+    expanded: &'a HashSet<InspectableEntity>,
 }
 
 impl ShownTree<'_> {
@@ -954,7 +972,7 @@ impl ShownTree<'_> {
     fn expands(&self, entity: &InspectableEntity) -> bool {
         match self.filter {
             Some(filter) => filter.parents.contains(entity),
-            None => self.restore.is_some_and(|restore| restore.contains(entity)),
+            None => self.expanded.contains(entity),
         }
     }
 }
@@ -1361,13 +1379,29 @@ fn selection_ancestors(world: &World) -> Vec<InspectableEntity> {
     ancestors
 }
 
-/// The inspected entities whose rows are expanded and populated.
-fn expanded_rows(world: &mut World) -> HashSet<InspectableEntity> {
-    world
-        .query_filtered::<&InspectorEntityRow, (With<Expanded>, With<InspectorRowPopulated>)>()
-        .iter(world)
-        .map(|row| InspectableEntity::new(row.inspected, row.source))
-        .collect()
+/// Remembers which of `rows` are expanded and populated, and forgets entities that no longer exist.
+fn remember_expanded(world: &mut World, rows: Vec<Entity>) {
+    let mut expanded = mem::take(&mut world.resource_mut::<EntityTreeFilterState>().expanded);
+    for row in rows {
+        let Ok(row) = world.get_entity(row) else {
+            continue;
+        };
+        let Some(shown) = row.get::<InspectorEntityRow>() else {
+            continue;
+        };
+        let inspected = InspectableEntity::new(shown.inspected, shown.source);
+        if row.contains::<Expanded>() && row.contains::<InspectorRowPopulated>() {
+            expanded.insert(inspected);
+        } else {
+            expanded.remove(&inspected);
+        }
+    }
+    let sources = Sources::new(world);
+    expanded.retain(|entity| {
+        let world = sources.get_world(entity.source);
+        world.is_some_and(|world| world.get_entity(entity.entity).is_ok())
+    });
+    world.resource_mut::<EntityTreeFilterState>().expanded = expanded;
 }
 
 /// Despawns every tree row, for when the inspected world is replaced and its entity ids no longer
@@ -1387,7 +1421,7 @@ pub(crate) fn clear_rows(world: &mut World) {
         *index = TreeRowIndex::default();
     }
     if let Some(mut state) = world.get_resource_mut::<EntityTreeFilterState>() {
-        state.expanded_before = None;
+        state.expanded.clear();
     }
 }
 
@@ -2326,6 +2360,48 @@ mod tests {
         let header = local_header(&header_rows(app.world(), tree)).unwrap();
         let label = row_label_entity(app.world(), header).unwrap();
         assert_eq!(app.world().get::<Text>(label).unwrap().0, "Mine");
+    }
+
+    #[test]
+    fn rows_that_come_back_are_expanded_as_they_were() {
+        let mut app = test_app();
+        let [(first, first_child), (second, second_child)] = ["First", "Second"].map(|name| {
+            let root = app.world_mut().spawn(Name::new(name)).id();
+            let child = app.world_mut().spawn(ChildOf(root)).id();
+            app.world_mut().spawn(ChildOf(child));
+            (root, child)
+        });
+        spawn_tree(&mut app);
+        let show = |app: &mut App, root| {
+            app.insert_resource(InspectorTreeRoots {
+                roots: vec![root],
+                label: String::new(),
+            });
+            sync(app);
+        };
+        show(&mut app, first);
+        expand(&mut app, first);
+        expand(&mut app, first_child);
+        show(&mut app, second);
+        assert!(!is_expanded(&app, second));
+        expand(&mut app, second);
+        show(&mut app, first);
+        assert!(is_expanded(&app, first) && is_expanded(&app, first_child));
+
+        let row = row_of(&app, first_child);
+        app.world_mut().entity_mut(row).remove::<Expanded>();
+        set_filter(&mut app, "none");
+        show(&mut app, second);
+        set_filter(&mut app, "");
+        assert!(is_expanded(&app, second) && !is_expanded(&app, second_child));
+        show(&mut app, first);
+        assert!(is_expanded(&app, first) && !is_expanded(&app, first_child));
+
+        app.world_mut().entity_mut(second).despawn();
+        show(&mut app, first);
+        set_filter(&mut app, "none");
+        let state = app.world().resource::<EntityTreeFilterState>();
+        assert_eq!(state.expanded.len(), 1);
     }
 
     #[test]
