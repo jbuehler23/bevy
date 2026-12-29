@@ -571,6 +571,7 @@ pub(crate) fn inspector_field_segment_activated(
     let selected = segment.0;
     emit_field_edit(
         child_of.parent(),
+        true,
         |current| match current {
             FieldValue::Variant {
                 variants,

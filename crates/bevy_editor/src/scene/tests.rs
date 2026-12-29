@@ -82,6 +82,7 @@ fn edit(app: &mut App, entity: Entity, component: &str, path: &str, value: Field
         component: component.into(),
         path: path.into(),
         value,
+        is_final: true,
     });
     app.world_mut().flush();
     app.update();

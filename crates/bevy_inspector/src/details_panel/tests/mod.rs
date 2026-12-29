@@ -195,6 +195,7 @@ fn edit_component<C: TypePath>(app: &mut App, entity: Entity, path: &str, value:
         component: C::type_path().to_string(),
         path: path.to_string(),
         value,
+        is_final: true,
     });
     app.world_mut().flush();
 }

@@ -253,6 +253,9 @@ pub struct FieldEdit {
     pub path: String,
     /// The value to write into the field.
     pub value: FieldValue,
+    /// Whether this ends the interaction, see [`ValueChange::is_final`](bevy_ui_widgets::ValueChange).
+    /// Typing into a text field never does.
+    pub is_final: bool,
 }
 
 /// The component field that a details panel widget edits.

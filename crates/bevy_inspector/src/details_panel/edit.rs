@@ -56,6 +56,7 @@ use crate::{InspectorDetails, InspectorSource, InspectorSources};
 /// widget only shows the new value once it is written back.
 pub(super) fn emit_field_edit(
     widget: Entity,
+    is_final: bool,
     value: impl FnOnce(&FieldValue) -> Option<FieldValue>,
     fields: &Query<&InspectorField>,
     index: &mut DetailsIndex,
@@ -86,6 +87,7 @@ pub(super) fn emit_field_edit(
         component: field.component.0.to_string(),
         path: field.path.clone(),
         value,
+        is_final,
     });
 }
 
@@ -99,6 +101,7 @@ pub(crate) fn inspector_field_bool_changed(
     let value = FieldValue::Bool(change.value);
     emit_field_edit(
         change.source,
+        change.is_final,
         |_| Some(value),
         &fields,
         &mut index,
@@ -118,6 +121,7 @@ macro_rules! number_changed_observer {
             let value = FieldValue::Number(NumericValue::$variant(change.value));
             emit_field_edit(
                 change.source,
+                change.is_final,
                 |_| Some(value),
                 &fields,
                 &mut index,
@@ -151,6 +155,7 @@ pub(crate) fn inspector_field_text_changed(
     let text = editable.value().to_string();
     emit_field_edit(
         widget,
+        false,
         |current| match current {
             FieldValue::Text(current) if *current == text => None,
             FieldValue::Color(_) => None,
@@ -219,6 +224,7 @@ fn commit_hex_color(
     let mut restore = None;
     emit_field_edit(
         widget,
+        true,
         |current| {
             let FieldValue::Color(stored) = current else {
                 return None;
@@ -252,6 +258,7 @@ pub(crate) fn inspector_field_color_changed(
     let value = change.value;
     emit_field_edit(
         change.source,
+        change.is_final,
         |current| match current {
             FieldValue::Color(stored) => edited_color(*stored, value),
             _ => Some(FieldValue::Color(value)),
@@ -294,6 +301,7 @@ pub(crate) fn inspector_field_variant_changed(
     let selected = option.0;
     emit_field_edit(
         change.source,
+        change.is_final,
         |current| match current {
             FieldValue::Variant { variants, .. } => Some(FieldValue::Variant {
                 variants: variants.clone(),
