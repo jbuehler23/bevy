@@ -129,7 +129,7 @@ fn a_field_edit_a_component_a_drag_and_a_delete_can_be_undone_and_redone() {
         let entry = bsn.node.entries.into_iter().next().unwrap();
         insert_entry(world, lamp, 0, entry)
             .then_some(())
-            .ok_or("not added")
+            .ok_or("not added".to_string())
     })
     .unwrap();
     app.update();
@@ -556,7 +556,7 @@ fn the_steps_of_a_plugin_are_undone_like_the_others() {
     let world = app.world_mut();
     edit_scene(world, lamp, SceneEdit::new("Two Lamps"), |world| {
         bevy_scene_document::duplicate_scene_entity(world, lamp).ok_or("no copy")?;
-        rename_scene_entity(world, lamp, "First").map_err(|_| "no name")
+        rename_scene_entity(world, lamp, "First").map_err(|error| error.to_string())
     })
     .unwrap();
     app.update();
@@ -567,4 +567,21 @@ fn the_steps_of_a_plugin_are_undone_like_the_others() {
     );
     assert!(undo_scene_edit(app.world_mut(), room).is_some());
     assert_eq!(text(&app, room), SCENE);
+}
+
+#[test]
+fn a_move_within_another_list_adds_no_children() {
+    let (mut app, _, _) = scene_app();
+    let text_before = "#Panel\ngame::Wires [ #First -- #Second ]\n";
+    let panel = open_scene(app.world_mut(), text_before).unwrap();
+    let [first, second] = [0, 1].map(|index| child(&app, panel, index));
+    app.world_mut().trigger(EntityRowDropped {
+        dragged: second,
+        target: first,
+        place: EntityRowPlace::Before,
+    });
+    app.world_mut().flush();
+    let moved = text(&app, panel);
+    assert!(!moved.contains("Children"), "{moved}");
+    assert!(moved.find("#Second") < moved.find("#First"), "{moved}");
 }

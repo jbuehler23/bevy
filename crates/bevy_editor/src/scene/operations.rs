@@ -533,10 +533,14 @@ impl Operation for MoveEntity {
                 if scene_root(world, parent) != scene_root(world, entity) {
                     return Err("The new parent is not in the same scene".to_string());
                 }
-                let mut place = place_inside(world, parent)?;
-                if let Some(list) = args.get::<usize>("list") {
-                    place.list = *list;
-                }
+                let mut place = match args.get::<usize>("list") {
+                    Some(list) => ScenePlace {
+                        parent,
+                        list: *list,
+                        index: usize::MAX,
+                    },
+                    None => place_inside(world, parent)?,
+                };
                 if let Some(index) = args.get::<usize>("index") {
                     place.index = *index;
                 }
