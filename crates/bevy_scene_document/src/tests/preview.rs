@@ -23,6 +23,32 @@ fn despawn(mut world: DeferredWorld, context: HookContext) {
 }
 
 #[test]
+fn a_scene_that_includes_itself_is_a_problem_until_it_is_repaired() {
+    for (files, cycle) in [
+        (vec![("a.bsn", ":\"a.bsn\" Pair(1)")], "a.bsn -> a.bsn"),
+        (
+            vec![("a.bsn", ":\"b.bsn\" Pair(1)"), ("b.bsn", ":\"a.bsn\"")],
+            "a.bsn -> b.bsn -> a.bsn",
+        ),
+        (
+            vec![("a.bsn", ":\"b.bsn\""), ("b.bsn", ":\"b.bsn\"")],
+            "b.bsn -> b.bsn",
+        ),
+    ] {
+        let mut fixture = Fixture::new(&files);
+        let root = fixture.open(":\"a.bsn\" #Root");
+        let problems = fixture.world().get::<SceneProblems>(root).unwrap();
+        let message = &problems.0[0].message;
+        assert!(message.contains("includes itself"), "{message}");
+        assert!(message.contains(cycle), "{message}");
+        fixture.write("b.bsn", "Mood::Calm");
+        fixture.write("a.bsn", "Pair(7)");
+        assert_eq!(fixture.get::<Pair>("Root"), Some(Pair(7, 0.0)));
+        assert!(fixture.world().get::<SceneProblems>(root).is_none());
+    }
+}
+
+#[test]
 fn an_entity_taken_out_of_the_preview_is_put_back() {
     let mut fixture = Fixture::new(&[]);
     fixture.open(SCENE);

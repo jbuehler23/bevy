@@ -4,11 +4,12 @@ use crate::{
 };
 use alloc::{
     boxed::Box,
+    format,
     string::{String, ToString},
     sync::Arc,
     vec::Vec,
 };
-use bevy_asset::{AssetServer, Assets, Handle, LoadState};
+use bevy_asset::{AssetId, AssetServer, Assets, Handle, LoadState};
 use bevy_bsn::types::{BsnEntry, BsnFields, BsnScene, BsnType, Location, Path};
 use bevy_ecs::{
     name::Name,
@@ -16,10 +17,11 @@ use bevy_ecs::{
     reflect::{AppTypeRegistry, ReflectFromTemplate, ReflectRelationshipTarget},
     template::ErasedTemplate,
 };
+use bevy_platform::collections::HashSet;
 use bevy_reflect::{Reflect, ReflectFromPtr, TypeRegistry};
 use bevy_scene::{
-    BsnConverter, DynamicSceneError, DynamicSceneErrorKind, ResolveContext, ResolveSceneError,
-    ResolvedScene, ResolvedSceneRoot, Scene, ScenePatch,
+    find_include_cycle, BsnConverter, DynamicSceneError, DynamicSceneErrorKind, ResolveContext,
+    ResolveSceneError, ResolvedScene, ResolvedSceneRoot, Scene, ScenePatch,
 };
 use core::any::TypeId;
 
@@ -72,10 +74,27 @@ impl Include {
             {
                 Some("A scene that this scene includes cannot be loaded".to_string())
             }
+            _ if loaded.is_none() => find_cycle(handle.id(), patches, &mut HashSet::default())
+                .map(|cycle| format!("The scene includes itself: {cycle}")),
             _ => None,
         };
         (loaded.or_else(|| self.scene.clone()), failure)
     }
+}
+
+/// Finds a scene that includes itself among the one with this id and those that it includes.
+fn find_cycle(
+    id: AssetId<ScenePatch>,
+    patches: &Assets<ScenePatch>,
+    visited: &mut HashSet<AssetId<ScenePatch>>,
+) -> Option<String> {
+    if !visited.insert(id) {
+        return None;
+    }
+    find_include_cycle(id, patches).or_else(|| {
+        let mut included = patches.get(id)?.dependencies.iter();
+        included.find_map(|handle| find_cycle(handle.id().try_typed().ok()?, patches, visited))
+    })
 }
 
 /// The path of the scene a node includes.
