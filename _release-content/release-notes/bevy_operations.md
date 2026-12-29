@@ -1,7 +1,7 @@
 ---
 title: Named operations
 authors: ["@jbuehler23"]
-pull_requests: [26838]
+pull_requests: [26838, 26839]
 ---
 
 The new `bevy_operations` crate is a layer tools register their commands with, so buttons, menus and extensions can run them by id.
@@ -39,4 +39,15 @@ app.add_plugins(OperationsPlugin)
 commands.run_operation_with::<MoveCamera>(
     OperationArgs::new().with("position", Vec3::new(0.0, 4.0, 8.0)),
 );
+```
+
+With `bevy_ui_widgets` enabled, a `RunOperation` component binds a button or menu item to an operation.
+Activating the widget runs the operation. While the operation cannot run, the widget gets `InteractionDisabled` and an `OperationUnavailableReason`, for the widget's styling to show.
+
+```rust
+commands.spawn((
+    Button,
+    RunOperation::new::<MoveCamera>()
+        .with_args(OperationArgs::new().with("position", Vec3::new(0.0, 4.0, 8.0))),
+));
 ```

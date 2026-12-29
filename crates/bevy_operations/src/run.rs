@@ -432,20 +432,7 @@ impl OperationsWorldExt for World {
         if check_available(self, || checked.id.clone(), checked.available, &args)? {
             return Ok(None);
         }
-        let Some(reason) = checked.reason else {
-            return Ok(None);
-        };
-        match self.run_system_with(reason, &args) {
-            Ok(reason) => Ok(reason),
-            Err(RegisteredSystemError::Skipped(_)) => Ok(None),
-            Err(RegisteredSystemError::SystemMissing(_)) => {
-                Err(OperationError::Poisoned(checked.id))
-            }
-            Err(source) => Err(OperationError::Reason {
-                id: checked.id,
-                source,
-            }),
-        }
+        ask_reason(self, || checked.id.clone(), checked.reason, &args)
     }
 }
 
@@ -540,6 +527,43 @@ fn checked(world: &World, id: &str, args: &mut OperationArgs) -> Result<Checked,
     })
 }
 
+/// Returns a copy of `args` checked against the parameters of the operation registered under
+/// `id`.
+#[cfg(feature = "ui")]
+pub(crate) fn checked_args(
+    world: &World,
+    id: &str,
+    args: &OperationArgs,
+) -> Result<OperationArgs, OperationError> {
+    let mut args = args.clone();
+    checked(world, id, &mut args)?;
+    Ok(args)
+}
+
+/// Returns whether the operation registered under `id` can run with `args`, which were already
+/// checked.
+#[cfg(feature = "ui")]
+pub(crate) fn available_with_checked(
+    world: &mut World,
+    id: &str,
+    args: &OperationArgs,
+) -> Result<bool, OperationError> {
+    let available = lookup(world, id)?.available;
+    check_available(world, || Cow::Owned(id.into()), available, args)
+}
+
+/// Returns the reason the operation registered under `id` gives for `args`, which were already
+/// checked, without running its `run_if` condition again.
+#[cfg(feature = "ui")]
+pub(crate) fn reason_with_checked(
+    world: &mut World,
+    id: &str,
+    args: &OperationArgs,
+) -> Result<Option<String>, OperationError> {
+    let reason = lookup(world, id)?.reason;
+    ask_reason(world, || Cow::Owned(id.into()), reason, args)
+}
+
 /// Runs the `run_if` condition, if any. A skipped condition counts as unavailable.
 fn check_available(
     world: &mut World,
@@ -555,6 +579,24 @@ fn check_available(
         Err(RegisteredSystemError::Skipped(_)) => Ok(false),
         Err(RegisteredSystemError::SystemMissing(_)) => Err(OperationError::Poisoned(id())),
         Err(source) => Err(OperationError::Availability { id: id(), source }),
+    }
+}
+
+/// Runs the reason system, if any. A skipped system gives no reason.
+fn ask_reason(
+    world: &mut World,
+    id: impl FnOnce() -> Cow<'static, str>,
+    reason: Option<SystemId<OperationInput, Option<String>>>,
+    args: &OperationArgs,
+) -> Result<Option<String>, OperationError> {
+    let Some(reason) = reason else {
+        return Ok(None);
+    };
+    match world.run_system_with(reason, args) {
+        Ok(reason) => Ok(reason),
+        Err(RegisteredSystemError::Skipped(_)) => Ok(None),
+        Err(RegisteredSystemError::SystemMissing(_)) => Err(OperationError::Poisoned(id())),
+        Err(source) => Err(OperationError::Reason { id: id(), source }),
     }
 }
 

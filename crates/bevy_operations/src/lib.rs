@@ -24,6 +24,9 @@
 //! [`OperationArgs`](args::OperationArgs), checks its availability, runs it and triggers
 //! [`OperationRan`](run::OperationRan).
 //!
+//! With the `ui` feature, a `RunOperation` component binds a button or menu item to an operation:
+//! activating it runs the operation, and it is disabled while the operation is unavailable.
+//!
 //! ```
 //! use bevy_app::App;
 //! use bevy_ecs::prelude::*;
@@ -62,6 +65,10 @@
 //!     .init_resource::<Brush>()
 //!     .register_operation::<GrowBrush>();
 //!
+//! #[cfg(feature = "ui")]
+//! app.world_mut()
+//!     .spawn((bevy_ui_widgets::Button, RunOperation::new::<GrowBrush>()));
+//!
 //! let world = app.world_mut();
 //! let args = OperationArgs::new().with("by", 2.0_f32);
 //! assert_eq!(
@@ -80,12 +87,16 @@ pub mod args;
 pub mod operation;
 pub mod registry;
 pub mod run;
+#[cfg(feature = "ui")]
+pub mod ui;
 
 #[cfg(test)]
 mod tests;
 
 /// The types and traits needed to declare, register and run operations.
 pub mod prelude {
+    #[cfg(feature = "ui")]
+    pub use crate::ui::{OperationUnavailableReason, RunOperation};
     pub use crate::{
         args::OperationArgs,
         operation::{
@@ -103,12 +114,15 @@ pub mod prelude {
 
 use bevy_app::{App, Plugin};
 
-/// Adds the [`Operations`](registry::Operations) registry.
+/// Adds the [`Operations`](registry::Operations) registry, and with the `ui` feature the
+/// `RunOperation` binding.
 #[derive(Default)]
 pub struct OperationsPlugin;
 
 impl Plugin for OperationsPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<registry::Operations>();
+        #[cfg(feature = "ui")]
+        ui::build(app);
     }
 }
