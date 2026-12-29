@@ -27,6 +27,34 @@ use crate::schemas::{
 /// The deepest nesting of a value. A schema can refer to itself.
 const MAX_DEPTH: usize = 64;
 
+/// The largest number of values that are built from a schema alone.
+const MAX_VALUES: usize = 1 << 16;
+
+/// The types around the one that is built from a schema alone, and the number of values so far. A type
+/// that contains itself or is too large is not followed.
+#[derive(Default)]
+struct Visited<'a> {
+    types: Vec<&'a str>,
+    values: usize,
+}
+
+impl<'a> Visited<'a> {
+    fn enter<T>(&mut self, ty: TypeSchema<'a>, visit: impl FnOnce(&mut Self) -> T) -> Option<T> {
+        let type_path = ty.type_path();
+        if self.types.len() >= MAX_DEPTH
+            || self.values >= MAX_VALUES
+            || self.types.contains(&type_path)
+        {
+            return None;
+        }
+        self.values += 1;
+        self.types.push(type_path);
+        let result = visit(self);
+        self.types.pop();
+        Some(result)
+    }
+}
+
 /// The JSON of a value that has no reflected form, or `None` for a value that is not known.
 #[derive(Reflect, Clone, Debug, Default, PartialEq)]
 #[reflect(opaque, Clone, Debug, PartialEq)]
@@ -44,8 +72,14 @@ pub fn json_to_dynamic(json: &Value, ty: TypeSchema<'_>) -> Box<dyn PartialRefle
 pub fn default_dynamic(ty: TypeSchema<'_>) -> Box<dyn PartialReflect> {
     match ty.default_value() {
         Some(json) => from_json(json, ty, 0),
-        None => unknown(ty, 0),
+        None => unknown_dynamic(ty),
     }
+}
+
+/// Builds a value of the type `ty` of which nothing is known. The structs in it have their fields, and
+/// everything else is an empty [`OpaqueJson`].
+fn unknown_dynamic(ty: TypeSchema<'_>) -> Box<dyn PartialReflect> {
+    unknown(ty, &mut Visited::default())
 }
 
 /// Builds `variant` with the default value of each field, or `None` if one of them has no known
@@ -186,38 +220,50 @@ fn clone_opaque(value: &dyn PartialReflect) -> Box<dyn PartialReflect> {
 /// list, or the first variant. Fields with a default have that. Returns `None` for a type that has
 /// no such value.
 pub fn starting_dynamic(ty: TypeSchema<'_>) -> Option<Box<dyn PartialReflect>> {
-    starting(ty, 0)
+    starting(ty, &mut Visited::default())
 }
 
-fn starting(ty: TypeSchema<'_>, depth: usize) -> Option<Box<dyn PartialReflect>> {
+fn starting<'a>(ty: TypeSchema<'a>, visited: &mut Visited<'a>) -> Option<Box<dyn PartialReflect>> {
     if let Some(json) = ty.default_value() {
-        return Some(from_json(json, ty, depth));
+        return Some(from_json(json, ty, 0));
     }
+    visited.enter(ty, |visited| starting_value(ty, visited))?
+}
+
+fn starting_value<'a>(
+    ty: TypeSchema<'a>,
+    visited: &mut Visited<'a>,
+) -> Option<Box<dyn PartialReflect>> {
     match ty.kind() {
-        _ if depth >= MAX_DEPTH => None,
         _ if ty.is_asset_handle() => Some(Box::new(String::new())),
         SchemaKind::Value => [Value::from(0), Value::from(false), Value::from("")]
             .iter()
             .find_map(|json| leaf(json, ty.type_path())),
         SchemaKind::Struct => {
             let mut value = DynamicStruct::default();
-            for (field, field_value) in starting_fields(ty.fields(), depth)? {
+            for (field, field_value) in starting_fields(ty.fields(), visited)? {
                 value.insert_boxed(field.name.into_owned(), field_value);
             }
             Some(concrete_color(Box::new(value), ty))
         }
         SchemaKind::TupleStruct => {
-            let fields = starting_fields(ty.fields(), depth)?;
+            let fields = starting_fields(ty.fields(), visited)?;
             Some(Box::new(tuple_struct(fields.into_iter())))
         }
         SchemaKind::List => Some(Box::new(DynamicList::default())),
         SchemaKind::Array => {
-            let item = starting(ty.items()?, depth + 1)?;
-            let items = (0..ty.length()?).map(|_| clone_dynamic(&*item));
+            let before = visited.values;
+            let item = starting(ty.items()?, visited)?;
+            let length = ty.length()?;
+            let size = (visited.values - before).max(1).checked_mul(length)?;
+            visited.values = before
+                .checked_add(size)
+                .filter(|values| *values <= MAX_VALUES)?;
+            let items = (0..length).map(|_| clone_dynamic(&*item));
             Some(Box::new(DynamicArray::new(items.collect())))
         }
         SchemaKind::Enum => ty.variants().find_map(|variant| {
-            let fields = starting_fields(variant.fields(), depth)?;
+            let fields = starting_fields(variant.fields(), visited)?;
             let value = DynamicEnum::new(variant.name, variant_value(variant, fields));
             Some(concrete_color(Box::new(value), ty))
         }),
@@ -227,11 +273,11 @@ fn starting(ty: TypeSchema<'_>, depth: usize) -> Option<Box<dyn PartialReflect>>
 
 fn starting_fields<'a>(
     fields: impl Iterator<Item = SchemaField<'a>>,
-    depth: usize,
+    visited: &mut Visited<'a>,
 ) -> Option<Vec<(SchemaField<'a>, Box<dyn PartialReflect>)>> {
     fields
         .map(|field| {
-            let value = starting(field.ty?, depth + 1)?;
+            let value = starting(field.ty?, visited)?;
             Some((field, value))
         })
         .collect()
@@ -266,7 +312,7 @@ fn from_json(json: &Value, ty: TypeSchema<'_>, depth: usize) -> Box<dyn PartialR
     }
     let field_value = |field: &SchemaField<'_>, json: Option<&Value>| match (field.ty, json) {
         (Some(ty), Some(json)) => from_json(json, ty, depth + 1),
-        (Some(ty), None) => unknown(ty, depth + 1),
+        (Some(ty), None) => unknown_dynamic(ty),
         (None, json) => Box::new(OpaqueJson(json.cloned())),
     };
     let item_values = || {
@@ -280,10 +326,10 @@ fn from_json(json: &Value, ty: TypeSchema<'_>, depth: usize) -> Box<dyn PartialR
         SchemaKind::Value => leaf(json, ty.type_path()).unwrap_or_else(opaque),
         SchemaKind::Struct => {
             if let Value::Array(items) = json {
-                let fits = leaf_count(ty, depth) == Some(items.len());
+                let fits = leaf_count(ty, &mut Visited::default()) == Some(items.len());
                 return match fits {
                     true => from_leaves(&mut items.iter(), ty),
-                    false => unknown(ty, depth),
+                    false => unknown_dynamic(ty),
                 };
             }
             let mut value = DynamicStruct::default();
@@ -357,7 +403,7 @@ fn enum_from_json(json: &Value, ty: TypeSchema<'_>, depth: usize) -> Option<Dyna
             };
             let value = match (field.ty, json) {
                 (Some(ty), Some(json)) => from_json(json, ty, depth + 1),
-                (Some(ty), None) => unknown(ty, depth + 1),
+                (Some(ty), None) => unknown_dynamic(ty),
                 (None, json) => Box::new(OpaqueJson(json.cloned())),
             };
             (field, value)
@@ -366,29 +412,30 @@ fn enum_from_json(json: &Value, ty: TypeSchema<'_>, depth: usize) -> Option<Dyna
     Some(DynamicEnum::new(name, variant_value(variant, fields)))
 }
 
-/// A value of which only the structs around the unknown parts are known.
-fn unknown(ty: TypeSchema<'_>, depth: usize) -> Box<dyn PartialReflect> {
-    let field_value = |field: &SchemaField<'_>| match field.ty {
-        Some(ty) => unknown(ty, depth + 1),
-        None => Box::new(OpaqueJson(None)),
-    };
-    match ty.kind() {
-        _ if depth >= MAX_DEPTH => Box::new(OpaqueJson(None)),
-        _ if ty.is_asset_handle() => Box::new(String::new()),
-        SchemaKind::Struct => {
-            let mut value = DynamicStruct::default();
-            for field in ty.fields() {
-                let field_value = field_value(&field);
-                value.insert_boxed(field.name.into_owned(), field_value);
-            }
-            Box::new(value)
-        }
-        SchemaKind::TupleStruct => Box::new(tuple_struct(ty.fields().map(|field| {
-            let value = field_value(&field);
+fn unknown<'a>(ty: TypeSchema<'a>, visited: &mut Visited<'a>) -> Box<dyn PartialReflect> {
+    let value = visited.enter(ty, |visited| {
+        let mut fields = ty.fields().map(|field| {
+            let value = match field.ty {
+                Some(ty) => unknown(ty, visited),
+                None => Box::new(OpaqueJson(None)),
+            };
             (field, value)
-        }))),
-        _ => Box::new(OpaqueJson(None)),
-    }
+        });
+        let value: Box<dyn PartialReflect> = match ty.kind() {
+            _ if ty.is_asset_handle() => Box::new(String::new()),
+            SchemaKind::Struct => {
+                let mut value = DynamicStruct::default();
+                for (field, field_value) in fields {
+                    value.insert_boxed(field.name.into_owned(), field_value);
+                }
+                Box::new(value)
+            }
+            SchemaKind::TupleStruct => Box::new(tuple_struct(&mut fields)),
+            _ => Box::new(OpaqueJson(None)),
+        };
+        value
+    });
+    value.unwrap_or_else(|| Box::new(OpaqueJson(None)))
 }
 
 /// Puts the fields at their index, with an unknown value for each one that the schema leaves out.
@@ -406,15 +453,15 @@ pub fn tuple_struct<'a>(
 }
 
 /// The number of values in a struct that is serialized as one flat array, such as a matrix.
-fn leaf_count(ty: TypeSchema<'_>, depth: usize) -> Option<usize> {
-    match ty.kind() {
+fn leaf_count<'a>(ty: TypeSchema<'a>, visited: &mut Visited<'a>) -> Option<usize> {
+    visited.enter(ty, |visited| match ty.kind() {
         SchemaKind::Value => Some(1),
-        SchemaKind::Struct | SchemaKind::TupleStruct if depth < MAX_DEPTH => ty
+        SchemaKind::Struct | SchemaKind::TupleStruct => ty
             .fields()
-            .map(|field| leaf_count(field.ty?, depth + 1))
+            .map(|field| leaf_count(field.ty?, visited))
             .sum(),
         _ => None,
-    }
+    })?
 }
 
 fn from_leaves<'j>(
@@ -646,6 +693,87 @@ mod tests {
             fields.field("inner").unwrap().reflect_ref(),
             ReflectRef::TupleStruct(_)
         ));
+    }
+
+    fn schema(name: &str, kind: SchemaKind, fields: &[(&str, &str)]) -> (String, Value) {
+        let property = |index: usize, ty: &str| {
+            let reference = format!("#/{ty}");
+            serde_json::json!({ "$ref": reference, "fieldIndex": index })
+        };
+        let named = fields.iter().enumerate();
+        let named = named.map(|(index, (name, ty))| (name.to_string(), property(index, ty)));
+        let schema = serde_json::json!({
+            "shortPath": name,
+            "typePath": name,
+            "kind": kind,
+            "properties": named.collect::<serde_json::Map<_, _>>(),
+        });
+        (name.to_owned(), schema)
+    }
+
+    fn registry(schemas: impl IntoIterator<Item = (String, Value)>) -> SchemaRegistry {
+        let schemas = schemas.into_iter();
+        SchemaRegistry::from_schemas(
+            schemas.map(|(name, schema)| (name, serde_json::from_value(schema).unwrap())),
+        )
+    }
+
+    #[test]
+    fn a_type_that_contains_itself_is_cut_off() {
+        let schemas = registry([
+            schema(
+                "Wide",
+                SchemaKind::Struct,
+                &[("a", "Wide"), ("b", "Wide"), ("c", "f32")],
+            ),
+            schema("f32", SchemaKind::Value, &[]),
+        ]);
+        let ty = schemas.get("Wide").unwrap();
+        let value = default_dynamic(ty);
+        let fields = value.reflect_ref().as_struct().unwrap();
+        for (_, field) in fields.iter_fields() {
+            assert_eq!(field.try_downcast_ref(), Some(&OpaqueJson(None)));
+        }
+        assert!(starting_dynamic(ty).is_none());
+        let flat = json_to_dynamic(&serde_json::json!([1.0, 2.0]), ty);
+        assert_eq!(flat.reflect_partial_eq(&*value), Some(true));
+    }
+
+    #[test]
+    fn a_type_with_too_many_parts_is_cut_off() {
+        let name = |level: usize| format!("Level{level}");
+        let schemas = registry((0..60).map(|level| {
+            let next = name(level + 1);
+            schema(
+                &name(level),
+                SchemaKind::Struct,
+                &[("a", &next), ("b", &next)],
+            )
+        }));
+        let ty = schemas.get("Level0").unwrap();
+        assert!(default_dynamic(ty).reflect_ref().as_struct().is_ok());
+        assert!(starting_dynamic(ty).is_none());
+
+        let mut array = schema("Array", SchemaKind::Array, &[]);
+        array.1["items"] = serde_json::json!({ "$ref": "#/f32" });
+        array.1["maxItems"] = Value::from(u64::MAX);
+        let schemas = registry([array, schema("f32", SchemaKind::Value, &[])]);
+        assert!(starting_dynamic(schemas.get("Array").unwrap()).is_none());
+    }
+
+    #[test]
+    fn a_field_index_that_is_too_large_is_ignored() {
+        let mut pair = schema("Pair", SchemaKind::TupleStruct, &[]);
+        pair.1["prefixItems"] = serde_json::json!([
+            { "$ref": "#/f32", "fieldIndex": 0 },
+            { "$ref": "#/f32", "fieldIndex": 3_000_000_000_u64 },
+        ]);
+        let schemas = registry([pair, schema("f32", SchemaKind::Value, &[])]);
+        let value = default_dynamic(schemas.get("Pair").unwrap());
+        assert_eq!(
+            value.reflect_ref().as_tuple_struct().unwrap().field_len(),
+            2
+        );
     }
 
     #[test]
