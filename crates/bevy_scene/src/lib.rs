@@ -921,14 +921,15 @@
 //! of the asset. A relationship target such as [`Children`] must be registered with [`ReflectRelationshipTarget`].
 //!
 //! Files do not support everything that the macro does. There are no expressions, function calls or observers, types with
-//! generic parameters cannot be written, and a value cannot refer to an entity by its name.
+//! generic parameters cannot be written, and a value cannot refer to an entity by its name. Brackets, braces and parentheses
+//! can be nested up to 48 levels deep.
 //!
 //! Patching a component in [`bsn!`] that was added by a file keeps the other fields of the file. A component that derives
 //! [`FromTemplate`], such as `Sprite`, is an exception. It is replaced as a whole, and a warning is logged. A component with a
 //! [`Template`] that is written by hand can avoid this with [`ReflectFromTemplate`] and [`ReflectTemplate`].
 //!
-//! When a file changes and asset hot-reloading is enabled, the [`ScenePatch`] is loaded again. Entities that were already
-//! spawned are not changed. An app can listen to the [`AssetEvent`]s of [`ScenePatch`] to spawn them again.
+//! When a file changes and asset hot-reloading is enabled, its [`ScenePatch`] is loaded again, and so are the files that
+//! include it. Entities that were already spawned are not changed. An app can listen to the [`AssetEvent`]s of [`ScenePatch`] to spawn them again.
 //!
 //! To convert parsed BSN without an asset, or to leave out entries that cannot be converted, see [`BsnConverter`].
 //!

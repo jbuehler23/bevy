@@ -37,4 +37,6 @@ struct Health {
 }
 ```
 
+When a file changes and asset hot-reloading is enabled, the file and all files that include it are loaded again.
+
 If a file cannot be loaded, the error names the file, the line and the column, and the type or field that is wrong.

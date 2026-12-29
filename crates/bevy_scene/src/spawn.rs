@@ -631,6 +631,7 @@ pub fn resolve_scene_patches(
     mut list_patches: ResMut<Assets<SceneListPatch>>,
     mut waiting: ResMut<WaitingScenes>,
 ) {
+    let mut resolved_files = HashMap::default();
     for event in events.read() {
         match *event {
             AssetEvent::Added { id } | AssetEvent::Modified { id } => {
@@ -654,6 +655,9 @@ pub fn resolve_scene_patches(
                         Ok(resolved) => {
                             let mut patch = patches.get_mut(id).unwrap();
                             patch.resolved = Some(Arc::new(resolved));
+                            if assets.get_path(id).is_some() {
+                                resolved_files.insert(id, resolved_files.len() + 1);
+                            }
                         }
                         Err(err) => match assets.get_path(id) {
                             Some(path) => error!("Failed to resolve scene '{path}': {err}"),
@@ -673,6 +677,9 @@ pub fn resolve_scene_patches(
             }
             _ => {}
         }
+    }
+    if !resolved_files.is_empty() {
+        reload_including_scenes(&resolved_files, &assets, &patches);
     }
     for event in list_events.read() {
         match *event {
@@ -703,6 +710,38 @@ pub fn resolve_scene_patches(
                 }
             }
             _ => {}
+        }
+    }
+}
+
+/// Loads the scenes again that include one of the given scenes, but were resolved before it. The value in `resolved_files` is
+/// the order in which the scenes were resolved.
+fn reload_including_scenes(
+    resolved_files: &HashMap<AssetId<ScenePatch>, usize>,
+    assets: &AssetServer,
+    patches: &Assets<ScenePatch>,
+) {
+    for (id, patch) in patches.iter() {
+        let order = resolved_files.get(&id).copied().unwrap_or(0);
+        let is_outdated = patch.dependencies.iter().any(|dependency| {
+            dependency
+                .id()
+                .try_typed::<ScenePatch>()
+                .is_ok_and(|included| {
+                    resolved_files
+                        .get(&included)
+                        .is_some_and(|included| *included > order)
+                })
+        });
+        let has_finished = patch.scene.is_none()
+            || assets
+                .get_recursive_dependency_load_state(id)
+                .is_some_and(|state| state.is_failed());
+        if is_outdated
+            && has_finished
+            && let Some(path) = assets.get_path(id)
+        {
+            assets.reload(path);
         }
     }
 }
