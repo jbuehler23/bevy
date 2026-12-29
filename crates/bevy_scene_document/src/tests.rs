@@ -517,6 +517,23 @@ fn added_moved_and_removed_entities_reach_the_preview() {
 }
 
 #[test]
+fn an_entity_is_not_moved_into_another_scene() {
+    let mut fixture = Fixture::new(&[]);
+    let first = fixture.open("#First\nChildren [\n    #Kept\n]\n");
+    let second = open_scene(fixture.world(), "#Second\nChildren [\n    #Other\n]\n").unwrap();
+    let texts = [first, second].map(|root| fixture.text(root));
+    let kept = fixture.scene("Kept");
+    let place = ScenePlace {
+        parent: second,
+        list: 0,
+        index: 0,
+    };
+    let moved = move_scene_entity(fixture.world(), kept, place);
+    assert_eq!(moved, Err(PlaceError::OtherScene));
+    assert_eq!([first, second].map(|root| fixture.text(root)), texts);
+}
+
+#[test]
 fn other_relationships_are_previewed() {
     let mut fixture = Fixture::new(&[]);
     fixture.open("#A LikedBy [#B -- #C] Children [#D]");

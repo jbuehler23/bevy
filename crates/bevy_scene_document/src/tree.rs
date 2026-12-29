@@ -69,6 +69,9 @@ pub enum PlaceError {
     /// The new parent is the entity itself or below it.
     #[error("An entity cannot be placed below itself")]
     BelowItself,
+    /// The new parent is in another open scene.
+    #[error("An entity cannot be moved into another scene")]
+    OtherScene,
     /// The parent has no such list.
     #[error("The entity has no scene list {0}")]
     MissingList(usize),
@@ -302,7 +305,7 @@ pub fn scene_place(world: &World, entity: Entity) -> Option<ScenePlace> {
 }
 
 /// Moves `entity`, with everything below it, to `place`. The index is the one it has afterwards, or
-/// the end of the list if it is larger.
+/// the end of the list if it is larger. An entity of an open scene stays in that scene.
 pub fn move_scene_entity(
     world: &mut World,
     entity: Entity,
@@ -328,6 +331,11 @@ pub fn move_scene_entity(
             return Err(PlaceError::BelowItself);
         }
         above = world.get::<ChildOf>(ancestor).map(ChildOf::parent);
+    }
+    if let Some(root) = scene_root(world, entity)
+        && scene_root(world, parent).is_some_and(|other| other != root)
+    {
+        return Err(PlaceError::OtherScene);
     }
     let mut siblings = entities_in_list(world, parent, list);
     siblings.retain(|sibling| *sibling != entity);
