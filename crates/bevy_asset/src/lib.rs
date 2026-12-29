@@ -592,6 +592,7 @@ pub trait AssetApp {
     /// * Registering the [`Asset`] in the [`AssetServer`]
     /// * Initializing the [`AssetEvent`] resource for the [`Asset`]
     /// * Adding other relevant systems and resources for the [`Asset`]
+    /// * Registering [`Handle<A>`] with [`ReflectHandle`] type data
     /// * Ignoring schedule ambiguities in [`Assets`] resource. Any time a system takes
     ///   mutable access to this resource this causes a conflict, but they rarely actually
     ///   modify the same underlying asset.
@@ -677,6 +678,7 @@ impl AssetApp for App {
             .add_message::<AssetEvent<A>>()
             .add_message::<AssetLoadFailedEvent<A>>()
             .register_type::<Handle<A>>()
+            .register_type_data::<Handle<A>, ReflectHandle>()
             .add_systems(
                 PostUpdate,
                 Assets::<A>::asset_events
@@ -702,8 +704,12 @@ impl AssetApp for App {
             type_registry.register::<HandleTemplate<A>>();
             type_registry.register_type_data::<A, ReflectAsset>();
             type_registry.register_type_data::<Handle<A>, ReflectHandle>();
-            type_registry
-                .register_type_conversion::<String, HandleTemplate<A>, _>(|s| Ok(s.into()));
+            type_registry.register_type_conversion(|path: String| {
+                match AssetPath::try_parse(&path) {
+                    Ok(path) => Ok(HandleTemplate::<A>::Path(path.into_owned())),
+                    Err(_) => Err(path),
+                }
+            });
         }
 
         self

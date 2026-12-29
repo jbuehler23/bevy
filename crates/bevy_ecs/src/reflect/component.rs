@@ -59,6 +59,7 @@
 
 use super::from_reflect_with_fallback;
 use crate::{
+    bundle::BundleWriter,
     change_detection::Mut,
     component::{ComponentId, ComponentMutability},
     entity::{Entity, EntityMapper},
@@ -70,8 +71,10 @@ use crate::{
     },
 };
 use alloc::boxed::Box;
+use bevy_ptr::OwningPtr;
 use bevy_reflect::{CreateTypeData, FromReflect, PartialReflect, Reflect, TypePath, TypeRegistry};
 use bevy_utils::prelude::DebugName;
+use core::{mem::ManuallyDrop, ptr::NonNull};
 
 /// A struct used to operate on reflected [`Component`] trait of a type.
 ///
@@ -286,6 +289,48 @@ impl ReflectComponent {
         (self.0.register_component)(world)
     }
 
+    /// Pushes a reflected [`Component`] value to a [`BundleWriter`], like [`BundleWriter::push_component`].
+    ///
+    /// # Panics
+    ///
+    /// Panics if `component` is not a value of this [`Component`] type.
+    ///
+    /// # Safety
+    ///
+    /// `world` must be the World that `bundle_writer` has been and will be used with.
+    pub unsafe fn push_to_bundle(
+        &self,
+        world: &mut World,
+        bundle_writer: &mut BundleWriter,
+        component: Box<dyn Reflect>,
+    ) {
+        let world_id = world.id();
+        let id = self.register_component(world);
+        assert_eq!(
+            world.id(),
+            world_id,
+            "registering a component must not replace the World"
+        );
+        let info = world.components().get_info(id).unwrap();
+        assert_eq!(
+            info.type_id(),
+            Some((*component).type_id()),
+            "`{}` is not a value of the component `{}`",
+            component.reflect_type_path(),
+            info.name(),
+        );
+        let component = Box::into_raw(component) as *mut ManuallyDrop<dyn Reflect>;
+        // SAFETY: the pointer comes from a `Box`, and `ManuallyDrop` does not change the layout of the value.
+        let mut component = unsafe { Box::from_raw(component) };
+        let ptr = NonNull::from(&mut *component).cast::<u8>();
+        // SAFETY:
+        // - `ptr` points to a valid value. Its type is the type of the component `id`, as checked above, so the layout
+        //   and the drop function of the component match the value
+        // - the value is not used after this, and `ManuallyDrop` only frees its memory
+        // - the caller passes the World of `bundle_writer` as `world`, and `id` is from it
+        unsafe { bundle_writer.push_component_by_id(id, OwningPtr::new(ptr), info.layout()) };
+    }
+
     /// Create a custom implementation of [`ReflectComponent`].
     ///
     /// This is an advanced feature,
@@ -429,9 +474,12 @@ impl<C: Component + Reflect + TypePath> CreateTypeData<C> for ReflectComponent {
 
 #[cfg(test)]
 mod tests {
-    use super::ReflectComponentError;
-    use crate::{component::Component, prelude::ReflectComponent, world::World};
-    use bevy_reflect::{Reflect, TypeRegistry};
+    use super::{ReflectComponentError, ReflectComponentFns};
+    use crate::{
+        bundle::BundleScratch, component::Component, prelude::ReflectComponent, world::World,
+    };
+    use alloc::{boxed::Box, sync::Arc};
+    use bevy_reflect::{CreateTypeData, Reflect, TypeRegistry};
     use bevy_utils::prelude::DebugName;
 
     #[test]
@@ -470,5 +518,82 @@ mod tests {
             ))
         );
         assert_eq!(world.get::<Fixed>(entity).unwrap().0, 1);
+    }
+
+    #[test]
+    #[should_panic(expected = "registering a component must not replace the World")]
+    fn reflected_components_are_registered_with_the_world_of_the_bundle() {
+        #[derive(Component, Reflect)]
+        #[reflect(Component)]
+        struct Number(u32);
+
+        let mut functions = ReflectComponentFns::new::<Number>();
+        functions.register_component = |world| {
+            *world = World::new();
+            world.register_component::<Number>()
+        };
+        let mut world = World::new();
+        let mut scratch = BundleScratch::default();
+        // SAFETY: the writer is only used with `world`
+        unsafe {
+            ReflectComponent::new(functions).push_to_bundle(
+                &mut world,
+                &mut scratch.writer(),
+                Box::new(Number(1)),
+            );
+        }
+    }
+
+    #[test]
+    fn reflected_components_in_a_bundle_are_moved() {
+        #[derive(Component, Reflect)]
+        #[reflect(Component)]
+        struct Shared(#[reflect(ignore)] Arc<()>, u64);
+
+        #[derive(Component, Reflect)]
+        #[reflect(Component)]
+        struct Empty;
+
+        let reflect_shared = <ReflectComponent as CreateTypeData<Shared>>::create_type_data(());
+        let reflect_empty = <ReflectComponent as CreateTypeData<Empty>>::create_type_data(());
+        let shared = Arc::new(());
+        let mut world = World::new();
+        let mut scratch = BundleScratch::default();
+        let mut writer = scratch.writer();
+        // SAFETY: `writer` is only used with `world`
+        let entity = unsafe {
+            reflect_shared.push_to_bundle(
+                &mut world,
+                &mut writer,
+                Box::new(Shared(shared.clone(), 7)),
+            );
+            reflect_empty.push_to_bundle(&mut world, &mut writer, Box::new(Empty));
+            let mut entity = world.spawn_empty();
+            writer.write(&mut entity);
+            entity.id()
+        };
+        assert_eq!(Arc::strong_count(&shared), 2);
+        let Shared(moved, number) = world.get::<Shared>(entity).unwrap();
+        assert!(Arc::ptr_eq(moved, &shared));
+        assert_eq!(*number, 7);
+        assert!(world.entity(entity).contains::<Empty>());
+        world.despawn(entity);
+        assert_eq!(Arc::strong_count(&shared), 1);
+    }
+
+    #[test]
+    #[should_panic(expected = "is not a value of the component")]
+    fn reflected_components_of_another_type_are_rejected() {
+        #[derive(Component, Reflect)]
+        #[reflect(Component)]
+        struct A;
+
+        let reflect = <ReflectComponent as CreateTypeData<A>>::create_type_data(());
+        let mut world = World::new();
+        let mut scratch = BundleScratch::default();
+        // SAFETY: the writer is only used with `world`
+        unsafe {
+            reflect.push_to_bundle(&mut world, &mut scratch.writer(), Box::new(1u32));
+        }
     }
 }

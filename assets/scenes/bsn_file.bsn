@@ -1,0 +1,33 @@
+// A file describes one entity. Everything else is related to it.
+#Scene
+Transform
+Visibility::Visible
+Children [
+    #Camera
+    Camera3d
+    Transform {
+        translation: Vec3 { x: 0.0, y: 0.6, z: 1.6 },
+        rotation: Quat { x: -0.13, y: 0.0, z: 0.0, w: 0.9915 },
+    }
+    --
+    #Sun
+    DirectionalLight {
+        illuminance: 8000.0,
+        shadow_maps_enabled: true,
+    }
+    Transform {
+        rotation: Quat { x: -0.35, y: 0.35, z: 0.13, w: 0.86 },
+    }
+    --
+    #Helmet
+    WorldAssetRoot("models/FlightHelmet/FlightHelmet.gltf#Scene0")
+    // The type of this component is in the code of the example.
+    Patrol {
+        speed: 0.4,
+        points: [
+            Vec3 { x: -0.4 },
+            Vec3 { x: 0.4 },
+            Vec3 { y: 0.3 },
+        ],
+    }
+]

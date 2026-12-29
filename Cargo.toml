@@ -3281,6 +3281,17 @@ description = "Demonstrates how to use BSN to compose scenes"
 category = "Scene"
 wasm = true
 
+[[example]]
+name = "bsn_file"
+path = "examples/scene/bsn_file.rs"
+doc-scrape-examples = true
+
+[package.metadata.example.bsn_file]
+name = "BSN file"
+description = "Demonstrates how to load a scene from a `.bsn` file"
+category = "Scene"
+wasm = true
+
 # Shaders
 [[package.metadata.example_category]]
 name = "Shaders"
