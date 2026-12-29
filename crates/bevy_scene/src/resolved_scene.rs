@@ -11,7 +11,7 @@ use bevy_ecs::{
     template::{
         FromTemplate, SceneEntityReference, SceneEntityReferences, Template, TemplateContext,
     },
-    world::{EntityWorldMut, World},
+    world::{EntityWorldMut, World, WorldId},
 };
 use bevy_platform::collections::HashSet;
 use bevy_reflect::CreateTypeData;
@@ -390,23 +390,23 @@ impl ResolvedScene {
             })?;
         }
 
+        let world_id = context.entity.world().id();
         for template in &self.component_templates {
             if skip_templates.is_some_and(|skip| skip.should_skip(override_id(&**template))) {
                 continue;
             }
             // SAFETY: bundle_writer is used with the same World across all template.apply calls,
-            // and the next bundle_writer.write call
-            unsafe {
-                template
-                    .apply(context, bundle_writer)
-                    .map_err(ApplySceneError::TemplateBuildError)?;
-            }
+            // and the next bundle_writer.write call. If a template replaces the World, the assertion below
+            // panics before the components are written or dropped
+            let result = unsafe { template.apply(context, bundle_writer) };
+            assert_same_world(context, world_id);
+            result.map_err(ApplySceneError::TemplateBuildError)?;
         }
 
         for template in &self.bundle_templates {
-            template
-                .apply(context)
-                .map_err(ApplySceneError::TemplateBuildError)?;
+            let result = template.apply(context);
+            assert_same_world(context, world_id);
+            result.map_err(ApplySceneError::TemplateBuildError)?;
         }
         Ok(())
     }
@@ -731,6 +731,16 @@ impl core::fmt::Debug for CachedSceneInfo {
     }
 }
 
+/// Panics if a template has replaced the World of `context`. This must be checked before an error of the template is returned,
+/// as the components that are not written yet are dropped then.
+fn assert_same_world(context: &TemplateContext, world_id: WorldId) {
+    assert_eq!(
+        context.entity.world().id(),
+        world_id,
+        "a template must not replace the World"
+    );
+}
+
 /// The error returned by [`ResolvedScene::include_cached`].
 #[derive(Error, Debug)]
 pub enum CachedSceneError {
@@ -846,16 +856,64 @@ mod tests {
     #[derive(Component)]
     struct Number(u32);
 
+    fn other_entity() -> EntityWorldMut<'static> {
+        Box::leak(Box::new(World::new())).spawn_empty()
+    }
+
+    fn spawn(scene: ResolvedScene) {
+        let _ = ResolvedSceneRoot { scene }.spawn(&mut World::new());
+    }
+
     #[test]
-    #[should_panic(expected = "a template must not replace the entity")]
-    fn templates_that_change_the_world_are_rejected() {
+    #[should_panic(expected = "a template must not replace the World")]
+    fn component_templates_cannot_replace_the_world() {
         let mut scene = ResolvedScene::default();
         scene.push_template(template(|context| {
-            let other: &'static mut World = Box::leak(Box::new(World::new()));
-            *context.entity = other.spawn_empty();
+            *context.entity = other_entity();
             Ok(Number(1))
         }));
-        let _ = ResolvedSceneRoot { scene }.spawn(&mut World::new());
+        spawn(scene);
+    }
+
+    #[test]
+    #[should_panic(expected = "a template must not replace the World")]
+    fn failing_templates_cannot_replace_the_world() {
+        let mut scene = ResolvedScene::default();
+        scene.push_template(template(|_| Ok(Number(1))));
+        scene.push_template(template(|context| -> Result<Number> {
+            context.entity.world_scope(|world| *world = World::new());
+            Err("no number".into())
+        }));
+        spawn(scene);
+    }
+
+    #[test]
+    #[should_panic(expected = "a template must not replace the World")]
+    fn bundle_templates_cannot_replace_the_world() {
+        let mut scene = ResolvedScene::default();
+        scene.push_template(template(|_| Ok(Number(1))));
+        scene.push_bundle_template(template(|context| {
+            *context.entity = other_entity();
+            Ok(())
+        }));
+        spawn(scene);
+    }
+
+    #[test]
+    #[should_panic(expected = "a template must not replace the World")]
+    fn scene_effects_cannot_replace_the_world() {
+        struct Replace;
+
+        impl SceneEffect for Replace {
+            unsafe fn apply(self, context: &mut TemplateContext, _: &mut BundleWriter) {
+                *context.entity = other_entity();
+            }
+        }
+
+        let mut scene = ResolvedScene::default();
+        scene.push_template(template(|_| Ok(Number(1))));
+        scene.push_template(template(|_| Ok(Replace)));
+        spawn(scene);
     }
 
     #[test]

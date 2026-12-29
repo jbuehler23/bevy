@@ -598,8 +598,12 @@ pub trait ErasedTemplate: Any + Send + Sync {
     ///
     /// # Safety
     ///
-    /// `bundle_writer` must always be used with the same World that is stored in `context`. This
-    /// is intended to be used by a scene system in a scoped / controlled / easily verifiable context.
+    /// `bundle_writer` must either be empty or only contain components registered with the World of `context`.
+    ///
+    /// Safe code can replace the World of `context`. If it is another one after this call, the components in `bundle_writer`
+    /// must not be written or dropped.
+    ///
+    /// This is intended to be used by a scene system in a scoped / controlled / easily verifiable context.
     /// If you are calling it outside of that context, you are almost certainly doing something wrong!
     unsafe fn apply(
         &self,
@@ -627,14 +631,8 @@ impl<T: Template<Output: SceneEffect> + Send + Sync + 'static> ErasedTemplate fo
         context: &mut TemplateContext,
         bundle_writer: &mut BundleWriter,
     ) -> Result<(), BevyError> {
-        let world_id = context.entity.world().id();
         let output = self.build_template(context)?;
-        assert_eq!(
-            context.entity.world().id(),
-            world_id,
-            "a template must not replace the entity with an entity of another World"
-        );
-        // SAFETY: the caller only uses `bundle_writer` with the World of `context`, which is the same after `build_template`
+        // SAFETY: the caller follows the contract of this function, which is the same
         unsafe { output.apply(context, bundle_writer) };
         Ok(())
     }
@@ -658,12 +656,12 @@ impl<T: Template<Output: SceneEffect> + Send + Sync + 'static> ErasedTemplate fo
 
 /// Something that has an effect on the final applied scene. This is usually a [`Component`].
 pub trait SceneEffect {
-    /// Applies the scene effect to the current context.
+    /// Applies the scene effect to the current context. This must not replace the entity of `context`.
     ///
     /// # Safety
     ///
-    /// `bundle_writer` must either be empty or only contain components registered with the World of `context`,
-    /// and it must be written to an entity of that World.
+    /// `bundle_writer` must only contain components that were pushed for `context`. If the World of `context` is not the one
+    /// that they were registered with, before or after this call, they must not be written or dropped.
     unsafe fn apply(self, context: &mut TemplateContext, bundle_writer: &mut BundleWriter);
 
     /// The type of the [`Component`] this effect adds, if it is one. A scene that includes another scene uses this to
@@ -688,7 +686,7 @@ impl<C: Component> SceneEffect for C {
     unsafe fn apply(self, context: &mut TemplateContext, bundle_writer: &mut BundleWriter) {
         // SAFETY: world_mut is only used to register components, which does not affect entity location
         let mut components = unsafe { context.entity.world_mut().components_registrator() };
-        // SAFETY: The caller verifies that `bundle_writer` is always used with the same World.
+        // SAFETY: The caller only uses the components in `bundle_writer` if they are all registered with the same World.
         unsafe { bundle_writer.push_component(&mut components, self) };
     }
 
