@@ -6,7 +6,7 @@ use crate::{
         BsnValue, Comment, Commented, Path,
     },
 };
-use core::fmt::Write;
+use core::{fmt::Write, mem};
 use thiserror::Error;
 
 const MAX_WIDTH: usize = 100;
@@ -20,9 +20,6 @@ pub enum PrintError {
     /// A path has no segments.
     #[error("A path must have at least one segment")]
     EmptyPath,
-    /// A path starts with `::` in a value, or right after a type without fields.
-    #[error("The path `::{0}` cannot start with `::` at its position")]
-    LeadingColon(String),
     /// A float is infinite or not a number.
     #[error("{0} is not a finite number")]
     NonFiniteFloat(f64),
@@ -34,7 +31,8 @@ pub enum PrintError {
 impl BsnRoot {
     /// Prints the scene as BSN text. A parsed scene prints as text that parses to an equal scene.
     ///
-    /// A [`BsnType::variant`] is printed as the last segment of the type's path.
+    /// A [`BsnType::variant`] is printed as the last segment of the type's path. The `::` at the start of a path is left out
+    /// in a value and after a type without fields, where it would not be read as the start of the path.
     pub fn to_text(&self) -> Result<String, PrintError> {
         let mut printer = Printer::default();
         printer.bsn(&self.0)?;
@@ -49,6 +47,8 @@ impl BsnRoot {
 struct Printer {
     text: String,
     depth: usize,
+    /// Leaves out the `::` at the start of the next path.
+    skip_leading_colon: bool,
     /// Keeps everything on the current line, and sets `overflows` if that is not possible.
     single_line: bool,
     overflows: bool,
@@ -159,15 +159,7 @@ impl Printer {
         self.comment_lines(&bsn.comments.before)?;
         let mut after_unit_type = false;
         for entry in &bsn.entries {
-            if after_unit_type
-                && let BsnEntry::FromTemplatePatch(BsnType { path, .. })
-                | BsnEntry::RelatedSceneList {
-                    relationship_target_path: path,
-                    ..
-                } = &entry.node
-            {
-                reject_leading_colon(path)?;
-            }
+            self.skip_leading_colon = after_unit_type;
             self.item(entry, "")?;
             after_unit_type = matches!(
                 &entry.node,
@@ -255,7 +247,7 @@ impl Printer {
             BsnValue::Bool(value) => self.display(format_args!("{value}")),
             BsnValue::String(value) => self.string(value),
             BsnValue::Type(value) => {
-                reject_leading_colon(&value.path)?;
+                self.skip_leading_colon = true;
                 self.bsn_type(value, inside)?;
             }
             BsnValue::List(items) => self.items(['[', ']'], "", items, inside)?,
@@ -323,8 +315,10 @@ impl Printer {
         if path.segments.is_empty() {
             return Err(PrintError::EmptyPath);
         }
+        let skip_leading_colon = mem::take(&mut self.skip_leading_colon);
+        let has_leading_colon = path.leading_colon && !skip_leading_colon;
         for (index, segment) in path.segments.iter().enumerate() {
-            if index > 0 || path.leading_colon {
+            if index > 0 || has_leading_colon {
                 self.text.push_str("::");
             }
             self.ident(&segment.ident.0)?;
@@ -377,13 +371,6 @@ impl Printer {
         let line_start = self.text.rfind('\n').map_or(0, |index| index + 1);
         self.text[line_start..].chars().count()
     }
-}
-
-fn reject_leading_colon(path: &Path) -> Result<(), PrintError> {
-    if path.leading_colon {
-        return Err(PrintError::LeadingColon(path.to_type_path()));
-    }
-    Ok(())
 }
 
 #[cfg(test)]
@@ -588,20 +575,31 @@ Children [
             print_value(BsnValue::Float(f64::INFINITY)),
             Err(PrintError::NonFiniteFloat(f64::INFINITY))
         );
+    }
+
+    #[test]
+    fn a_leading_colon_is_left_out_where_it_cannot_be_read() {
         let global = BsnType::path(Path {
             leading_colon: true,
             ..Path::from(["b", "B"])
         });
+        let unit = BsnEntry::FromTemplatePatch(BsnType::path(["A"]));
+        let entry = BsnEntry::FromTemplatePatch(global.clone());
         assert_eq!(
-            print_value(BsnValue::Type(global.clone())),
-            Err(PrintError::LeadingColon("b::B".to_string()))
+            print_value(BsnValue::Type(global.clone())).unwrap(),
+            "A(b::B)\n"
         );
         assert_eq!(
-            print_entries(vec![
-                BsnEntry::FromTemplatePatch(BsnType::path(["A"])),
-                BsnEntry::FromTemplatePatch(global),
-            ]),
-            Err(PrintError::LeadingColon("b::B".to_string()))
+            print_entries(vec![unit.clone(), entry.clone()]).unwrap(),
+            "A\nb::B\n"
+        );
+        assert_eq!(
+            print_entries(vec![entry, BsnEntry::Name("C".into()), unit]).unwrap(),
+            "::b::B\n#C\nA\n"
+        );
+        assert_prints(
+            "A(1) ::b::B [ ::c::C ] ::d::D",
+            "A(1)\n::b::B [\n    ::c::C\n]\n::d::D\n",
         );
     }
 
