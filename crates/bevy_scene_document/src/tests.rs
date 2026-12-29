@@ -15,7 +15,7 @@ use bevy_asset::{
 use bevy_bsn::types::{BsnEntry, BsnType, BsnValue, Location};
 use bevy_ecs::{prelude::*, reflect::AppTypeRegistry};
 use bevy_reflect::{prelude::*, Reflect};
-use bevy_scene::ScenePlugin;
+use bevy_scene::{ScenePlugin, UnresolvedEntries};
 use core::any::TypeId;
 use std::{collections::HashMap, path::Path};
 
@@ -110,7 +110,17 @@ struct Fixture {
 
 impl Fixture {
     fn new(files: &[(&'static str, &str)]) -> Self {
+        Self::from_app(App::new(), files)
+    }
+
+    /// An app that loads the scenes of `files` without the types it does not have.
+    fn leaving_out(files: &[(&'static str, &str)]) -> Self {
         let mut app = App::new();
+        app.insert_resource(UnresolvedEntries::LeaveOut);
+        Self::from_app(app, files)
+    }
+
+    fn from_app(mut app: App, files: &[(&'static str, &str)]) -> Self {
         let dir = Dir::default();
         for (path, text) in files {
             dir.insert_asset_text(Path::new(path), text);

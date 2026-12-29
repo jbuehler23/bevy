@@ -196,13 +196,21 @@ impl Fixture {
         (fixture, root)
     }
 
+    /// An app that shows scenes with the types of the [`Program`], which it does not have.
+    fn of_program(files: &[(&'static str, &str)]) -> Self {
+        let mut fixture = Self::leaving_out(files);
+        fixture.world().insert_resource(program().describe());
+        fixture
+    }
+
     fn set<C: TypePath>(
         &mut self,
         root: Entity,
         path: &str,
         value: &dyn PartialReflect,
     ) -> Result<bool, EditSceneError> {
-        let edited = edit_scene_component(self.world(), root, &described::<C>(), |component| {
+        let ty = described::<C>();
+        let edited = set_scene_field(self.world(), root, &ty, path, |component| {
             path.reflect_element_mut(component).unwrap().apply(value);
         });
         self.update();
@@ -589,4 +597,93 @@ fn components_are_added_and_removed() {
         );
     }
     assert_eq!(fixture.text(root), text);
+}
+
+const BASE: &str =
+    "Lamp { small: 3.0, spare: Bulb { power: 3.0 }, limit: 2.0 } Triple(5.0, 5, \"x\")";
+
+#[test]
+fn an_included_scene_is_the_base_of_a_described_component() {
+    let files = [
+        ("inner.bsn", "Lamp { on: false, small: 9.0 }"),
+        ("base.bsn", &*format!(":\"inner.bsn\" {BASE}")),
+    ];
+    let loaded = |text: &str| {
+        let mut fixture = Fixture::new(&files);
+        fixture
+            .app
+            .register_type::<Lamp>()
+            .register_type::<Triple>();
+        fixture.open(text);
+        (
+            fixture.get::<Lamp>("A").unwrap(),
+            fixture.get::<Triple>("A").unwrap(),
+        )
+    };
+    let open = |text: &str| {
+        let mut fixture = Fixture::of_program(&files);
+        let root = fixture.open(text);
+        (fixture, root)
+    };
+
+    let start = ":\"base.bsn\" #A Lamp { spare: Bulb { warm: true } }";
+    let (mut fixture, root) = open(start);
+    let is_shown = |fixture: &Fixture, root: Entity| {
+        let (lamp, _) = loaded(&fixture.text(root));
+        assert_eq!(
+            fixture.part(root).value().reflect_partial_eq(&lamp),
+            Some(true)
+        );
+        lamp
+    };
+    let lamp = is_shown(&fixture, root);
+    assert_eq!((lamp.small, lamp.on), (3.0, false));
+    assert_eq!(fixture.set::<Lamp>(root, "small", &3.0f32), Ok(false));
+    assert_eq!(fixture.set::<Lamp>(root, "small", &1.5f32), Ok(true));
+    assert_eq!(fixture.set::<Lamp>(root, "on", &true), Ok(true));
+    let lamp = is_shown(&fixture, root);
+    assert_eq!((lamp.small, lamp.on), (1.5, true));
+
+    let (mut fixture, root) = open(":\"base.bsn\" #A Triple(1.0)");
+    assert_eq!(fixture.set::<Triple>(root, "1", &0u8), Ok(true));
+    assert_eq!(
+        loaded(&fixture.text(root)).1,
+        Triple(1.0, 0, "x".to_string())
+    );
+}
+
+#[test]
+fn fields_over_a_missing_include_are_unknown_and_always_written() {
+    let mut fixture = Fixture::of_program(&[]);
+    let root = fixture.open(":\"base.bsn\" #A Lamp { bulb: Bulb { power: 4.0 } }");
+    let is_unknown = |fixture: &Fixture, path: &str| {
+        let part = fixture.part(root);
+        let value = path.reflect_element(part.value()).unwrap();
+        let json = value.try_downcast_ref::<OpaqueJson>();
+        json.is_some_and(|json| json.0.is_none())
+    };
+    for path in ["small", "bulb.warm", "spare"] {
+        assert!(is_unknown(&fixture, path), "{path}");
+    }
+    assert!(!is_unknown(&fixture, "bulb.power"));
+
+    let ty = described::<Lamp>();
+    assert_eq!(
+        start_scene_field(fixture.world(), root, &ty, "small"),
+        Ok(true)
+    );
+    assert_eq!(
+        start_scene_field(fixture.world(), root, &ty, "bulb.warm"),
+        Ok(true)
+    );
+    let text = fixture.text(root);
+    assert!(
+        text.contains("small: ") && text.contains("warm: "),
+        "{text}"
+    );
+    assert!(!text.contains("limit") && !text.contains("size"), "{text}");
+    fixture.write("base.bsn", BASE);
+    let part = fixture.part(root);
+    let limit = "limit.0".reflect_element(part.value()).unwrap();
+    assert_eq!(limit.try_downcast_ref::<f32>(), Some(&2.0));
 }

@@ -1,4 +1,4 @@
-use crate::{value_text, SceneNode};
+use crate::{resolve::Base, value_text, SceneNode};
 use alloc::{
     boxed::Box,
     format,
@@ -18,7 +18,8 @@ use bevy_reflect::{
 };
 use bevy_remote::schemas::{
     dynamic::{
-        clone_dynamic, concrete_color, default_dynamic, tuple_struct, variant_value, OpaqueJson,
+        clone_dynamic, concrete_color, default_dynamic, tuple_struct, unknown_dynamic,
+        variant_value, OpaqueJson,
     },
     index::{SchemaField, SchemaRegistry, SchemaVariant, TypeSchema},
     json_schema::{RelationshipKind, SchemaKind},
@@ -129,7 +130,8 @@ pub struct DescribedPart {
 
 impl DescribedPart {
     /// The value of the component, made of dynamic values such as [`DynamicStruct`]. Fields that are
-    /// not written have their default value, or an empty [`OpaqueJson`] if that is not known.
+    /// not written have the value they get from an included scene or from the default, or an empty
+    /// [`OpaqueJson`] if that is not known.
     pub fn value(&self) -> &dyn PartialReflect {
         &*self.value
     }
@@ -147,41 +149,51 @@ impl DescribedPart {
 pub(crate) type Mistake = (Option<Location>, String);
 
 /// Reads the value that `entries` of `node` give to a component, and what is wrong in each of them.
-/// A field with a mistake keeps the value it has without it.
+/// A field with a mistake keeps the value it has without it, and one that is not written has that
+/// from `base`.
 pub(crate) fn read_component(
     types: &SceneTypes,
     node: &SceneNode,
     entries: Vec<usize>,
     ty: TypeSchema<'_>,
+    base: Base<'_>,
 ) -> (DescribedPart, Vec<(usize, Mistake)>) {
-    let mut value = default_dynamic(ty);
-    let mut mistakes = Vec::new();
-    for entry in &entries {
-        let written = &node.entries[*entry];
-        let BsnEntry::FromTemplatePatch(patch) = &written.node else {
-            continue;
-        };
+    let mut value = match base {
+        Base::Unknown => unknown_dynamic(ty),
+        _ => default_dynamic(ty),
+    };
+    let mut read = |written: &Commented<BsnEntry>| {
         let mut reader = Reader {
             types,
+            is_base_unknown: matches!(base, Base::Unknown),
             at: Vec::new(),
             mistakes: Vec::new(),
         };
-        let variant = types
-            .find_type_and_variant(patch)
-            .ok()
-            .and_then(|(_, variant)| variant);
-        let read = reader.fields(
-            Some(&*value),
-            &patch.fields,
-            variant.as_deref(),
-            ty,
-            true,
-            written.location,
-        );
-        if let Some(read) = read {
+        if let BsnEntry::FromTemplatePatch(patch) = &written.node
+            && let Ok((found, variant)) = types.find_type_and_variant(patch)
+            && found.type_path() == ty.type_path()
+            && let Some(read) = reader.fields(
+                Some(&*value),
+                &patch.fields,
+                variant.as_deref(),
+                ty,
+                true,
+                written.location,
+            )
+        {
             value = read;
         }
-        mistakes.extend(reader.mistakes.into_iter().map(|mistake| (*entry, mistake)));
+        reader.mistakes
+    };
+    if let Base::Included(included) = base {
+        for written in included {
+            read(written);
+        }
+    }
+    let mut mistakes = Vec::new();
+    for entry in &entries {
+        let found = read(&node.entries[*entry]).into_iter();
+        mistakes.extend(found.map(|mistake| (*entry, mistake)));
     }
     let part = DescribedPart {
         entries,
@@ -215,6 +227,8 @@ pub(crate) fn is_relationship_target(ty: TypeSchema<'_>) -> bool {
 
 struct Reader<'a> {
     types: &'a SceneTypes,
+    /// Whether a part of the base that is not known can have any value, instead of the default.
+    is_base_unknown: bool,
     /// The type and name of each field on the way to the value that is read.
     at: Vec<(&'a str, String)>,
     mistakes: Vec<Mistake>,
@@ -242,6 +256,7 @@ impl<'a> Reader<'a> {
         location: Option<Location>,
     ) -> Option<Box<dyn PartialReflect>> {
         let type_path = ty.type_path();
+        let is_unknown = self.is_base_unknown && base.is_some_and(is_unknown);
         if ty.kind() == &SchemaKind::Enum {
             let Some(name) = variant else {
                 self.mistake(location, format!("The enum `{type_path}` needs a variant"));
@@ -253,7 +268,9 @@ impl<'a> Reader<'a> {
                 return None;
             };
             let own = variant.fields().collect::<Vec<_>>();
+            let unknown = is_unknown.then(|| unknown_variant(variant));
             let base = base.filter(|base| variant_name(*base) == Some(name));
+            let base = unknown.as_ref().map(|value| value as _).or(base);
             let kind = variant.kind();
             let values = self.field_list(base, fields, own, kind, ty, Some(variant), location);
             let value = DynamicEnum::new(name, variant_value(variant, values));
@@ -270,8 +287,12 @@ impl<'a> Reader<'a> {
             SchemaKind::TupleStruct if !own.is_empty() => VariantType::Tuple,
             _ => VariantType::Unit,
         };
-        let default = base.is_none().then(|| default_dynamic(ty));
-        let base = base.or(default.as_deref());
+        let start = match base {
+            None => Some(default_dynamic(ty)),
+            Some(_) if is_unknown => Some(unknown_dynamic(ty)),
+            Some(_) => None,
+        };
+        let base = start.as_deref().or(base);
         if whole && !ty.has_default() {
             self.missing_fields(fields, &own, ty, location);
         }
@@ -426,9 +447,11 @@ impl<'a> Reader<'a> {
         if ty.is_option() {
             let some = ty.variants().find(|variant| variant.name == "Some")?;
             let field = some.fields().next()?;
-            let base = base
-                .filter(|base| variant_name(*base) == Some("Some"))
-                .and_then(|base| field_of(base, "0", 0));
+            let base = match base {
+                Some(base) if self.is_base_unknown && is_unknown(base) => Some(base),
+                Some(base) if variant_name(base) == Some("Some") => field_of(base, "0", 0),
+                _ => None,
+            };
             let value = self.value(base, value, field.ty, true, location)?;
             let some = variant_value(some, Vec::from([(field, value)]));
             return Some(Box::new(DynamicEnum::new("Some", some)));
@@ -525,6 +548,24 @@ fn written_field<'b>(
         }
         BsnFields::Unit => None,
     }
+}
+
+/// Whether nothing is known about a value.
+pub(crate) fn is_unknown(value: &dyn PartialReflect) -> bool {
+    let json = value.try_downcast_ref::<OpaqueJson>();
+    json.is_some_and(|json| json.0.is_none())
+}
+
+fn unknown_variant(variant: SchemaVariant<'_>) -> DynamicEnum {
+    let fields = variant.fields().map(|field| {
+        let value = match field.ty {
+            Some(ty) => unknown_dynamic(ty),
+            None => Box::new(OpaqueJson(None)),
+        };
+        (field, value)
+    });
+    let fields = fields.collect();
+    DynamicEnum::new(variant.name, variant_value(variant, fields))
 }
 
 fn variant_name(value: &dyn PartialReflect) -> Option<&str> {

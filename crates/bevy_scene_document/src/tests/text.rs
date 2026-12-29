@@ -106,3 +106,20 @@ fn an_edit_without_a_text_is_taken_back() {
     assert_eq!(kept, Ok(()));
     assert_eq!(fixture.text(root), text.replace("#A", "#Z"));
 }
+
+#[test]
+fn a_value_set_before_the_include_is_loaded_is_written() {
+    let mut fixture = Fixture::new(&[("base.bsn", "Pair(5, 5.0)")]);
+    let root = open_scene(fixture.world(), ":\"base.bsn\" #A").unwrap();
+    fixture.world().entity_mut(root).insert(PreviewScene);
+    let set = set_scene_field(fixture.world(), root, &own::<Pair>(), "0", |value| {
+        value.try_downcast_mut::<Pair>().unwrap().0 = 0;
+    });
+    assert_eq!(set, Ok(true));
+    fixture.update();
+    assert_eq!(fixture.get::<Pair>("A"), Some(Pair(0, 5.0)));
+    let set = set_scene_field(fixture.world(), root, &own::<Pair>(), "1", |value| {
+        value.try_downcast_mut::<Pair>().unwrap().1 = 5.0;
+    });
+    assert_eq!(set, Ok(false));
+}

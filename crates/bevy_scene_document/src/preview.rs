@@ -5,6 +5,7 @@ use crate::{
 };
 use alloc::{
     string::{String, ToString},
+    sync::Arc,
     vec::Vec,
 };
 use bevy_app::{App, Plugin, SceneSpawnerSystems, SpawnScene};
@@ -348,25 +349,21 @@ impl Sync<'_> {
 fn find_include(world: &World, node: &SceneNode, old: Option<&Include>) -> Option<Include> {
     let path = include_path(node)?;
     let assets = world.resource::<AssetServer>();
+    let new = |handle, failure| Include {
+        path: path.to_string(),
+        handle,
+        scene: None,
+        entries: Arc::default(),
+        failure,
+    };
     let mut include = match old.filter(|old| old.path == path) {
         Some(old) => old.clone(),
         None => match AssetPath::try_parse(path) {
-            Ok(asset_path) => Include {
-                path: path.to_string(),
-                handle: Some(assets.load(asset_path.into_owned())),
-                scene: None,
-                failure: None,
-            },
-            Err(error) => Include {
-                path: path.to_string(),
-                handle: None,
-                scene: None,
-                failure: Some(error.to_string()),
-            },
+            Ok(asset_path) => new(Some(assets.load(asset_path.into_owned())), None),
+            Err(error) => new(None, Some(error.to_string())),
         },
     };
-    (include.scene, include.failure) =
-        include.look_up(assets, world.resource::<Assets<ScenePatch>>());
+    include.update(assets, world.resource::<Assets<ScenePatch>>());
     Some(include)
 }
 
