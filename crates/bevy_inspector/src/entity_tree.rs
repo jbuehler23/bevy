@@ -3050,7 +3050,7 @@ mod tests {
             });
             world.flush();
             assert_eq!(markers.iter(world).count(), 0);
-            let drops = core::mem::take(&mut world.resource_mut::<Drops>().0);
+            let drops = mem::take(&mut world.resource_mut::<Drops>().0);
             assert_eq!(drops.len(), shown);
             let drop = drops.first()?;
             assert_eq!((drop.dragged, drop.target), (dragged, target));
