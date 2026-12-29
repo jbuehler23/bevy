@@ -485,6 +485,7 @@ Example | Description
 Example | Description
 --- | ---
 [BSN example](../examples/scene/bsn.rs) | Demonstrates how to use BSN to compose scenes
+[BSN file](../examples/scene/bsn_file.rs) | Demonstrates how to load a scene from a `.bsn` file
 [World Serialization](../examples/scene/world_serialization.rs) | Demonstrates loading from and saving world to files
 
 ### Shaders
