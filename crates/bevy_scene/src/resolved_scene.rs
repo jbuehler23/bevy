@@ -3,10 +3,11 @@ use alloc::sync::Arc;
 use bevy_asset::{AssetPath, AssetServer, Assets, Handle, UntypedAssetId};
 use bevy_ecs::{
     bundle::{Bundle, BundleScratch, BundleWriter},
-    entity::Entity,
+    component::{ComponentId, ComponentInfo},
+    entity::{Entity, EntityHashSet},
     error::{BevyError, Result},
     reflect::ReflectRelationshipTarget,
-    relationship::Relationship,
+    relationship::{Relationship, RelationshipAccessor},
     template::{
         FromTemplate, SceneEntityReference, SceneEntityReferences, Template, TemplateContext,
     },
@@ -63,7 +64,9 @@ impl ResolvedSceneRoot {
     ///
     /// If this root [`ResolvedScene`] includes a cached scene, that scene will be applied _first_.
     ///
-    /// If this fails, the related entities that were already spawned will be despawned. The given entity will remain.
+    /// If this fails, the entities that were already spawned for the scene will be despawned. The given entity will remain,
+    /// with the components that were added to it. A relationship to a despawned entity is removed from it, even if the
+    /// relationship despawns related entities together.
     pub fn apply(
         &self,
         entity: &mut EntityWorldMut,
@@ -83,13 +86,13 @@ impl ResolvedSceneRoot {
         if result.is_err() {
             let root = entity.id();
             entity.world_scope(|world| {
-                despawn_all(
-                    world,
-                    spawned
-                        .into_iter()
-                        .chain(entity_references.entities())
-                        .filter(|entity| *entity != root),
-                );
+                let mut entities = spawned
+                    .into_iter()
+                    .chain(entity_references.entities())
+                    .collect::<EntityHashSet>();
+                entities.remove(&root);
+                unlink(world, root, &entities);
+                despawn_all(world, entities);
             });
         }
         result
@@ -169,7 +172,67 @@ impl ResolvedSceneListRoot {
     }
 }
 
-fn despawn_all(world: &mut World, entities: impl Iterator<Item = Entity>) {
+/// Removes the relationships of `entity` that would despawn it together with one of the `despawned` entities.
+fn unlink(world: &mut World, entity: Entity, despawned: &EntityHashSet) {
+    let relationships = linked_relationships(world, entity)
+        .into_iter()
+        .filter(|(_, target)| is_despawned_with(world, *target, entity, despawned))
+        .map(|(relationship, _)| relationship)
+        .collect::<Vec<_>>();
+    if !relationships.is_empty() {
+        world.entity_mut(entity).remove_by_ids(&relationships);
+    }
+}
+
+/// Whether `entity` is one of the `despawned` entities, or is despawned together with one of them. Relationships of `ignored`
+/// do not count.
+fn is_despawned_with(
+    world: &World,
+    entity: Entity,
+    ignored: Entity,
+    despawned: &EntityHashSet,
+) -> bool {
+    let mut visited = EntityHashSet::from_iter([ignored]);
+    let mut pending = vec![entity];
+    while let Some(entity) = pending.pop() {
+        if despawned.contains(&entity) {
+            return true;
+        }
+        if visited.insert(entity) {
+            pending.extend(
+                linked_relationships(world, entity)
+                    .into_iter()
+                    .map(|(_, target)| target),
+            );
+        }
+    }
+    false
+}
+
+/// Returns the relationships that despawn `entity` together with their target.
+fn linked_relationships(world: &World, entity: Entity) -> Vec<(ComponentId, Entity)> {
+    let Ok(entity) = world.get_entity(entity) else {
+        return Vec::new();
+    };
+    let is_linked = |component: &ComponentId| {
+        let info = world.components().get_info(*component);
+        matches!(
+            info.and_then(ComponentInfo::relationship_accessor),
+            Some(RelationshipAccessor::Relationship {
+                linked_spawn: true,
+                ..
+            })
+        )
+    };
+    entity
+        .archetype()
+        .iter_components()
+        .filter(is_linked)
+        .filter_map(|component| Some((component, entity.related_by_id(component)?)))
+        .collect()
+}
+
+fn despawn_all(world: &mut World, entities: impl IntoIterator<Item = Entity>) {
     for entity in entities {
         if let Ok(entity) = world.get_entity_mut(entity) {
             entity.despawn();
@@ -429,10 +492,9 @@ impl ResolvedScene {
         T: Template<Output: SceneEffect> + Default + Send + Sync + 'static,
     >(
         &'a mut self,
-        context: &mut ResolveContext,
     ) -> &'a mut T {
         self.replace_reflected_component::<T>();
-        self.get_or_insert_erased_template(context, TypeId::of::<T>(), || Box::new(T::default()))
+        self.get_or_insert_erased_template(TypeId::of::<T>(), || Box::new(T::default()))
             .as_any_mut()
             // PERF: this could be unchecked, given that we control what is stored here
             // The method isn't stable yet, and it would require making get_or_insert_erased_template unsafe
@@ -482,9 +544,8 @@ impl ResolvedScene {
         T: FromTemplate<Template: Template<Output: SceneEffect> + Default + Send + Sync + 'static>,
     >(
         &'a mut self,
-        context: &mut ResolveContext,
     ) -> &'a mut T::Template {
-        self.get_or_insert_template::<T::Template>(context)
+        self.get_or_insert_template::<T::Template>()
     }
 
     /// Inserts the given [`Template`]. This will overwrite the existing [`Template`] of that type if it already exists.
@@ -532,7 +593,6 @@ impl ResolvedScene {
     /// [`Template`] for a given [`TypeId`].
     pub fn get_or_insert_erased_template<'a>(
         &'a mut self,
-        _context: &mut ResolveContext,
         type_id: TypeId,
         default: impl FnOnce() -> Box<dyn ErasedTemplate>,
     ) -> &'a mut dyn ErasedTemplate {
@@ -563,11 +623,13 @@ impl ResolvedScene {
         Some(&*self.component_templates[*index])
     }
 
-    /// Returns the [`ErasedTemplate`] for the given `type_id`, if it exists in this [`ResolvedScene`] or its cached scenes.
+    /// Returns the [`ErasedTemplate`] for the given `type_id`, if it exists in this [`ResolvedScene`] or its cached scenes. This
+    /// ignores the templates of cached scenes that are not applied.
     fn get_erased_template(&self, type_id: TypeId) -> Option<&dyn ErasedTemplate> {
         self.get_direct_erased_template(type_id).or_else(|| {
             let cached = self.cached.as_ref()?;
-            cached.resolved.scene.get_erased_template(type_id)
+            let template = cached.resolved.scene.get_erased_template(type_id)?;
+            (!cached.overridden.contains(&override_id(template))).then_some(template)
         })
     }
 

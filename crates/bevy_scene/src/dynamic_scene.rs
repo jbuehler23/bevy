@@ -69,7 +69,7 @@ impl Scene for DynamicSceneEntry {
     ) -> Result<(), ResolveSceneError> {
         match self {
             Self::Name(name) => {
-                *scene.get_or_insert_template::<Name>(context) = name;
+                *scene.get_or_insert_template::<Name>() = name;
                 Ok(())
             }
             Self::CachedScene(cached) => cached.resolve(context, scene),
@@ -143,7 +143,7 @@ pub(crate) enum TemplateSource {
 impl Scene for DynamicPatch {
     fn resolve(
         self,
-        context: &mut ResolveContext,
+        _context: &mut ResolveContext,
         scene: &mut ResolvedScene,
     ) -> Result<(), ResolveSceneError> {
         let Self {
@@ -163,7 +163,7 @@ impl Scene for DynamicPatch {
             }
         };
         let mut initial = Some(initial);
-        let template = scene.get_or_insert_erased_template(context, type_id, || {
+        let template = scene.get_or_insert_erased_template(type_id, || {
             source.into_erased(initial.take().unwrap(), default)
         });
         let template = from_ptr

@@ -290,6 +290,32 @@ fn templates_replace_the_same_component_of_another_template() {
 }
 
 #[test]
+fn values_that_an_included_scene_replaced_are_not_restored() {
+    let (mut app, _handles) = test_app(&[
+        ("base.scene", base),
+        ("middle.scene", || {
+            Box::new((
+                CachedSceneAsset::from("base.scene"),
+                template(|_| Ok(Size::square(7))),
+            ))
+        }),
+        ("outer.scene", || {
+            Box::new(bsn! { :"middle.scene" Marker(1) })
+        }),
+    ]);
+    let world = app.world_mut();
+    let entity = world.spawn_scene(bsn! { :"outer.scene" }).unwrap().id();
+    assert_eq!(world.get::<Size>(entity), Some(&Size::square(7)));
+    for scene in ["middle.scene", "outer.scene"] {
+        let entity = world
+            .spawn_scene((CachedSceneAsset::from(scene), bsn! { Size { x: 2 } }))
+            .unwrap()
+            .id();
+        assert_eq!(world.get::<Size>(entity), Some(&Size { x: 2, y: 0 }));
+    }
+}
+
+#[test]
 fn observers_of_included_scenes_are_kept() {
     #[derive(EntityEvent)]
     struct Hit(Entity);
@@ -358,8 +384,62 @@ fn a_scene_that_cannot_be_applied_leaves_no_related_entities() {
     assert_eq!(entity_count(world), count);
 }
 
+#[derive(Component, FromTemplate)]
+#[relationship(relationship_target = HeldBy)]
+struct Holds(Entity);
+
+#[derive(Component)]
+#[relationship_target(relationship = Holds, linked_spawn)]
+struct HeldBy(Vec<Entity>);
+
 #[test]
-fn queued_scenes_that_cannot_be_applied_are_logged() {
+fn entities_that_hold_a_related_entity_remain() {
+    let failing = || {
+        bsn! {
+            Marker(1)
+            Holds(#Kid)
+            Children [
+                #Kid Marker(2)
+                --
+                { EntityScene(FnTemplate(fail)) }
+            ]
+        }
+    };
+    let (mut app, _handles) = test_app(&[]);
+    let world = app.world_mut();
+    let parent = world.spawn_empty().id();
+    let root = world.spawn((Size::square(3), ChildOf(parent))).id();
+    let count = entity_count(world);
+    assert!(world.entity_mut(root).apply_scene(failing()).is_err());
+    assert_eq!(entity_count(world), count);
+    let entity = world.entity(root);
+    assert_eq!(entity.get::<Size>(), Some(&Size::square(3)));
+    assert_eq!(entity.get::<Marker>(), Some(&Marker(1)));
+    assert_eq!(entity.get::<ChildOf>(), Some(&ChildOf(parent)));
+    assert!(!entity.contains::<Holds>());
+
+    assert!(world.spawn_scene(failing()).is_err());
+    assert_eq!(entity_count(world), count);
+}
+
+#[test]
+fn entities_that_hold_a_child_of_a_related_entity_remain() {
+    let (mut app, _handles) = test_app(&[]);
+    let world = app.world_mut();
+    let root = world.spawn_empty().id();
+    world.add_observer(move |add: On<Add<Marker>>, mut commands: Commands| {
+        let child = commands.spawn(ChildOf(add.entity)).id();
+        commands.entity(root).insert(Holds(child));
+    });
+    let count = entity_count(world);
+    let failing = bsn! { Children [ Marker(1) -- { EntityScene(FnTemplate(fail)) } ] };
+    assert!(world.entity_mut(root).apply_scene(failing).is_err());
+    assert_eq!(entity_count(world), count);
+    assert!(!world.entity(root).contains::<Holds>());
+}
+
+#[test]
+fn queued_scenes_that_cannot_be_applied_are_skipped() {
     let (mut app, _handles) = test_app(&[("team.scene", team)]);
     let world = app.world_mut();
     let failed = world.queue_spawn_scene(FnTemplate(fail)).id();
