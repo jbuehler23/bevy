@@ -16,6 +16,8 @@ pub struct PaletteEntry {
     pub operation: Cow<'static, str>,
     /// The arguments to run it with.
     pub args: OperationArgs,
+    /// The text shown instead of the operation's description.
+    pub description: Option<String>,
 }
 
 impl PaletteEntry {
@@ -25,6 +27,7 @@ impl PaletteEntry {
             label: label.into(),
             operation: operation.into(),
             args: OperationArgs::new(),
+            description: None,
         }
     }
 
@@ -36,6 +39,12 @@ impl PaletteEntry {
     /// Sets the arguments the operation runs with.
     pub fn with_args(mut self, args: OperationArgs) -> Self {
         self.args = args;
+        self
+    }
+
+    /// Sets the text shown instead of the operation's description.
+    pub fn with_description(mut self, description: impl Into<String>) -> Self {
+        self.description = Some(description.into());
         self
     }
 }

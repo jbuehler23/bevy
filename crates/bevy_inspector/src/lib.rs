@@ -106,6 +106,7 @@ pub use crate::keyboard::{
     inspector_captures_keyboard, InspectorKeyboard, InspectorKeyboardSystems,
 };
 use crate::overlay::{InspectorOverlay, InspectorPanels};
+pub use crate::palette::open_palette_with;
 use crate::picking::pick_for_inspector;
 pub use crate::picking::NoInspectorPick;
 use crate::resource_list::{

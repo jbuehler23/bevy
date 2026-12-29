@@ -220,23 +220,38 @@ pub(crate) fn toggle_palette(_: InRef<OperationArgs>, world: &mut World) -> Oper
         .map(|(root, palette)| (root, palette.restore_focus));
     match open {
         Some((root, restore_focus)) => close_palette(world, root, restore_focus),
-        None => open_palette(world),
+        None => {
+            let mut entries = OperationPalette::list(world);
+            entries.retain(|entry| entry.operation != ToggleCommandPalette::ID);
+            show_palette(world, "Search operations...", entries);
+        }
     }
     OperationOutcome::Finished
 }
 
-fn open_palette(world: &mut World) {
-    let entries = OperationPalette::list(world);
+/// Opens the command palette with `entries` in place of the operations, to choose one of them.
+/// `placeholder` is the text in the empty search box.
+pub fn open_palette_with(world: &mut World, placeholder: &'static str, entries: Vec<PaletteEntry>) {
+    let mut palettes = world.query::<(Entity, &CommandPalette)>();
+    let open = palettes.iter(world).next();
+    if let Some((root, restore_focus)) = open.map(|(root, open)| (root, open.restore_focus)) {
+        close_palette(world, root, restore_focus);
+    }
+    show_palette(world, placeholder, entries);
+}
+
+fn show_palette(world: &mut World, placeholder: &'static str, entries: Vec<PaletteEntry>) {
     let mut items: Vec<PaletteItem> = {
         let operations = world.resource::<Operations>();
         entries
             .into_iter()
-            .filter(|entry| entry.operation != ToggleCommandPalette::ID)
             .map(|entry| PaletteItem {
-                description: operations
-                    .get(&entry.operation)
-                    .map(|info| info.description().into())
-                    .unwrap_or_default(),
+                description: entry.description.unwrap_or_else(|| {
+                    operations
+                        .get(&entry.operation)
+                        .map(|info| info.description().into())
+                        .unwrap_or_default()
+                }),
                 label: entry.label,
                 operation: entry.operation,
                 args: entry.args,
@@ -265,7 +280,7 @@ fn open_palette(world: &mut World) {
         submit: false,
     };
     palette.filter();
-    match world.spawn_scene(palette_scene()) {
+    match world.spawn_scene(palette_scene(placeholder)) {
         Ok(mut root) => {
             root.insert(palette);
         }
@@ -298,7 +313,7 @@ fn run_row(commands: &mut Commands, root: Entity, palette: &CommandPalette, row:
     commands.run_operation_by_id_with(item.operation.clone(), item.args.clone());
 }
 
-fn palette_scene() -> impl Scene {
+fn palette_scene(placeholder: &'static str) -> impl Scene {
     bsn! {
         Name::new("Command Palette")
         InspectorUi
@@ -347,7 +362,7 @@ fn palette_scene() -> impl Scene {
                     PaletteInput
                     @FeathersTextInput
                     AutoFocus
-                    template(|_| Ok(Placeholder::new("Search operations...")))
+                    template(move |_| Ok(Placeholder::new(placeholder)))
                     on(palette_keys)
                 ]
                 --
@@ -610,6 +625,7 @@ mod tests {
         args::OperationArgs,
         keys::{KeyChord, OperationKeymapAppExt},
         operation::Operation,
+        palette::PaletteEntry,
         run::OperationRan,
     };
     use bevy_picking::{
@@ -627,6 +643,7 @@ mod tests {
         tokens,
     };
 
+    use super::open_palette_with;
     use super::{CommandPalette, PaletteInput, PaletteRow};
     use crate::{
         operations::{ClosePanel, SetPresentation, StepTime, ToggleInspector},
@@ -799,6 +816,24 @@ mod tests {
         let listed = rows(&mut app);
         assert!(listed[0].highlighted);
         assert_eq!(listed.iter().filter(|row| row.highlighted).count(), 1);
+    }
+
+    #[test]
+    fn a_list_of_entries_opens_in_place_of_the_operations() {
+        let mut app = shown_app();
+        open_palette(&mut app);
+        let id = ToggleInspector::ID;
+        let entries = ["Pear", "Apple"].map(|label| {
+            let entry = PaletteEntry::new(label, id);
+            entry.with_description("A fruit")
+        });
+        open_palette_with(app.world_mut(), "Search fruits...", entries.into());
+        app.update();
+        assert!(palette(&mut app).is_some());
+        assert_eq!(labels(&mut app), ["Pear", "Apple"]);
+        let mut texts = app.world_mut().query::<&Text>();
+        let is_shown = texts.iter(app.world()).any(|text| text.0 == "A fruit");
+        assert!(is_shown);
     }
 
     #[test]
