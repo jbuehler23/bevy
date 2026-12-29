@@ -30,6 +30,7 @@ use std::path::{Path, PathBuf};
 use bevy_app::{App, Plugin, PostUpdate, PreUpdate, Update};
 use bevy_ecs::prelude::*;
 use bevy_inspector::overlay::{InspectorPanel, InspectorPanelAppExt, InspectorPanelPlacement};
+use bevy_log::warn;
 use bevy_operations::{menu::OperationContextMenuAppExt, prelude::*};
 use bevy_picking::PickingSystems;
 use bevy_platform::{collections::HashSet, time::Instant};
@@ -166,6 +167,7 @@ pub struct ProjectFiles {
     open_folder: String,
     expanded: HashSet<String>,
     selected: Option<String>,
+    refusal: Option<String>,
     search: String,
     shown_types: HashSet<String>,
     view: FilesView,
@@ -179,6 +181,7 @@ impl ProjectFiles {
             open_folder: String::new(),
             expanded: HashSet::from_iter([String::new()]),
             selected: None,
+            refusal: None,
             search: String::new(),
             shown_types: HashSet::default(),
             view: FilesView::default(),
@@ -203,6 +206,7 @@ impl ProjectFiles {
     /// Selects a file, or nothing.
     pub fn select(&mut self, path: Option<String>) {
         self.selected = path;
+        self.refusal = None;
     }
 
     /// Whether the panel shows tiles or rows.
@@ -218,6 +222,12 @@ impl ProjectFiles {
             above = folder_of(above);
             self.expanded.insert(above.to_owned());
         }
+    }
+
+    /// Shows why nothing was done with the file at `path`, until something else is done.
+    fn refuse(&mut self, path: &str, problem: &str) {
+        warn!("Nothing was done with {path}: {problem}");
+        self.refusal = Some(format!("{}: {problem}", listing::name_of(path)));
     }
 
     fn update(&mut self, listing: Listing) {

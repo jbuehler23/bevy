@@ -120,24 +120,33 @@ pub(super) fn label_of(world: &World, entity: Entity) -> String {
 }
 
 /// Makes `change` one step and selects the entity it returns.
-pub(crate) fn edit(
+pub(super) fn edit(
     world: &mut World,
     entity: Entity,
     label: String,
     change: impl FnOnce(&mut World) -> Result<Option<Entity>, String>,
 ) -> OperationOutcome {
-    let edited = edit_scene(world, entity, SceneEdit::new(label.clone()), |world| {
-        let changed = change(world)?;
-        select(world, changed);
-        Ok::<(), String>(())
-    });
-    match edited {
+    match try_edit(world, entity, label.clone(), change) {
         Ok(()) => OperationOutcome::Finished,
         Err(error) => {
             warn!("{label} failed: {error}");
             OperationOutcome::Canceled
         }
     }
+}
+
+/// Like [`edit`], but returns why the change was taken back.
+pub(crate) fn try_edit(
+    world: &mut World,
+    entity: Entity,
+    label: String,
+    change: impl FnOnce(&mut World) -> Result<Option<Entity>, String>,
+) -> Result<(), String> {
+    edit_scene(world, entity, SceneEdit::new(label), |world| {
+        let changed = change(world)?;
+        select(world, changed);
+        Ok(())
+    })
 }
 
 pub(super) fn with_target() -> AvailabilitySystem {

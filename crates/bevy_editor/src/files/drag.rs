@@ -38,7 +38,7 @@ use super::{
     place::{
         camera_of, placing_problem, point_in_view, scene_or_new, transform_at, transform_in_preview,
     },
-    FileTypes, PlaceFile,
+    FileTypes, PlaceFile, ProjectFiles,
 };
 use crate::scene::active_scene;
 
@@ -202,17 +202,24 @@ pub(super) fn follow_drag(world: &mut World) {
         world.insert_resource(drag);
         return;
     }
-    let args = PlaceFile::args(drag.path.clone());
+    let path = drag.path.clone();
+    let mut problem = drag.problem.take();
+    let args = PlaceFile::args(path.clone());
     let args = match drag.target {
-        _ if drag.problem.is_some() => None,
-        Target::None => None,
+        Target::None => {
+            problem = None;
+            None
+        }
+        _ if problem.is_some() => None,
         Target::Point(point) => {
             let own = drag.shown.as_ref().and_then(|shown| shown.own);
             let own = own.map(|(_, own)| own).unwrap_or_default();
             drag.hide(world);
             scene_or_new(world).and_then(|scene| {
                 let parent = transform_in_preview(world, scene);
-                let transform = transform_at(point, own, &parent).ok()?;
+                let transform = transform_at(point, own, &parent)
+                    .map_err(|error| problem = Some(error))
+                    .ok()?;
                 Some(args.with("parent", scene).with("transform", transform))
             })
         }
@@ -222,7 +229,11 @@ pub(super) fn follow_drag(world: &mut World) {
     if let Some(args) = args
         && let Err(error) = world.run_operation_with::<PlaceFile>(args)
     {
-        warn!("The file was not placed: {error}");
+        problem = Some(error.to_string());
+    }
+    if let Some(problem) = problem {
+        let mut files = world.resource_mut::<ProjectFiles>();
+        files.refuse(&path, &problem);
     }
 }
 

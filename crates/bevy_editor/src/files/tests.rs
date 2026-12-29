@@ -491,6 +491,7 @@ fn a_scene_cannot_include_itself() {
     let viewport = viewport(&mut app);
     mouse(&mut app, viewport, RELEASE);
     assert_eq!(steps(&app, scene), [""; 0]);
+    assert!(refusal(&app).unwrap().contains("house.bsn includes"));
 
     app.world_mut()
         .run_operation_with::<PlaceFile>(PlaceFile::args("tree.bsn"))
@@ -512,6 +513,39 @@ fn a_scene_cannot_include_itself() {
     ));
     let problem = place::placing_problem(app.world(), "tree.bsn", Some(house));
     assert!(problem.is_some(), "the unsaved scene includes the house");
+}
+
+#[test]
+fn a_drop_that_the_scene_refuses_shows_why() {
+    let folder = TestFolder::new(&["rock.glb"]);
+    let mut app = files_app(&folder, |_| {});
+    let nested = format!("{}{}", "#A\nChildren [ ".repeat(47), "#Last");
+    let scene = open(
+        &mut app,
+        &format!("{nested}{}", " ]".repeat(47)),
+        "deep.bsn",
+    );
+    let mut last = scene;
+    while let Some(children) = app.world().get::<Children>(last) {
+        last = children[0];
+    }
+    let text = scene_text(app.world(), scene).unwrap();
+    let args = PlaceFile::args("rock.glb").with("parent", last);
+    let world = app.world_mut();
+    let placed = world.run_operation_with::<PlaceFile>(args).unwrap();
+    assert_eq!(placed, OperationOutcome::Canceled);
+    assert!(refusal(&app).unwrap().starts_with("rock.glb: "));
+    assert_eq!(scene_text(app.world(), scene).unwrap(), text);
+    assert_eq!(steps(&app, scene), [""; 0]);
+
+    app.world_mut()
+        .run_operation_with::<PlaceFile>(PlaceFile::args("rock.glb"))
+        .unwrap();
+    assert_eq!(refusal(&app), None);
+}
+
+fn refusal(app: &App) -> Option<&str> {
+    app.world().resource::<ProjectFiles>().refusal.as_deref()
 }
 
 #[test]

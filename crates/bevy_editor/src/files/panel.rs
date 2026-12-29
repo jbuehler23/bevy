@@ -50,6 +50,7 @@ use bevy_ui_widgets::{
 };
 
 use super::{
+    cannot_open,
     listing::{folder_of, name_of},
     FileType, FileTypes, FilesView, OpenFile, ProjectFile, ProjectFiles, ProjectFilesPlugin,
     SetFilesView, ToggleFileType,
@@ -705,6 +706,9 @@ fn note(files: &ProjectFiles, count: usize) -> String {
     if let Some(problem) = folder.and_then(|folder| folder.problem.as_ref()) {
         return format!("This folder cannot be read: {problem}");
     }
+    if let Some(refusal) = &files.refusal {
+        return refusal.clone();
+    }
     let count = match count {
         1 => "1 file".to_owned(),
         count => format!("{count} files"),
@@ -726,9 +730,20 @@ pub(super) fn press_tile(
 ) {
     if let Ok(tile) = tiles.get(press.entity)
         && press.button != PointerButton::Middle
-        && files.selected() != Some(tile.0.as_str())
+        && (files.selected() != Some(tile.0.as_str()) || files.refusal.is_some())
     {
-        files.selected = Some(tile.0.clone());
+        files.select(Some(tile.0.clone()));
+    }
+}
+
+/// Opens a file, or shows in the panel why it cannot be opened.
+fn open_file(path: String) -> impl Command {
+    move |world: &mut World| {
+        let args = OpenFile::args(path.clone());
+        if let Err(error) = world.run_operation_with::<OpenFile>(args.clone()) {
+            let problem = cannot_open(world, &args).unwrap_or_else(|| error.to_string());
+            world.resource_mut::<ProjectFiles>().refuse(&path, &problem);
+        }
     }
 }
 
@@ -737,7 +752,7 @@ pub(super) fn click_tile(click: On<PointerClick>, tiles: Query<&FileTile>, mut c
         && click.button == PointerButton::Primary
         && click.count == 2
     {
-        commands.run_operation_with::<OpenFile>(OpenFile::args(tile.0.clone()));
+        commands.queue(open_file(tile.0.clone()));
     }
 }
 
@@ -837,7 +852,7 @@ fn press_file_key(
             && !key.input.repeat
         {
             let path = shown.files[current].path.clone();
-            commands.run_operation_with::<OpenFile>(OpenFile::args(path));
+            commands.queue(open_file(path));
             key.propagate(false);
         }
         return;
@@ -847,7 +862,7 @@ fn press_file_key(
     };
     key.propagate(false);
     if current != Some(index) {
-        files.selected = Some(shown.files[index].path.clone());
+        files.select(Some(shown.files[index].path.clone()));
     }
     commands.trigger(ScrollToVirtualItem { list, index });
 }

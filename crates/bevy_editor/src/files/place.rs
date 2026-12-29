@@ -10,7 +10,6 @@ use bevy_bsn::types::{BsnEntry, BsnScene};
 use bevy_camera::{visibility::RenderLayers, Camera};
 use bevy_camera_controller::pan_orbit_camera::prelude::PanOrbitCamera;
 use bevy_ecs::{entity::EntityHashSet, prelude::*};
-use bevy_log::warn;
 use bevy_math::{Vec2, Vec3};
 use bevy_operations::prelude::*;
 use bevy_picking::mesh_picking::ray_cast::{MeshRayCast, MeshRayCastSettings};
@@ -21,11 +20,12 @@ use bevy_scene_document::{
 use bevy_transform::components::{GlobalTransform, Transform};
 
 use super::{
-    includes::include_problem, listing::name_of, target_path, FileDrop, FileTypes, NO_FILE, PATH,
+    includes::include_problem, listing::name_of, target_path, FileDrop, FileTypes, ProjectFiles,
+    NO_FILE, PATH,
 };
 use crate::{
     keep_view,
-    scene::{active_scene, edit, NO_OPEN_SCENE},
+    scene::{active_scene, try_edit, NO_OPEN_SCENE},
     EditorViewport, EditorViewportCamera,
 };
 
@@ -85,13 +85,24 @@ impl Operation for PlaceFile {
                 (None, None) => Place::Point(point_ahead(world)),
             };
             if let Some(problem) = placing_problem(world, &path, active_scene(world)) {
-                warn!("{path} was not placed: {problem}");
+                world.resource_mut::<ProjectFiles>().refuse(&path, &problem);
                 return OperationOutcome::Canceled;
             }
             let Some(parent) = parent.or_else(|| scene_or_new(world)) else {
                 return OperationOutcome::Canceled;
             };
-            place_file(world, &path, parent, place)
+            let placed = place_file(world, &path, parent, place);
+            let mut files = world.resource_mut::<ProjectFiles>();
+            match placed {
+                Ok(()) => {
+                    files.refusal = None;
+                    OperationOutcome::Finished
+                }
+                Err(problem) => {
+                    files.refuse(&path, &problem);
+                    OperationOutcome::Canceled
+                }
+            }
         })
     }
 
@@ -159,13 +170,14 @@ pub(super) enum Place {
     Origin,
 }
 
-fn place_file(world: &mut World, path: &str, parent: Entity, place: Place) -> OperationOutcome {
-    let Some((_, ty)) = world.resource::<FileTypes>().of(path) else {
-        return OperationOutcome::Canceled;
-    };
+fn place_file(world: &mut World, path: &str, parent: Entity, place: Place) -> Result<(), String> {
+    let (_, ty) = world
+        .resource::<FileTypes>()
+        .of(path)
+        .ok_or("The type of the file is not known")?;
     let ty = ty.clone();
     let label = format!("Place {}", name_of(path));
-    edit(world, parent, label, |world| {
+    try_edit(world, parent, label, |world| {
         let parent_transform = transform_in_preview(world, parent);
         if let Some(drop) = ty.drop_handler() {
             let transform = match place {
