@@ -1,0 +1,422 @@
+use crate::{value_text, SceneNode};
+use alloc::{
+    boxed::Box,
+    string::{String, ToString},
+    sync::Arc,
+    vec::Vec,
+};
+use bevy_asset::{AssetServer, Assets, Handle, LoadState};
+use bevy_bsn::types::{BsnEntry, BsnFields, BsnScene, BsnType, Location, Path};
+use bevy_ecs::{
+    name::Name,
+    prelude::*,
+    reflect::{AppTypeRegistry, ReflectFromTemplate, ReflectRelationshipTarget},
+    template::ErasedTemplate,
+};
+use bevy_reflect::{Reflect, ReflectFromPtr, TypeRegistry};
+use bevy_scene::{
+    BsnConverter, DynamicSceneError, DynamicSceneErrorKind, ResolveContext, ResolveSceneError,
+    ResolvedScene, ResolvedSceneRoot, Scene, ScenePatch,
+};
+use core::any::TypeId;
+
+/// Why an entry of a [`SceneNode`] is not in the preview.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SceneProblem {
+    /// The position of the entry in the node.
+    pub entry: usize,
+    /// What is wrong.
+    pub message: String,
+    /// Where the entry was in the text of the scene when it was opened.
+    pub location: Option<Location>,
+}
+
+/// The scene that a node includes.
+#[derive(Clone)]
+pub(crate) struct Include {
+    pub path: String,
+    /// `None` for a path that is not valid.
+    pub handle: Option<Handle<ScenePatch>>,
+    /// The scene as it was when it was last loaded without an error.
+    pub scene: Option<Arc<ResolvedSceneRoot>>,
+    pub failure: Option<String>,
+}
+
+impl Include {
+    pub fn is_same_scene(&self, scene: &Option<Arc<ResolvedSceneRoot>>) -> bool {
+        match (&self.scene, scene) {
+            (Some(own), Some(other)) => Arc::ptr_eq(own, other),
+            (None, None) => true,
+            _ => false,
+        }
+    }
+
+    /// Looks up the loaded scene and the reason if it could not be loaded.
+    pub fn look_up(
+        &self,
+        assets: &AssetServer,
+        patches: &Assets<ScenePatch>,
+    ) -> (Option<Arc<ResolvedSceneRoot>>, Option<String>) {
+        let Some(handle) = &self.handle else {
+            return (None, self.failure.clone());
+        };
+        let loaded = patches.get(handle).and_then(|patch| patch.resolved.clone());
+        let failure = match assets.get_load_state(handle) {
+            Some(LoadState::Failed(error)) => Some(error.to_string()),
+            _ if assets
+                .get_recursive_dependency_load_state(handle)
+                .is_some_and(|state| state.is_failed()) =>
+            {
+                Some("A scene that this scene includes cannot be loaded".to_string())
+            }
+            _ => None,
+        };
+        (loaded.or_else(|| self.scene.clone()), failure)
+    }
+}
+
+/// The path of the scene a node includes.
+pub(crate) fn include_path(node: &SceneNode) -> Option<&str> {
+    match &node.entries.first()?.node {
+        BsnEntry::CachedScene(BsnScene::Asset(path)) => Some(&path.0),
+        _ => None,
+    }
+}
+
+/// The entries of a node that write to the same component.
+pub(crate) struct Part {
+    pub component: TypeId,
+    pub template_type: TypeId,
+    pub entries: Vec<usize>,
+    pub template: Box<dyn ErasedTemplate>,
+}
+
+#[derive(Default)]
+pub(crate) struct Resolved {
+    pub parts: Vec<Part>,
+    pub problems: Vec<SceneProblem>,
+}
+
+fn problem(entry: usize, error: DynamicSceneError) -> SceneProblem {
+    SceneProblem {
+        entry,
+        message: error.kind.to_string(),
+        location: error.location,
+    }
+}
+
+/// Finds the values that the entries of `node` give to components, and why entries cannot be used.
+/// The entities in scene lists are not part of this.
+pub(crate) fn resolve(world: &World, node: &SceneNode, include: Option<&Include>) -> Resolved {
+    let (Some(registry), Some(assets), Some(patches)) = (
+        world.get_resource::<AppTypeRegistry>(),
+        world.get_resource::<AssetServer>(),
+        world.get_resource::<Assets<ScenePatch>>(),
+    ) else {
+        return Resolved::default();
+    };
+    let registry = registry.read();
+    let mut context = ResolveContext { assets, patches };
+    let mut failed: Vec<SceneProblem> = Vec::new();
+    loop {
+        match resolve_entries(&registry, &mut context, node, include, &failed) {
+            Ok(mut resolved) => {
+                resolved.problems.extend(failed);
+                resolved.problems.sort_by_key(|problem| problem.entry);
+                return resolved;
+            }
+            Err(problem) => failed.push(problem),
+        }
+    }
+}
+
+/// Fails when the value of an entry cannot be applied, as a part of it can be left behind then. The
+/// entry has to be in `failed` the next time.
+fn resolve_entries(
+    registry: &TypeRegistry,
+    context: &mut ResolveContext,
+    node: &SceneNode,
+    include: Option<&Include>,
+    failed: &[SceneProblem],
+) -> Result<Resolved, SceneProblem> {
+    let mut assets = context.assets;
+    let mut converter = BsnConverter::new(registry, &mut assets);
+    let mut scene = include_only(include);
+    let mut resolved = Resolved::default();
+    let mut types: Vec<(TypeId, TypeId, Vec<usize>)> = Vec::new();
+    for (index, entry) in node.entries.iter().enumerate() {
+        if failed.iter().any(|problem| problem.entry == index) {
+            continue;
+        }
+        let found = match &entry.node {
+            BsnEntry::CachedScene(BsnScene::Asset(path)) => {
+                let message = if index > 0 {
+                    let path = path.0.clone();
+                    Some(DynamicSceneErrorKind::LateCachedScene { path }.to_string())
+                } else {
+                    include.and_then(|include| include.failure.clone())
+                };
+                resolved
+                    .problems
+                    .extend(message.map(|message| SceneProblem {
+                        entry: index,
+                        message,
+                        location: entry.location,
+                    }));
+                continue;
+            }
+            BsnEntry::RelatedSceneList {
+                relationship_target_path,
+                ..
+            } => {
+                if let Err(kind) = relationship(&converter, relationship_target_path) {
+                    let location = entry.location;
+                    let error = DynamicSceneError { location, kind };
+                    resolved.problems.push(problem(index, error));
+                }
+                continue;
+            }
+            BsnEntry::Name(_) => Ok((TypeId::of::<Name>(), TypeId::of::<Name>())),
+            BsnEntry::FromTemplatePatch(patch) => component_types(&converter, patch),
+        };
+        let converted = found.and_then(|types| Ok((types, converter.convert_entry(entry)?)));
+        let ((component, template), converted) = match converted {
+            Ok(converted) => converted,
+            Err(mut error) => {
+                error.location = error.location.or(entry.location);
+                resolved.problems.push(problem(index, error));
+                continue;
+            }
+        };
+        if let Err(error) = converted.resolve(context, &mut scene) {
+            return Err(match error {
+                ResolveSceneError::DynamicSceneError(error) => problem(index, error),
+                error => SceneProblem {
+                    entry: index,
+                    message: error.to_string(),
+                    location: entry.location,
+                },
+            });
+        }
+        match types.iter_mut().find(|(known, ..)| *known == component) {
+            Some((.., entries)) => entries.push(index),
+            None => types.push((component, template, alloc::vec![index])),
+        }
+    }
+    resolved.parts = types
+        .into_iter()
+        .filter_map(|(component, template_type, entries)| {
+            Some(Part {
+                component,
+                template_type,
+                entries,
+                template: scene
+                    .get_direct_erased_template(template_type)?
+                    .clone_template(),
+            })
+        })
+        .collect();
+    Ok(resolved)
+}
+
+/// A scene with nothing but the included scene.
+pub(crate) fn include_only(include: Option<&Include>) -> ResolvedScene {
+    let mut scene = ResolvedScene::default();
+    if let Some((handle, included)) =
+        include.and_then(|include| Some((include.handle.clone()?, include.scene.clone()?)))
+    {
+        scene
+            .include_cached(handle, included)
+            .expect("an empty scene can include another one");
+    }
+    scene
+}
+
+/// The component that a patch writes to, and its template.
+pub(crate) fn component_types(
+    converter: &BsnConverter,
+    patch: &BsnType,
+) -> Result<(TypeId, TypeId), DynamicSceneError> {
+    let (registration, _) = converter.find_type_and_variant(patch)?;
+    let component = registration.type_id();
+    let template = registration
+        .data::<ReflectFromTemplate>()
+        .map_or(component, ReflectFromTemplate::template_type_id);
+    Ok((component, template))
+}
+
+/// Finds the relationship of a scene list.
+pub(crate) fn relationship(
+    converter: &BsnConverter,
+    path: &Path,
+) -> Result<ReflectRelationshipTarget, DynamicSceneErrorKind> {
+    let registration = converter.find_type(&path.to_type_path())?;
+    registration
+        .data::<ReflectRelationshipTarget>()
+        .cloned()
+        .ok_or_else(|| DynamicSceneErrorKind::MissingTypeData {
+            type_path: registration.type_info().type_path(),
+            type_data: "ReflectRelationshipTarget",
+        })
+}
+
+/// What one or more entries of a [`SceneNode`] stand for, see [`scene_parts`].
+pub enum ScenePart {
+    /// The name of the entity.
+    Name {
+        /// The position of the entry.
+        entry: usize,
+        /// The name.
+        name: String,
+    },
+    /// Another scene that is included.
+    Include {
+        /// The position of the entry.
+        entry: usize,
+        /// The asset path of the scene.
+        path: String,
+    },
+    /// A component of a type the app has.
+    Component(ComponentPart),
+    /// An entry that cannot be used, for example because the app does not have its type.
+    Unresolved {
+        /// The position of the entry.
+        entry: usize,
+        /// The type as it is written.
+        name: String,
+        /// The name or index of each field, and its value as text.
+        fields: Vec<(String, String)>,
+    },
+}
+
+/// A component of a type the app has, with the value a scene gives it.
+pub struct ComponentPart {
+    /// The positions of the entries for the component.
+    pub entries: Vec<usize>,
+    /// The type of the component.
+    pub component: TypeId,
+    pub(crate) template: Box<dyn ErasedTemplate>,
+    pub(crate) from_ptr: ReflectFromPtr,
+}
+
+impl ComponentPart {
+    /// The value of the component, or of its template if it has a separate one. Fields that are not
+    /// written have the value they get from an included scene or from the default.
+    pub fn value(&self) -> &dyn Reflect {
+        self.from_ptr
+            .as_reflect(self.template.as_any())
+            .expect("the template has the type it is registered with")
+    }
+
+    pub(crate) fn value_mut(&mut self) -> &mut dyn Reflect {
+        self.from_ptr
+            .as_reflect_mut(self.template.as_any_mut())
+            .expect("the template has the type it is registered with")
+    }
+
+    pub(crate) fn duplicate(&self) -> Self {
+        Self {
+            entries: self.entries.clone(),
+            component: self.component,
+            template: self.template.clone_template(),
+            from_ptr: self.from_ptr.clone(),
+        }
+    }
+}
+
+pub(crate) fn component_parts(
+    world: &World,
+    node: &SceneNode,
+    include: Option<&Include>,
+) -> (Vec<ComponentPart>, Vec<SceneProblem>) {
+    let resolved = resolve(world, node, include);
+    let registry = world.resource::<AppTypeRegistry>().read();
+    let parts = resolved
+        .parts
+        .into_iter()
+        .filter_map(|part| {
+            Some(ComponentPart {
+                entries: part.entries,
+                component: part.component,
+                template: part.template,
+                from_ptr: registry
+                    .get_type_data::<ReflectFromPtr>(part.template_type)?
+                    .clone(),
+            })
+        })
+        .collect();
+    (parts, resolved.problems)
+}
+
+/// Lists what the entries of `entity` stand for, in the order they are written. Entries for the same
+/// component are one part. Scene lists are left out, except for those that cannot be used.
+pub fn scene_parts(world: &World, entity: Entity) -> Vec<ScenePart> {
+    let Some(node) = world.get::<SceneNode>(entity) else {
+        return Vec::new();
+    };
+    let include = crate::preview::include_of(world, entity, node);
+    let (mut components, problems) = component_parts(world, node, include.as_ref());
+    components.retain(|part| part.component != TypeId::of::<Name>());
+    let mut components = components.into_iter().peekable();
+    let mut parts = Vec::new();
+    for (index, entry) in node.entries.iter().enumerate() {
+        match &entry.node {
+            BsnEntry::Name(name) => parts.push(ScenePart::Name {
+                entry: index,
+                name: name.0.clone(),
+            }),
+            BsnEntry::CachedScene(BsnScene::Asset(path)) => parts.push(ScenePart::Include {
+                entry: index,
+                path: path.0.clone(),
+            }),
+            BsnEntry::FromTemplatePatch(patch) => {
+                if let Some(part) = components.next_if(|part| part.entries[0] == index) {
+                    parts.push(ScenePart::Component(part));
+                } else if problems.iter().any(|problem| problem.entry == index) {
+                    parts.push(ScenePart::Unresolved {
+                        entry: index,
+                        name: path_text(patch),
+                        fields: field_texts(&patch.fields),
+                    });
+                }
+            }
+            BsnEntry::RelatedSceneList {
+                relationship_target_path,
+                ..
+            } => {
+                if problems.iter().any(|problem| problem.entry == index) {
+                    parts.push(ScenePart::Unresolved {
+                        entry: index,
+                        name: relationship_target_path.to_type_path(),
+                        fields: Vec::new(),
+                    });
+                }
+            }
+        }
+    }
+    parts
+}
+
+fn path_text(patch: &BsnType) -> String {
+    let mut path = patch.path.to_type_path();
+    if let Some(variant) = &patch.variant {
+        path.push_str("::");
+        path.push_str(&variant.0);
+    }
+    path
+}
+
+fn field_texts(fields: &BsnFields) -> Vec<(String, String)> {
+    match fields {
+        BsnFields::NamedFields(fields) => fields
+            .iter()
+            .map(|field| (field.name.clone(), value_text(&field.value)))
+            .collect(),
+        BsnFields::UnnamedFields(items) => items
+            .iter()
+            .enumerate()
+            .map(|(index, item)| (index.to_string(), value_text(item)))
+            .collect(),
+        BsnFields::Unit => Vec::new(),
+    }
+}

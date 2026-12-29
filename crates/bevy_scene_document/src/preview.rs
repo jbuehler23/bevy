@@ -1,0 +1,470 @@
+use crate::{
+    resolve::{include_only, include_path, relationship, resolve, Include, Part, SceneProblem},
+    InSceneList, SceneDocument, SceneNode,
+};
+use alloc::{string::ToString, vec::Vec};
+use bevy_app::{App, Plugin, SceneSpawnerSystems, SpawnScene};
+use bevy_asset::{AssetPath, AssetServer, Assets};
+use bevy_bsn::types::BsnEntry;
+use bevy_ecs::{
+    bundle::BundleScratch,
+    entity::{EntityHashMap, EntityHashSet},
+    prelude::*,
+    reflect::{AppTypeRegistry, ReflectRelationshipTarget},
+    system::SystemParam,
+};
+use bevy_scene::{ApplySceneError, BsnConverter, ResolvedScene, ResolvedSceneRoot, ScenePatch};
+use core::any::TypeId;
+
+/// Keeps the previews of open scenes up to date, and the [`Name`] of each entity of a scene equal to
+/// its [`SceneNode::label`]. See the documentation of the crate.
+#[derive(Default)]
+pub struct SceneDocumentPlugin;
+
+impl Plugin for SceneDocumentPlugin {
+    fn build(&self, app: &mut App) {
+        app.init_resource::<PreviewStates>().add_systems(
+            SpawnScene,
+            (name_scene_entities, sync_previews.run_if(is_outdated))
+                .chain()
+                .before(SceneSpawnerSystems::WorldInstanceSpawn),
+        );
+    }
+}
+
+/// Put on the root of an open scene to spawn a preview of it. The preview is despawned when this is
+/// removed.
+#[derive(Component, Clone, Copy, Debug, Default)]
+pub struct PreviewScene;
+
+/// The entity of an open scene that this entity of a preview was spawned for. Entities that come from
+/// an included scene or an asset do not have this, but one of their ancestors does.
+#[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
+#[relationship(relationship_target = ScenePreviews)]
+pub struct PreviewOf(pub Entity);
+
+/// The entity in the preview that was spawned for this entity of an open scene.
+#[derive(Component, Debug, Default)]
+#[relationship_target(relationship = PreviewOf, linked_spawn)]
+pub struct ScenePreviews(Vec<Entity>);
+
+/// The entries of an entity of a scene that are not in the preview.
+#[derive(Component, Clone, Debug, Default, PartialEq, Eq)]
+pub struct SceneProblems(pub Vec<SceneProblem>);
+
+/// The relationship between two entities of a preview that comes from a scene list.
+#[derive(Component, Clone, Copy, PartialEq, Eq)]
+struct PreviewLink {
+    target: Entity,
+    relationship: TypeId,
+}
+
+/// What each entity of a scene looked like when its preview was updated last.
+#[derive(Resource, Default)]
+struct PreviewStates(EntityHashMap<PreviewState>);
+
+struct PreviewState {
+    node: SceneNode,
+    parts: Vec<(TypeId, Vec<BsnEntry>)>,
+    include: Option<Include>,
+}
+
+/// The entity of an open scene that `entity` of a preview stands for: the one it or its nearest
+/// ancestor was spawned for.
+pub fn previewed_entity(world: &World, entity: Entity) -> Option<Entity> {
+    let mut entity = entity;
+    loop {
+        if let Some(preview) = world.get::<PreviewOf>(entity) {
+            return Some(preview.0);
+        }
+        entity = world.get::<ChildOf>(entity)?.parent();
+    }
+}
+
+/// The entity in the preview that was spawned for `entity` of an open scene.
+pub fn preview_of(world: &World, entity: Entity) -> Option<Entity> {
+    world.get::<ScenePreviews>(entity)?.iter().next()
+}
+
+fn name_scene_entities(mut nodes: Query<(&SceneNode, &mut Name), Changed<SceneNode>>) {
+    for (node, mut name) in &mut nodes {
+        let label = node.label();
+        if name.as_str() != label {
+            name.set(label);
+        }
+    }
+}
+
+#[derive(SystemParam)]
+struct SceneChanges<'w, 's> {
+    changed: Query<
+        'w,
+        's,
+        (),
+        (
+            With<SceneNode>,
+            Or<(
+                Changed<SceneNode>,
+                Changed<InSceneList>,
+                Changed<ChildOf>,
+                Changed<Children>,
+                Added<PreviewScene>,
+            )>,
+        ),
+    >,
+    parents: RemovedComponents<'w, 's, ChildOf>,
+    nodes: RemovedComponents<'w, 's, SceneNode>,
+    previews: RemovedComponents<'w, 's, ScenePreviews>,
+    scenes: RemovedComponents<'w, 's, PreviewScene>,
+}
+
+fn is_outdated(
+    mut changes: SceneChanges,
+    states: Res<PreviewStates>,
+    assets: Res<AssetServer>,
+    patches: Res<Assets<ScenePatch>>,
+    is_part: Query<(), With<SceneNode>>,
+) -> bool {
+    let removed = changes
+        .parents
+        .read()
+        .chain(changes.previews.read())
+        .filter(|entity| is_part.contains(*entity))
+        .count()
+        + changes.nodes.read().count()
+        + changes.scenes.read().count();
+    let includes_changed = || {
+        states.0.values().any(|state| {
+            state.include.as_ref().is_some_and(|include| {
+                let (scene, failure) = include.look_up(&assets, &patches);
+                !include.is_same_scene(&scene) || include.failure != failure
+            })
+        })
+    };
+    removed > 0 || !changes.changed.is_empty() || includes_changed()
+}
+
+fn sync_previews(world: &mut World) {
+    let roots = world
+        .query_filtered::<Entity, (With<SceneDocument>, With<PreviewScene>, With<SceneNode>)>()
+        .iter(world)
+        .collect::<Vec<_>>();
+    world.resource_scope(|world, mut states: Mut<PreviewStates>| {
+        let mut sync = Sync {
+            states: &mut states.0,
+            seen: EntityHashSet::default(),
+            replaced: Vec::new(),
+        };
+        for root in roots {
+            sync.entity(world, root);
+        }
+        let Sync { seen, replaced, .. } = sync;
+        let unused = world
+            .query::<(Entity, &PreviewOf)>()
+            .iter(world)
+            .filter(|(_, preview)| !seen.contains(&preview.0))
+            .map(|(entity, _)| entity)
+            .collect::<Vec<_>>();
+        for entity in replaced.into_iter().chain(unused) {
+            if let Ok(entity) = world.get_entity_mut(entity) {
+                entity.despawn();
+            }
+        }
+        states.0.retain(|entity, _| {
+            let is_used = seen.contains(entity);
+            if !is_used && let Ok(mut entity) = world.get_entity_mut(*entity) {
+                entity.remove::<SceneProblems>();
+            }
+            is_used
+        });
+    });
+}
+
+struct Sync<'a> {
+    states: &'a mut EntityHashMap<PreviewState>,
+    seen: EntityHashSet,
+    /// Entities to despawn once the entities below them have moved to the new ones.
+    replaced: Vec<Entity>,
+}
+
+impl Sync<'_> {
+    /// Updates the preview of `scene` and of everything below it, and returns the entity of `scene`.
+    fn entity(&mut self, world: &mut World, scene: Entity) -> Entity {
+        self.seen.insert(scene);
+        let preview = self.components(world, scene);
+        let lists = scene_lists(world, scene);
+        let children = world
+            .get::<Children>(scene)
+            .map(|children| children.to_vec())
+            .unwrap_or_default();
+        let mut hierarchy = Vec::new();
+        for (list, relationship) in lists.into_iter().enumerate() {
+            let Some(relationship) = relationship else {
+                continue;
+            };
+            for child in &children {
+                if world.get::<InSceneList>(*child) != Some(&InSceneList(list))
+                    || world.get::<SceneNode>(*child).is_none()
+                {
+                    continue;
+                }
+                let child = self.entity(world, *child);
+                link(world, child, preview, &relationship);
+                if relationship.relationship_type_id() == TypeId::of::<ChildOf>() {
+                    hierarchy.push(child);
+                }
+            }
+        }
+        sort_children(world, preview, &hierarchy);
+        preview
+    }
+
+    fn components(&mut self, world: &mut World, scene: Entity) -> Entity {
+        let existing = preview_of(world, scene);
+        let node = world
+            .get::<SceneNode>(scene)
+            .expect("only entities of a scene are previewed");
+        let state = self.states.get(&scene);
+        let old_include = state.and_then(|state| state.include.as_ref());
+        let include = find_include(world, node, old_include);
+        let is_same_include = match (old_include, &include) {
+            (Some(old), Some(new)) => old.is_same_scene(&new.scene),
+            (None, None) => true,
+            _ => false,
+        };
+        let is_same_failure = old_include.and_then(|include| include.failure.as_ref())
+            == include
+                .as_ref()
+                .and_then(|include| include.failure.as_ref());
+        if let (Some(preview), Some(state)) = (existing, state)
+            && is_same_include
+            && is_same_failure
+            && state.node == *node
+        {
+            return preview;
+        }
+
+        let node = node.clone();
+        let mut resolved = resolve(world, &node, include.as_ref());
+        let written = |part: &Part| {
+            let entries = part.entries.iter();
+            let entries = entries.map(|entry| node.entries[*entry].node.clone());
+            (part.component, entries.collect::<Vec<_>>())
+        };
+        let mut parts = resolved.parts.iter().map(written).collect::<Vec<_>>();
+        let kept = existing.zip(state).filter(|(_, state)| {
+            is_same_include
+                && state
+                    .parts
+                    .iter()
+                    .all(|(old, _)| parts.iter().any(|(new, _)| old == new))
+        });
+        let unusable = resolved.problems.len();
+        let preview = match kept {
+            Some((preview, state)) => {
+                for (part, written) in resolved.parts.iter().zip(&parts) {
+                    if !state.parts.contains(written)
+                        && let Err(error) = apply_part(world, preview, part)
+                    {
+                        resolved.problems.push(part_problem(&node, part, &error));
+                    }
+                }
+                preview
+            }
+            None => {
+                if let Some(existing) = existing {
+                    world.entity_mut(existing).remove::<PreviewOf>();
+                    self.replaced.push(existing);
+                }
+                spawn(
+                    world,
+                    scene,
+                    &node,
+                    &resolved.parts,
+                    include.as_ref(),
+                    &mut resolved.problems,
+                )
+            }
+        };
+        let failed = resolved.problems[unusable..].iter();
+        let failed = failed.map(|problem| problem.entry).collect::<Vec<_>>();
+        for part in &resolved.parts {
+            if part.entries.iter().any(|entry| failed.contains(entry)) {
+                parts.retain(|(component, _)| *component != part.component);
+            }
+        }
+        resolved.problems.sort_by_key(|problem| problem.entry);
+        let problems = SceneProblems(resolved.problems);
+        let mut entity = world.entity_mut(scene);
+        if problems.0.is_empty() {
+            entity.remove::<SceneProblems>();
+        } else if entity.get::<SceneProblems>() != Some(&problems) {
+            entity.insert(problems);
+        }
+        self.states.insert(
+            scene,
+            PreviewState {
+                node,
+                parts,
+                include,
+            },
+        );
+        preview
+    }
+}
+
+/// The scene that a node includes, which starts loading if it is not in use yet.
+fn find_include(world: &World, node: &SceneNode, old: Option<&Include>) -> Option<Include> {
+    let path = include_path(node)?;
+    let assets = world.resource::<AssetServer>();
+    let mut include = match old.filter(|old| old.path == path) {
+        Some(old) => old.clone(),
+        None => match AssetPath::try_parse(path) {
+            Ok(asset_path) => Include {
+                path: path.to_string(),
+                handle: Some(assets.load(asset_path.into_owned())),
+                scene: None,
+                failure: None,
+            },
+            Err(error) => Include {
+                path: path.to_string(),
+                handle: None,
+                scene: None,
+                failure: Some(error.to_string()),
+            },
+        },
+    };
+    (include.scene, include.failure) =
+        include.look_up(assets, world.resource::<Assets<ScenePatch>>());
+    Some(include)
+}
+
+/// The included scene that the preview of `scene` was spawned with.
+pub(crate) fn include_of(world: &World, scene: Entity, node: &SceneNode) -> Option<Include> {
+    let path = include_path(node)?;
+    let states = world.get_resource::<PreviewStates>()?;
+    let include = states.0.get(&scene)?.include.as_ref()?;
+    (include.path == path).then(|| include.clone())
+}
+
+/// The relationship of each scene list of `scene`, or `None` for one that is not known.
+fn scene_lists(world: &World, scene: Entity) -> Vec<Option<ReflectRelationshipTarget>> {
+    let Some(node) = world.get::<SceneNode>(scene) else {
+        return Vec::new();
+    };
+    let registry = world.resource::<AppTypeRegistry>().read();
+    let mut assets = world.resource::<AssetServer>();
+    let converter = BsnConverter::new(&registry, &mut assets);
+    node.lists()
+        .map(|(_, path)| relationship(&converter, path).ok())
+        .collect()
+}
+
+fn part_problem(node: &SceneNode, part: &Part, error: &ApplySceneError) -> SceneProblem {
+    let entry = *part.entries.last().expect("a part has an entry");
+    SceneProblem {
+        entry,
+        message: error.to_string(),
+        location: node.entries[entry].location,
+    }
+}
+
+fn apply(world: &mut World, entity: Entity, scene: ResolvedScene) -> Result<(), ApplySceneError> {
+    let mut entity = world.entity_mut(entity);
+    ResolvedSceneRoot { scene }.apply(&mut entity, &mut BundleScratch::default())
+}
+
+fn apply_part(world: &mut World, entity: Entity, part: &Part) -> Result<(), ApplySceneError> {
+    let mut scene = ResolvedScene::default();
+    scene.insert_erased_template(part.template_type, part.template.clone_template());
+    apply(world, entity, scene)
+}
+
+/// Spawns a new entity for `scene`. If that fails, each part is added on its own, so that only those
+/// with an error are missing.
+fn spawn(
+    world: &mut World,
+    scene: Entity,
+    node: &SceneNode,
+    parts: &[Part],
+    include: Option<&Include>,
+    problems: &mut Vec<SceneProblem>,
+) -> Entity {
+    let mut whole = include_only(include);
+    for part in parts {
+        whole.insert_erased_template(part.template_type, part.template.clone_template());
+    }
+    let entity = world.spawn(PreviewOf(scene)).id();
+    if apply(world, entity, whole).is_ok() {
+        return entity;
+    }
+    world.despawn(entity);
+
+    let mut entity = world.spawn(PreviewOf(scene)).id();
+    if include.is_some()
+        && let Err(error) = apply(world, entity, include_only(include))
+    {
+        problems.push(SceneProblem {
+            entry: 0,
+            message: error.to_string(),
+            location: node.entries[0].location,
+        });
+        world.despawn(entity);
+        entity = world.spawn(PreviewOf(scene)).id();
+    }
+    for part in parts {
+        if let Err(error) = apply_part(world, entity, part) {
+            problems.push(part_problem(node, part, &error));
+        }
+    }
+    entity
+}
+
+/// Relates `entity` to `target` as the scene list it is in says.
+#[expect(
+    unsafe_code,
+    reason = "A relationship that is only known through reflection is written with a `BundleWriter`."
+)]
+fn link(
+    world: &mut World,
+    entity: Entity,
+    target: Entity,
+    relationship: &ReflectRelationshipTarget,
+) {
+    let link = PreviewLink {
+        target,
+        relationship: relationship.relationship_type_id(),
+    };
+    let old = world.get::<PreviewLink>(entity).copied();
+    if old == Some(link) {
+        return;
+    }
+    if let Some(old) = old
+        && old.relationship != link.relationship
+        && let Some(old) = world.components().get_id(old.relationship)
+    {
+        world.entity_mut(entity).remove_by_id(old);
+    }
+    let mut scratch = BundleScratch::default();
+    let mut writer = scratch.writer();
+    // SAFETY: the relationship is registered in and written to the same world
+    unsafe {
+        relationship.push_relationship(&mut writer, &mut world.components_registrator(), target);
+        writer.write(&mut world.entity_mut(entity));
+    }
+    world.entity_mut(entity).insert(link);
+}
+
+/// Puts the children from the scene in its order, after those from an included scene.
+fn sort_children(world: &mut World, entity: Entity, order: &[Entity]) {
+    let place = |child: Entity| order.iter().position(|other| *other == child);
+    let Some(children) = world.get::<Children>(entity) else {
+        return;
+    };
+    if !children.iter().map(place).is_sorted() {
+        world
+            .get_mut::<Children>(entity)
+            .expect("the entity has children")
+            .sort_by_cached_key(|child| place(*child));
+    }
+}
