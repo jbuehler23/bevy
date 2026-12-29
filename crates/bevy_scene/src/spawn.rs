@@ -648,9 +648,10 @@ pub fn resolve_scene_patches(
                             let mut patch = patches.get_mut(id).unwrap();
                             patch.resolved = Some(Arc::new(resolved));
                         }
-                        Err(err) => {
-                            error!("Failed to resolve scene {id}: {err}");
-                        }
+                        Err(err) => match assets.get_path(id) {
+                            Some(path) => error!("Failed to resolve scene '{path}': {err}"),
+                            None => error!("Failed to resolve scene {id}: {err}"),
+                        },
                     }
                 }
             }

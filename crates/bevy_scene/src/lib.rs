@@ -75,8 +75,8 @@
 //!
 //! ## Core Concepts
 //!
-//! - **[`Scene`]**: Describes what a spawned [`Entity`] should look like, created using [`bsn!`] or,
-//!   in the future, `.bsn` asset files. Conceptually, a [`Scene`] contains a list of "entries" to apply to an [`Entity`].
+//! - **[`Scene`]**: Describes what a spawned [`Entity`] should look like, created using [`bsn!`] or
+//!   loaded from a `.bsn` file. Conceptually, a [`Scene`] contains a list of "entries" to apply to an [`Entity`].
 //! - **[`SceneList`]**: A list of scenes, returned by [`bsn_list!`].
 //!   Each [`Scene`] in the list produces one [`Entity`].
 //! - **Scene Composition**: Composition works by including scenes in other scenes. The included scenes "entries" will be
@@ -391,7 +391,6 @@
 //! ```
 //!
 //! Scene assets always need to be cached using the `:` prefix.
-//! Note that the `.bsn` file format is not yet released. (This already works, assuming theres a loader for the asset format)
 //! ```ignore
 //! bsn! {
 //!    :"enemy.bsn"
@@ -683,9 +682,6 @@
 //!
 //! ### `SceneComponent` Asset Paths
 //!
-//! Note: Currently, Bevy does not include a `.bsn` asset format. These docs exist to help you understand what is planned, and what is currently possible
-//! with third-party asset formats.
-//!
 //! Alternatively, a scene asset path can be specified:
 //!
 //! ```
@@ -883,25 +879,65 @@
 //!
 //! ## .bsn Asset Format
 //!
-//! Bevy does not currently have support for `.bsn` files,
-//! but intends to offer a `.bsn` asset format in future releases.
+//! A scene can be stored in a `.bsn` file, which is loaded as a [`ScenePatch`] asset. A file describes one entity and the
+//! entities related to it, in the syntax of the [`bsn!`] macro:
 //!
-//! This would allow you to define your scenes on disk,
-//! creating/modifying them in various authoring tools and using asset hot-reloading.
+//! ```text
+//! // enemy.bsn
+//! #Enemy
+//! Health { max: 200 }
+//! Team::Red
+//! Sprite { image: "enemy.png" }
+//! Children [
+//!     Sword
+//!     --
+//!     :"shield.bsn"
+//! ]
+//! ```
 //!
-//! This format is intended to have broad syntactic compatibility with the `bsn!` macro,
-//! making it easy to port your content between both the macro and the asset form.
+//! The file is used by its path, like any other scene asset:
 //!
-//! When planning your future use of `.bsn` asset files (which are not currently shipped), be aware that
-//! unlike `bsn!` macro calls `.bsn` assets will not support expressions or other dynamic features directly.
+//! ```ignore
+//! commands.queue_spawn_scene(bsn! {
+//!     :"enemy.bsn"
+//!     Health { max: 300 }
+//! });
+//! ```
 //!
-//! For now, you should use existing non-Bevy asset formats like glTF,
-//! search for ecosystem implementations or stick to `bsn!` macro calls.
+//! A component can be used in a file if it is registered with [`ReflectComponent`] and [`ReflectDefault`]:
 //!
-//! Note that the architecture to support an asset format already exists,
-//! allowing community implementations/experimentation until an official version exists. An example of how to go about this
-//! can be found in the [scene benchmarks](<https://github.com/bevyengine/bevy/blob/v0.19.0/benches/benches/bevy_scene/spawn.rs#L414>)
+//! ```
+//! # use bevy_ecs::prelude::*;
+//! # use bevy_reflect::prelude::*;
+//! #[derive(Component, Reflect, Default, Clone)]
+//! #[reflect(Component, Default)]
+//! struct Health {
+//!     max: u32,
+//! }
+//! ```
 //!
+//! Types are written as their short type path, such as `Transform`, or as their full type path if the short one is ambiguous.
+//! Fields that are not written keep their value or get their default value. A string in the place of a [`Handle`] is the path
+//! of the asset. A relationship target such as [`Children`] must be registered with [`ReflectRelationshipTarget`].
+//!
+//! Files do not support everything that the macro does. There are no expressions, function calls or observers, types with
+//! generic parameters cannot be written, and a value cannot refer to an entity by its name.
+//!
+//! Patching a component in [`bsn!`] that was added by a file keeps the other fields of the file. A component that derives
+//! [`FromTemplate`], such as `Sprite`, is an exception. It is replaced as a whole, and a warning is logged. A component with a
+//! [`Template`] that is written by hand can avoid this with [`ReflectFromTemplate`] and [`ReflectTemplate`].
+//!
+//! When a file changes and asset hot-reloading is enabled, the [`ScenePatch`] is loaded again. Entities that were already
+//! spawned are not changed. An app can listen to the [`AssetEvent`]s of [`ScenePatch`] to spawn them again.
+//!
+//! To convert parsed BSN without an asset, or to leave out entries that cannot be converted, see [`BsnConverter`].
+//!
+//! [`Handle`]: bevy_asset::Handle
+//! [`AssetEvent`]: bevy_asset::AssetEvent
+//! [`ReflectDefault`]: bevy_reflect::std_traits::ReflectDefault
+//! [`ReflectFromTemplate`]: bevy_ecs::reflect::ReflectFromTemplate
+//! [`ReflectTemplate`]: bevy_ecs::reflect::ReflectTemplate
+//! [`ReflectRelationshipTarget`]: bevy_ecs::reflect::ReflectRelationshipTarget
 //! [`Template`]: bevy_ecs::template::Template
 //! [`FromTemplate`]: bevy_ecs::template::FromTemplate
 //! [`Asset`]: bevy_asset::Asset
@@ -931,6 +967,9 @@ pub mod macro_utils;
 
 extern crate alloc;
 
+mod asset_loader;
+mod bsn_converter;
+mod dynamic_scene;
 mod resolved_scene;
 mod scene;
 mod scene_component;
@@ -939,6 +978,9 @@ mod scene_patch;
 mod spawn;
 mod spawn_system;
 
+pub use asset_loader::*;
+pub use bsn_converter::*;
+pub use dynamic_scene::*;
 pub use resolved_scene::*;
 pub use scene::*;
 pub use scene_component::*;
@@ -949,7 +991,7 @@ pub use spawn_system::*;
 
 use bevy_app::{App, Plugin, SceneSpawnerSystems, SpawnScene};
 use bevy_asset::AssetApp;
-use bevy_ecs::prelude::*;
+use bevy_ecs::{name::HashedStr, prelude::*};
 
 pub use bevy_scene_macros::bsn;
 
@@ -967,6 +1009,9 @@ impl Plugin for ScenePlugin {
             .init_resource::<WaitingScenes>()
             .init_asset::<ScenePatch>()
             .init_asset::<SceneListPatch>()
+            .init_asset_loader::<BsnLoader>()
+            .register_type::<HashedStr>()
+            .register_into_type_conversion::<String, HashedStr>()
             .add_systems(
                 SpawnScene,
                 (resolve_scene_patches, spawn_queued)

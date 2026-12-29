@@ -1,5 +1,6 @@
 use crate::{
-    CachedSceneError, EmptySceneEffect, ErasedTemplate, ResolvedScene, SceneList, ScenePatch,
+    CachedSceneError, DynamicSceneError, EmptySceneEffect, ErasedTemplate, ResolvedScene,
+    SceneList, ScenePatch,
 };
 use bevy_asset::{Asset, AssetPath, AssetServer, Assets};
 use bevy_ecs::{
@@ -165,6 +166,9 @@ pub enum ResolveSceneError {
     /// Caused when a [`Scene`]/[`SceneList`] is not present on the scene asset.
     #[error("The Scene/SceneList is not present on the scene asset. This is likely because the scene has already been resolved, which consumed the source scene")]
     MissingScene,
+    /// Caused when a patch of a [`DynamicScene`](crate::DynamicScene) cannot be applied.
+    #[error(transparent)]
+    DynamicSceneError(#[from] DynamicSceneError),
 }
 
 /// Context used by [`Scene`] implementations during [`Scene::resolve`].

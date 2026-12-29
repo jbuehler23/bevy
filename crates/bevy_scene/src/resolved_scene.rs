@@ -18,6 +18,7 @@ use bevy_reflect::CreateTypeData;
 use bevy_utils::{TypeIdHashMap, TypeIdIndexMap};
 use core::any::TypeId;
 use thiserror::Error;
+use tracing::warn;
 
 pub use bevy_ecs::template::{EmptySceneEffect, ErasedBundleTemplate, ErasedTemplate, SceneEffect};
 
@@ -396,12 +397,52 @@ impl ResolvedScene {
         &'a mut self,
         context: &mut ResolveContext,
     ) -> &'a mut T {
+        self.replace_reflected_component::<T>(context);
         self.get_or_insert_erased_template(context, TypeId::of::<T>(), || Box::new(T::default()))
             .as_any_mut()
             // PERF: this could be unchecked, given that we control what is stored here
             // The method isn't stable yet, and it would require making get_or_insert_erased_template unsafe
             .downcast_mut()
             .unwrap()
+    }
+
+    /// Replaces the value that was added for the output of `T` through reflection, if there is one. This is only needed for a
+    /// component that is not its own [`Template`], as the value cannot be turned back into the [`Template`].
+    fn replace_reflected_component<
+        T: Template<Output: SceneEffect> + Default + Send + Sync + 'static,
+    >(
+        &mut self,
+        context: &ResolveContext,
+    ) {
+        let component_id = TypeId::of::<T::Output>();
+        if component_id == TypeId::of::<T>() {
+            return;
+        }
+        let replaced = if let Some(index) = self.template_indices.remove(&component_id) {
+            self.component_templates[index] = Box::new(T::default());
+            self.template_indices.insert(TypeId::of::<T>(), index);
+            true
+        } else {
+            context
+                .cached
+                .and_then(|cached| cached.resolved.as_ref())
+                .and_then(|resolved| {
+                    resolved
+                        .scene
+                        .get_erased_template(component_id, context.patches)
+                })
+                .is_some()
+                && self
+                    .cached
+                    .as_mut()
+                    .is_some_and(|cached| cached.duplicate_templates.insert(component_id))
+        };
+        if replaced {
+            warn!(
+                "All fields of `{}` from an included scene file are replaced, as its template is not reflected.",
+                core::any::type_name::<T::Output>()
+            );
+        }
     }
 
     /// Like [`Self::get_or_insert_template`], but it takes a [`FromTemplate`] type, which is used to look
