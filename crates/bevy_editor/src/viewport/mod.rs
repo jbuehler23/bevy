@@ -4,6 +4,7 @@
 
 mod camera;
 mod gizmo;
+mod light;
 mod operations;
 
 #[cfg(test)]
@@ -80,6 +81,7 @@ use crate::{
 };
 use camera::{control_cameras, hide_pointer_from_app, CameraDrag};
 use gizmo::{hide_gizmo_entities, keep_handles_from_picking, sync_gizmo, EditorGizmo};
+use light::light_unlit_scene;
 use operations::{sync_grid, sync_tool_buttons, tool_button, ToolButton};
 
 /// Shows the scene in the scene pane through a camera of the editor.
@@ -95,6 +97,9 @@ use operations::{sync_grid, sync_tool_buttons, tool_button, ToolButton};
 /// [`EditorDocument`](crate::EditorDocument) on its own. In an
 /// app without a camera it starts beside the origin and looks at it. An app whose cameras are all
 /// 2D has no viewport, and the pane shows what those cameras draw.
+///
+/// While an open scene of [`bevy_scene_document`] has no light, each editor camera carries one that no
+/// other camera sees.
 ///
 /// The camera moves with a [`PanOrbitCamera`] and the buttons in [`EditorViewportControls`]. A
 /// click selects an entity for the inspector and a click on nothing clears the selection. The
@@ -182,7 +187,7 @@ pub(crate) fn keep_view(world: &mut World, document: Entity) {
     }
 }
 
-/// The render layer of the grid, on top of the layers of the app's camera.
+/// The render layer of the grid and of the light of the editor, on top of the layers of the app's camera.
 const GRID_LAYER: usize = 14;
 
 /// The orders of the editor's cameras, after every camera of the app, so that images the app draws
@@ -284,6 +289,7 @@ impl Plugin for EditorViewportPlugin {
                         sync_ui_camera,
                         pause_app_cameras,
                         sync_grid,
+                        light_unlit_scene,
                         hide_gizmo_entities,
                         sync_gizmo,
                     )

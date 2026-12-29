@@ -24,6 +24,7 @@ use bevy_gizmos::transform_gizmo::TransformGizmoFocus;
 mod components;
 mod documents;
 mod fields;
+mod light;
 mod operations;
 
 #[derive(Component, Reflect, Default, Clone, PartialEq, Debug)]
