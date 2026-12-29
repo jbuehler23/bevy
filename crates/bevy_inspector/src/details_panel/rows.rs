@@ -444,7 +444,7 @@ fn spawn_number_input(
     label: Option<&'static str>,
     sigil: ThemeToken,
 ) -> Option<Entity> {
-    let unit = entry.annotations.unit;
+    let unit = entry.annotations.unit.map(alloc::borrow::Cow::Borrowed);
     let entity = spawn_child_scene(
         world,
         parent,

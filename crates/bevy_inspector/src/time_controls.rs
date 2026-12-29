@@ -161,7 +161,7 @@ pub fn time_controls() -> impl Scene {
             ]
             --
             @FeathersNumberInput {
-                @interior_label_text: {Some("Speed")},
+                @interior_label_text: {Some("Speed".into())},
             }
             TimeControl::Speed
             NumberInputStep(0.25)

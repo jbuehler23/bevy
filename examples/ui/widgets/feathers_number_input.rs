@@ -247,7 +247,7 @@ fn demo_field_f32_with_interior_label(
             }
             Children [
                 @FeathersNumberInput {
-                    @interior_label_text: interior_label_text,
+                    @interior_label_text: {Some(interior_label_text.into())},
                 }
                 NumericValue::F32(value)
                 @{options}

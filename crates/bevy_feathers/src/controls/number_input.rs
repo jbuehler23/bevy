@@ -1,3 +1,4 @@
+use alloc::borrow::Cow;
 use std::{f32::consts::PI, ops::RangeInclusive};
 
 use bevy_app::{Plugin, PostUpdate, PreUpdate, PropagateOver};
@@ -122,7 +123,7 @@ pub struct FeathersNumberInputProps {
     ///
     /// This saves space in dense, compact layouts where there's no room for a separate label
     /// next to each input, such as the property fields in Blender's node graph editor.
-    pub interior_label_text: Option<&'static str>,
+    pub interior_label_text: Option<Cow<'static, str>>,
 }
 
 impl Default for FeathersNumberInputProps {
