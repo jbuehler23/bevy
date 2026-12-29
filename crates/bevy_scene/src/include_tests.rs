@@ -8,7 +8,7 @@ use bevy_asset::{
         memory::{Dir, MemoryAssetReader},
         AssetSourceBuilder, AssetSourceId, Reader,
     },
-    AssetApp, AssetLoader, AssetPlugin, AssetServer, Assets, Handle, LoadContext,
+    AssetApp, AssetEvent, AssetLoader, AssetPlugin, AssetServer, Assets, Handle, LoadContext,
 };
 use bevy_ecs::{
     name::Name,
@@ -371,4 +371,57 @@ fn queued_scenes_that_cannot_be_applied_are_logged() {
     assert!(world.get_entity(failed).is_ok());
     assert!(world.get_entity(despawned).is_err());
     assert_eq!(world.get::<Team>(spawned), Some(&Team::Red));
+}
+
+#[test]
+fn scenes_that_include_themselves_are_not_spawned() {
+    let (mut app, handles) = test_app(&[
+        ("itself.scene", || {
+            Box::new(bsn! { Marker(1) Children [ :"itself.scene" ] })
+        }),
+        ("first.scene", || {
+            Box::new(bsn! { :"second.scene" Marker(1) })
+        }),
+        ("second.scene", || {
+            Box::new(bsn! { :"first.scene" Marker(2) })
+        }),
+    ]);
+    let world = app.world_mut();
+    for handle in &handles {
+        let patches = world.resource::<Assets<ScenePatch>>();
+        assert!(patches.get(handle).unwrap().resolved.is_none());
+    }
+    let error = world
+        .spawn_scene(bsn! { :"first.scene" })
+        .err()
+        .unwrap()
+        .to_string();
+    assert_eq!(error, "The cached scene first.scene has not been resolved.");
+    let queued = world.queue_spawn_scene(bsn! { :"itself.scene" }).id();
+    update(&mut app);
+    assert!(app.world().get::<Marker>(queued).is_none());
+}
+
+#[test]
+fn a_loaded_scene_that_starts_to_include_itself_is_not_resolved_again() {
+    let (mut app, handles) = test_app(&[("base.scene", base), ("middle.scene", middle)]);
+    let world = app.world_mut();
+    let assets = world.resource::<AssetServer>().clone();
+    let cyclic = ScenePatch::load(&assets, bsn! { :"middle.scene" });
+    world
+        .resource_mut::<Assets<ScenePatch>>()
+        .insert(&handles[0], cyclic)
+        .unwrap();
+    world.write_message(AssetEvent::LoadedWithDependencies {
+        id: handles[0].id(),
+    });
+    update(&mut app);
+    let world = app.world_mut();
+    let patch = world
+        .resource::<Assets<ScenePatch>>()
+        .get(&handles[0])
+        .unwrap();
+    assert!(patch.scene.is_none() && patch.resolved.is_none());
+    let entity = world.spawn_scene(bsn! { :"middle.scene" }).unwrap().id();
+    assert_eq!(world.get::<Size>(entity), Some(&Size { x: 2, y: 10 }));
 }
