@@ -78,8 +78,8 @@ use crate::{
     operations::{register_overlay_operations, ToggleCommandPalette},
     palette,
     pane_header::{
-        attach_center_headers, attach_pane_headers, build_pane_menus, sync_pane_header_slots,
-        sync_pane_selector_checks, sync_pane_selector_icons,
+        attach_center_bodies, attach_center_headers, attach_pane_headers, build_pane_menus,
+        sync_pane_header_slots, sync_pane_selector_checks, sync_pane_selector_icons,
     },
     panel_menu::{build_panel_menu, panel_menu, sync_panel_menu},
     resource_list::resource_list_body,
@@ -207,6 +207,7 @@ fn add_overlay_systems(app: &mut App) {
                 see_through_empty_groups,
                 attach_pane_headers,
                 attach_center_headers,
+                attach_center_bodies,
                 build_pane_menus,
                 sync_pane_selector_checks,
                 sync_pane_selector_icons,

@@ -8,7 +8,7 @@
 //! pane. Dragging the grip drags the active tab.
 //!
 //! A dock with an [`InspectorCenterHeader`] also shows a header row at the top of its center group
-//! while that group holds no tabs.
+//! while that group holds no tabs, and one with an [`InspectorCenterBody`] fills the rest of it.
 
 use alloc::{boxed::Box, string::String, sync::Arc, vec::Vec};
 
@@ -44,7 +44,7 @@ use bevy_scene::prelude::*;
 use bevy_text::{FontSourceTemplate, FontWeight};
 use bevy_ui::{
     px, widget::ImageNode, AlignItems, AlignSelf, Checked, Display, FlexDirection,
-    InteractionDisabled, JustifyContent, Node, Overflow, UiRect,
+    InteractionDisabled, JustifyContent, Node, Overflow, PositionType, UiRect,
 };
 use bevy_ui_widgets::{
     popover::PopoverSide, DockNodeBinding, DockTabBinding, DockTree, DragForwardedFrom,
@@ -135,6 +135,27 @@ impl InspectorCenterHeader {
 #[derive(Component, Clone, Copy, Debug, Default)]
 pub struct CenterHeaderRow;
 
+/// A scene that fills the group that shows the app, below its header, while that group holds no
+/// tabs.
+///
+/// Set it on a presentation with
+/// [`with_center_body`](crate::overlay::RegisteredPresentation::with_center_body). It is built from
+/// the scene once. The app shows through where the scene draws nothing, and gets the pointer where
+/// the scene ignores it.
+#[derive(Component, Clone)]
+pub struct InspectorCenterBody(Arc<dyn Fn() -> Box<dyn Scene> + Send + Sync>);
+
+impl InspectorCenterBody {
+    /// Creates a body whose content is built by `scene`.
+    pub fn new<S: Scene>(scene: impl Fn() -> S + Send + Sync + 'static) -> Self {
+        Self(Arc::new(move || -> Box<dyn Scene> { Box::new(scene()) }))
+    }
+}
+
+/// The node that holds what an [`InspectorCenterBody`] builds.
+#[derive(Component, Clone, Copy, Debug, Default)]
+pub struct CenterBodyNode;
+
 #[derive(Component, Clone)]
 pub(crate) struct PaneSelectorMenu {
     group: Entity,
@@ -157,6 +178,7 @@ pub(crate) struct PaneAddMenu {
 pub(crate) struct PaneAddItem;
 
 const HEADER_GAP: f32 = 2.0;
+const CENTER_HEADER_HEIGHT: f32 = 28.0;
 
 fn header_tooltip(label: &'static str, description: &'static str) -> impl Scene {
     described_tooltip(PopoverSide::Top, move |_, _| TooltipParts {
@@ -431,7 +453,7 @@ pub(crate) fn attach_center_headers(
                             align_items: AlignItems::Center,
                             justify_content: JustifyContent::Center,
                             flex_shrink: 0.0,
-                            min_height: px(28),
+                            height: px(CENTER_HEADER_HEIGHT),
                             padding: UiRect::horizontal(px(8)),
                             column_gap: px(HEADER_GAP),
                         }
@@ -440,6 +462,95 @@ pub(crate) fn attach_center_headers(
                     })
                     .id();
                 commands.entity(group).insert_children(0, &[row]);
+            }
+        }
+    }
+}
+
+/// Spawns the [`InspectorCenterBody`] of each dock under the header of its center group and shows it
+/// while that group holds no tabs.
+///
+/// It is placed over the empty content area, so that a tab can still be dropped there.
+pub(crate) fn attach_center_bodies(
+    docks: Query<
+        (
+            Entity,
+            Ref<DockTree>,
+            Ref<InspectorCenterBody>,
+            Has<InspectorCenterHeader>,
+        ),
+        With<OverlayDock>,
+    >,
+    mut removed: RemovedComponents<InspectorCenterBody>,
+    groups: Query<(Entity, &DockNodeBinding, Option<&Children>), Without<SplitPane>>,
+    mut nodes: Query<(Entity, &mut Node), With<CenterBodyNode>>,
+    mut commands: Commands,
+) {
+    if removed.read().count() > 0 && docks.is_empty() {
+        for (entity, _) in &nodes {
+            commands.entity(entity).despawn();
+        }
+    }
+    for (dock, tree, body, has_header) in &docks {
+        if !(tree.is_changed() || body.is_changed()) {
+            continue;
+        }
+        let Some(center) = center_group(&tree) else {
+            continue;
+        };
+        let Some((group, children)) = groups
+            .iter()
+            .find(|(_, binding, _)| binding.dock == dock && binding.node == center)
+            .map(|(group, _, children)| (group, children))
+        else {
+            continue;
+        };
+        let display = match tree.leaf(center).is_some_and(|leaf| leaf.tabs().is_empty()) {
+            true => Display::Flex,
+            false => Display::None,
+        };
+        let existing = children
+            .into_iter()
+            .flatten()
+            .copied()
+            .find(|child| nodes.contains(*child));
+        match existing {
+            Some(existing) if !body.is_changed() => {
+                if let Ok((_, mut node)) = nodes.get_mut(existing)
+                    && node.display != display
+                {
+                    node.display = display;
+                }
+            }
+            existing => {
+                if let Some(existing) = existing {
+                    commands.entity(existing).despawn();
+                }
+                let content = (body.0)();
+                let top = if has_header {
+                    CENTER_HEADER_HEIGHT
+                } else {
+                    0.0
+                };
+                let node = commands
+                    .spawn_scene(bsn! {
+                        CenterBodyNode
+                        Node {
+                            display: {display},
+                            position_type: PositionType::Absolute,
+                            left: px(0),
+                            right: px(0),
+                            top: {px(top)},
+                            bottom: px(0),
+                            flex_direction: FlexDirection::Column,
+                        }
+                        Pickable::IGNORE
+                        Children [ @{content} ]
+                    })
+                    .id();
+                commands
+                    .entity(group)
+                    .insert_children(usize::from(has_header), &[node]);
             }
         }
     }
@@ -1317,5 +1428,48 @@ mod tests {
         );
         assert_eq!(center_row_display(&mut app), Display::Flex);
         assert_eq!(single::<With<CenterHeaderRow>>(&mut app), row);
+    }
+
+    #[test]
+    fn a_center_body_shows_while_the_center_holds_no_tabs() {
+        let mut app = test_app();
+        press(&mut app);
+        let dock = single::<With<OverlayDock>>(&mut app);
+        app.world_mut()
+            .entity_mut(dock)
+            .insert(InspectorCenterBody::new(center_controls));
+        app.update();
+        let center = center_group(&dock_tree(&mut app)).unwrap();
+        let group = group_of(&mut app, center);
+        let body = single::<With<CenterBodyNode>>(&mut app);
+        let world = app.world();
+        assert_eq!(world.get::<ChildOf>(body).unwrap().parent(), group);
+        assert_eq!(world.get::<Pickable>(body), Some(&Pickable::IGNORE));
+        assert_eq!(world.get::<Node>(body).unwrap().display, Display::Flex);
+        let content = single::<With<CenterControls>>(&mut app);
+
+        move_tab(&mut app, DETAILS, center);
+        let display = |app: &App| app.world().get::<Node>(body).unwrap().display;
+        assert_eq!(display(&app), Display::None);
+
+        let (_, details) = dock_tree(&mut app).find_panel(DETAILS).unwrap();
+        let root = dock_tree(&mut app).root();
+        edit_dock(
+            &mut app,
+            DockEdit::MoveToEdge {
+                tab: details,
+                to_node: root,
+                edge: DockEdge::Right,
+            },
+        );
+        assert_eq!(display(&app), Display::Flex);
+        assert_eq!(app.world().get::<ChildOf>(body).unwrap().parent(), group);
+        assert_eq!(single::<With<CenterControls>>(&mut app), content);
+
+        app.world_mut()
+            .entity_mut(dock)
+            .remove::<InspectorCenterBody>();
+        app.update();
+        assert!(app.world().get_entity(body).is_err());
     }
 }

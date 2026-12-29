@@ -27,7 +27,7 @@ use bevy_ui_widgets::DockSystems;
 use super::OverlayDock;
 use crate::{
     operations::SetPresentation,
-    pane_header::InspectorCenterHeader,
+    pane_header::{InspectorCenterBody, InspectorCenterHeader},
     panel_menu::{check_menu_item, menu_icon, set_checked},
 };
 
@@ -68,6 +68,7 @@ pub struct RegisteredPresentation {
     above: Option<SceneFn>,
     below: Option<SceneFn>,
     center_header: Option<InspectorCenterHeader>,
+    center_body: Option<InspectorCenterBody>,
 }
 
 impl RegisteredPresentation {
@@ -78,6 +79,7 @@ impl RegisteredPresentation {
             above: None,
             below: None,
             center_header: None,
+            center_body: None,
         }
     }
 
@@ -96,6 +98,12 @@ impl RegisteredPresentation {
     /// Shows `header` at the top of the group that shows the app.
     pub fn with_center_header(mut self, header: InspectorCenterHeader) -> Self {
         self.center_header = Some(header);
+        self
+    }
+
+    /// Shows `body` in the group that shows the app, below its header.
+    pub fn with_center_body(mut self, body: InspectorCenterBody) -> Self {
+        self.center_body = Some(body);
         self
     }
 
@@ -143,6 +151,19 @@ impl InspectorPresentations {
             .iter()
             .find(|(known, _)| *known == key)
             .map(|(_, presentation)| presentation)
+    }
+
+    /// Replaces the presentation registered under `key` with the one `change` makes of it. Does
+    /// nothing if there is none.
+    pub fn update(
+        &mut self,
+        key: &str,
+        change: impl FnOnce(RegisteredPresentation) -> RegisteredPresentation,
+    ) -> &mut Self {
+        if let Some((_, registered)) = self.registered.iter_mut().find(|(known, _)| *known == key) {
+            *registered = change(registered.clone());
+        }
+        self
     }
 
     /// Every presentation with its label, starting with the overlay's own.
@@ -229,7 +250,7 @@ fn build_presentation_rows(
     presentation: Res<InspectorPresentation>,
     presentations: Res<InspectorPresentations>,
     rows: Query<(Entity, Ref<PresentationRows>)>,
-    docks: Query<(Entity, Has<InspectorCenterHeader>), With<OverlayDock>>,
+    docks: Query<(Entity, Has<InspectorCenterHeader>, Has<InspectorCenterBody>), With<OverlayDock>>,
     mut commands: Commands,
 ) {
     let refresh = presentation.is_changed() || presentations.is_changed();
@@ -253,13 +274,23 @@ fn build_presentation_rows(
         }
     }
     let header = shown.and_then(|shown| shown.center_header.as_ref());
-    for (dock, has_header) in &docks {
+    let body = shown.and_then(|shown| shown.center_body.as_ref());
+    for (dock, has_header, has_body) in &docks {
         match header {
             Some(header) => {
                 commands.entity(dock).insert(header.clone());
             }
             None if has_header => {
                 commands.entity(dock).remove::<InspectorCenterHeader>();
+            }
+            None => {}
+        }
+        match body {
+            Some(body) => {
+                commands.entity(dock).insert(body.clone());
+            }
+            None if has_body => {
+                commands.entity(dock).remove::<InspectorCenterBody>();
             }
             None => {}
         }
