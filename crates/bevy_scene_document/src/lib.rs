@@ -33,6 +33,7 @@ mod history;
 mod preview;
 mod resolve;
 mod tree;
+mod update;
 mod value;
 
 #[cfg(test)]
@@ -44,6 +45,7 @@ pub use history::*;
 pub use preview::*;
 pub use resolve::{scene_parts, ComponentPart, ScenePart};
 pub use tree::*;
+pub use update::update_scene_text;
 pub use value::{value_text, value_to_bsn, UnwritableValue};
 
 pub use bevy_bsn::types::BsnValue;

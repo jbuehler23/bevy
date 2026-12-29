@@ -21,6 +21,7 @@ use std::{collections::HashMap, path::Path};
 
 mod described;
 mod history;
+mod update;
 
 #[derive(Component, Reflect, Default, Clone, PartialEq, Debug)]
 #[reflect(Component, Default)]
