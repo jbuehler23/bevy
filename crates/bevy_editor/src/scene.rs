@@ -1,4 +1,4 @@
-use core::any::TypeId;
+use core::{any::TypeId, mem};
 
 use alloc::{
     format,
@@ -257,7 +257,7 @@ fn edit_field(edit: On<FieldEdit>, nodes: Query<(), With<SceneNode>>, mut comman
             warn!("`{}` was not changed: {error}", edit.component);
         }
         if edit.is_final {
-            end_gestures(world);
+            end_gesture(world);
         }
     });
 }
@@ -280,7 +280,7 @@ fn change_field_mark(
             edit.path,
             label_of(world, edit.entity)
         );
-        end_gestures(world);
+        end_gesture(world);
         let result = edit_scene(world, edit.entity, SceneEdit::new(label), |world| {
             let component = fields::component_of_key(world, &edit.component)?;
             let changed = match edit.set {
@@ -320,9 +320,8 @@ fn component_name(world: &World, key: &str) -> String {
         .to_string()
 }
 
-fn end_gestures(world: &mut World) {
-    let mut scenes = world.query_filtered::<Entity, With<SceneDocument>>();
-    for scene in scenes.iter(world).collect::<Vec<_>>() {
+fn end_gesture(world: &mut World) {
+    if let Some(scene) = active_scene(world) {
         end_scene_gesture(world, scene);
     }
 }
@@ -333,7 +332,7 @@ fn end_typing_on_focus_lost(
     mut commands: Commands,
 ) {
     if fields.contains(lost.event_target()) {
-        commands.queue(end_gestures);
+        commands.queue(end_gesture);
     }
 }
 
@@ -346,7 +345,7 @@ fn end_typing_on_enter(
         && key.input.state == ButtonState::Pressed
         && matches!(key.input.key_code, KeyCode::Enter | KeyCode::NumpadEnter)
     {
-        commands.queue(end_gestures);
+        commands.queue(end_gesture);
     }
 }
 
@@ -364,47 +363,64 @@ fn write_edit(world: &mut World, edit: &FieldEdit) -> Result<(), String> {
         .ok_or_else(|| format!("the value does not fit `{}`", edit.path))
 }
 
+/// An entity of a scene that is dragged by the handles.
+#[derive(Clone, Copy, PartialEq)]
+struct HandleDrag {
+    preview: Entity,
+    entity: Entity,
+    root: Entity,
+}
+
 /// Writes the [`Transform`] of an entity in the preview into the scene while it is dragged by the
 /// handles, and once more when that ends. The whole drag is one step.
 fn write_dragged_transform(
     gizmo: Res<TransformGizmoState>,
     settings: Option<Res<TransformGizmoSettings>>,
     previews: Query<(&PreviewOf, &Transform)>,
-    mut dragged: Local<Option<Entity>>,
+    world: &World,
+    mut dragged: Local<Option<HandleDrag>>,
     mut commands: Commands,
 ) {
-    let current = gizmo.entity.filter(|_| gizmo.active);
-    let last = dragged.take();
-    *dragged = current;
-    let Some((preview, transform)) = current
-        .or(last)
-        .and_then(|entity| previews.get(entity).ok())
-    else {
-        return;
-    };
-    let (entity, transform) = (preview.0, *transform);
     let action = match settings.map(|settings| settings.mode) {
         Some(TransformGizmoMode::Rotate) => "Rotate",
         Some(TransformGizmoMode::Scale) => "Scale",
         _ => "Move",
     };
-    commands.queue(move |world: &mut World| {
-        let label = format!("{action} {}", label_of(world, entity));
-        let step = SceneEdit::new(label).in_gesture(entity, "handles");
-        let result = edit_scene(world, entity, step, |world| {
-            edit_component(world, entity, TypeId::of::<Transform>(), |value| {
-                if let Some(value) = value.downcast_mut::<Transform>() {
-                    *value = transform;
-                }
-            })
-        });
-        if let Err(error) = result {
-            warn!("The entity was not moved: {error}");
-        }
-        if current.is_none() {
-            end_gestures(world);
-        }
+    let current = gizmo.entity.filter(|_| gizmo.active).and_then(|preview| {
+        let entity = previews.get(preview).ok()?.0 .0;
+        Some(HandleDrag {
+            preview,
+            entity,
+            root: scene_root(world, entity)?,
+        })
     });
+    let ended = mem::replace(&mut *dragged, current).filter(|last| Some(*last) != current);
+    for drag in ended.into_iter().chain(current) {
+        let transform = previews.get(drag.preview).map(|(_, transform)| *transform);
+        commands.queue(move |world: &mut World| {
+            if let Ok(transform) = transform {
+                write_transform(world, drag.entity, action, transform);
+            }
+            if Some(drag) == ended {
+                end_scene_gesture(world, drag.root);
+            }
+        });
+    }
+}
+
+fn write_transform(world: &mut World, entity: Entity, action: &str, transform: Transform) {
+    let label = format!("{action} {}", label_of(world, entity));
+    let step = SceneEdit::new(label).in_gesture(entity, "handles");
+    let result = edit_scene(world, entity, step, |world| {
+        edit_component(world, entity, TypeId::of::<Transform>(), |value| {
+            if let Some(value) = value.downcast_mut::<Transform>() {
+                *value = transform;
+            }
+        })
+    });
+    if let Err(error) = result {
+        warn!("The entity was not moved: {error}");
+    }
 }
 
 #[cfg(test)]
