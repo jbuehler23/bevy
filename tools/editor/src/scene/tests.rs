@@ -1,5 +1,8 @@
 use bevy::{
-    editor::scene_document::{edit_component, preview_of, PreviewOf, SceneNode},
+    editor::scene_document::{
+        edit_component, edit_scene, preview_of, undo_scene_edit, PreviewOf, SceneEdit,
+        SceneHistory, SceneNode,
+    },
     inspector::overlay::{InspectorPanel, InspectorPanelAppExt, InspectorPanelPlacement},
     operations::OperationsPlugin,
     scene::UnresolvedEntries,
@@ -132,6 +135,39 @@ fn a_scene_is_opened_edited_and_saved() {
     assert!(problems[0].message.starts_with("Room: "));
     let place = problems[0].place.as_ref().unwrap();
     assert_eq!((place.file.as_str(), place.line), ("room.bsn", 3));
+}
+
+#[test]
+fn only_a_successful_save_makes_the_scene_saved() {
+    let (mut app, folder) = scene_app();
+    open(&mut app, "room.bsn");
+    let room = scene(&mut app).unwrap();
+    let is_unsaved = |app: &App| {
+        let history = app.world().get::<SceneHistory>(room).unwrap();
+        history.is_unsaved()
+    };
+    assert!(!is_unsaved(&app));
+    edit_scene(
+        app.world_mut(),
+        room,
+        SceneEdit::new("Move Room"),
+        |world| {
+            edit_component(world, room, TypeId::of::<Transform>(), |value| {
+                value.downcast_mut::<Transform>().unwrap().translation.x = 2.5;
+            })
+        },
+    )
+    .unwrap();
+    folder.write("assets/room.bsn", "#Other");
+    save(&mut app);
+    assert!(is_unsaved(&app));
+    save(&mut app);
+    assert!(!is_unsaved(&app));
+    undo_scene_edit(app.world_mut(), room).unwrap();
+    assert!(is_unsaved(&app));
+    save(&mut app);
+    assert!(!is_unsaved(&app));
+    assert_eq!(on_disk(&folder, "assets/room.bsn"), ROOM);
 }
 
 #[test]

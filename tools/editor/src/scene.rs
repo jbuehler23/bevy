@@ -3,7 +3,8 @@
 use bevy::{
     editor::{
         scene_document::{
-            open_scene, scene_root, scene_text, PreviewScene, SceneDocument, SceneProblems,
+            mark_scene_saved, open_scene, scene_root, scene_text, PreviewScene, SceneDocument,
+            SceneProblems,
         },
         EditorMenuEntry, EditorMenus, EditorPlugin, EditorScenePlugin, SceneTitle,
     },
@@ -240,6 +241,7 @@ fn save_file(world: &mut World) -> Result<(), Problem> {
     }
     replace_file(&file, &text).map_err(|error| failed(error.to_string()))?;
     world.get_mut::<SceneFile>(scene).unwrap().text = text;
+    mark_scene_saved(world, scene);
     Ok(())
 }
 
