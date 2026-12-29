@@ -36,3 +36,5 @@ pub use preview::*;
 pub use resolve::{scene_parts, ComponentPart, ScenePart};
 pub use tree::*;
 pub use value::{value_text, value_to_bsn, UnwritableValue};
+
+pub use bevy_bsn::types::BsnValue;

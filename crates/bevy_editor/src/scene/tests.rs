@@ -1,4 +1,4 @@
-use bevy_asset::Assets;
+use bevy_asset::{AssetApp, Assets};
 use bevy_camera::{
     primitives::Aabb,
     visibility::{InheritedVisibility, ViewVisibility},
@@ -215,4 +215,24 @@ fn dragging_the_handles_moves_the_scene_entity() {
     assert!(drag(false, 2.5).contains("x: 2.5"));
     assert!(drag(false, 3.5).contains("x: 2.5"));
     assert_eq!(preview_of(app.world(), lamp), Some(preview));
+}
+
+#[test]
+fn a_handle_shows_its_asset_path() {
+    let mut app = app_with(|app| {
+        app.add_plugins(EditorScenePlugin)
+            .register_type::<Mesh3d>()
+            .register_asset_reflect::<Mesh>();
+    });
+    let world = app.world_mut();
+    let room = open_scene(world, "Mesh3d(\"room.glb#Mesh0\")").unwrap();
+    world.entity_mut(room).insert(PreviewScene);
+    select(&mut app, room);
+    app.update();
+    app.update();
+    let details = app.world().get::<InspectorDetails>(room).unwrap();
+    assert_eq!(
+        details.0[0].fields[0].value,
+        FieldValue::Label("room.glb#Mesh0".into())
+    );
 }

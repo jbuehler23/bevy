@@ -31,10 +31,10 @@ use bevy_inspector::{
     InspectorTreeRoots,
 };
 use bevy_log::warn;
-use bevy_reflect::{TypePath, TypeRegistration};
+use bevy_reflect::{GetPath, Reflect, TypePath, TypeRegistration, TypeRegistry};
 use bevy_scene_document::{
-    edit_component, rename_scene_entity, scene_parts, PreviewOf, SceneDocument,
-    SceneDocumentPlugin, SceneNode, ScenePart, ScenePreviews, SceneProblems,
+    edit_component, rename_scene_entity, scene_parts, value_to_bsn, BsnValue, PreviewOf,
+    SceneDocument, SceneDocumentPlugin, SceneNode, ScenePart, ScenePreviews, SceneProblems,
 };
 use bevy_transform::components::Transform;
 
@@ -167,7 +167,7 @@ fn details_groups(world: &World, entity: Entity) -> Vec<DetailsGroup> {
                     DetailsGroup {
                         key: table.path().into(),
                         name: table.short_path().into(),
-                        fields: field_entries(part.value().as_partial_reflect(), &registry),
+                        fields: component_fields(part.value(), &registry),
                     }
                 }
                 ScenePart::Unresolved {
@@ -189,6 +189,23 @@ fn details_groups(world: &World, entity: Entity) -> Vec<DetailsGroup> {
             })
         })
         .collect()
+}
+
+fn component_fields(value: &dyn Reflect, registry: &TypeRegistry) -> Vec<FieldEntry> {
+    let mut fields = field_entries(value.as_partial_reflect(), registry);
+    for field in &mut fields {
+        let FieldValue::Label(label) = &mut field.value else {
+            continue;
+        };
+        let held = match field.path.is_empty() {
+            true => Some(value.as_partial_reflect()),
+            false => value.reflect_path(field.path.as_str()).ok(),
+        };
+        if let Some(Ok(BsnValue::String(path))) = held.map(|held| value_to_bsn(held, registry)) {
+            *label = path;
+        }
+    }
+    fields
 }
 
 fn entry_key(entry: usize) -> ComponentKey {
