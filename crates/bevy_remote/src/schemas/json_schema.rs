@@ -1,7 +1,7 @@
 //! Module with JSON Schema type for Bevy Registry Types.
 //!  It tries to follow this standard: <https://json-schema.org/specification>
 use alloc::{borrow::Cow, collections::BTreeMap};
-use bevy_annotations::{DisplayName, ReadOnly, SerializedAs, Step, Tooltip, Unit};
+use bevy_annotations::{DisplayName, Precision, ReadOnly, SerializedAs, Step, Tooltip, Unit};
 use bevy_ecs::component::{Components, StorageType};
 use bevy_ecs::{component::ComponentInfo, relationship::RelationshipAccessor};
 use bevy_log::warn;
@@ -348,7 +348,7 @@ impl
                     .iter()
                     .enumerate()
                     .filter(|(index, _)| is_serialized(*index))
-                    .map(|(_, field)| field.ref_type())
+                    .map(|(index, field)| field.property(index))
                     .collect::<Vec<_>>();
                 typed_schema.items = Some(false.into());
                 typed_schema.min_items = Some(typed_schema.prefix_items.len());
@@ -589,6 +589,9 @@ pub struct SchemaAnnotations {
     /// Increment per step, from [`Step`].
     #[serde(skip_serializing_if = "Option::is_none")]
     pub step: Option<f64>,
+    /// Number of decimal places, from [`Precision`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub precision: Option<i32>,
     /// Unit label, from [`Unit`].
     #[serde(skip_serializing_if = "Option::is_none")]
     pub unit: Option<String>,
@@ -611,6 +614,7 @@ impl SchemaAnnotations {
                 .value_range()
                 .map(|range| [range.min(), range.max()]),
             step: attributes.get::<Step>().map(|step| step.0),
+            precision: attributes.get::<Precision>().map(|precision| precision.0),
             unit: attributes.get::<Unit>().map(|unit| unit.0.to_owned()),
             read_only: attributes.contains::<ReadOnly>(),
             tooltip: attributes
@@ -632,6 +636,7 @@ impl SchemaAnnotations {
         Some(Self {
             range: primary.range.or(fallback.range),
             step: primary.step.or(fallback.step),
+            precision: primary.precision.or(fallback.precision),
             unit: primary.unit.or(fallback.unit),
             read_only: primary.read_only || fallback.read_only,
             tooltip: primary.tooltip.or(fallback.tooltip),
@@ -806,10 +811,22 @@ impl SchemaJsonReference for &bevy_reflect::UnnamedField {
     }
 }
 
-/// Helper trait for building the schema of a struct property.
+/// Helper trait for building the schema of a struct property or tuple struct item.
 trait SchemaJsonProperty {
     /// Property schema, with `index` being the field's position in its declaration.
     fn property(self, index: usize) -> Value;
+}
+
+impl SchemaJsonProperty for &bevy_reflect::UnnamedField {
+    fn property(self, index: usize) -> Value {
+        with_annotations(
+            json!({
+                "$ref": type_ref(self.type_path()),
+                "fieldIndex": index,
+            }),
+            SchemaAnnotations::from_attributes(self.custom_attributes()),
+        )
+    }
 }
 
 impl SchemaJsonProperty for &NamedField {
@@ -1425,7 +1442,10 @@ mod tests {
 
         let (schema, value) = export_schema_and_value(&Wrapper(2, 1.5));
         assert_eq!(value, json!([1.5]));
-        assert_eq!(schema["prefixItems"], json!([{ "$ref": "#/f32" }]));
+        assert_eq!(
+            schema["prefixItems"],
+            json!([{ "$ref": "#/f32", "fieldIndex": 1 }])
+        );
     }
 
     #[test]
@@ -1654,12 +1674,12 @@ mod tests {
 
     #[test]
     fn reflect_export_standard_keywords() {
-        use bevy_annotations::{DisplayName, ReadOnly, Step, Tooltip};
+        use bevy_annotations::{DisplayName, Precision, ReadOnly, Step, Tooltip};
 
         #[derive(Reflect)]
         #[reflect(@Tooltip("Movement settings"), @DisplayName("Movement"), @ReadOnly)]
         struct Movement {
-            #[reflect(@0.0..=20.0, @Step(0.5), @DisplayName("Speed"), @Tooltip("Top speed"))]
+            #[reflect(@0.0..=20.0, @Step(0.5), @Precision(1), @DisplayName("Speed"), @Tooltip("Top speed"))]
             speed: f32,
             plain: f32,
         }
@@ -1681,6 +1701,7 @@ mod tests {
         assert_eq!(speed["description"], "Top speed");
         assert!(speed.get("multipleOf").is_none());
         assert_eq!(speed["annotations"]["step"], 0.5);
+        assert_eq!(speed["annotations"]["precision"], 1);
         let plain = schema["properties"]["plain"].as_object().unwrap();
         assert_eq!(plain.keys().collect::<Vec<_>>(), ["$ref", "fieldIndex"]);
 

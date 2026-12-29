@@ -9,7 +9,7 @@ use alloc::{
 };
 use bevy_ecs::component::Components;
 use bevy_platform::collections::HashMap;
-use bevy_reflect::TypeRegistry;
+use bevy_reflect::{enums::VariantType, TypeRegistry};
 use serde_json::Value;
 
 use crate::schemas::{
@@ -81,10 +81,7 @@ impl SchemaRegistry {
         let mut fields: Vec<_> = properties
             .map(|(name, property)| SchemaField {
                 name: Cow::Borrowed(name),
-                index: property
-                    .get("fieldIndex")
-                    .and_then(Value::as_u64)
-                    .and_then(|index| usize::try_from(index).ok()),
+                index: field_index(property),
                 ty: self.resolve(property),
                 annotations: annotations(property),
             })
@@ -99,14 +96,21 @@ impl SchemaRegistry {
         items
             .iter()
             .enumerate()
-            .map(|(index, item)| SchemaField {
-                name: Cow::Owned(index.to_string()),
-                index: Some(index),
-                ty: self.resolve(item),
-                annotations: annotations(item),
+            .map(|(position, item)| {
+                let index = field_index(item).unwrap_or(position);
+                SchemaField {
+                    name: Cow::Owned(index.to_string()),
+                    index: Some(index),
+                    ty: self.resolve(item),
+                    annotations: annotations(item),
+                }
             })
             .collect()
     }
+}
+
+fn field_index(value: &Value) -> Option<usize> {
+    usize::try_from(value.get("fieldIndex")?.as_u64()?).ok()
 }
 
 fn annotations(value: &Value) -> Option<SchemaAnnotations> {
@@ -149,6 +153,22 @@ impl<'a> TypeSchema<'a> {
     /// The kind of the type.
     pub fn kind(&self) -> &'a SchemaKind {
         &self.schema.kind
+    }
+
+    /// Whether the type is an [`Option`].
+    pub fn is_option(&self) -> bool {
+        self.type_path().starts_with("core::option::Option<")
+    }
+
+    /// Whether the type is a tuple struct that serializes as its only field.
+    pub fn is_newtype(&self) -> bool {
+        self.schema.kind == SchemaKind::TupleStruct && self.schema.reference.is_some()
+    }
+
+    /// Whether the type reflects [`Default`]. The [`default_value`](Self::default_value) can be
+    /// missing anyway, if it cannot be serialized.
+    pub fn has_default(&self) -> bool {
+        self.reflect_types().iter().any(|name| name == "Default")
     }
 
     /// Whether the type serializes to JSON of unknown shape.
@@ -250,6 +270,20 @@ pub struct SchemaVariant<'a> {
 }
 
 impl<'a> SchemaVariant<'a> {
+    /// Whether the variant has named fields, unnamed fields or none.
+    pub fn kind(&self) -> VariantType {
+        match self.variant.get("kind").and_then(Value::as_str) {
+            Some("Struct") => VariantType::Struct,
+            Some("Tuple") => VariantType::Tuple,
+            _ => VariantType::Unit,
+        }
+    }
+
+    /// The variant's annotations, such as `displayName`.
+    pub fn annotations(&self) -> Option<SchemaAnnotations> {
+        annotations(self.variant)
+    }
+
     /// The fields of a struct or tuple variant, in declaration order.
     ///
     /// A single-field tuple variant, whose payload is a `$ref`, has one field named `0`.
@@ -327,6 +361,9 @@ mod tests {
     struct Pair(#[reflect(@Step(2.0))] u8, Inner);
 
     #[derive(Reflect)]
+    struct Sparse(u8, #[reflect(skip_serializing)] u16, f32);
+
+    #[derive(Reflect)]
     struct Collections {
         list: Vec<Inner>,
         map: HashMap<String, Inner>,
@@ -343,6 +380,7 @@ mod tests {
             registry.register::<Meters>();
             registry.register::<Labeled>();
             registry.register::<Mode>();
+            registry.register::<Sparse>();
         }
         registry
     }
@@ -370,6 +408,19 @@ mod tests {
 
     fn field_names<'a>(fields: impl Iterator<Item = SchemaField<'a>>) -> Vec<String> {
         fields.map(|field| field.name.into_owned()).collect()
+    }
+
+    #[test]
+    fn skipped_tuple_struct_fields_keep_positions() {
+        let index = local_index();
+        let sparse = index.get(Sparse::type_path()).unwrap();
+        assert_eq!(
+            describe_fields(sparse.fields()),
+            [
+                ("0".to_owned(), Some(0), "u8"),
+                ("2".to_owned(), Some(2), "f32"),
+            ]
+        );
     }
 
     fn describe(schema: TypeSchema<'_>) -> Vec<String> {
