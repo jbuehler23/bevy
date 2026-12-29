@@ -1,4 +1,7 @@
-use crate::{value_text, SceneNode};
+use crate::{
+    described::{component_mistake, is_relationship_target, read_component, FindError},
+    value_text, DescribedPart, SceneNode, SceneTypes,
+};
 use alloc::{
     boxed::Box,
     string::{String, ToString},
@@ -20,7 +23,7 @@ use bevy_scene::{
 };
 use core::any::TypeId;
 
-/// Why an entry of a [`SceneNode`] is not in the preview.
+/// What is wrong with an entry of a [`SceneNode`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SceneProblem {
     /// The position of the entry in the node.
@@ -94,6 +97,7 @@ pub(crate) struct Part {
 #[derive(Default)]
 pub(crate) struct Resolved {
     pub parts: Vec<Part>,
+    pub described: Vec<DescribedPart>,
     pub problems: Vec<SceneProblem>,
 }
 
@@ -117,27 +121,111 @@ pub(crate) fn resolve(world: &World, node: &SceneNode, include: Option<&Include>
     };
     let registry = registry.read();
     let mut context = ResolveContext { assets, patches };
+    let (described, mut mistakes) = described_parts(world, &registry, node);
+    let is_described = |entry: usize| {
+        let mut parts = described.iter();
+        parts.any(|part| part.entries.contains(&entry))
+    };
+    let mut skipped = (0..node.entries.len())
+        .filter(|entry| is_described(*entry) || is_described_list(world, node, *entry))
+        .collect::<Vec<_>>();
+    skipped.extend(mistakes.iter().map(|problem| problem.entry));
     let mut failed: Vec<SceneProblem> = Vec::new();
     loop {
-        match resolve_entries(&registry, &mut context, node, include, &failed) {
+        match resolve_entries(&registry, &mut context, node, include, &skipped) {
             Ok(mut resolved) => {
+                resolved.described = described;
+                resolved.problems.append(&mut mistakes);
                 resolved.problems.extend(failed);
                 resolved.problems.sort_by_key(|problem| problem.entry);
                 return resolved;
             }
-            Err(problem) => failed.push(problem),
+            Err(problem) => {
+                skipped.push(problem.entry);
+                failed.push(problem);
+            }
         }
     }
 }
 
+/// Reads the entries of types that only [`SceneTypes`] has, and finds the mistakes in them.
+fn described_parts(
+    world: &World,
+    registry: &TypeRegistry,
+    node: &SceneNode,
+) -> (Vec<DescribedPart>, Vec<SceneProblem>) {
+    let mut problems = Vec::new();
+    let mut found: Vec<(&str, Vec<usize>)> = Vec::new();
+    let Some(types) = world.get_resource::<SceneTypes>() else {
+        return Default::default();
+    };
+    for (index, entry) in node.entries.iter().enumerate() {
+        let BsnEntry::FromTemplatePatch(patch) = &entry.node else {
+            continue;
+        };
+        let message = match types.find_type_and_variant(patch) {
+            Ok((ty, _)) if registry.get_with_type_path(ty.type_path()).is_some() => continue,
+            Ok((ty, _)) => match component_mistake(ty) {
+                Some(message) => message,
+                None => {
+                    match found.iter_mut().find(|(known, _)| *known == ty.type_path()) {
+                        Some((_, entries)) => entries.push(index),
+                        None => found.push((ty.type_path(), alloc::vec![index])),
+                    }
+                    continue;
+                }
+            },
+            Err(FindError::Unknown) => continue,
+            Err(FindError::Ambiguous(message)) => message,
+        };
+        problems.push(SceneProblem {
+            entry: index,
+            message,
+            location: entry.location,
+        });
+    }
+    let parts = found
+        .into_iter()
+        .filter_map(|(type_path, entries)| {
+            let (part, mistakes) = read_component(types, node, entries, types.get(type_path)?);
+            problems.extend(mistakes.into_iter().map(|(entry, (location, message))| {
+                SceneProblem {
+                    entry,
+                    message,
+                    location,
+                }
+            }));
+            Some(part)
+        })
+        .collect();
+    (parts, problems)
+}
+
+/// Whether an entry is a scene list for a relationship that only [`SceneTypes`] has.
+fn is_described_list(world: &World, node: &SceneNode, entry: usize) -> bool {
+    let BsnEntry::RelatedSceneList {
+        relationship_target_path: path,
+        ..
+    } = &node.entries[entry].node
+    else {
+        return false;
+    };
+    let registry = world.resource::<AppTypeRegistry>().read();
+    world.get_resource::<SceneTypes>().is_some_and(|types| {
+        types.find(&path.to_type_path()).is_ok_and(|ty| {
+            is_relationship_target(ty) && registry.get_with_type_path(ty.type_path()).is_none()
+        })
+    })
+}
+
 /// Fails when the value of an entry cannot be applied, as a part of it can be left behind then. The
-/// entry has to be in `failed` the next time.
+/// entry has to be in `skipped` the next time.
 fn resolve_entries(
     registry: &TypeRegistry,
     context: &mut ResolveContext,
     node: &SceneNode,
     include: Option<&Include>,
-    failed: &[SceneProblem],
+    skipped: &[usize],
 ) -> Result<Resolved, SceneProblem> {
     let mut assets = context.assets;
     let mut converter = BsnConverter::new(registry, &mut assets);
@@ -145,7 +233,7 @@ fn resolve_entries(
     let mut resolved = Resolved::default();
     let mut types: Vec<(TypeId, TypeId, Vec<usize>)> = Vec::new();
     for (index, entry) in node.entries.iter().enumerate() {
-        if failed.iter().any(|problem| problem.entry == index) {
+        if skipped.contains(&index) {
             continue;
         }
         let found = match &entry.node {
@@ -281,6 +369,16 @@ pub enum ScenePart {
     },
     /// A component of a type the app has.
     Component(ComponentPart),
+    /// A component of a type that only [`SceneTypes`] has. It is not in the preview.
+    Described(DescribedPart),
+    /// A scene list for a relationship that only [`SceneTypes`] has. The entities in it are not in
+    /// the preview.
+    DescribedList {
+        /// The position of the entry.
+        entry: usize,
+        /// The type as it is written.
+        name: String,
+    },
     /// An entry that cannot be used, for example because the app does not have its type.
     Unresolved {
         /// The position of the entry.
@@ -327,14 +425,16 @@ impl ComponentPart {
     }
 }
 
-pub(crate) fn component_parts(
-    world: &World,
-    node: &SceneNode,
-    include: Option<&Include>,
-) -> (Vec<ComponentPart>, Vec<SceneProblem>) {
+pub(crate) struct Parts {
+    pub own: Vec<ComponentPart>,
+    pub described: Vec<DescribedPart>,
+    pub problems: Vec<SceneProblem>,
+}
+
+pub(crate) fn component_parts(world: &World, node: &SceneNode, include: Option<&Include>) -> Parts {
     let resolved = resolve(world, node, include);
     let registry = world.resource::<AppTypeRegistry>().read();
-    let parts = resolved
+    let own = resolved
         .parts
         .into_iter()
         .filter_map(|part| {
@@ -348,7 +448,11 @@ pub(crate) fn component_parts(
             })
         })
         .collect();
-    (parts, resolved.problems)
+    Parts {
+        own,
+        described: resolved.described,
+        problems: resolved.problems,
+    }
 }
 
 /// Lists what the entries of `entity` stand for, in the order they are written. Entries for the same
@@ -358,9 +462,16 @@ pub fn scene_parts(world: &World, entity: Entity) -> Vec<ScenePart> {
         return Vec::new();
     };
     let include = crate::preview::include_of(world, entity, node);
-    let (mut components, problems) = component_parts(world, node, include.as_ref());
-    components.retain(|part| part.component != TypeId::of::<Name>());
-    let mut components = components.into_iter().peekable();
+    let Parts {
+        mut own,
+        described,
+        problems,
+    } = component_parts(world, node, include.as_ref());
+    own.retain(|part| part.component != TypeId::of::<Name>());
+    let described_entries = described.iter().flat_map(|part| part.entries.clone());
+    let described_entries = described_entries.collect::<Vec<_>>();
+    let mut own = own.into_iter().peekable();
+    let mut described = described.into_iter().peekable();
     let mut parts = Vec::new();
     for (index, entry) in node.entries.iter().enumerate() {
         match &entry.node {
@@ -373,9 +484,13 @@ pub fn scene_parts(world: &World, entity: Entity) -> Vec<ScenePart> {
                 path: path.0.clone(),
             }),
             BsnEntry::FromTemplatePatch(patch) => {
-                if let Some(part) = components.next_if(|part| part.entries[0] == index) {
+                if let Some(part) = own.next_if(|part| part.entries[0] == index) {
                     parts.push(ScenePart::Component(part));
-                } else if problems.iter().any(|problem| problem.entry == index) {
+                } else if let Some(part) = described.next_if(|part| part.entries[0] == index) {
+                    parts.push(ScenePart::Described(part));
+                } else if !described_entries.contains(&index)
+                    && problems.iter().any(|problem| problem.entry == index)
+                {
                     parts.push(ScenePart::Unresolved {
                         entry: index,
                         name: path_text(patch),
@@ -387,7 +502,12 @@ pub fn scene_parts(world: &World, entity: Entity) -> Vec<ScenePart> {
                 relationship_target_path,
                 ..
             } => {
-                if problems.iter().any(|problem| problem.entry == index) {
+                if is_described_list(world, node, index) {
+                    parts.push(ScenePart::DescribedList {
+                        entry: index,
+                        name: relationship_target_path.to_type_path(),
+                    });
+                } else if problems.iter().any(|problem| problem.entry == index) {
                     parts.push(ScenePart::Unresolved {
                         entry: index,
                         name: relationship_target_path.to_type_path(),

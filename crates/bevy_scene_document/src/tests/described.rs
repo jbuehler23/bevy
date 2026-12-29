@@ -1,0 +1,613 @@
+use super::*;
+use alloc::{borrow::Cow, sync::Arc};
+use bevy_ecs::component::Component;
+use bevy_reflect::{enums::DynamicEnum, GetTypeRegistration, ReflectPath, TypeRegistry};
+use bevy_remote::schemas::{
+    dynamic::{default_variant, starting_dynamic, OpaqueJson},
+    index::SchemaRegistry,
+    SchemaTypesMetadata,
+};
+
+#[derive(Component, Reflect, Clone, PartialEq, Debug)]
+#[reflect(Component, Default)]
+struct Lamp {
+    text: String,
+    label: Cow<'static, str>,
+    on: bool,
+    a: i8,
+    b: i16,
+    c: i32,
+    d: i64,
+    e: u8,
+    f: u16,
+    g: u32,
+    h: u64,
+    small: f32,
+    big: f64,
+    bulb: Bulb,
+    spare: Option<Bulb>,
+    limit: Option<f32>,
+    shade: Shade,
+    path: Vec<Meters>,
+    pair: [u8; 2],
+}
+
+#[derive(Component, Reflect, Default)]
+#[reflect(Component, Default)]
+struct Odd {
+    owner: Option<Entity>,
+    table: HashMap<String, u8>,
+    both: (u8, u8),
+    size: f32,
+}
+
+impl Default for Lamp {
+    fn default() -> Self {
+        Self {
+            text: "Use".into(),
+            label: "".into(),
+            on: true,
+            a: 0,
+            b: 0,
+            c: 0,
+            d: 0,
+            e: 0,
+            f: 0,
+            g: 0,
+            h: 0,
+            small: 1.5,
+            big: 0.0,
+            bulb: Bulb {
+                power: 2.0,
+                warm: true,
+                size: Meters(0.5),
+            },
+            spare: None,
+            limit: None,
+            shade: Shade::Plain,
+            path: vec![Meters(1.0)],
+            pair: [1, 2],
+        }
+    }
+}
+
+#[derive(Reflect, Clone, PartialEq, Debug, Default)]
+#[reflect(Default)]
+struct Bulb {
+    power: f32,
+    warm: bool,
+    size: Meters,
+}
+
+#[derive(Reflect, Clone, PartialEq, Debug, Default)]
+#[reflect(Default)]
+struct Meters(f32);
+
+#[derive(Reflect, Clone, PartialEq, Debug, Default)]
+#[reflect(Default)]
+enum Shade {
+    #[default]
+    Plain,
+    Striped(f32, u8),
+    Dotted {
+        count: u32,
+        bulb: Bulb,
+    },
+}
+
+#[derive(Component, Reflect, Clone, PartialEq, Debug, Default)]
+#[reflect(Component, Default)]
+enum Mode {
+    #[default]
+    Off,
+    Timed(f32, u32),
+    Dim {
+        level: f32,
+    },
+}
+
+#[derive(Component, Reflect, Clone, PartialEq, Debug)]
+#[reflect(Component)]
+struct Strict {
+    size: f32,
+    name: String,
+}
+
+#[derive(Component, Reflect, Clone, PartialEq, Debug, Default)]
+#[reflect(Component, Default)]
+struct Triple(f32, u8, String);
+
+#[derive(Component, Reflect)]
+#[relationship(relationship_target = OwnedBy)]
+#[reflect(Component)]
+struct Owns(Entity);
+
+#[derive(Component, Reflect, Default)]
+#[relationship_target(relationship = Owns)]
+#[reflect(Component, RelationshipTarget)]
+struct OwnedBy(Vec<Entity>);
+
+mod one {
+    use super::*;
+
+    #[derive(Component, Reflect, Default)]
+    #[reflect(Component, Default)]
+    pub struct Twin {
+        pub left: f32,
+    }
+}
+
+mod two {
+    use super::*;
+
+    #[derive(Component, Reflect, Default)]
+    #[reflect(Component, Default)]
+    pub struct Twin {
+        pub right: f32,
+    }
+}
+
+/// The types of another program, which the app of a [`Fixture`] does not have.
+#[derive(Default)]
+struct Program {
+    types: TypeRegistry,
+    world: World,
+}
+
+impl Program {
+    fn with<T: Component + GetTypeRegistration>(mut self) -> Self {
+        self.types.register::<T>();
+        self.world.register_component::<T>();
+        self
+    }
+
+    fn describe(&self) -> SceneTypes {
+        let schemas = SchemaRegistry::from_type_registry(
+            &self.types,
+            &SchemaTypesMetadata::default(),
+            self.world.components(),
+        );
+        SceneTypes::new(Arc::new(schemas))
+    }
+}
+
+fn program() -> Program {
+    Program::default()
+        .with::<Lamp>()
+        .with::<Mode>()
+        .with::<Strict>()
+        .with::<Odd>()
+        .with::<Triple>()
+        .with::<Owns>()
+        .with::<OwnedBy>()
+        .with::<one::Twin>()
+        .with::<two::Twin>()
+}
+
+fn described<C: TypePath>() -> SceneComponent {
+    SceneComponent::Described(C::type_path().to_string())
+}
+
+impl Fixture {
+    fn described(text: &str) -> (Self, Entity) {
+        let mut fixture = Self::new(&[]);
+        fixture.world().insert_resource(program().describe());
+        let root = fixture.open(text);
+        (fixture, root)
+    }
+
+    fn set<C: TypePath>(
+        &mut self,
+        root: Entity,
+        path: &str,
+        value: &dyn PartialReflect,
+    ) -> Result<bool, EditSceneError> {
+        let edited = edit_scene_component(self.world(), root, &described::<C>(), |component| {
+            path.reflect_element_mut(component).unwrap().apply(value);
+        });
+        self.update();
+        edited
+    }
+
+    fn reset<C: TypePath>(&mut self, root: Entity, path: &str) -> Result<bool, EditSceneError> {
+        reset_scene_field(self.world(), root, &described::<C>(), path)
+    }
+
+    fn part(&self, root: Entity) -> DescribedPart {
+        let parts = scene_parts(self.app.world(), root);
+        let mut parts = parts.into_iter().filter_map(|part| match part {
+            ScenePart::Described(part) => Some(part),
+            _ => None,
+        });
+        parts.next().unwrap()
+    }
+
+    fn problems(&self, root: Entity) -> Vec<(usize, String)> {
+        let problems = self.app.world().get::<SceneProblems>(root);
+        let problems = problems.map(|problems| problems.0.clone());
+        let problems = problems.unwrap_or_default().into_iter();
+        problems
+            .map(|problem| (problem.entry, problem.message))
+            .collect()
+    }
+}
+
+/// Loads the only entry of a scene as the program itself would.
+fn load<C: Component + Reflect + GetTypeRegistration + Clone>(text: &str) -> C {
+    let mut fixture = Fixture::new(&[]);
+    fixture.app.register_type::<C>();
+    fixture.open(text);
+    let mut values = fixture.world().query::<&C>();
+    values.single(fixture.app.world()).unwrap().clone()
+}
+
+#[test]
+fn every_kind_of_field_is_written_as_the_program_reads_it() {
+    let bulb = Bulb {
+        power: 0.1,
+        warm: false,
+        size: Meters(3.0),
+    };
+    let default = Lamp::default;
+    let lamps = [
+        Lamp {
+            text: "a \"b\"\n\\c".into(),
+            ..default()
+        },
+        Lamp {
+            label: "x".into(),
+            ..default()
+        },
+        Lamp {
+            on: false,
+            ..default()
+        },
+        Lamp {
+            a: i8::MIN,
+            b: i16::MIN,
+            c: i32::MIN,
+            d: i64::MIN,
+            ..default()
+        },
+        Lamp {
+            a: i8::MAX,
+            b: i16::MAX,
+            c: i32::MAX,
+            d: i64::MAX,
+            ..default()
+        },
+        Lamp {
+            e: u8::MAX,
+            f: u16::MAX,
+            g: u32::MAX,
+            h: u64::MAX,
+            ..default()
+        },
+        Lamp {
+            small: 0.1,
+            big: 0.1,
+            ..default()
+        },
+        Lamp {
+            small: f32::MAX,
+            big: f64::MIN_POSITIVE,
+            ..default()
+        },
+        Lamp {
+            bulb: bulb.clone(),
+            ..default()
+        },
+        Lamp {
+            spare: Some(bulb.clone()),
+            limit: Some(-0.0),
+            ..default()
+        },
+        Lamp {
+            shade: Shade::Striped(0.0, 0),
+            ..default()
+        },
+        Lamp {
+            shade: Shade::Striped(0.0, 7),
+            ..default()
+        },
+        Lamp {
+            shade: Shade::Dotted {
+                count: 3,
+                bulb: bulb.clone(),
+            },
+            ..default()
+        },
+        Lamp {
+            path: vec![],
+            ..default()
+        },
+        Lamp {
+            path: vec![Meters(1.0), Meters(2.5)],
+            pair: [1, 9],
+            ..default()
+        },
+    ];
+    let mut whole = lamps[8].clone();
+    for lamp in lamps {
+        let (mut fixture, root) = Fixture::described("#A\nLamp\n");
+        assert_eq!(fixture.set::<Lamp>(root, "", &lamp), Ok(true), "{lamp:?}");
+        let text = fixture.text(root);
+        assert_eq!(load::<Lamp>(&text), lamp, "{text}");
+        assert_eq!(fixture.set::<Lamp>(root, "", &whole), Ok(true), "{text}");
+        assert_eq!(load::<Lamp>(&fixture.text(root)), whole);
+        whole = lamp;
+        whole.on = !whole.on;
+        whole.bulb = bulb.clone();
+    }
+}
+
+#[test]
+fn a_changed_field_leaves_the_rest_of_the_text_alone() {
+    let text =
+        "#A\n// One.\nLamp {\n    // Two.\n    small: 0.5,\n    bulb: Bulb { warm: false },\n}\n";
+    let (mut fixture, root) = Fixture::described(text);
+    assert_eq!(fixture.problems(root), []);
+    assert_eq!(fixture.set::<Lamp>(root, "small", &1.5f32), Ok(true));
+    assert_eq!(fixture.set::<Lamp>(root, "bulb.power", &0.1f32), Ok(true));
+    assert_eq!(
+        fixture.set::<Lamp>(root, "text", &"Go".to_string()),
+        Ok(true)
+    );
+    assert_eq!(fixture.set::<Lamp>(root, "e", &0u8), Ok(false));
+    let expected = text
+        .replace("0.5", "1.5")
+        .replace("false }", "false, power: 0.1 }")
+        .replace("},\n}", "},\n    text: \"Go\",\n}");
+    assert_eq!(fixture.text(root), expected);
+}
+
+#[test]
+fn a_variant_is_switched_without_its_defaults() {
+    let (mut fixture, root) = Fixture::described("#A\nMode::Dim { level: 0.5 }\n");
+    let switch = |fixture: &mut Fixture, name| {
+        let variant = {
+            let types = fixture.world().resource::<SceneTypes>();
+            let ty = types.get(Mode::type_path()).unwrap();
+            let variant = ty.variants().find(|variant| variant.name == name);
+            default_variant(variant.unwrap()).unwrap()
+        };
+        fixture.set::<Mode>(root, "", &variant).unwrap();
+        fixture.text(root)
+    };
+    assert_eq!(switch(&mut fixture, "Timed"), "#A\nMode::Timed\n");
+    fixture.set::<Mode>(root, ".1", &4u32).unwrap();
+    let text = fixture.text(root);
+    assert_eq!(text, "#A\nMode::Timed(0.0, 4)\n");
+    assert_eq!(load::<Mode>(&text), Mode::Timed(0.0, 4));
+    assert_eq!(switch(&mut fixture, "Off"), "#A\nMode::Off\n");
+}
+
+#[test]
+fn an_option_without_some_is_edited_in_place() {
+    let (mut fixture, root) = Fixture::described("#A\nLamp { limit: 2.0, spare: Bulb }\n");
+    fixture.set::<Lamp>(root, "limit.0", &3.0f32).unwrap();
+    fixture.set::<Lamp>(root, "spare.0.warm", &true).unwrap();
+    let text = "#A\nLamp { limit: 3.0, spare: Bulb { warm: true } }\n";
+    assert_eq!(fixture.text(root), text);
+    let part = fixture.part(root);
+    let node = fixture.world().get::<SceneNode>(root).unwrap();
+    let is_written = |path| is_field_written(node, &part.entries, part.value(), path);
+    assert!(is_written("limit.0") && is_written("spare.0.warm"));
+    assert!(!is_written("spare.0.power") && !is_written("small"));
+    let none = DynamicEnum::new("None", ());
+    fixture.set::<Lamp>(root, "spare", &none).unwrap();
+    assert_eq!(
+        fixture.text(root),
+        text.replace("Bulb { warm: true }", "None")
+    );
+}
+
+#[test]
+fn a_reset_field_is_taken_out() {
+    let text = "#A\nLamp {\n    // Kept.\n    small: 0.5,\n    bulb: Bulb { warm: false, power: 1.0 },\n}\nLamp { small: 0.7 }\nTriple(1.0, 2, \"x\")\n";
+    let (mut fixture, root) = Fixture::described(text);
+    assert_eq!(fixture.reset::<Lamp>(root, "text"), Ok(false));
+    assert_eq!(fixture.reset::<Lamp>(root, "bulb.warm"), Ok(true));
+    let text = text.replace("warm: false, ", "");
+    assert_eq!(fixture.text(root), text);
+    assert_eq!(fixture.reset::<Lamp>(root, "bulb.power"), Ok(true));
+    assert_eq!(fixture.reset::<Lamp>(root, "small"), Ok(true));
+    assert_eq!(fixture.reset::<Triple>(root, ".1"), Ok(true));
+    assert_eq!(
+        fixture.text(root),
+        "#A\nLamp\nLamp\nTriple(1.0, 0, \"x\")\n"
+    );
+    assert_eq!(fixture.reset::<Triple>(root, ".2"), Ok(true));
+    assert_eq!(fixture.reset::<Triple>(root, ".1"), Ok(true));
+    assert_eq!(fixture.reset::<Triple>(root, ".0"), Ok(true));
+    assert_eq!(fixture.text(root), "#A\nLamp\nLamp\nTriple\n");
+}
+
+#[test]
+fn a_field_of_an_own_type_can_be_reset() {
+    let mut fixture = Fixture::new(&[]);
+    let root = fixture.open("#A\nStats { health: 1.0, home: Spot { x: 2.0 } }\n");
+    let component = SceneComponent::Own(TypeId::of::<Stats>());
+    for path in ["home.x", "health"] {
+        assert_eq!(
+            reset_scene_field(fixture.world(), root, &component, path),
+            Ok(true)
+        );
+    }
+    fixture.update();
+    assert_eq!(fixture.text(root), "#A\nStats\n");
+    assert_eq!(fixture.get::<Stats>("A"), Some(Stats::default()));
+}
+
+#[test]
+fn a_field_without_a_default_has_to_be_written() {
+    let (mut fixture, root) = Fixture::described("#A\nStrict { size: 2.0 }\n");
+    let problems = fixture.problems(root);
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    assert!(problems[0].1.contains("`name`"));
+    let part = fixture.part(root);
+    let name = "name".reflect_element(part.value()).unwrap();
+    assert_eq!(name.try_downcast_ref(), Some(&OpaqueJson(None)));
+    assert_eq!(
+        fixture.reset::<Strict>(root, "size"),
+        Err(EditSceneError::Required("size".into()))
+    );
+    let start = {
+        let types = fixture.world().resource::<SceneTypes>();
+        starting_dynamic(types.get(Strict::type_path()).unwrap()).unwrap()
+    };
+    assert_eq!(
+        *start
+            .reflect_ref()
+            .as_struct()
+            .unwrap()
+            .field("size")
+            .unwrap()
+            .try_downcast_ref::<f32>()
+            .unwrap(),
+        0.0
+    );
+    let set = set_scene_field(
+        fixture.world(),
+        root,
+        &described::<Strict>(),
+        "name",
+        &String::new(),
+    );
+    assert_eq!(set, Ok(true));
+    fixture.update();
+    let text = fixture.text(root);
+    assert_eq!(text, "#A\nStrict { size: 2.0, name: \"\" }\n");
+    assert_eq!(fixture.problems(root), []);
+    assert_eq!(load::<Strict>(&text).size, 2.0);
+}
+
+#[test]
+fn a_short_name_of_two_types_needs_the_full_path() {
+    let path = one::Twin::type_path();
+    let text = alloc::format!("#A\n{path} {{ left: 1.0 }}\nTwin {{ right: 1.0 }}\n");
+    let (mut fixture, root) = Fixture::described(&text);
+    let problems = fixture.problems(root);
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    assert_eq!(problems[0].0, 2);
+    assert!(problems[0].1.contains(path) && problems[0].1.contains(two::Twin::type_path()));
+    fixture.set::<one::Twin>(root, "left", &2.0f32).unwrap();
+    assert_eq!(
+        add_scene_component(fixture.world(), root, &described::<two::Twin>()),
+        Ok(true)
+    );
+    let two = two::Twin::type_path();
+    assert_eq!(
+        fixture.text(root),
+        text.replacen("1.0", "2.0", 1) + two + "\n"
+    );
+}
+
+#[test]
+fn mistakes_are_problems_and_stay_in_the_text() {
+    let text = "#A\nLamp { gone: 1, small: \"x\", e: 300, shade: Shade::Torn, bulb: Bulb { odd: 2 } }\nMode::Torn\n";
+    let (mut fixture, root) = Fixture::described(text);
+    let problems = fixture.problems(root);
+    let has = |entry, text: &str| {
+        let mut problems = problems.iter();
+        problems.any(|problem| problem.0 == entry && problem.1.contains(text))
+    };
+    assert_eq!(problems.len(), 6, "{problems:?}");
+    for part in ["`gone`", "`small`", "`e`", "`Torn`", "`odd`"] {
+        assert!(has(1, part), "{part} {problems:?}");
+    }
+    assert!(has(2, "`Torn`"));
+    fixture.set::<Lamp>(root, "on", &false).unwrap();
+    let kept = text.replacen("{ odd: 2 } }", "{ odd: 2 }, on: false }", 1);
+    assert_eq!(fixture.text(root), kept);
+}
+
+#[test]
+fn an_entry_follows_the_description() {
+    let mut fixture = Fixture::new(&[]);
+    let root = fixture.open("#A\nLamp { small: 1.0, gone: 1.0 }\nPair(1)\n");
+    let is_known = |fixture: &Fixture| {
+        let parts = scene_parts(fixture.app.world(), root);
+        parts
+            .iter()
+            .any(|part| matches!(part, ScenePart::Described(_)))
+    };
+    let preview = fixture.preview("A");
+    assert!(!is_known(&fixture));
+    assert_eq!(fixture.problems(root).len(), 1);
+    fixture.world().insert_resource(program().describe());
+    fixture.update();
+    assert!(is_known(&fixture));
+    assert_eq!(fixture.problems(root).len(), 1);
+    assert!(fixture.problems(root)[0].1.contains("`gone`"));
+    assert_eq!(fixture.preview("A"), preview);
+    fixture.world().insert_resource(SceneTypes::default());
+    fixture.update();
+    assert!(!is_known(&fixture));
+}
+
+#[test]
+fn what_has_no_text_has_a_reason() {
+    let types = program().describe();
+    let odd = types.get(Odd::type_path()).unwrap();
+    let reasons = odd
+        .fields()
+        .filter_map(|field| Some((field.name.to_string(), unwritable_reason(field.ty?)?)))
+        .collect::<Vec<_>>();
+    let names = reasons.iter().map(|(name, _)| name.as_str());
+    assert_eq!(names.collect::<Vec<_>>(), ["owner", "table", "both"]);
+    assert!(reasons[0].1.contains("entity"));
+}
+
+#[test]
+fn a_scene_list_of_a_described_relationship_is_not_a_problem() {
+    let text = "#A\nOwnedBy [ #B ]\nOwnedBy\n";
+    let (fixture, root) = Fixture::described(text);
+    let problems = fixture.problems(root);
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    assert_eq!(problems[0].0, 2);
+    let parts = scene_parts(fixture.app.world(), root);
+    assert!(matches!(
+        parts[1],
+        ScenePart::DescribedList { entry: 1, .. }
+    ));
+}
+
+#[test]
+fn components_are_added_and_removed() {
+    let text = "#A\nPair(1)\nChildren [\n    #B\n]\n";
+    let (mut fixture, root) = Fixture::described(text);
+    let components = [
+        described::<Lamp>(),
+        described::<Mode>(),
+        SceneComponent::Own(TypeId::of::<Mood>()),
+        SceneComponent::Own(TypeId::of::<Stats>()),
+    ];
+    for component in &components {
+        assert_eq!(
+            add_scene_component(fixture.world(), root, component),
+            Ok(true)
+        );
+        assert_eq!(
+            add_scene_component(fixture.world(), root, component),
+            Ok(false)
+        );
+    }
+    fixture.update();
+    assert_eq!(fixture.problems(root), []);
+    assert_eq!(
+        fixture.text(root),
+        text.replace("(1)\n", "(1)\nLamp\nMode::Off\nMood::Calm\nStats\n")
+    );
+    for component in &components {
+        assert_eq!(
+            remove_scene_component(fixture.world(), root, component),
+            Ok(true)
+        );
+        assert_eq!(
+            remove_scene_component(fixture.world(), root, component),
+            Ok(false)
+        );
+    }
+    assert_eq!(fixture.text(root), text);
+}

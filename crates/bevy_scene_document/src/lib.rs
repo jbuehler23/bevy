@@ -20,10 +20,14 @@
 //! reflected value of a component, and with the functions that place entities, such as
 //! [`move_scene_entity`].
 //!
+//! Entries of types that the app does not have can still be edited if [`SceneTypes`] has a description
+//! of the type. Their value is made of dynamic values, and they are not in the preview.
+//!
 //! [`edit_scene`] makes such changes a step that [`undo_scene_edit`] takes back.
 
 extern crate alloc;
 
+mod described;
 mod edit;
 mod history;
 mod preview;
@@ -34,11 +38,12 @@ mod value;
 #[cfg(test)]
 mod tests;
 
+pub use described::{unwritable_reason, DescribedPart, SceneTypes};
 pub use edit::*;
 pub use history::*;
 pub use preview::*;
 pub use resolve::{scene_parts, ComponentPart, ScenePart};
 pub use tree::*;
-pub use value::{value_text, value_to_bsn, UnwritableValue};
+pub use value::{unwritable_value_reason, value_text, value_to_bsn, UnwritableValue};
 
 pub use bevy_bsn::types::BsnValue;

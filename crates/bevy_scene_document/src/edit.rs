@@ -1,8 +1,9 @@
 use crate::{
+    described::FindError,
     preview::include_of,
     resolve::{component_parts, ComponentPart, Include},
-    value::{is_option, type_name, value_to_bsn, variant_fields, UnwritableValue},
-    SceneNode,
+    value::{child, UnwritableValue, ValueType},
+    DescribedPart, SceneNode, SceneTypes,
 };
 use alloc::{
     string::{String, ToString},
@@ -10,10 +11,17 @@ use alloc::{
 };
 use bevy_asset::AssetServer;
 use bevy_bsn::types::{
-    BsnEntry, BsnFields, BsnNamedField, BsnType, BsnValue, Commented, Path, PathSegment,
+    BsnEntry, BsnFields, BsnNamedField, BsnType, BsnValue, Commented, Comments, Path, PathSegment,
 };
 use bevy_ecs::{prelude::*, reflect::AppTypeRegistry};
-use bevy_reflect::{PartialReflect, Reflect, ReflectRef, TypeRegistry};
+use bevy_reflect::{
+    enums::Enum, prelude::ReflectDefault, Access, ParsedPath, PartialReflect, Reflect, ReflectPath,
+    ReflectRef,
+};
+use bevy_remote::schemas::{
+    dynamic::{default_dynamic, replace_dynamic},
+    json_schema::SchemaKind,
+};
 use bevy_scene::BsnConverter;
 use core::any::TypeId;
 use thiserror::Error;
@@ -36,6 +44,9 @@ pub enum EditSceneError {
     /// The text of the new value would not be read as the same value.
     #[error("The value of `{0}` would change when it is written")]
     NotKept(String),
+    /// The field has to be written, as its type does not have a default for it.
+    #[error("The field `{0}` has no default")]
+    Required(String),
 }
 
 /// How much is written of a field that is not in the scene yet.
@@ -45,6 +56,15 @@ enum Missing {
     Changes,
     /// The whole value.
     Everything,
+}
+
+/// A component that an entity of a scene can have.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SceneComponent {
+    /// A component of a type the app has.
+    Own(TypeId),
+    /// The type path of a component that only [`SceneTypes`] has.
+    Described(String),
 }
 
 /// Changes the value that a scene gives to a component of `entity`. Only the fields that `change`
@@ -58,97 +78,595 @@ pub fn edit_component(
     component: TypeId,
     change: impl FnOnce(&mut dyn Reflect),
 ) -> Result<bool, EditSceneError> {
-    let node = world
-        .get::<SceneNode>(entity)
-        .ok_or(EditSceneError::NotInScene(entity))?;
-    let include = include_of(world, entity, node);
-    let mut node = node.clone();
-    if component == TypeId::of::<Name>() {
-        return Err(EditSceneError::UnknownComponent);
-    }
+    let component = SceneComponent::Own(component);
+    edit_scene_component(world, entity, &component, |value| {
+        change(value.try_as_reflect_mut().expect("the type is known"));
+    })
+}
+
+/// Like [`edit_component`], but also for a component of a type that only [`SceneTypes`] has. Its
+/// value is made of dynamic values, see [`DescribedPart::value`].
+pub fn edit_scene_component(
+    world: &mut World,
+    entity: Entity,
+    component: &SceneComponent,
+    change: impl FnOnce(&mut dyn PartialReflect),
+) -> Result<bool, EditSceneError> {
+    edit_part(world, entity, component, |part| change(part.value_mut()))
+}
+
+/// Sets the field at `path` of a component, whatever type it had before. This is for a field of a
+/// type that only [`SceneTypes`] has and that has no known default, as its value is not known until
+/// it is written.
+pub fn set_scene_field(
+    world: &mut World,
+    entity: Entity,
+    component: &SceneComponent,
+    path: &str,
+    value: &dyn PartialReflect,
+) -> Result<bool, EditSceneError> {
+    edit_part(world, entity, component, |part| match &mut part.part {
+        FoundPart::Own(part) => {
+            let part = part.value_mut().as_partial_reflect_mut();
+            if let Ok(field) = path.reflect_element_mut(part) {
+                field.apply(value);
+            }
+        }
+        FoundPart::Described(part) => {
+            part.value = replace_dynamic(&*part.value, &parse(path), value);
+        }
+    })
+}
+
+fn edit_part(
+    world: &mut World,
+    entity: Entity,
+    component: &SceneComponent,
+    change: impl FnOnce(&mut Found),
+) -> Result<bool, EditSceneError> {
+    let (mut node, include) = node_of(world, entity)?;
     let type_path = component_path(world, component).ok_or(EditSceneError::UnknownComponent)?;
     let type_name = type_path.to_type_path();
-    let unusable = || EditSceneError::Unusable(type_name.clone());
     let old = match find_part(world, &node, include.as_ref(), component) {
         Some(part) => part,
         None => {
-            let is_list = |entry: &Commented<BsnEntry>| {
-                matches!(entry.node, BsnEntry::RelatedSceneList { .. })
-            };
-            let end = node.entries.iter().position(is_list);
-            let entry = BsnEntry::FromTemplatePatch(BsnType::path(type_path));
-            let end = end.unwrap_or(node.entries.len());
-            node.entries.insert(end, entry.into());
-            find_part(world, &node, include.as_ref(), component).ok_or_else(unusable)?
+            insert_component(&mut node, type_path);
+            find_part(world, &node, include.as_ref(), component)
+                .ok_or_else(|| EditSceneError::Unusable(type_name.clone()))?
         }
     };
     let mut new = old.duplicate();
-    change(new.value_mut());
-    if is_same(
-        old.value().as_partial_reflect(),
-        new.value().as_partial_reflect(),
-    ) {
-        let compared = old
-            .value()
-            .reflect_partial_eq(new.value().as_partial_reflect());
-        return match compared {
+    change(&mut new);
+    if is_same(old.value(), new.value()) {
+        return match old.value().reflect_partial_eq(new.value()) {
             Some(_) => Ok(false),
             None => Err(EditSceneError::NotKept(type_name)),
         };
     }
 
-    let mut result = Err(EditSceneError::NotKept(type_name.clone()));
     for missing in [Missing::Changes, Missing::Everything] {
         let mut edited = node.clone();
-        {
-            let registry = world.resource::<AppTypeRegistry>().read();
-            let writer = Writer {
-                registry: &registry,
-                missing,
-            };
-            writer.component(world, &mut edited, &old, &new)?;
-        }
+        with_type(world, component, |ty| {
+            let is_variant = |patch: &BsnType| names_variant(world, component, patch);
+            Writer { missing }.component(&mut edited, &old, new.value(), ty, is_variant)
+        })?;
         let kept = find_part(world, &edited, include.as_ref(), component);
-        if kept.is_some_and(|kept| {
-            is_same(
-                kept.value().as_partial_reflect(),
-                new.value().as_partial_reflect(),
-            )
-        }) {
-            result = Ok(edited);
-            break;
+        if kept
+            .is_some_and(|kept| kept.mistakes <= old.mistakes && is_same(kept.value(), new.value()))
+        {
+            set_node(world, entity, edited);
+            return Ok(true);
         }
     }
-    let edited = result?;
+    Err(EditSceneError::NotKept(type_name))
+}
+
+/// Takes the field at `path` out of the entries for a component, so that it has its default again.
+/// An item of a tuple struct that has other items after it gets the text of its default instead.
+/// Returns whether anything changed.
+pub fn reset_scene_field(
+    world: &mut World,
+    entity: Entity,
+    component: &SceneComponent,
+    path: &str,
+) -> Result<bool, EditSceneError> {
+    let (node, include) = node_of(world, entity)?;
+    let find =
+        |world: &World, node: &SceneNode| find_part(world, node, include.as_ref(), component);
+    let Some(old) = find(world, &node) else {
+        return Ok(false);
+    };
+    let accesses = parse(path);
+    let mut edited = node.clone();
+    let mut replaced = Vec::new();
+    for entry in old.entries() {
+        let fields = &mut patch_mut(&mut edited, *entry).fields;
+        if let Reset::Truncated = remove_field(fields, old.value(), &accesses) {
+            replaced.push(*entry);
+        }
+    }
+    let required = || EditSceneError::Required(path.to_string());
+    let new = find(world, &edited).ok_or_else(required)?;
+    if new.mistakes > old.mistakes {
+        return Err(required());
+    }
+    if !replaced.is_empty() {
+        let default = path.reflect_element(new.value()).map_err(|_| required())?;
+        let default = with_type(world, component, |ty| {
+            let written = ty.at(new.value(), &accesses).write(default);
+            written.map_err(|_| required())
+        })?;
+        for index in replaced {
+            edited.entries[index] = node.entries[index].clone();
+            let fields = &mut patch_mut(&mut edited, index).fields;
+            if let Some(written) = written_mut(fields, old.value(), &accesses) {
+                *written = default.clone();
+            }
+        }
+    }
+    if edited == node {
+        return Ok(false);
+    }
+    set_node(world, entity, edited);
+    Ok(true)
+}
+
+/// Whether the entries at the positions `entries` write the field at `path` of a component. `value`
+/// is the value of the component.
+pub fn is_field_written(
+    node: &SceneNode,
+    entries: &[usize],
+    value: &dyn PartialReflect,
+    path: &str,
+) -> bool {
+    let accesses = parse(path);
+    entries.iter().any(|entry| {
+        let fields = node.entries.get(*entry).and_then(patch_of);
+        fields.is_some_and(|fields| written(fields, value, &accesses).is_some())
+    })
+}
+
+/// Adds an entry for a component that `entity` does not have yet. All of its fields have their
+/// default. Returns whether there was none.
+pub fn add_scene_component(
+    world: &mut World,
+    entity: Entity,
+    component: &SceneComponent,
+) -> Result<bool, EditSceneError> {
+    let (mut node, include) = node_of(world, entity)?;
+    let mut path = component_path(world, component).ok_or(EditSceneError::UnknownComponent)?;
+    if find_part(world, &node, include.as_ref(), component).is_some() {
+        return Ok(false);
+    }
+    if let Some(variant) = first_variant(world, component) {
+        path.segments.push(variant.as_str().into());
+    }
+    let type_name = path.to_type_path();
+    insert_component(&mut node, path);
+    find_part(world, &node, include.as_ref(), component)
+        .ok_or(EditSceneError::Unusable(type_name))?;
+    set_node(world, entity, node);
+    Ok(true)
+}
+
+/// Removes all entries for a component from `entity`. Returns whether there was one.
+pub fn remove_scene_component(
+    world: &mut World,
+    entity: Entity,
+    component: &SceneComponent,
+) -> Result<bool, EditSceneError> {
+    let (mut node, _) = node_of(world, entity)?;
+    let count = node.entries.len();
+    node.entries.retain(|entry| match &entry.node {
+        BsnEntry::FromTemplatePatch(patch) => {
+            component_of(world, patch).as_ref() != Some(component)
+        }
+        _ => true,
+    });
+    if node.entries.len() == count {
+        return Ok(false);
+    }
+    set_node(world, entity, node);
+    Ok(true)
+}
+
+/// The component that an entry of a scene is for, if its type is known.
+pub fn component_of(world: &World, patch: &BsnType) -> Option<SceneComponent> {
+    let registry = world.get_resource::<AppTypeRegistry>()?.read();
+    if let Some((ty, _)) = world
+        .get_resource::<SceneTypes>()
+        .and_then(|types| types.find_type_and_variant(patch).ok())
+    {
+        return Some(match registry.get_with_type_path(ty.type_path()) {
+            Some(registration) => SceneComponent::Own(registration.type_id()),
+            None => SceneComponent::Described(ty.type_path().to_string()),
+        });
+    }
+    let mut assets = world.get_resource::<AssetServer>()?;
+    let converter = BsnConverter::new(&registry, &mut assets);
+    let (registration, _) = converter.find_type_and_variant(patch).ok()?;
+    Some(SceneComponent::Own(registration.type_id()))
+}
+
+fn node_of(world: &World, entity: Entity) -> Result<(SceneNode, Option<Include>), EditSceneError> {
+    let node = world
+        .get::<SceneNode>(entity)
+        .ok_or(EditSceneError::NotInScene(entity))?;
+    Ok((node.clone(), include_of(world, entity, node)))
+}
+
+fn set_node(world: &mut World, entity: Entity, node: SceneNode) {
     *world
         .get_mut::<SceneNode>(entity)
-        .expect("the entity had a node above") = edited;
-    Ok(true)
+        .expect("the entity had a node before") = node;
+}
+
+/// Adds an entry before the first scene list.
+fn insert_component(node: &mut SceneNode, path: Path) {
+    let is_list =
+        |entry: &Commented<BsnEntry>| matches!(entry.node, BsnEntry::RelatedSceneList { .. });
+    let end = node.entries.iter().position(is_list);
+    let end = end.unwrap_or(node.entries.len());
+    let entry = BsnEntry::FromTemplatePatch(BsnType::path(path));
+    node.entries.insert(end, entry.into());
+}
+
+/// The value of a component, and the number of mistakes in its entries.
+struct Found {
+    part: FoundPart,
+    mistakes: usize,
+}
+
+enum FoundPart {
+    Own(ComponentPart),
+    Described(DescribedPart),
+}
+
+impl Found {
+    fn entries(&self) -> &[usize] {
+        match &self.part {
+            FoundPart::Own(part) => &part.entries,
+            FoundPart::Described(part) => &part.entries,
+        }
+    }
+
+    fn value(&self) -> &dyn PartialReflect {
+        match &self.part {
+            FoundPart::Own(part) => part.value().as_partial_reflect(),
+            FoundPart::Described(part) => part.value(),
+        }
+    }
+
+    fn value_mut(&mut self) -> &mut dyn PartialReflect {
+        match &mut self.part {
+            FoundPart::Own(part) => part.value_mut().as_partial_reflect_mut(),
+            FoundPart::Described(part) => &mut *part.value,
+        }
+    }
+
+    fn duplicate(&self) -> Self {
+        Self {
+            part: match &self.part {
+                FoundPart::Own(part) => FoundPart::Own(part.duplicate()),
+                FoundPart::Described(part) => FoundPart::Described(part.duplicate()),
+            },
+            mistakes: self.mistakes,
+        }
+    }
 }
 
 fn find_part(
     world: &World,
     node: &SceneNode,
     include: Option<&Include>,
-    component: TypeId,
-) -> Option<ComponentPart> {
-    let (parts, _) = component_parts(world, node, include);
-    parts.into_iter().find(|part| part.component == component)
+    component: &SceneComponent,
+) -> Option<Found> {
+    let parts = component_parts(world, node, include);
+    let part = match component {
+        SceneComponent::Own(component) => {
+            let mut parts = parts.own.into_iter();
+            FoundPart::Own(parts.find(|part| part.component == *component)?)
+        }
+        SceneComponent::Described(type_path) => {
+            let mut parts = parts.described.into_iter();
+            FoundPart::Described(parts.find(|part| part.type_path == *type_path)?)
+        }
+    };
+    Some(Found {
+        part,
+        mistakes: parts.problems.len(),
+    })
+}
+
+fn with_type<T>(
+    world: &World,
+    component: &SceneComponent,
+    write: impl FnOnce(ValueType<'_>) -> Result<T, EditSceneError>,
+) -> Result<T, EditSceneError> {
+    match component {
+        SceneComponent::Own(_) => {
+            write(ValueType::Own(&world.resource::<AppTypeRegistry>().read()))
+        }
+        SceneComponent::Described(type_path) => {
+            let types = world.get_resource::<SceneTypes>();
+            write(ValueType::Described(
+                types.and_then(|types| types.get(type_path)),
+            ))
+        }
+    }
+}
+
+/// Whether the path of an entry for a component ends with a variant.
+fn names_variant(world: &World, component: &SceneComponent, patch: &BsnType) -> bool {
+    if let SceneComponent::Described(_) = component {
+        let types = world.get_resource::<SceneTypes>();
+        return types.is_some_and(|types| {
+            types
+                .find_type_and_variant(patch)
+                .is_ok_and(|(_, variant)| variant.is_some())
+        });
+    }
+    let registry = world.resource::<AppTypeRegistry>().read();
+    let mut assets = world.resource::<AssetServer>();
+    let converter = BsnConverter::new(&registry, &mut assets);
+    converter
+        .find_type_and_variant(patch)
+        .is_ok_and(|(_, variant)| variant.is_some())
+}
+
+/// The variant that a new entry for an enum gets: the default one, or else the first one.
+fn first_variant(world: &World, component: &SceneComponent) -> Option<String> {
+    let variant_of = |value: &dyn PartialReflect| match value.reflect_ref() {
+        ReflectRef::Enum(value) => Some(value.variant_name().to_string()),
+        _ => None,
+    };
+    match component {
+        SceneComponent::Own(component) => {
+            let registry = world.get_resource::<AppTypeRegistry>()?.read();
+            let registration = registry.get(*component)?;
+            let info = registration.type_info().as_enum().ok()?;
+            registration
+                .data::<ReflectDefault>()
+                .and_then(|default| variant_of(default.default().as_partial_reflect()))
+                .or_else(|| Some(info.variant_names().first()?.to_string()))
+        }
+        SceneComponent::Described(type_path) => {
+            let ty = world.get_resource::<SceneTypes>()?.get(type_path)?;
+            if ty.kind() != &SchemaKind::Enum {
+                return None;
+            }
+            variant_of(&*default_dynamic(ty))
+                .or_else(|| Some(ty.variants().next()?.name.to_string()))
+        }
+    }
 }
 
 /// The shortest path that only the component has.
-fn component_path(world: &World, component: TypeId) -> Option<Path> {
+fn component_path(world: &World, component: &SceneComponent) -> Option<Path> {
     let registry = world.get_resource::<AppTypeRegistry>()?.read();
-    let table = registry.get(component)?.type_info().type_path_table();
-    let is_unique = registry
-        .get_with_short_type_path(table.short_path())
-        .is_some_and(|registration| registration.type_id() == component);
-    let path = match is_unique {
-        true => table.short_path(),
-        false => table.path(),
+    let types = world.get_resource::<SceneTypes>();
+    let is_described = |short_path: &str, type_path: &str| match types.map(|t| t.find(short_path)) {
+        Some(Ok(ty)) => ty.type_path() == type_path,
+        Some(Err(FindError::Ambiguous(_))) => false,
+        Some(Err(FindError::Unknown)) | None => true,
     };
+    let (short_path, type_path) = match component {
+        SceneComponent::Own(component) if *component == TypeId::of::<Name>() => return None,
+        SceneComponent::Own(component) => {
+            let table = registry.get(*component)?.type_info().type_path_table();
+            let short_path = table.short_path();
+            let is_unique = registry
+                .get_with_short_type_path(short_path)
+                .is_some_and(|registration| registration.type_id() == *component);
+            (is_unique.then_some(short_path), table.path())
+        }
+        SceneComponent::Described(type_path) => {
+            let ty = types?.get(type_path)?;
+            (Some(ty.short_path()), type_path.as_str())
+        }
+    };
+    let path = short_path
+        .filter(|short_path| is_described(short_path, type_path))
+        .unwrap_or(type_path);
     let segments = path.split("::").map(PathSegment::from);
     Some(segments.collect::<Vec<_>>().into())
+}
+
+/// One name or index of the path of a field.
+fn parse(path: &str) -> Vec<Access<'static>> {
+    let accesses = ParsedPath::parse(path)
+        .map(|path| path.0)
+        .unwrap_or_default();
+    accesses.into_iter().map(|access| access.access).collect()
+}
+
+/// Whether a value is an option with a payload that is written without `Some`.
+fn is_bare(written: &BsnValue, value: Option<&dyn PartialReflect>) -> bool {
+    let is_some = value.is_some_and(|value| match value.reflect_ref() {
+        ReflectRef::Enum(value) => value.variant_name() == "Some",
+        _ => false,
+    });
+    let names_some = match written {
+        BsnValue::Type(patch) => {
+            let last = patch.path.segments.last();
+            last.is_some_and(|last| last == &PathSegment::from("Some"))
+        }
+        _ => false,
+    };
+    is_some && !names_some
+}
+
+fn position(fields: &BsnFields, access: &Access) -> Option<usize> {
+    match (fields, access) {
+        (BsnFields::NamedFields(fields), Access::Field(name)) => {
+            fields.iter().position(|field| field.name == **name)
+        }
+        (BsnFields::UnnamedFields(items), Access::TupleIndex(index)) => {
+            (*index < items.len()).then_some(*index)
+        }
+        _ => None,
+    }
+}
+
+/// The text at a path below `fields`, which are those of `value`.
+fn written<'b>(
+    fields: &'b BsnFields,
+    value: &dyn PartialReflect,
+    path: &[Access],
+) -> Option<&'b BsnValue> {
+    let (access, path) = path.split_first()?;
+    let written = match fields {
+        BsnFields::NamedFields(fields_) => &fields_[position(fields, access)?].value,
+        BsnFields::UnnamedFields(items) => &items[position(fields, access)?].node,
+        BsnFields::Unit => return None,
+    };
+    written_in(written, child(Some(value), access), path)
+}
+
+fn written_in<'b>(
+    written_value: &'b BsnValue,
+    value: Option<&dyn PartialReflect>,
+    path: &[Access],
+) -> Option<&'b BsnValue> {
+    let Some((access, rest)) = path.split_first() else {
+        return Some(written_value);
+    };
+    if is_bare(written_value, value) {
+        return written_in(written_value, child(value, access), rest);
+    }
+    match written_value {
+        BsnValue::Type(patch) => written(&patch.fields, value?, path),
+        BsnValue::List(items) => match access {
+            Access::ListIndex(index) => {
+                written_in(&items.get(*index)?.node, child(value, access), rest)
+            }
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+fn written_mut<'b>(
+    fields: &'b mut BsnFields,
+    value: &dyn PartialReflect,
+    path: &[Access],
+) -> Option<&'b mut BsnValue> {
+    let (access, path) = path.split_first()?;
+    let index = position(fields, access)?;
+    let written = match fields {
+        BsnFields::NamedFields(fields) => &mut fields[index].value,
+        BsnFields::UnnamedFields(items) => &mut items[index].node,
+        BsnFields::Unit => return None,
+    };
+    written_in_mut(written, child(Some(value), access), path)
+}
+
+fn written_in_mut<'b>(
+    written: &'b mut BsnValue,
+    value: Option<&dyn PartialReflect>,
+    path: &[Access],
+) -> Option<&'b mut BsnValue> {
+    let Some((access, rest)) = path.split_first() else {
+        return Some(written);
+    };
+    if is_bare(written, value) {
+        return written_in_mut(written, child(value, access), rest);
+    }
+    match written {
+        BsnValue::Type(patch) => written_mut(&mut patch.fields, value?, path),
+        BsnValue::List(items) => match access {
+            Access::ListIndex(index) => {
+                written_in_mut(&mut items.get_mut(*index)?.node, child(value, access), rest)
+            }
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+#[derive(PartialEq)]
+enum Reset {
+    /// The field was not written.
+    Unwritten,
+    Removed,
+    /// Items after the field were removed with it.
+    Truncated,
+}
+
+/// Removes the field at `path`, and the structs around it that have no other fields and comments.
+fn remove_field(fields: &mut BsnFields, value: &dyn PartialReflect, path: &[Access]) -> Reset {
+    let Some((access, rest)) = path.split_first() else {
+        return Reset::Unwritten;
+    };
+    let Some(index) = position(fields, access) else {
+        return Reset::Unwritten;
+    };
+    let below = child(Some(value), access);
+    let mut result = Reset::Removed;
+    match fields {
+        BsnFields::NamedFields(named) => {
+            let field = &mut named[index];
+            let is_empty = rest.is_empty() || {
+                result = remove_in(&mut field.value, below, rest);
+                result == Reset::Removed
+                    && field.comments == Comments::default()
+                    && is_empty_struct(&field.value, below)
+            };
+            if is_empty {
+                named.remove(index);
+            }
+            if named.is_empty() {
+                *fields = BsnFields::Unit;
+            }
+        }
+        BsnFields::UnnamedFields(items) => {
+            if !rest.is_empty() {
+                return remove_in(&mut items[index].node, below, rest);
+            }
+            if index + 1 < items.len() {
+                result = Reset::Truncated;
+            }
+            items.truncate(index);
+            if items.is_empty() {
+                *fields = BsnFields::Unit;
+            }
+        }
+        BsnFields::Unit => return Reset::Unwritten,
+    }
+    result
+}
+
+fn remove_in(written: &mut BsnValue, value: Option<&dyn PartialReflect>, path: &[Access]) -> Reset {
+    let Some((access, rest)) = path.split_first() else {
+        return Reset::Unwritten;
+    };
+    if is_bare(written, value) {
+        if rest.is_empty() {
+            *written = BsnValue::Type(BsnType::path(["Some"]));
+            return Reset::Removed;
+        }
+        return remove_in(written, child(value, access), rest);
+    }
+    match (written, value) {
+        (BsnValue::Type(patch), Some(value)) => remove_field(&mut patch.fields, value, path),
+        (BsnValue::List(items), _) => match access {
+            Access::ListIndex(index) if !rest.is_empty() && *index < items.len() => {
+                remove_in(&mut items[*index].node, child(value, access), rest)
+            }
+            _ => Reset::Unwritten,
+        },
+        _ => Reset::Unwritten,
+    }
+}
+
+fn is_empty_struct(written: &BsnValue, value: Option<&dyn PartialReflect>) -> bool {
+    let is_struct = value.is_some_and(|value| {
+        matches!(
+            value.reflect_ref(),
+            ReflectRef::Struct(_) | ReflectRef::TupleStruct(_)
+        )
+    });
+    matches!(written, BsnValue::Type(patch) if patch.fields == BsnFields::Unit) && is_struct
 }
 
 /// Fields that cannot be compared count as the same, and do not hide a change in other fields.
@@ -178,114 +696,103 @@ fn is_same(old: &dyn PartialReflect, new: &dyn PartialReflect) -> bool {
     }
 }
 
-struct Writer<'a> {
-    registry: &'a TypeRegistry,
+struct Writer {
     missing: Missing,
 }
 
-impl Writer<'_> {
+/// The value of a field before and after a change, and what is known about its type.
+#[derive(Clone, Copy)]
+struct Change<'v> {
+    old: &'v dyn PartialReflect,
+    new: &'v dyn PartialReflect,
+    ty: ValueType<'v>,
+}
+
+impl Writer {
     fn component(
         &self,
-        world: &World,
         node: &mut SceneNode,
-        old: &ComponentPart,
-        new: &ComponentPart,
+        old: &Found,
+        new: &dyn PartialReflect,
+        ty: ValueType<'_>,
+        names_variant: impl Fn(&BsnType) -> bool,
     ) -> Result<(), EditSceneError> {
-        let entries = old.entries.as_slice();
+        let entries = old.entries();
         let last = *entries.last().expect("a part has an entry");
-        let (old, new) = (
-            old.value().as_partial_reflect(),
-            new.value().as_partial_reflect(),
-        );
-        match (old.reflect_ref(), new.reflect_ref()) {
-            (ReflectRef::Struct(old), ReflectRef::Struct(new)) => {
-                for index in 0..new.field_len() {
-                    let (Some(name), Some(old), Some(new)) =
-                        (new.name_at(index), old.field_at(index), new.field_at(index))
-                    else {
-                        continue;
-                    };
-                    if is_same(old, new) {
-                        continue;
-                    }
-                    let has_field = |entry: &&usize| match patch_of(node, **entry) {
-                        Some(BsnFields::NamedFields(fields)) => {
-                            fields.iter().any(|field| field.name == name)
-                        }
-                        _ => false,
-                    };
-                    let entry = *entries.iter().rev().find(has_field).unwrap_or(&last);
-                    self.named(&mut patch_mut(node, entry).fields, name, old, new)?;
-                }
+        let change = Change {
+            old: old.value(),
+            new,
+            ty,
+        };
+        if let (ReflectRef::Enum(old), ReflectRef::Enum(new)) =
+            (change.old.reflect_ref(), new.reflect_ref())
+        {
+            let patch = patch_mut(node, last);
+            if old.variant_name() != new.variant_name() {
+                let has_variant = names_variant(patch);
+                return self.variant(patch, new, ty, has_variant);
             }
-            (ReflectRef::TupleStruct(old), ReflectRef::TupleStruct(whole)) => {
-                for (index, (old, new)) in old.iter_fields().zip(whole.iter_fields()).enumerate() {
-                    if is_same(old, new) {
-                        continue;
-                    }
-                    let has_field = |entry: &&usize| match patch_of(node, **entry) {
-                        Some(BsnFields::UnnamedFields(items)) => items.len() > index,
-                        _ => false,
-                    };
-                    let entry = *entries.iter().rev().find(has_field).unwrap_or(&last);
-                    let fields = &mut patch_mut(node, entry).fields;
-                    self.unnamed(fields, index, old, new, |index| whole.field(index))?;
-                }
-            }
-            (ReflectRef::Enum(_), ReflectRef::Enum(new)) => {
-                let mut assets = world.resource::<AssetServer>();
-                let converter = BsnConverter::new(self.registry, &mut assets);
-                let patch = patch_mut(node, last);
-                let has_variant = converter
-                    .find_type_and_variant(patch)
-                    .is_ok_and(|(_, variant)| variant.is_some());
-                if patch.variant.take().is_none() && has_variant {
-                    patch.path.segments.pop();
-                }
-                patch.path.segments.push(new.variant_name().into());
-                patch.fields = variant_fields(new, self.registry)?;
-            }
-            _ => {
-                return Err(UnwritableValue {
-                    type_path: new.reflect_type_path().to_string(),
-                }
-                .into())
-            }
+        }
+        for (access, field) in change.fields()? {
+            let is_enum = matches!(new.reflect_ref(), ReflectRef::Enum(_));
+            let has_field = |entry: &&usize| {
+                patch_of(&node.entries[**entry])
+                    .is_some_and(|fields| position(fields, &access).is_some())
+            };
+            let entry = entries.iter().rev().find(has_field);
+            let entry = *entry.filter(|_| !is_enum).unwrap_or(&last);
+            self.field(&mut patch_mut(node, entry).fields, access, field, change)?;
         }
         Ok(())
     }
 
-    fn named(
+    /// Writes another variant. Fields with a default are left out if possible.
+    fn variant(
         &self,
-        fields: &mut BsnFields,
-        name: &str,
-        old: &dyn PartialReflect,
-        new: &dyn PartialReflect,
+        patch: &mut BsnType,
+        new: &dyn Enum,
+        ty: ValueType<'_>,
+        has_variant: bool,
     ) -> Result<(), EditSceneError> {
-        if !matches!(fields, BsnFields::NamedFields(_)) {
-            *fields = BsnFields::NamedFields(Vec::new());
-        }
-        let BsnFields::NamedFields(fields) = fields else {
-            unreachable!()
+        let is_option = ty.is_option(new.as_partial_reflect());
+        let fields = match self.missing {
+            Missing::Changes if !is_option => BsnFields::Unit,
+            _ => ty.write_variant(new)?,
         };
-        match fields.iter_mut().find(|field| field.name == name) {
-            Some(field) => self.value(&mut field.value, old, new),
-            None => {
-                let value = self.missing(old, new)?;
-                fields.push(BsnNamedField::new(name, value).into());
-                Ok(())
-            }
+        if patch.variant.take().is_none() && has_variant {
+            patch.path.segments.pop();
         }
+        patch.path.segments.push(new.variant_name().into());
+        patch.fields = fields;
+        Ok(())
     }
 
-    fn unnamed<'v>(
+    fn field(
         &self,
         fields: &mut BsnFields,
-        index: usize,
-        old: &dyn PartialReflect,
-        new: &dyn PartialReflect,
-        field: impl Fn(usize) -> Option<&'v dyn PartialReflect>,
+        access: Access<'_>,
+        field: Change<'_>,
+        whole: Change<'_>,
     ) -> Result<(), EditSceneError> {
+        if let Access::Field(name) = &access {
+            if !matches!(fields, BsnFields::NamedFields(_)) {
+                *fields = BsnFields::NamedFields(Vec::new());
+            }
+            let BsnFields::NamedFields(fields) = fields else {
+                unreachable!()
+            };
+            return match fields.iter_mut().find(|field| field.name == **name) {
+                Some(written) => self.value(&mut written.value, field),
+                None => {
+                    let value = self.missing(field)?;
+                    fields.push(BsnNamedField::new(name.to_string(), value).into());
+                    Ok(())
+                }
+            };
+        }
+        let Access::TupleIndex(index) = access else {
+            return Ok(());
+        };
         if !matches!(fields, BsnFields::UnnamedFields(_)) {
             *fields = BsnFields::UnnamedFields(Vec::new());
         }
@@ -293,94 +800,76 @@ impl Writer<'_> {
             unreachable!()
         };
         if let Some(item) = items.get_mut(index) {
-            return self.value(item, old, new);
+            return self.value(item, field);
         }
-        for value in (items.len()..index).filter_map(field) {
-            items.push(value_to_bsn(value, self.registry)?.into());
+        for index in items.len()..index {
+            if let Some(value) = child(Some(whole.new), &Access::TupleIndex(index)) {
+                items.push(whole.ty.field(whole.new, index).write(value)?.into());
+            }
         }
-        items.push(self.missing(old, new)?.into());
+        items.push(self.missing(field)?.into());
         Ok(())
     }
 
     /// The text for a field that is not written yet.
-    fn missing(
-        &self,
-        old: &dyn PartialReflect,
-        new: &dyn PartialReflect,
-    ) -> Result<BsnValue, EditSceneError> {
+    fn missing(&self, change: Change<'_>) -> Result<BsnValue, EditSceneError> {
+        let Change { old, new, ty } = change;
         if self.missing == Missing::Changes
-            && let ReflectRef::Struct(_) = new.reflect_ref()
-            && let Some(name) = type_name(new)
+            && let Some(name) = ty.name(new)
         {
-            let mut value = BsnValue::Type(BsnType::path([name]));
-            self.value(&mut value, old, new)?;
-            return Ok(value);
+            match (old.reflect_ref(), new.reflect_ref()) {
+                (_, ReflectRef::Struct(_)) => {
+                    let mut value = BsnValue::Type(BsnType::path([name]));
+                    self.value(&mut value, change)?;
+                    return Ok(value);
+                }
+                (ReflectRef::Enum(old), ReflectRef::Enum(new))
+                    if old.variant_name() != new.variant_name() && !ty.is_option(change.new) =>
+                {
+                    let mut patch = BsnType::path([name]);
+                    self.variant(&mut patch, new, ty, false)?;
+                    return Ok(BsnValue::Type(patch));
+                }
+                _ => {}
+            }
         }
-        Ok(value_to_bsn(new, self.registry)?)
+        Ok(ty.write(new)?)
     }
 
     /// Changes a value that is written already, and keeps the parts of it that stay the same.
-    fn value(
-        &self,
-        value: &mut BsnValue,
-        old: &dyn PartialReflect,
-        new: &dyn PartialReflect,
-    ) -> Result<(), EditSceneError> {
+    fn value(&self, value: &mut BsnValue, change: Change<'_>) -> Result<(), EditSceneError> {
+        let Change { old, new, ty } = change;
         match (value, old.reflect_ref(), new.reflect_ref()) {
-            (BsnValue::Type(patch), ReflectRef::Struct(old), ReflectRef::Struct(new)) => {
-                for index in 0..new.field_len() {
-                    if let (Some(name), Some(old), Some(new)) =
-                        (new.name_at(index), old.field_at(index), new.field_at(index))
-                        && !is_same(old, new)
-                    {
-                        self.named(&mut patch.fields, name, old, new)?;
-                    }
-                }
-            }
-            (
-                BsnValue::Type(patch),
-                ReflectRef::TupleStruct(old),
-                ReflectRef::TupleStruct(whole),
-            ) => {
-                for (index, (old, new)) in old.iter_fields().zip(whole.iter_fields()).enumerate() {
-                    if !is_same(old, new) {
-                        self.unnamed(&mut patch.fields, index, old, new, |index| {
-                            whole.field(index)
-                        })?;
-                    }
-                }
-            }
-            (BsnValue::Type(patch), ReflectRef::Enum(old), ReflectRef::Enum(whole))
-                if old.variant_name() == whole.variant_name()
-                    && !is_option(new.get_represented_type_info()) =>
+            (value, ReflectRef::Enum(old), ReflectRef::Enum(_))
+                if old.variant_name() == "Some"
+                    && ty.is_option(new)
+                    && is_bare(value, Some(new)) =>
             {
-                for index in 0..whole.field_len() {
-                    let (Some(old), Some(new)) = (old.field_at(index), whole.field_at(index))
-                    else {
-                        continue;
-                    };
-                    if is_same(old, new) {
-                        continue;
-                    }
-                    match whole.name_at(index) {
-                        Some(name) => self.named(&mut patch.fields, name, old, new)?,
-                        None => self.unnamed(&mut patch.fields, index, old, new, |index| {
-                            whole.field_at(index)
-                        })?,
-                    }
+                for (_, field) in change.fields()? {
+                    self.value(value, field)?;
+                }
+            }
+            (BsnValue::Type(patch), ReflectRef::Enum(old), ReflectRef::Enum(new))
+                if old.variant_name() != new.variant_name() && !ty.is_option(change.new) =>
+            {
+                self.variant(patch, new, ty, true)?;
+            }
+            (BsnValue::Type(patch), old, _) if is_same_form(&old, new) => {
+                for (access, field) in change.fields()? {
+                    self.field(&mut patch.fields, access, field, change)?;
                 }
             }
             (BsnValue::List(items), ReflectRef::List(old), ReflectRef::List(new))
                 if items.len() == new.len() && old.len() == new.len() =>
             {
-                self.items(items, old.iter().zip(new.iter()))?;
+                self.items(items, old.iter().zip(new.iter()), ty.item())?;
             }
             (BsnValue::List(items), ReflectRef::Array(old), ReflectRef::Array(new))
                 if items.len() == new.len() =>
             {
-                self.items(items, old.iter().zip(new.iter()))?;
+                self.items(items, old.iter().zip(new.iter()), ty.item())?;
             }
-            (value, ..) => *value = value_to_bsn(new, self.registry)?,
+            (value, ..) => *value = ty.write(new)?,
         }
         Ok(())
     }
@@ -389,18 +878,60 @@ impl Writer<'_> {
         &self,
         items: &mut [Commented<BsnValue>],
         values: impl Iterator<Item = (&'v dyn PartialReflect, &'v dyn PartialReflect)>,
+        ty: ValueType<'v>,
     ) -> Result<(), EditSceneError> {
         for (item, (old, new)) in items.iter_mut().zip(values) {
             if !is_same(old, new) {
-                self.value(item, old, new)?;
+                self.value(item, Change { old, new, ty })?;
             }
         }
         Ok(())
     }
 }
 
-fn patch_of(node: &SceneNode, entry: usize) -> Option<&BsnFields> {
-    match &node.entries[entry].node {
+impl<'v> Change<'v> {
+    /// The fields that differ, of a struct or of two enums with the same variant.
+    fn fields(self) -> Result<Vec<(Access<'v>, Change<'v>)>, UnwritableValue> {
+        let (ty, new) = (self.ty, self.new);
+        let len = match new.reflect_ref() {
+            ReflectRef::Struct(new) => new.field_len(),
+            ReflectRef::TupleStruct(new) => new.field_len(),
+            ReflectRef::Enum(new) => new.field_len(),
+            _ => return Err(ty.unwritable(new)),
+        };
+        let field = |index| {
+            let name = match new.reflect_ref() {
+                ReflectRef::Struct(new) => new.name_at(index),
+                ReflectRef::Enum(new) => new.name_at(index),
+                _ => None,
+            };
+            let access = match name {
+                Some(name) => Access::Field(name.to_string().into()),
+                None => Access::TupleIndex(index),
+            };
+            let field = Change {
+                old: child(Some(self.old), &access)?,
+                new: child(Some(new), &access)?,
+                ty: ty.field(new, index),
+            };
+            (!is_same(field.old, field.new)).then_some((access, field))
+        };
+        Ok((0..len).filter_map(field).collect())
+    }
+}
+
+/// Whether two values have the same fields.
+fn is_same_form(old: &ReflectRef, new: &dyn PartialReflect) -> bool {
+    match (old, new.reflect_ref()) {
+        (ReflectRef::Struct(_), ReflectRef::Struct(_))
+        | (ReflectRef::TupleStruct(_), ReflectRef::TupleStruct(_)) => true,
+        (ReflectRef::Enum(old), ReflectRef::Enum(new)) => old.variant_name() == new.variant_name(),
+        _ => false,
+    }
+}
+
+fn patch_of(entry: &Commented<BsnEntry>) -> Option<&BsnFields> {
+    match &entry.node {
         BsnEntry::FromTemplatePatch(patch) => Some(&patch.fields),
         _ => None,
     }

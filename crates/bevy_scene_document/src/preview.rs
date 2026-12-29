@@ -1,6 +1,6 @@
 use crate::{
     resolve::{include_only, include_path, relationship, resolve, Include, Part, SceneProblem},
-    InSceneList, SceneDocument, SceneNode,
+    InSceneList, SceneDocument, SceneNode, SceneTypes,
 };
 use alloc::{string::ToString, vec::Vec};
 use bevy_app::{App, Plugin, SceneSpawnerSystems, SpawnScene};
@@ -48,7 +48,8 @@ pub struct PreviewOf(pub Entity);
 #[relationship_target(relationship = PreviewOf, linked_spawn)]
 pub struct ScenePreviews(Vec<Entity>);
 
-/// The entries of an entity of a scene that are not in the preview.
+/// What is wrong with the entries of an entity of a scene. An entry with a problem is not in the
+/// preview.
 #[derive(Component, Clone, Debug, Default, PartialEq, Eq)]
 pub struct SceneProblems(pub Vec<SceneProblem>);
 
@@ -67,6 +68,7 @@ struct PreviewState {
     node: SceneNode,
     parts: Vec<(TypeId, Vec<BsnEntry>)>,
     include: Option<Include>,
+    types: Option<SceneTypes>,
 }
 
 /// The entity of an open scene that `entity` of a preview stands for: the one it or its nearest
@@ -123,6 +125,7 @@ fn is_outdated(
     states: Res<PreviewStates>,
     assets: Res<AssetServer>,
     patches: Res<Assets<ScenePatch>>,
+    types: Option<Res<SceneTypes>>,
     is_part: Query<(), With<SceneNode>>,
 ) -> bool {
     let removed = changes
@@ -141,7 +144,10 @@ fn is_outdated(
             })
         })
     };
-    removed > 0 || !changes.changed.is_empty() || includes_changed()
+    removed > 0
+        || !changes.changed.is_empty()
+        || types.is_some_and(|types| types.is_changed())
+        || includes_changed()
 }
 
 fn sync_previews(world: &mut World) {
@@ -236,14 +242,22 @@ impl Sync<'_> {
             == include
                 .as_ref()
                 .and_then(|include| include.failure.as_ref());
+        let types = world.get_resource::<SceneTypes>();
+        let is_same_types = match (state.and_then(|state| state.types.as_ref()), types) {
+            (Some(old), Some(new)) => old.is_same(new),
+            (None, None) => true,
+            _ => false,
+        };
         if let (Some(preview), Some(state)) = (existing, state)
             && is_same_include
+            && is_same_types
             && is_same_failure
             && state.node == *node
         {
             return preview;
         }
 
+        let types = types.cloned();
         let node = node.clone();
         let mut resolved = resolve(world, &node, include.as_ref());
         let written = |part: &Part| {
@@ -307,6 +321,7 @@ impl Sync<'_> {
                 node,
                 parts,
                 include,
+                types,
             },
         );
         preview
