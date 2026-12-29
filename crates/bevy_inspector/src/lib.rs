@@ -92,7 +92,8 @@ use bevy_ui_widgets::{DockSystems, SelectedTreeItem};
 use crate::column_split::ColumnSplitPlugin;
 use crate::details_panel::{
     apply_field_edit, record_tick_time, store_column_splits, sync_details_panel, DetailsCollapsed,
-    DetailsColumnSplits, DetailsIndex, DetailsPanelSync, InspectorDetailsBody, TickLog,
+    DetailsColumnSplits, DetailsIndex, DetailsPanelSync, InspectorDetailsBody,
+    InspectorHiddenComponents, TickLog,
 };
 use crate::entity_tree::{
     reveal_in_tree, sync_entity_tree, sync_entity_tree_filter_input, update_tree_guides,
@@ -539,6 +540,7 @@ impl Plugin for InspectorPlugin {
             .init_resource::<DetailsCollapsed>()
             .init_resource::<DetailsColumnSplits>()
             .init_resource::<DetailsPanelSync>()
+            .init_resource::<InspectorHiddenComponents>()
             .init_resource::<TickLog>()
             .init_resource::<InspectorSettings>()
             .init_resource::<PendingResourceSelection>()

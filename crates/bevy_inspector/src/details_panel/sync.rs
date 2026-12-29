@@ -58,8 +58,8 @@ use super::{
     walk::field_entries,
     CollapseState, ComponentDetails, ComponentKey, DetailsCollapsed, DetailsColumnSplits,
     DetailsIndex, DetailsPanelSync, EmptyState, FieldEntry, FieldValue, GroupWidget,
-    InspectorDetailsBody, InspectorDetailsComponent, InspectorDetailsFields, RowLayout,
-    CARD_PADDING, CARD_RADIUS,
+    InspectorDetailsBody, InspectorDetailsComponent, InspectorDetailsFields,
+    InspectorHiddenComponents, RowLayout, CARD_PADDING, CARD_RADIUS,
 };
 use crate::{
     column_split::ColumnSplit, entity_tree::InspectorUi, InspectableEntity, InspectorSelection,
@@ -259,6 +259,15 @@ pub(crate) fn inspect_components(
     if let Some(record) = world.component_id::<crate::remote::RemoteComponents>() {
         let record = ComponentKey::of(world, record);
         components.retain(|component| component.key != record);
+    }
+    if let Some(hidden) = world.get_resource::<InspectorHiddenComponents>() {
+        for id in hidden
+            .iter()
+            .filter_map(|component| world.components().get_id(component))
+        {
+            let hidden = ComponentKey::of(world, id);
+            components.retain(|component| component.key != hidden);
+        }
     }
     if let Some(marker) = world.component_id::<IsResource>() {
         let marker = ComponentKey::of(world, marker);

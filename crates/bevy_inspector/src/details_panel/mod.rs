@@ -23,7 +23,7 @@ pub(crate) use edit::apply_field_edit;
 #[cfg(test)]
 pub(crate) use sync::inspect_components;
 
-use core::borrow::Borrow;
+use core::{any::TypeId, borrow::Borrow};
 
 use alloc::{
     format,
@@ -97,6 +97,23 @@ pub struct InspectorDetailsBody;
 #[derive(Component, Debug, Default, Clone, Copy, Reflect)]
 #[reflect(Component, Debug, Default, Clone)]
 pub struct InspectorDetailsFields;
+
+/// The components the details panel leaves out, such as a marker that a tool puts on the selected
+/// entity.
+#[derive(Resource, Clone, Debug, Default)]
+pub struct InspectorHiddenComponents(HashSet<TypeId>);
+
+impl InspectorHiddenComponents {
+    /// Leaves `C` out of the details panel.
+    pub fn hide<C: Component>(&mut self) -> &mut Self {
+        self.0.insert(TypeId::of::<C>());
+        self
+    }
+
+    pub(crate) fn iter(&self) -> impl Iterator<Item = TypeId> {
+        self.0.iter().copied()
+    }
+}
 
 /// Identifies a component in the details panel, independently of the world it lives in.
 ///

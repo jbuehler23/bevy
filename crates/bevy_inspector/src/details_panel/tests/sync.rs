@@ -1245,3 +1245,23 @@ fn a_collapsed_choice_holds_for_a_selected_resource() {
     assert!(index.group(Tuning::type_path()).is_some());
     assert!(index.widget(Tuning::type_path(), "first").is_none());
 }
+
+#[test]
+fn a_hidden_component_is_left_out() {
+    #[derive(Component)]
+    struct ToolMarker;
+
+    let mut app = test_app();
+    let entity = app.world_mut().spawn((Subject::default(), ToolMarker)).id();
+    let selection = InspectableEntity::new(entity, InspectorSource::Local);
+    let marker = |app: &App| {
+        inspect_components(app.world(), Some(selection.clone()), true)
+            .iter()
+            .any(|component| component.name == "ToolMarker")
+    };
+    assert!(marker(&app));
+    app.world_mut()
+        .resource_mut::<InspectorHiddenComponents>()
+        .hide::<ToolMarker>();
+    assert!(!marker(&app));
+}
