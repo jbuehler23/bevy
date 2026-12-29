@@ -10,7 +10,7 @@ use alloc::{borrow::Cow, boxed::Box, string::ToString, vec::Vec};
 use bevy_ecs::{
     change_detection::{DetectChanges, Ref},
     component::Component,
-    hierarchy::Children,
+    hierarchy::{ChildOf, Children},
     observer::On,
     system::{Commands, Query, Res},
 };
@@ -26,7 +26,7 @@ use bevy_operations::{
     menu::{OperationMenuItem, ShowOperationContextMenu},
 };
 use bevy_scene::prelude::*;
-use bevy_ui::{px, widget::Text, Display, Node, UiRect, Val};
+use bevy_ui::{px, widget::Text, Display, Node, UiLayer, UiRect, Val};
 
 use crate::{entity_tree::InspectorUi, operation_tooltip::menu_item_tooltip};
 
@@ -135,11 +135,16 @@ fn operation_menu_scene(item: OperationMenuItem) -> Box<dyn Scene> {
 
 pub(crate) fn show_operation_context_menu(
     show: On<ShowOperationContextMenu>,
+    parents: Query<&ChildOf>,
+    layers: Query<&UiLayer>,
     mut commands: Commands,
 ) {
     let menu = context_menu(&show.request, operation_menu_scenes(show.items.clone()));
+    let root = parents.root_ancestor(show.request.entity);
+    let layer = layers.get(root).copied().unwrap_or_default();
     commands.spawn_scene(bsn! {
         @{menu}
         InspectorUi
+        layer
     });
 }
