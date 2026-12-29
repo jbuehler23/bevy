@@ -16,6 +16,7 @@ bevy_camera = { path = "../bevy_camera", version = "0.20.0-dev" }
 bevy_camera_controller = { path = "../bevy_camera_controller", version = "0.20.0-dev", features = [
   "pan_orbit_camera",
 ] }
+bevy_clipboard = { path = "../bevy_clipboard", version = "0.20.0-dev", default-features = false }
 bevy_dev_tools = { path = "../bevy_dev_tools", version = "0.20.0-dev", features = [
   "render",
 ] }

@@ -20,6 +20,8 @@ use crate::{
 };
 use bevy_gizmos::transform_gizmo::TransformGizmoFocus;
 
+mod operations;
+
 #[derive(Component, Reflect, Default, Clone, PartialEq, Debug)]
 #[reflect(Component, Default)]
 struct Lamp {

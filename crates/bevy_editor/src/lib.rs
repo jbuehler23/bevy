@@ -49,7 +49,7 @@ pub use rows::{
     EditorRow, EditorRowPosition, EditorRows, EditorShellAppExt, EditorStatusItem,
     EditorStatusItems, EditorStatusSide, ScenePaneTool, ScenePaneTools,
 };
-pub use scene::{EditorScenePlugin, SceneTitle};
+pub use scene::*;
 pub use status::EditorStatusBar;
 pub use viewport::*;
 

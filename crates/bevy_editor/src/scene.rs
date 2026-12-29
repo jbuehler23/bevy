@@ -11,6 +11,7 @@ use bevy_ecs::{
     change_detection::DetectChangesMut,
     component::Component,
     entity::Entity,
+    event::EntityEvent,
     lifecycle::Insert,
     name::Name,
     observer::On,
@@ -20,11 +21,18 @@ use bevy_ecs::{
     system::{Commands, Local, Query, Res, ResMut},
     world::World,
 };
-use bevy_gizmos::transform_gizmo::{TransformGizmoState, TransformGizmoSystems};
+use bevy_gizmos::transform_gizmo::{
+    TransformGizmoMode, TransformGizmoSettings, TransformGizmoState, TransformGizmoSystems,
+};
+use bevy_input::{
+    keyboard::{KeyCode, KeyboardInput},
+    ButtonState,
+};
+use bevy_input_focus::{FocusLost, FocusedInput, InputFocus};
 use bevy_inspector::{
     details_panel::{
         field_entries, sync_details_panel, write_field, ComponentKey, FieldEdit, FieldEntry,
-        FieldValue,
+        FieldValue, InspectorField,
     },
     entity_tree::sync_entity_tree,
     DetailsGroup, InspectorDetails, InspectorSelection, InspectorSource, InspectorStandIn,
@@ -33,10 +41,14 @@ use bevy_inspector::{
 use bevy_log::warn;
 use bevy_reflect::{GetPath, Reflect, TypePath, TypeRegistration, TypeRegistry};
 use bevy_scene_document::{
-    edit_component, rename_scene_entity, scene_parts, value_to_bsn, BsnValue, PreviewOf,
-    SceneDocument, SceneDocumentPlugin, SceneNode, ScenePart, ScenePreviews, SceneProblems,
+    edit_component, edit_scene, end_scene_gesture, rename_scene_entity, scene_parts, scene_root,
+    value_to_bsn, BsnValue, PreviewOf, SceneDocument, SceneDocumentPlugin, SceneEdit, SceneNode,
+    ScenePart, ScenePreviews, SceneProblems, SceneSelection,
 };
+use bevy_text::EditableTextSystems;
 use bevy_transform::components::Transform;
+
+use operations::label_of;
 
 /// Shows and edits the open scene of [`bevy_scene_document`] in the panels of the inspector.
 ///
@@ -45,9 +57,21 @@ use bevy_transform::components::Transform;
 /// on the preview in the viewport selects the entity it was spawned for, and moving it with the
 /// handles changes its [`Transform`] in the scene.
 ///
+/// All changes are steps of the [`SceneHistory`](bevy_scene_document::SceneHistory). A plugin adds its
+/// own with [`edit_scene`]. The operations for undo, redo and the entities of the scene are in the
+/// Edit, Add and Entity menus, and in the context menu of the entity tree.
+///
 /// This is for a program that edits scene files, so `DefaultPlugins` does not add it.
 #[derive(Default)]
 pub struct EditorScenePlugin;
+
+mod operations;
+mod rename;
+
+pub use operations::{
+    AddEntity, CopyEntity, DeleteEntity, DuplicateEntity, MoveEntity, PasteEntity, RedoSceneEdit,
+    RenameEntity, UndoSceneEdit,
+};
 
 /// The text above the entities of an open scene in the entity tree, on the entity with the
 /// [`SceneDocument`].
@@ -65,8 +89,20 @@ impl Plugin for EditorScenePlugin {
             roots: Vec::new(),
             label: NO_SCENE.into(),
         })
+        .insert_resource(SceneSelection(selected_in_scene))
         .add_observer(stand_in_for_scene)
-        .add_observer(edit_scene)
+        .add_observer(edit_field)
+        .add_observer(end_typing_on_focus_lost)
+        .add_observer(end_typing_on_enter)
+        .add_systems(
+            PostUpdate,
+            (
+                operations::follow_history,
+                rename::fill_rename_input
+                    .run_if(resource_exists::<InputFocus>)
+                    .before(EditableTextSystems),
+            ),
+        )
         .add_systems(
             PostUpdate,
             (
@@ -77,7 +113,17 @@ impl Plugin for EditorScenePlugin {
                     .after(TransformGizmoSystems),
             ),
         );
+        operations::add_scene_operations(app);
     }
+}
+
+fn selected_in_scene(world: &World) -> Vec<Entity> {
+    let selection = world.resource::<InspectorSelection>().0.iter();
+    selection
+        .filter(|selection| selection.source == InspectorSource::Local)
+        .map(|selection| selection.entity)
+        .filter(|entity| scene_root(world, *entity).is_some())
+        .collect()
 }
 
 fn stand_in_for_scene(
@@ -212,16 +258,65 @@ fn entry_key(entry: usize) -> ComponentKey {
     format!("#entry {entry}").as_str().into()
 }
 
-fn edit_scene(edit: On<FieldEdit>, nodes: Query<(), With<SceneNode>>, mut commands: Commands) {
+fn edit_field(edit: On<FieldEdit>, nodes: Query<(), With<SceneNode>>, mut commands: Commands) {
     if edit.source != InspectorSource::Local || !nodes.contains(edit.entity) {
         return;
     }
     let edit = edit.event().clone();
     commands.queue(move |world: &mut World| {
-        if let Err(error) = write_edit(world, &edit) {
+        let label = field_label(world, &edit);
+        let gesture = format!("{}.{}", edit.component, edit.path);
+        let step = SceneEdit::new(label).in_gesture(edit.entity, gesture);
+        let result = edit_scene(world, edit.entity, step, |world| write_edit(world, &edit));
+        if let Err(error) = result {
             warn!("`{}` was not changed: {error}", edit.component);
         }
+        if edit.is_final {
+            end_gestures(world);
+        }
     });
+}
+
+fn field_label(world: &World, edit: &FieldEdit) -> String {
+    let entity = label_of(world, edit.entity);
+    if edit.component == Name::type_path() {
+        return format!("Rename {entity}");
+    }
+    let registry = world.resource::<AppTypeRegistry>().read();
+    let component = registry
+        .get_with_type_path(&edit.component)
+        .map(|component| component.type_info().type_path_table().short_path());
+    format!("Edit {} of {entity}", component.unwrap_or("Component"))
+}
+
+fn end_gestures(world: &mut World) {
+    let mut scenes = world.query_filtered::<Entity, With<SceneDocument>>();
+    for scene in scenes.iter(world).collect::<Vec<_>>() {
+        end_scene_gesture(world, scene);
+    }
+}
+
+fn end_typing_on_focus_lost(
+    lost: On<FocusLost>,
+    fields: Query<(), With<InspectorField>>,
+    mut commands: Commands,
+) {
+    if fields.contains(lost.event_target()) {
+        commands.queue(end_gestures);
+    }
+}
+
+fn end_typing_on_enter(
+    key: On<FocusedInput<KeyboardInput>>,
+    fields: Query<(), With<InspectorField>>,
+    mut commands: Commands,
+) {
+    if fields.contains(key.event_target())
+        && key.input.state == ButtonState::Pressed
+        && matches!(key.input.key_code, KeyCode::Enter | KeyCode::NumpadEnter)
+    {
+        commands.queue(end_gestures);
+    }
 }
 
 fn write_edit(world: &mut World, edit: &FieldEdit) -> Result<(), String> {
@@ -248,9 +343,10 @@ fn write_edit(world: &mut World, edit: &FieldEdit) -> Result<(), String> {
 }
 
 /// Writes the [`Transform`] of an entity in the preview into the scene while it is dragged by the
-/// handles, and once more when that ends.
+/// handles, and once more when that ends. The whole drag is one step.
 fn write_dragged_transform(
     gizmo: Res<TransformGizmoState>,
+    settings: Option<Res<TransformGizmoSettings>>,
     previews: Query<(&PreviewOf, &Transform)>,
     mut dragged: Local<Option<Entity>>,
     mut commands: Commands,
@@ -265,14 +361,26 @@ fn write_dragged_transform(
         return;
     };
     let (entity, transform) = (preview.0, *transform);
+    let action = match settings.map(|settings| settings.mode) {
+        Some(TransformGizmoMode::Rotate) => "Rotate",
+        Some(TransformGizmoMode::Scale) => "Scale",
+        _ => "Move",
+    };
     commands.queue(move |world: &mut World| {
-        let result = edit_component(world, entity, TypeId::of::<Transform>(), |value| {
-            if let Some(value) = value.downcast_mut::<Transform>() {
-                *value = transform;
-            }
+        let label = format!("{action} {}", label_of(world, entity));
+        let step = SceneEdit::new(label).in_gesture(entity, "handles");
+        let result = edit_scene(world, entity, step, |world| {
+            edit_component(world, entity, TypeId::of::<Transform>(), |value| {
+                if let Some(value) = value.downcast_mut::<Transform>() {
+                    *value = transform;
+                }
+            })
         });
         if let Err(error) = result {
             warn!("The entity was not moved: {error}");
+        }
+        if current.is_none() {
+            end_gestures(world);
         }
     });
 }

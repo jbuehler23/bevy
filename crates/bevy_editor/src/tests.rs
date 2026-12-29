@@ -225,7 +225,7 @@ fn item(label: &str) -> Shown {
     Shown::Item(label.into())
 }
 
-fn menu_item(app: &mut App, label: &str) -> Entity {
+pub(crate) fn menu_item(app: &mut App, label: &str) -> Entity {
     let world = app.world_mut();
     let items: Vec<Entity> = world
         .query_filtered::<Entity, With<EditorMenuItem>>()
@@ -1040,7 +1040,7 @@ fn a_scene_pane_menu_enables_when_it_gains_an_entry_that_runs_its_operation() {
     assert_eq!(app.world().resource::<Resets>().count, 1);
 }
 
-fn shortcut_of(app: &mut App, label: &str) -> Option<String> {
+pub(crate) fn shortcut_of(app: &mut App, label: &str) -> Option<String> {
     let item = menu_item(app, label);
     let world = app.world();
     descendants(world, item).into_iter().find_map(|entity| {
@@ -1120,7 +1120,7 @@ fn ctrl_q_quits_only_while_the_editor_is_shown() {
     assert_eq!(app.should_exit(), Some(AppExit::Success));
 }
 
-fn key_on_focus(app: &mut App, key_code: KeyCode, logical_key: Key) {
+pub(crate) fn key_on_focus(app: &mut App, key_code: KeyCode, logical_key: Key) {
     let focused = app.world().resource::<InputFocus>().get().unwrap();
     let input = KeyboardInput {
         key_code,
