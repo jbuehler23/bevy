@@ -122,7 +122,10 @@ fn editor(project: Project) -> App {
     app.insert_resource(UnresolvedEntries::LeaveOut);
     app.add_plugins(
         DefaultPlugins
-            .set(window(format!("{} - Bevy Editor", project.name)))
+            .set(WindowPlugin {
+                close_when_requested: false,
+                ..window(format!("{} - Bevy Editor", project.name))
+            })
             .set(project_assets(&project))
             .set(InspectorOverlayPlugin {
                 presentation: EditorPlugin::PRESENTATION,

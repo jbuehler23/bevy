@@ -8,19 +8,21 @@ use bevy_inspector::entity_tree::{InspectorEntityRow, InspectorRowLabel, Inspect
 use bevy_math::Vec3;
 use bevy_mesh::{Mesh, Mesh3d};
 use bevy_reflect::prelude::*;
-use bevy_scene_document::{open_scene, preview_of, scene_text, PreviewScene};
+use bevy_scene_document::{open_scene, preview_of, scene_text};
 use bevy_shape::Cuboid;
 use bevy_ui_widgets::NumericValue;
 
 use super::*;
 use crate::{
+    activate_document,
     operations::run::OperationsWorldExt,
     viewport::tests::{app_with, click, select, selected, CENTER},
-    FrameSelection,
+    DocumentSave, FrameSelection,
 };
 use bevy_gizmos::transform_gizmo::TransformGizmoFocus;
 
 mod components;
+mod documents;
 mod fields;
 mod operations;
 
@@ -56,7 +58,8 @@ fn scene_app() -> (App, Entity, Entity) {
     let room = open_scene(world, SCENE).unwrap();
     world
         .entity_mut(room)
-        .insert((PreviewScene, SceneTitle("room.bsn".into())));
+        .insert(EditorDocument::new("room.bsn"));
+    activate_document(world, room);
     app.update();
     let lamp = app.world().get::<Children>(room).unwrap()[0];
     let preview = preview_of(app.world(), lamp).unwrap();

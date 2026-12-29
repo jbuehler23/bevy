@@ -1,7 +1,7 @@
 //! Shows which project is open, and whether it uses the Bevy version of the editor.
 
 use bevy::{
-    editor::{EditorMenuEntry, EditorMenus, EditorShellAppExt, EditorStatusItem},
+    editor::{EditorMenuEntry, EditorMenus, EditorShellAppExt, EditorStatusItem, Quit},
     feathers::{
         controls::{
             ButtonVariant, FeathersButton, FeathersDialog, FeathersDialogBody, FeathersDialogClose,
@@ -10,9 +10,11 @@ use bevy::{
         display::{caption, label},
     },
     inspector::overlay::InspectorOverlay,
+    operations::prelude::*,
     prelude::*,
     settings::SaveSettingsSync,
     ui_widgets::{Activate, RequestClose},
+    window::{PrimaryWindow, WindowCloseRequested},
 };
 
 use crate::{
@@ -22,8 +24,8 @@ use crate::{
     types::{Activity, ProjectTypes},
 };
 
-/// Names the open [`Project`] in the status bar, remembers it as a recent project, and compares
-/// its Bevy version with the editor's.
+/// Names the open [`Project`] in the status bar, remembers it as a recent project, compares its Bevy
+/// version with the editor's, and closes the window. The app's `WindowPlugin` must not close it.
 pub struct ProjectShellPlugin;
 
 impl Plugin for ProjectShellPlugin {
@@ -39,6 +41,7 @@ impl Plugin for ProjectShellPlugin {
             .add_systems(
                 Update,
                 (
+                    close_window,
                     compare_versions,
                     show_mismatch,
                     show_project_name,
@@ -67,6 +70,21 @@ pub struct VersionStatus;
 /// Marker for the dialog that names both Bevy versions.
 #[derive(Component, Default, Clone)]
 pub struct VersionDialog;
+
+/// Quits like the menu entry when the main window is closed, so that unsaved changes are asked about.
+fn close_window(
+    mut closed: MessageReader<WindowCloseRequested>,
+    main: Query<(), With<PrimaryWindow>>,
+    mut commands: Commands,
+) {
+    for WindowCloseRequested { window } in closed.read() {
+        if main.contains(*window) {
+            commands.run_operation::<Quit>();
+        } else {
+            commands.entity(*window).try_despawn();
+        }
+    }
+}
 
 fn project_name() -> impl Scene {
     bsn! {
@@ -196,8 +214,8 @@ fn version_dialog(
                     @FeathersButton {
                         @caption: bsn! { @caption("Quit") },
                     }
-                    on(|_: On<Activate>, mut exit: MessageWriter<AppExit>| {
-                        exit.write(AppExit::Success);
+                    on(|_: On<Activate>, mut commands: Commands| {
+                        commands.run_operation::<Quit>();
                     })
                     --
                     @FeathersButton {

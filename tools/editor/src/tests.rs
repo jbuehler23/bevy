@@ -359,6 +359,7 @@ fn version_app(editor: BevyVersion) -> App {
     .init_asset::<Font>()
     .init_resource::<RecentProjects>()
     .init_resource::<bevy::editor::EditorMenus>()
+    .add_message::<bevy::window::WindowCloseRequested>()
     .insert_resource(project)
     .insert_resource(EditorBevyVersion(editor));
     app.world_mut().spawn((Node::default(), InspectorOverlay));

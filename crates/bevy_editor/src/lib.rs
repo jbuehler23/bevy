@@ -26,13 +26,17 @@
 //! [`EditorViewportPlugin`] fills the scene pane in the middle with a viewport that shows the scene
 //! through a camera of the editor. Without it the pane shows the app.
 //!
-//! [`EditorScenePlugin`] is for a program that edits scene files. The panels then show the open scene
-//! of [`scene_document`] in place of the entities of the app.
+//! A program that opens files shows each of them as an [`EditorDocument`] with a tab in the title
+//! bar. [`EditorDocumentsPlugin`] keeps them, and asks before unsaved changes are lost.
+//!
+//! [`EditorScenePlugin`] is for a program that edits scene files. The panels then show the scene
+//! of [`scene_document`] in the selected tab in place of the entities of the app.
 //!
 //! [`InspectorMode`]: bevy_inspector::InspectorMode
 
 extern crate alloc;
 
+mod documents;
 mod menu;
 mod rows;
 mod scene;
@@ -44,6 +48,7 @@ mod tests;
 
 pub use bevy_operations as operations;
 pub use bevy_scene_document as scene_document;
+pub use documents::*;
 pub use menu::*;
 pub use rows::{
     EditorRow, EditorRowPosition, EditorRows, EditorShellAppExt, EditorStatusItem,
@@ -65,10 +70,10 @@ use bevy_camera::visibility::Visibility;
 use bevy_ecs::{
     component::Component,
     hierarchy::Children,
-    message::MessageWriter,
     query::With,
     schedule::{common_conditions::any_with_component, IntoScheduleConfigs},
     system::{InRef, Query, Res, ResMut},
+    world::World,
 };
 use bevy_feathers::{
     constants::{fonts, size},
@@ -232,7 +237,8 @@ fn activate_key_context(
     }
 }
 
-/// Quits the app by writing [`AppExit::Success`].
+/// Quits the app by writing [`AppExit::Success`]. If there are documents with unsaved changes, the
+/// user is asked first.
 pub struct Quit;
 
 impl Operation for Quit {
@@ -241,12 +247,12 @@ impl Operation for Quit {
     const DESCRIPTION: &'static str = "Quits the app";
 
     fn system() -> OperationSystem {
-        OperationSystem::new(
-            |_: InRef<OperationArgs>, mut exit: MessageWriter<AppExit>| {
-                exit.write(AppExit::Success);
-                OperationOutcome::Finished
-            },
-        )
+        OperationSystem::new(|_: InRef<OperationArgs>, world: &mut World| {
+            leave_all_documents(world, |world| {
+                world.write_message(AppExit::Success);
+            });
+            OperationOutcome::Finished
+        })
     }
 }
 
@@ -329,19 +335,29 @@ fn menu_bar() -> impl Scene {
                 flex_direction: FlexDirection::Row,
                 align_items: AlignItems::Center,
                 column_gap: px(2),
+                flex_shrink: 0.0,
             }
+            --
+            @document_tabs()
             --
             @flex_spacer()
             --
             @mode_toggle()
+            Node {
+                flex_shrink: 0.0,
+            }
             --
             @presentation_dropdown()
             Node {
                 min_width: px(130),
+                flex_shrink: 0.0,
                 margin: UiRect::horizontal(px(6)),
             }
             --
             @time_controls()
+            Node {
+                flex_shrink: 0.0,
+            }
         ]
     }
 }

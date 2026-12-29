@@ -1,17 +1,37 @@
 use bevy::{
-    editor::scene_document::{
-        edit_component, edit_scene, preview_of, undo_scene_edit, PreviewOf, SceneEdit,
-        SceneHistory, SceneNode,
+    editor::{
+        leave_all_documents,
+        scene_document::{
+            children_list, edit_component, edit_scene, paste_scene_text, preview_of,
+            undo_scene_edit, SceneEdit, ScenePlace,
+        },
+        CloseDocument, Quit, SaveDocument,
     },
-    inspector::overlay::{InspectorPanel, InspectorPanelAppExt, InspectorPanelPlacement},
+    input_focus::InputFocus,
+    inspector::{
+        overlay::{InspectorPanel, InspectorPanelAppExt, InspectorPanelPlacement},
+        InspectableEntity, InspectorSelection, InspectorSource,
+    },
     operations::OperationsPlugin,
     scene::UnresolvedEntries,
-    ui_widgets::DockEdge,
+    text::EditableText,
+    ui_widgets::{Activate, DockEdge, ModalDialog, RequestClose},
+    window::{PrimaryWindow, WindowCloseRequested},
 };
-use core::any::TypeId;
+use core::{any::TypeId, time::Duration};
 
-use super::*;
-use crate::{project_assets, tests::TestFolder};
+use super::{
+    dialogs::{accept_path, ChangeDialog, SaveAsDialog, SavePathInput},
+    session::ScenesOfProject,
+    *,
+};
+use crate::{
+    open::{take_next_project, OpenProject, OpenProjectPlugin},
+    project_assets,
+    settings::RecentProjects,
+    shell::ProjectShellPlugin,
+    tests::TestFolder,
+};
 
 const ROOM: &str = "// A room.
 #Room
@@ -23,7 +43,7 @@ Children [
 ]
 ";
 
-fn scene_app() -> (App, TestFolder) {
+fn project_folder() -> TestFolder {
     let folder = TestFolder::new();
     folder
         .write(
@@ -39,6 +59,35 @@ fn scene_app() -> (App, TestFolder) {
         )
         .write("assets/.hidden/old.bsn", "")
         .write("other.bsn", "#Other");
+    folder
+}
+
+fn scene_app() -> (App, TestFolder) {
+    let folder = project_folder();
+    (
+        app_in(&folder, Duration::MAX, ProjectScenes::default()),
+        folder,
+    )
+}
+
+fn watching_app() -> (App, TestFolder) {
+    let folder = project_folder();
+    (
+        app_in(&folder, Duration::ZERO, ProjectScenes::default()),
+        folder,
+    )
+}
+
+fn app_in(folder: &TestFolder, interval: Duration, scenes: ProjectScenes) -> App {
+    app_with(folder, interval, scenes, |_| {})
+}
+
+fn app_with(
+    folder: &TestFolder,
+    interval: Duration,
+    scenes: ProjectScenes,
+    build: impl FnOnce(&mut App),
+) -> App {
     let project = Project::open(&folder.0).unwrap();
     let mut app = App::new();
     app.insert_resource(UnresolvedEntries::LeaveOut)
@@ -63,18 +112,22 @@ fn scene_app() -> (App, TestFolder) {
             ),
         )
         .init_resource::<InspectorSelection>()
+        .init_resource::<InputFocus>()
+        .insert_resource(scenes)
         .insert_resource(project);
     app.world_mut().spawn((Node::default(), InspectorOverlay));
+    app.insert_resource(DiskCheckInterval(interval));
+    build(&mut app);
     app.finish();
     app.cleanup();
     update(&mut app);
-    (app, folder)
+    app
 }
 
 fn update(app: &mut App) {
     for _ in 0..20 {
         app.update();
-        std::thread::sleep(core::time::Duration::from_millis(1));
+        std::thread::sleep(Duration::from_millis(1));
     }
 }
 
@@ -86,24 +139,94 @@ fn open(app: &mut App, path: &str) {
 }
 
 fn save(app: &mut App) {
-    app.world_mut().run_operation::<SaveScene>().unwrap();
+    app.world_mut().run_operation::<SaveDocument>().unwrap();
     update(app);
 }
 
 fn scene(app: &mut App) -> Option<Entity> {
-    let world = app.world_mut();
-    let mut scenes = world.query_filtered::<Entity, With<SceneDocument>>();
-    scenes.iter(world).next()
+    active_scene(app.world())
 }
 
 fn move_to(app: &mut App, x: f32) {
     let scene = scene(app).unwrap();
-    let transform = TypeId::of::<Transform>();
-    edit_component(app.world_mut(), scene, transform, |value| {
-        value.downcast_mut::<Transform>().unwrap().translation.x = x;
+    edit_scene(app.world_mut(), scene, SceneEdit::new("Move"), |world| {
+        edit_component(world, scene, TypeId::of::<Transform>(), |value| {
+            value.downcast_mut::<Transform>().unwrap().translation.x = x;
+        })
     })
     .unwrap();
     update(app);
+}
+
+fn undo(app: &mut App) {
+    let scene = scene(app).unwrap();
+    undo_scene_edit(app.world_mut(), scene).unwrap();
+    update(app);
+}
+
+fn is_unsaved(app: &App, scene: Entity) -> bool {
+    bevy::editor::is_document_unsaved(app.world(), scene)
+}
+
+fn documents(app: &App) -> Vec<String> {
+    let documents = app.world().resource::<EditorDocuments>().iter();
+    documents
+        .map(|scene| app.world().get::<EditorDocument>(scene).unwrap())
+        .map(|document| document.name.clone())
+        .collect()
+}
+
+fn note(app: &App, scene: Entity) -> &str {
+    &app.world().get::<EditorDocument>(scene).unwrap().note
+}
+
+fn current_text(app: &App, scene: Entity) -> String {
+    scene_text(app.world(), scene).unwrap().unwrap()
+}
+
+fn select(app: &mut App, entity: Entity) {
+    app.world_mut().resource_mut::<InspectorSelection>().0 =
+        Some(InspectableEntity::new(entity, InspectorSource::Local));
+}
+
+fn selected(app: &App) -> Option<Entity> {
+    let selection = app.world().resource::<InspectorSelection>();
+    selection.0.as_ref().map(|selected| selected.entity)
+}
+
+fn dialogs<C: Component>(app: &mut App) -> Vec<Entity> {
+    let world = app.world_mut();
+    let mut dialogs = world.query_filtered::<Entity, With<C>>();
+    dialogs.iter(world).collect()
+}
+
+fn press(app: &mut App, button: &str) {
+    let world = app.world_mut();
+    let mut buttons = world.query::<(Entity, &Children)>();
+    let mut texts = world.query::<&Text>();
+    let buttons = buttons.iter(world).filter(|(_, children)| {
+        let mut texts = children
+            .iter()
+            .filter_map(|child| texts.get(world, child).ok());
+        texts.any(|text| text.0 == button)
+    });
+    let entity = buttons.map(|(entity, _)| entity).last().unwrap();
+    world.trigger(Activate { entity });
+    world.flush();
+    update(app);
+}
+
+fn enter_path(app: &mut App, path: &str) {
+    let world = app.world_mut();
+    let mut inputs = world.query_filtered::<&mut EditableText, With<SavePathInput>>();
+    let mut input = inputs.single_mut(world).unwrap();
+    *input = EditableText::new(path);
+    accept_path(app.world_mut());
+    update(app);
+}
+
+fn exits(app: &App) -> bool {
+    !app.world().resource::<Messages<AppExit>>().is_empty()
 }
 
 fn on_disk(folder: &TestFolder, file: &str) -> String {
@@ -111,13 +234,17 @@ fn on_disk(folder: &TestFolder, file: &str) -> String {
 }
 
 fn file_problem(app: &App) -> Option<&Problem> {
-    app.world().resource::<SceneFileProblems>().file.as_ref()
+    app.world()
+        .resource::<SceneFileProblems>()
+        .files
+        .last()
+        .map(|(_, problem)| problem)
 }
 
 #[test]
 fn a_scene_is_opened_edited_and_saved() {
     let (mut app, folder) = scene_app();
-    assert!(app.world_mut().run_operation::<SaveScene>().is_err());
+    assert!(app.world_mut().run_operation::<SaveDocument>().is_err());
     open(&mut app, "room.bsn");
     save(&mut app);
     assert_eq!(on_disk(&folder, "assets/room.bsn"), ROOM);
@@ -135,39 +262,6 @@ fn a_scene_is_opened_edited_and_saved() {
     assert!(problems[0].message.starts_with("Room: "));
     let place = problems[0].place.as_ref().unwrap();
     assert_eq!((place.file.as_str(), place.line), ("room.bsn", 3));
-}
-
-#[test]
-fn only_a_successful_save_makes_the_scene_saved() {
-    let (mut app, folder) = scene_app();
-    open(&mut app, "room.bsn");
-    let room = scene(&mut app).unwrap();
-    let is_unsaved = |app: &App| {
-        let history = app.world().get::<SceneHistory>(room).unwrap();
-        history.is_unsaved()
-    };
-    assert!(!is_unsaved(&app));
-    edit_scene(
-        app.world_mut(),
-        room,
-        SceneEdit::new("Move Room"),
-        |world| {
-            edit_component(world, room, TypeId::of::<Transform>(), |value| {
-                value.downcast_mut::<Transform>().unwrap().translation.x = 2.5;
-            })
-        },
-    )
-    .unwrap();
-    folder.write("assets/room.bsn", "#Other");
-    save(&mut app);
-    assert!(is_unsaved(&app));
-    save(&mut app);
-    assert!(!is_unsaved(&app));
-    undo_scene_edit(app.world_mut(), room).unwrap();
-    assert!(is_unsaved(&app));
-    save(&mut app);
-    assert!(!is_unsaved(&app));
-    assert_eq!(on_disk(&folder, "assets/room.bsn"), ROOM);
 }
 
 #[test]
@@ -208,33 +302,6 @@ fn a_file_that_cannot_be_opened_leaves_the_open_scene() {
 }
 
 #[test]
-fn another_scene_replaces_the_open_one() {
-    let (mut app, _folder) = scene_app();
-    open(&mut app, "room.bsn");
-    open(&mut app, "parts/lamp.bsn");
-    let world = app.world_mut();
-    assert_eq!(world.query::<&SceneNode>().iter(world).count(), 1);
-    assert_eq!(world.query::<&PreviewOf>().iter(world).count(), 1);
-    let root = scene(&mut app).unwrap();
-    let title = app.world().get::<SceneTitle>(root).unwrap();
-    assert_eq!(title.0, "parts/lamp.bsn");
-}
-
-#[test]
-fn a_file_that_was_changed_by_another_program_is_not_replaced_at_once() {
-    let (mut app, folder) = scene_app();
-    open(&mut app, "room.bsn");
-    move_to(&mut app, 2.5);
-    folder.write("assets/room.bsn", "#Changed\n");
-    save(&mut app);
-    assert!(file_problem(&app).is_some());
-    assert_eq!(on_disk(&folder, "assets/room.bsn"), "#Changed\n");
-    save(&mut app);
-    assert_eq!(file_problem(&app), None);
-    assert!(on_disk(&folder, "assets/room.bsn").contains("2.5"));
-}
-
-#[test]
 fn the_dialog_lists_the_scene_files() {
     let (mut app, folder) = scene_app();
     let files = scene_files(&folder.0.join("assets"));
@@ -248,4 +315,469 @@ fn the_dialog_lists_the_scene_files() {
     let world = app.world_mut();
     let mut dialogs = world.query_filtered::<(), With<OpenSceneDialog>>();
     assert_eq!(dialogs.iter(world).count(), 0);
+}
+
+#[test]
+fn an_edit_marks_a_scene_unsaved_and_saving_clears_the_mark() {
+    let (mut app, folder) = scene_app();
+    open(&mut app, "room.bsn");
+    let room = scene(&mut app).unwrap();
+    assert!(!is_unsaved(&app, room));
+    move_to(&mut app, 2.5);
+    assert!(is_unsaved(&app, room));
+    save(&mut app);
+    assert!(!is_unsaved(&app, room));
+    undo(&mut app);
+    assert!(is_unsaved(&app, room));
+    save(&mut app);
+    assert!(!is_unsaved(&app, room));
+    assert_eq!(on_disk(&folder, "assets/room.bsn"), ROOM);
+}
+
+#[test]
+fn each_scene_opens_in_its_own_tab_once() {
+    let (mut app, _folder) = scene_app();
+    open(&mut app, "room.bsn");
+    let room = scene(&mut app);
+    open(&mut app, "parts/lamp.bsn");
+    let lamp = scene(&mut app);
+    assert_ne!(room, lamp);
+    assert_eq!(documents(&app), ["room.bsn", "lamp.bsn"]);
+    open(&mut app, "./room.bsn");
+    assert_eq!(scene(&mut app), room);
+    assert_eq!(documents(&app), ["room.bsn", "lamp.bsn"]);
+}
+
+#[test]
+fn undo_in_one_scene_leaves_the_other() {
+    let (mut app, _folder) = scene_app();
+    open(&mut app, "room.bsn");
+    let room = scene(&mut app).unwrap();
+    move_to(&mut app, 2.5);
+    let moved = current_text(&app, room);
+    open(&mut app, "parts/lamp.bsn");
+    let lamp = scene(&mut app).unwrap();
+    move_to(&mut app, 4.0);
+    undo(&mut app);
+    assert!(!is_unsaved(&app, lamp));
+    assert!(is_unsaved(&app, room));
+    assert_eq!(current_text(&app, room), moved);
+}
+
+#[test]
+fn a_new_scene_asks_for_its_name_when_it_is_saved() {
+    let (mut app, folder) = scene_app();
+    app.world_mut().run_operation::<NewScene>().unwrap();
+    app.world_mut().run_operation::<NewScene>().unwrap();
+    update(&mut app);
+    assert_eq!(documents(&app), ["Untitled", "Untitled 2"]);
+    let new = scene(&mut app).unwrap();
+    let preview = preview_of(app.world(), new).unwrap();
+    assert!(app.world().entity(preview).contains::<Transform>());
+    assert!(app.world().entity(preview).contains::<Visibility>());
+
+    save(&mut app);
+    assert_eq!(dialogs::<SaveAsDialog>(&mut app).len(), 1);
+    enter_path(&mut app, "room");
+    assert_eq!(dialogs::<SaveAsDialog>(&mut app).len(), 1);
+    assert_eq!(on_disk(&folder, "assets/room.bsn"), ROOM);
+    enter_path(&mut app, "../outside.bsn");
+    assert_eq!(dialogs::<SaveAsDialog>(&mut app).len(), 1);
+    assert!(!folder.0.join("outside.bsn").exists());
+    enter_path(&mut app, "new/hall");
+    assert!(dialogs::<SaveAsDialog>(&mut app).is_empty());
+    assert_eq!(on_disk(&folder, "assets/new/hall.bsn"), NEW_SCENE);
+    assert_eq!(documents(&app), ["Untitled", "hall.bsn"]);
+
+    app.world_mut().run_operation::<SaveSceneAs>().unwrap();
+    update(&mut app);
+    enter_path(&mut app, "room.bsn");
+    enter_path(&mut app, "room.bsn");
+    assert!(dialogs::<SaveAsDialog>(&mut app).is_empty());
+    assert_eq!(on_disk(&folder, "assets/room.bsn"), NEW_SCENE);
+}
+
+#[test]
+fn a_scene_is_not_saved_over_one_in_another_tab() {
+    let (mut app, folder) = scene_app();
+    open(&mut app, "room.bsn");
+    open(&mut app, "parts/lamp.bsn");
+    let args = OperationArgs::new()
+        .with("path", "room.bsn".to_owned())
+        .with("replace", true);
+    let world = app.world_mut();
+    let _ = world.run_operation_with::<SaveSceneAs>(args);
+    update(&mut app);
+    assert!(file_problem(&app).is_some());
+    assert_eq!(on_disk(&folder, "assets/room.bsn"), ROOM);
+}
+
+#[test]
+fn closing_and_quitting_ask_before_edits_are_lost() {
+    let (mut app, folder) = scene_app();
+    open(&mut app, "room.bsn");
+    let room = scene(&mut app).unwrap();
+    move_to(&mut app, 2.5);
+    app.world_mut().run_operation::<CloseDocument>().unwrap();
+    update(&mut app);
+    press(&mut app, "Cancel");
+    assert_eq!(scene(&mut app), Some(room));
+    assert!(is_unsaved(&app, room));
+
+    app.world_mut().run_operation::<NewScene>().unwrap();
+    move_to(&mut app, 1.0);
+    let quit = |app: &mut App| {
+        leave_all_documents(app.world_mut(), |world| {
+            world.write_message(AppExit::Success);
+        });
+        update(app);
+    };
+    quit(&mut app);
+    assert_eq!(dialogs::<ModalDialog>(&mut app).len(), 1);
+    press(&mut app, "Cancel");
+    assert!(!exits(&app));
+    assert_eq!(on_disk(&folder, "assets/room.bsn"), ROOM);
+
+    quit(&mut app);
+    press(&mut app, "Save");
+    let asking = dialogs::<SaveAsDialog>(&mut app);
+    assert_eq!(asking.len(), 1);
+    app.world_mut().trigger(RequestClose { source: asking[0] });
+    update(&mut app);
+    assert!(!exits(&app));
+    assert_eq!(documents(&app).len(), 2);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_failed_save_keeps_the_file_and_the_unsaved_mark() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let (mut app, folder) = scene_app();
+    open(&mut app, "room.bsn");
+    let room = scene(&mut app).unwrap();
+    move_to(&mut app, 2.5);
+    let assets = folder.0.join("assets");
+    let set_mode = |path: &Path, mode| {
+        fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+    };
+    for (path, locked, open) in [
+        (assets.clone(), 0o555, 0o755),
+        (assets.join("room.bsn"), 0o444, 0o644),
+    ] {
+        set_mode(&path, locked);
+        save(&mut app);
+        set_mode(&path, open);
+        assert!(file_problem(&app).is_some());
+        assert!(is_unsaved(&app, room));
+        assert_eq!(on_disk(&folder, "assets/room.bsn"), ROOM);
+    }
+    save(&mut app);
+    assert!(!is_unsaved(&app, room));
+    assert_eq!(file_problem(&app), None);
+}
+
+#[cfg(unix)]
+#[test]
+fn saving_keeps_permissions_and_links() {
+    use std::os::unix::fs::{symlink, PermissionsExt};
+
+    let (mut app, folder) = scene_app();
+    let assets = folder.0.join("assets");
+    fs::set_permissions(assets.join("room.bsn"), fs::Permissions::from_mode(0o640)).unwrap();
+    symlink("../room.bsn", assets.join("parts/link.bsn")).unwrap();
+    open(&mut app, "parts/link.bsn");
+    move_to(&mut app, 2.5);
+    save(&mut app);
+    assert!(assets.join("parts/link.bsn").is_symlink());
+    assert!(on_disk(&folder, "assets/room.bsn").contains("2.5"));
+    let mode = fs::metadata(assets.join("room.bsn"))
+        .unwrap()
+        .permissions()
+        .mode();
+    assert_eq!(mode & 0o777, 0o640);
+    let left = fs::read_dir(assets.join("parts")).unwrap().count();
+    assert_eq!(left, 2);
+    assert!(!fs::read_dir(&assets).unwrap().any(|file| {
+        file.unwrap()
+            .file_name()
+            .to_string_lossy()
+            .ends_with(".new")
+    }));
+}
+
+#[test]
+fn a_file_changed_on_disk_is_read_again_and_the_selection_stays() {
+    let (mut app, folder) = watching_app();
+    open(&mut app, "room.bsn");
+    let room = scene(&mut app).unwrap();
+    let lamp = app.world().get::<Children>(room).unwrap()[0];
+    select(&mut app, lamp);
+    folder.write(
+        "assets/room.bsn",
+        "#Room\nTransform\nChildren [\n    #Chair\n    --\n    #Lamp Transform\n]\n",
+    );
+    update(&mut app);
+    assert!(!is_unsaved(&app, room));
+    let kept = selected(&app).unwrap();
+    assert_eq!(
+        app.world().get::<SceneNode>(kept).unwrap().name(),
+        Some("Lamp")
+    );
+    assert!(current_text(&app, room).contains("Chair"));
+    assert_eq!(note(&app, room), "");
+
+    folder.write("assets/room.bsn", "#Room {{\n");
+    update(&mut app);
+    assert!(file_problem(&app).is_some());
+    assert!(current_text(&app, room).contains("Chair"));
+}
+
+#[test]
+fn a_change_on_disk_asks_when_there_are_unsaved_edits() {
+    let (mut app, folder) = watching_app();
+    open(&mut app, "room.bsn");
+    let room = scene(&mut app).unwrap();
+    move_to(&mut app, 2.5);
+    open(&mut app, "parts/lamp.bsn");
+    folder.write("assets/room.bsn", "#Changed\nTransform\n");
+    update(&mut app);
+    assert_eq!(note(&app, room), "changed on disk");
+    assert!(dialogs::<ChangeDialog>(&mut app).is_empty());
+
+    activate_document(app.world_mut(), room);
+    update(&mut app);
+    let asking = dialogs::<ChangeDialog>(&mut app);
+    assert_eq!(asking.len(), 1);
+    app.world_mut().trigger(RequestClose { source: asking[0] });
+    update(&mut app);
+    assert!(dialogs::<ChangeDialog>(&mut app).is_empty());
+    assert_eq!(note(&app, room), "changed on disk");
+
+    save(&mut app);
+    assert_eq!(on_disk(&folder, "assets/room.bsn"), "#Changed\nTransform\n");
+    press(&mut app, "Keep Mine");
+    assert!(on_disk(&folder, "assets/room.bsn").contains("2.5"));
+    assert!(!is_unsaved(&app, room));
+    assert_eq!(note(&app, room), "");
+
+    move_to(&mut app, 3.5);
+    let mine = current_text(&app, room);
+    folder.write("assets/room.bsn", "#Again\nTransform\n");
+    update(&mut app);
+    press(&mut app, "Reload");
+    assert!(!is_unsaved(&app, room));
+    assert!(current_text(&app, room).contains("#Again"));
+    undo(&mut app);
+    assert_eq!(current_text(&app, room), mine);
+}
+
+#[test]
+fn reloading_while_quitting_does_not_quit() {
+    let (mut app, folder) = scene_app();
+    open(&mut app, "room.bsn");
+    move_to(&mut app, 2.5);
+    folder.write("assets/room.bsn", "#Changed\nTransform\n");
+    leave_all_documents(app.world_mut(), |world| {
+        world.write_message(AppExit::Success);
+    });
+    update(&mut app);
+    press(&mut app, "Save");
+    press(&mut app, "Reload");
+    assert!(!exits(&app));
+    undo(&mut app);
+    let room = scene(&mut app).unwrap();
+    assert!(current_text(&app, room).contains("2.5"));
+}
+
+#[test]
+fn a_file_that_is_gone_is_written_again_by_saving() {
+    let (mut app, folder) = watching_app();
+    open(&mut app, "room.bsn");
+    let room = scene(&mut app).unwrap();
+    fs::remove_file(folder.0.join("assets/room.bsn")).unwrap();
+    update(&mut app);
+    assert_eq!(note(&app, room), "not on disk");
+    save(&mut app);
+    assert_eq!(on_disk(&folder, "assets/room.bsn"), ROOM);
+    assert_eq!(note(&app, room), "");
+}
+
+#[test]
+fn open_scenes_come_back_at_the_next_start() {
+    let folder = project_folder();
+    let mut app = app_in(&folder, Duration::MAX, ProjectScenes::default());
+    open(&mut app, "room.bsn");
+    open(&mut app, "parts/lamp.bsn");
+    open(&mut app, "room.bsn");
+    let room = scene(&mut app).unwrap();
+    let text = current_text(&app, room);
+    let scenes = app.world().resource::<ProjectScenes>().clone();
+    let known = scenes.of(&folder.0).unwrap();
+    assert_eq!(known.open, ["room.bsn", "parts/lamp.bsn"]);
+    assert_eq!(known.recent, ["room.bsn", "parts/lamp.bsn"]);
+    assert_eq!(known.active, "room.bsn");
+    drop(app);
+
+    let mut app = app_in(&folder, Duration::MAX, scenes.clone());
+    assert_eq!(documents(&app), ["room.bsn", "lamp.bsn"]);
+    let room = scene(&mut app).unwrap();
+    assert_eq!(documents(&app)[0], "room.bsn");
+    assert_eq!(current_text(&app, room), text);
+    assert_eq!(file_problem(&app), None);
+    drop(app);
+
+    fs::remove_file(folder.0.join("assets/parts/lamp.bsn")).unwrap();
+    let app = app_in(&folder, Duration::MAX, scenes);
+    assert_eq!(documents(&app), ["room.bsn"]);
+    assert!(file_problem(&app)
+        .unwrap()
+        .message
+        .contains("parts/lamp.bsn"));
+}
+
+#[test]
+fn scenes_are_remembered_for_each_project() {
+    let folder = project_folder();
+    let other = ScenesOfProject {
+        folder: "/other".to_owned(),
+        open: vec!["room.bsn".to_owned()],
+        ..default()
+    };
+    let scenes = ProjectScenes {
+        projects: vec![other.clone()],
+    };
+    let mut app = app_in(&folder, Duration::MAX, scenes);
+    assert!(documents(&app).is_empty());
+    open(&mut app, "parts/lamp.bsn");
+    let scenes = app.world().resource::<ProjectScenes>();
+    assert_eq!(scenes.of(Path::new("/other")), Some(&other));
+    assert_eq!(scenes.of(&folder.0).unwrap().open, ["parts/lamp.bsn"]);
+}
+
+#[test]
+fn every_way_out_asks_about_unsaved_edits_first() {
+    let folder = project_folder();
+    let other = project_folder();
+    let mut app = app_with(&folder, Duration::MAX, ProjectScenes::default(), |app| {
+        app.init_resource::<RecentProjects>()
+            .add_message::<WindowCloseRequested>()
+            .register_operation::<Quit>()
+            .add_plugins((OpenProjectPlugin, ProjectShellPlugin));
+    });
+    let window = app.world_mut().spawn(PrimaryWindow).id();
+    let second = app.world_mut().spawn_empty().id();
+    open(&mut app, "room.bsn");
+    move_to(&mut app, 2.5);
+
+    let asks = |app: &mut App| {
+        update(app);
+        assert_eq!(dialogs::<ModalDialog>(app).len(), 1);
+        assert!(!exits(app));
+        press(app, "Cancel");
+        assert!(dialogs::<ModalDialog>(app).is_empty());
+        assert!(!exits(app));
+        assert_eq!(documents(app), ["room.bsn"]);
+    };
+    app.world_mut().run_operation::<Quit>().unwrap();
+    asks(&mut app);
+    app.world_mut().run_operation::<CloseDocument>().unwrap();
+    asks(&mut app);
+    let other_folder = other.0.to_string_lossy().into_owned();
+    app.world_mut()
+        .run_operation_with::<OpenProject>(OpenProject::args(other_folder))
+        .unwrap();
+    asks(&mut app);
+    assert_eq!(take_next_project(), None);
+    app.world_mut()
+        .write_message(WindowCloseRequested { window: second });
+    app.world_mut()
+        .write_message(WindowCloseRequested { window });
+    asks(&mut app);
+    assert!(app.world().get_entity(second).is_err());
+    assert!(app.world().get_entity(window).is_ok());
+}
+
+#[test]
+fn a_scene_that_would_not_open_again_is_not_saved() {
+    let (mut app, folder) = scene_app();
+    open(&mut app, "room.bsn");
+    let room = scene(&mut app).unwrap();
+    let world = app.world_mut();
+    let mut parent = room;
+    for _ in 0..50 {
+        let list = children_list(world, parent).unwrap();
+        let place = ScenePlace {
+            parent,
+            list,
+            index: 0,
+        };
+        parent = paste_scene_text(world, "#Deep", place).unwrap();
+    }
+    save(&mut app);
+    let problem = file_problem(&app).unwrap();
+    assert_eq!(problem.message, "room.bsn cannot be saved");
+    assert!(problem.details.contains("48 levels"));
+    assert_eq!(on_disk(&folder, "assets/room.bsn"), ROOM);
+    assert!(is_unsaved(&app, room));
+}
+
+#[test]
+fn a_file_that_is_no_longer_text_is_replaced_only_when_the_user_wants_it() {
+    let (mut app, folder) = scene_app();
+    open(&mut app, "room.bsn");
+    let room = scene(&mut app).unwrap();
+    move_to(&mut app, 2.5);
+    let file = folder.0.join("assets/room.bsn");
+    let other = [0xff, 0xfe, 0x00];
+    fs::write(&file, other).unwrap();
+    save(&mut app);
+    assert_eq!(fs::read(&file).unwrap(), other);
+    press(&mut app, "Reload");
+    assert!(file_problem(&app).is_some());
+    assert!(current_text(&app, room).contains("2.5"));
+    save(&mut app);
+    assert_eq!(fs::read(&file).unwrap(), other);
+    press(&mut app, "Keep Mine");
+    assert!(on_disk(&folder, "assets/room.bsn").contains("2.5"));
+    assert!(!is_unsaved(&app, room));
+}
+
+#[test]
+fn saving_leaves_other_files_in_the_folder() {
+    let (mut app, folder) = scene_app();
+    folder.write("assets/room.bsn.new", "mine");
+    let own = format!("assets/.room.bsn.{}-0.new", std::process::id());
+    folder.write(&own, "mine too");
+    open(&mut app, "room.bsn");
+    move_to(&mut app, 2.5);
+    save(&mut app);
+    assert!(on_disk(&folder, "assets/room.bsn").contains("2.5"));
+    assert_eq!(on_disk(&folder, "assets/room.bsn.new"), "mine");
+    assert_eq!(on_disk(&folder, &own), "mine too");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_without_its_file_stays_a_link() {
+    use std::os::unix::fs::symlink;
+
+    let (mut app, folder) = scene_app();
+    let link = folder.0.join("assets/link.bsn");
+    folder.write("shared/hall.bsn", "#Hall\nTransform\n");
+    symlink("../shared/hall.bsn", &link).unwrap();
+    open(&mut app, "link.bsn");
+    move_to(&mut app, 2.5);
+    fs::remove_file(folder.0.join("shared/hall.bsn")).unwrap();
+    save(&mut app);
+    assert!(link.is_symlink());
+    assert!(on_disk(&folder, "shared/hall.bsn").contains("2.5"));
+
+    move_to(&mut app, 3.5);
+    fs::rename(folder.0.join("shared"), folder.0.join("away")).unwrap();
+    save(&mut app);
+    assert!(link.is_symlink());
+    assert!(file_problem(&app).is_some());
+    let hall = scene(&mut app).unwrap();
+    assert!(is_unsaved(&app, hall));
 }

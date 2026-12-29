@@ -24,6 +24,7 @@ mod history;
 mod preview;
 mod random;
 mod text;
+mod update;
 
 #[derive(Component, Reflect, Default, Clone, PartialEq, Debug)]
 #[reflect(Component, Default)]
@@ -526,6 +527,23 @@ fn added_moved_and_removed_entities_reach_the_preview() {
     fixture.update();
     assert_eq!(fixture.children("Village"), Vec::<String>::new());
     assert_eq!(fixture.count::<PreviewOf>(), 1);
+}
+
+#[test]
+fn an_entity_is_not_moved_into_another_scene() {
+    let mut fixture = Fixture::new(&[]);
+    let first = fixture.open("#First\nChildren [\n    #Kept\n]\n");
+    let second = open_scene(fixture.world(), "#Second\nChildren [\n    #Other\n]\n").unwrap();
+    let texts = [first, second].map(|root| fixture.text(root));
+    let kept = fixture.scene("Kept");
+    let place = ScenePlace {
+        parent: second,
+        list: 0,
+        index: 0,
+    };
+    let moved = move_scene_entity(fixture.world(), kept, place);
+    assert_eq!(moved, Err(PlaceError::OtherScene));
+    assert_eq!([first, second].map(|root| fixture.text(root)), texts);
 }
 
 #[test]

@@ -78,6 +78,9 @@ pub enum PlaceError {
     /// The new parent is the entity itself or below it.
     #[error("An entity cannot be placed below itself")]
     BelowItself,
+    /// The new parent is in another open scene.
+    #[error("An entity cannot be moved into another scene")]
+    OtherScene,
     /// The parent has no such list.
     #[error("The entity has no scene list {0}")]
     MissingList(usize),
@@ -178,7 +181,7 @@ pub fn spawn_scene_text(world: &mut World, text: &str) -> Result<Entity, OpenSce
     Ok(spawn_scene_entity(world, parse_scene(text)?))
 }
 
-fn parse_scene(text: &str) -> Result<Commented<Bsn>, OpenSceneError> {
+pub(crate) fn parse_scene(text: &str) -> Result<Commented<Bsn>, OpenSceneError> {
     let BsnRoot(bsn) = ParseStream::from(Span::from(text))
         .parse::<BsnRoot>()
         .map_err(|error| OpenSceneError {
@@ -216,16 +219,20 @@ fn end_of(text: &str) -> Location {
     }
 }
 
-/// Spawns the entities of `bsn` without a place in a scene. [`move_scene_entity`] gives them one.
-pub fn spawn_scene_entity(world: &mut World, mut bsn: Commented<Bsn>) -> Entity {
-    let lists: Vec<_> = bsn
-        .entries
-        .iter_mut()
+/// Takes the entities out of the scene lists of `bsn`.
+pub(crate) fn take_lists(bsn: &mut Commented<Bsn>) -> Vec<Vec<Commented<Bsn>>> {
+    let lists = bsn.entries.iter_mut();
+    lists
         .filter_map(|entry| match &mut entry.node {
             BsnEntry::RelatedSceneList { scene_list, .. } => Some(mem::take(&mut scene_list.0 .0)),
             _ => None,
         })
-        .collect();
+        .collect()
+}
+
+/// Spawns the entities of `bsn` without a place in a scene. [`move_scene_entity`] gives them one.
+pub fn spawn_scene_entity(world: &mut World, mut bsn: Commented<Bsn>) -> Entity {
+    let lists = take_lists(&mut bsn);
     let node = SceneNode(bsn);
     let name = Name::new(node.label());
     let entity = world.spawn((node, name)).id();
@@ -307,7 +314,7 @@ pub fn scene_place(world: &World, entity: Entity) -> Option<ScenePlace> {
 }
 
 /// Moves `entity`, with everything below it, to `place`. The index is the one it has afterwards, or
-/// the end of the list if it is larger.
+/// the end of the list if it is larger. An entity of an open scene stays in that scene.
 pub fn move_scene_entity(
     world: &mut World,
     entity: Entity,
@@ -333,6 +340,11 @@ pub fn move_scene_entity(
             return Err(PlaceError::BelowItself);
         }
         above = world.get::<ChildOf>(ancestor).map(ChildOf::parent);
+    }
+    if let Some(root) = scene_root(world, entity)
+        && scene_root(world, parent).is_some_and(|other| other != root)
+    {
+        return Err(PlaceError::OtherScene);
     }
     let mut siblings = entities_in_list(world, parent, list);
     siblings.retain(|sibling| *sibling != entity);

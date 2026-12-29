@@ -74,7 +74,7 @@ pub(crate) fn test_app() -> App {
     test_app_with(|_| {})
 }
 
-fn test_app_with(before_editor: impl FnOnce(&mut App)) -> App {
+pub(crate) fn test_app_with(before_editor: impl FnOnce(&mut App)) -> App {
     let mut app = App::new();
     app.add_plugins((
         TaskPoolPlugin::default(),

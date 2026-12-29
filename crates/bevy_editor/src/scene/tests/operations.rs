@@ -203,6 +203,76 @@ fn a_drag_of_the_handles_is_one_step() {
     assert_eq!(transform.translation, Vec3::new(0.0, 0.25, 0.0));
 }
 
+/// Moves the preview of `entity` like the handles do and does not let go of them.
+fn hold_handles(app: &mut App, entity: Entity, x: f32) {
+    let preview = preview_of(app.world(), entity).unwrap();
+    let world = app.world_mut();
+    let mut gizmo = world.resource_mut::<TransformGizmoState>();
+    gizmo.active = true;
+    gizmo.entity = Some(preview);
+    world.get_mut::<Transform>(preview).unwrap().translation.x = x;
+    world.run_system_cached(write_dragged_transform).unwrap();
+}
+
+fn release_handles(app: &mut App) {
+    let world = app.world_mut();
+    let mut gizmo = world.resource_mut::<TransformGizmoState>();
+    gizmo.active = false;
+    gizmo.entity = None;
+    world.run_system_cached(write_dragged_transform).unwrap();
+    app.update();
+    app.update();
+}
+
+#[test]
+fn a_drag_ends_its_step_when_the_preview_is_replaced() {
+    let (mut app, room, lamp) = scene_app();
+    hold_handles(&mut app, lamp, 1.0);
+    let preview = preview_of(app.world(), lamp).unwrap();
+    app.world_mut().despawn(preview);
+    release_handles(&mut app);
+    drag_handles(&mut app, lamp, &[4.0, 5.0]);
+    assert_eq!(steps(&app, room), ["Move Lamp", "Move Lamp"]);
+    undo(&mut app);
+    assert!(text(&app, room).contains("x: 1.0"));
+}
+
+#[test]
+fn a_drag_ends_its_step_when_another_tab_is_shown() {
+    let (mut app, room, lamp) = scene_app();
+    let other = open_scene(app.world_mut(), "#Other\nTransform\n").unwrap();
+    let document = EditorDocument::new("other.bsn");
+    app.world_mut().entity_mut(other).insert(document);
+    let text_of_other = text(&app, other);
+    hold_handles(&mut app, lamp, 1.0);
+    activate_document(app.world_mut(), other);
+    release_handles(&mut app);
+    activate_document(app.world_mut(), room);
+    app.update();
+    app.update();
+    drag_handles(&mut app, lamp, &[4.0, 5.0]);
+    assert_eq!(steps(&app, room), ["Move Lamp", "Move Lamp"]);
+    assert_eq!(text(&app, other), text_of_other);
+    undo(&mut app);
+    assert!(text(&app, room).contains("x: 1.0"));
+}
+
+#[test]
+fn a_drag_ends_when_its_entity_is_deleted_or_its_scene_is_closed() {
+    let (mut app, room, lamp) = scene_app();
+    hold_handles(&mut app, lamp, 1.0);
+    run::<DeleteEntity>(&mut app, of(lamp));
+    release_handles(&mut app);
+    undo(&mut app);
+    drag_handles(&mut app, lamp, &[4.0, 5.0]);
+    assert_eq!(steps(&app, room), ["Move Lamp", "Move Lamp"]);
+
+    hold_handles(&mut app, lamp, 6.0);
+    app.world_mut().despawn(room);
+    release_handles(&mut app);
+    assert!(active_scene(app.world()).is_none());
+}
+
 #[test]
 fn undo_waits_for_the_end_of_a_drag() {
     let (mut app, _, lamp) = scene_app();
