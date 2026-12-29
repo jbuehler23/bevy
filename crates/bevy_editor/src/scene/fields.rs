@@ -21,7 +21,7 @@ use bevy_inspector::{
 use bevy_reflect::{PartialReflect, ReflectPath, TypePath, TypeRegistration, TypeRegistry};
 use bevy_remote::schemas::dynamic::OpaqueJson;
 use bevy_scene_document::{
-    edit_scene_component, is_field_written, scene_parts, unwritable_field_reason, value_to_bsn,
+    is_field_written, scene_parts, set_scene_field, unwritable_field_reason, value_to_bsn,
     BsnValue, SceneComponent, SceneNode, ScenePart, SceneProblems, SceneTypes,
 };
 
@@ -226,7 +226,7 @@ pub(super) fn write(
     let registry = world.resource::<AppTypeRegistry>().clone();
     let types = world.get_resource::<SceneTypes>().cloned();
     let mut fits = false;
-    edit_scene_component(world, entity, component, |target| {
+    set_scene_field(world, entity, component, path, |target| {
         fits = match component {
             SceneComponent::Own(_) => target
                 .try_as_reflect_mut()
