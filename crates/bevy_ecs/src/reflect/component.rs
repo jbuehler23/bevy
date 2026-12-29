@@ -304,7 +304,13 @@ impl ReflectComponent {
         bundle_writer: &mut BundleWriter,
         component: Box<dyn Reflect>,
     ) {
+        let world_id = world.id();
         let id = self.register_component(world);
+        assert_eq!(
+            world.id(),
+            world_id,
+            "registering a component must not replace the World"
+        );
         let info = world.components().get_info(id).unwrap();
         assert_eq!(
             info.type_id(),
@@ -468,7 +474,7 @@ impl<C: Component + Reflect + TypePath> CreateTypeData<C> for ReflectComponent {
 
 #[cfg(test)]
 mod tests {
-    use super::ReflectComponentError;
+    use super::{ReflectComponentError, ReflectComponentFns};
     use crate::{
         bundle::BundleScratch, component::Component, prelude::ReflectComponent, world::World,
     };
@@ -512,6 +518,30 @@ mod tests {
             ))
         );
         assert_eq!(world.get::<Fixed>(entity).unwrap().0, 1);
+    }
+
+    #[test]
+    #[should_panic(expected = "registering a component must not replace the World")]
+    fn reflected_components_are_registered_with_the_world_of_the_bundle() {
+        #[derive(Component, Reflect)]
+        #[reflect(Component)]
+        struct Number(u32);
+
+        let mut functions = ReflectComponentFns::new::<Number>();
+        functions.register_component = |world| {
+            *world = World::new();
+            world.register_component::<Number>()
+        };
+        let mut world = World::new();
+        let mut scratch = BundleScratch::default();
+        // SAFETY: the writer is only used with `world`
+        unsafe {
+            ReflectComponent::new(functions).push_to_bundle(
+                &mut world,
+                &mut scratch.writer(),
+                Box::new(Number(1)),
+            );
+        }
     }
 
     #[test]
