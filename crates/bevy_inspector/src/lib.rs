@@ -36,12 +36,19 @@ pub mod details_panel;
 pub mod diagnostic_list;
 mod entity_query;
 pub mod entity_tree;
+pub mod icons;
 mod keyboard;
 mod list_helpers;
 pub mod observer_list;
 pub mod observers;
+pub mod operation_menu;
+pub mod operation_tooltip;
+pub mod operations;
 mod outline;
 pub mod overlay;
+mod palette;
+pub mod pane_header;
+pub mod panel_menu;
 mod picking;
 pub mod query_list;
 #[cfg(feature = "remote")]
@@ -498,6 +505,21 @@ impl Plugin for InspectorPlugin {
         embedded_asset!(app, "assets/icons/eye-closed.svg.meta");
         embedded_asset!(app, "assets/icons/filter.svg");
         embedded_asset!(app, "assets/icons/filter.svg.meta");
+        embedded_asset!(app, "assets/icons/pane-3d-scene-view.png");
+        embedded_asset!(app, "assets/icons/pane-components-view.png");
+        embedded_asset!(app, "assets/icons/pane-components-view-alt.png");
+        embedded_asset!(app, "assets/icons/pane-relation-view.png");
+
+        app.add_plugins(bevy_operations::OperationsPlugin)
+            .add_observer(operation_menu::show_operation_context_menu)
+            .add_systems(
+                PostUpdate,
+                operation_menu::sync_operation_shortcuts
+                    .ambiguous_with_all()
+                    .after(DockSystems::Panels)
+                    .before(UiSystems::Prepare),
+            );
+        operations::register_inspector_operations(app);
 
         time_controls::add_time_controls(app);
         keyboard::add_keyboard_capture(app);
@@ -665,7 +687,8 @@ pub(crate) fn inspector_test_app() -> App {
     .init_asset::<bevy_image::Svg>()
     .init_asset::<bevy_text::Font>()
     .init_resource::<UiTheme>()
-    .init_resource::<bevy_input_focus::InputFocus>();
+    .init_resource::<bevy_input_focus::InputFocus>()
+    .init_resource::<bevy_input_focus::InputFocusVisible>();
     let mut units = UnitsRegistry::default();
     units.insert(&Dimensionless);
     app.insert_resource(units);

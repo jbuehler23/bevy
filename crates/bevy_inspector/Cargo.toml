@@ -29,6 +29,10 @@ bevy_math = { path = "../bevy_math", version = "0.20.0-dev" }
 bevy_picking = { path = "../bevy_picking", version = "0.20.0-dev", features = [
   "mesh_picking",
 ] }
+bevy_operations = { path = "../bevy_operations", version = "0.20.0-dev", features = [
+  "keys",
+  "ui",
+] }
 bevy_platform = { path = "../bevy_platform", version = "0.20.0-dev" }
 bevy_reflect = { path = "../bevy_reflect", version = "0.20.0-dev", features = [
   "annotations",

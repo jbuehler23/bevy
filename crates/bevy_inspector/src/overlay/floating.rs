@@ -1,23 +1,20 @@
 use alloc::{string::String, vec::Vec};
 
-use bevy_app::{App, PostUpdate, Update};
+use bevy_app::{App, PostUpdate};
 use bevy_camera::Camera;
 use bevy_ecs::{
-    change_detection::{DetectChanges, DetectChangesMut},
+    change_detection::DetectChanges,
     component::Component,
     entity::Entity,
     event::EntityEvent,
     hierarchy::{ChildOf, Children},
     observer::On,
-    query::{Added, Has, With, Without},
-    reflect::ReflectResource,
-    resource::Resource,
+    query::{Has, Or, With, Without},
     schedule::{common_conditions::resource_changed, IntoScheduleConfigs},
-    system::{Commands, Local, Query, Res, ResMut, SystemParam},
+    system::{Commands, Local, Query, Res, SystemParam},
 };
 use bevy_feathers::{
     constants::{fonts, size},
-    controls::{FeathersMenu, FeathersMenuButton, FeathersMenuItemCheckbox, FeathersMenuPopup},
     display::caption,
     font_styles::InheritableFont,
     theme::{InheritableThemeTextColor, ThemeBackgroundColor, ThemeBorderColor},
@@ -25,50 +22,37 @@ use bevy_feathers::{
 };
 use bevy_math::{Rect, Vec2};
 use bevy_picking::{events::PointerDragEnd, Pickable};
-use bevy_reflect::{prelude::ReflectDefault, Reflect};
 use bevy_scene::prelude::*;
 use bevy_text::{FontSourceTemplate, FontWeight};
 use bevy_ui::{
-    percent, px, widget::Text, AlignItems, BorderRadius, Checked, DefaultUiCamera, Display,
-    FlexDirection, GlobalZIndex, Node, Overflow, PositionType, UiRect, UiScale, UiTransform, Val,
-    Val2,
+    percent, px, widget::Text, AlignItems, BorderRadius, DefaultUiCamera, Display, FlexDirection,
+    GlobalZIndex, Node, Overflow, PositionType, UiRect, UiScale, UiTransform, Val, Val2,
 };
 use bevy_ui_widgets::{
-    Dialog, DialogDragHandle, DialogResize, DockEdge, DockPanelContent, DockSystems, ValueChange,
+    Dialog, DialogDragHandle, DialogResize, DockEdge, DockPanelContent, DockSystems,
 };
 
-use super::{build_overlay_panels, InspectorPanels, OverlayDock, OverlayToolbar};
-
-/// How the inspector overlay presents its panels, switched from the View menu of the overlay's
-/// toolbar. Panels keep their state when it changes.
-#[derive(Resource, Debug, Default, Clone, Copy, PartialEq, Eq, Reflect)]
-#[reflect(Resource, Debug, Default, Clone, PartialEq)]
-pub enum InspectorPresentation {
-    /// Tabs of a dock that fills the window, with the app showing through the middle group.
-    #[default]
-    Docked,
-    /// A box for each panel over the app, moved by its title bar and resized from its edges.
-    Floating,
-}
+use super::{
+    build_overlay_panels, InspectorPanels, InspectorPresentation, OverlayDock, OverlayToolbar,
+};
 
 pub(super) fn add_floating_presentation(app: &mut App) {
-    app.init_resource::<InspectorPresentation>()
-        .add_systems(Update, sync_presentation_menu)
-        .add_systems(
-            PostUpdate,
-            (
-                show_presentation,
-                spawn_floating_panels,
-                keep_floating_panels_in_view,
-                keep_toolbar_above_floating_panels,
-                sync_floating_titles.run_if(resource_changed::<InspectorPanels>),
-                host_panel_bodies,
-            )
-                .chain()
-                .after(build_overlay_panels)
-                .in_set(DockSystems::Panels),
+    app.add_systems(
+        PostUpdate,
+        (
+            show_presentation,
+            close_floating_panels,
+            spawn_floating_panels,
+            keep_floating_panels_in_view,
+            keep_toolbar_above_floating_panels,
+            sync_floating_titles.run_if(resource_changed::<InspectorPanels>),
+            host_panel_bodies,
         )
-        .add_observer(keep_released_panel_in_view);
+            .chain()
+            .after(build_overlay_panels)
+            .in_set(DockSystems::Panels),
+    )
+    .add_observer(keep_released_panel_in_view);
 }
 
 const FLOATING_MIN_SIZE: Vec2 = Vec2::new(160.0, 96.0);
@@ -83,74 +67,13 @@ const BOTTOM_SHARE: f32 = 0.25;
 struct FloatingPanels;
 
 #[derive(Component, Clone, Debug, Default)]
-struct FloatingPanel(String);
+pub(super) struct FloatingPanel(String);
 
 #[derive(Component, Clone, Debug, Default)]
 struct FloatingPanelBody(String);
 
 #[derive(Component, Clone, Debug, Default)]
 struct FloatingPanelTitle(String);
-
-#[derive(Component, Clone, Copy, Debug, Default)]
-struct PresentationMenuItem(InspectorPresentation);
-
-pub(super) fn presentation_menu() -> impl Scene {
-    bsn! {
-        @FeathersMenu
-        Children [
-            @FeathersMenuButton {
-                @caption: bsn! { @caption("View") },
-            }
-            --
-            @FeathersMenuPopup
-            Children [
-                @FeathersMenuItemCheckbox {
-                    @caption: bsn! { @caption("Docked") },
-                }
-                PresentationMenuItem(InspectorPresentation::Docked)
-                on(choose_presentation)
-                --
-                @FeathersMenuItemCheckbox {
-                    @caption: bsn! { @caption("Floating") },
-                }
-                PresentationMenuItem(InspectorPresentation::Floating)
-                on(choose_presentation)
-            ]
-        ]
-    }
-}
-
-fn choose_presentation(
-    change: On<ValueChange<bool>>,
-    items: Query<&PresentationMenuItem>,
-    mut presentation: ResMut<InspectorPresentation>,
-) {
-    if let Ok(item) = items.get(change.source) {
-        presentation.set_if_neq(item.0);
-    }
-}
-
-fn sync_presentation_menu(
-    presentation: Res<InspectorPresentation>,
-    added: Query<(), Added<PresentationMenuItem>>,
-    items: Query<(Entity, &PresentationMenuItem, Has<Checked>)>,
-    mut commands: Commands,
-) {
-    if !presentation.is_changed() && added.is_empty() {
-        return;
-    }
-    for (item, PresentationMenuItem(shows), checked) in &items {
-        match (*shows == *presentation, checked) {
-            (true, false) => {
-                commands.entity(item).insert(Checked);
-            }
-            (false, true) => {
-                commands.entity(item).remove::<Checked>();
-            }
-            _ => {}
-        }
-    }
-}
 
 pub(super) fn floating_panels_scene() -> impl Scene {
     bsn! {
@@ -243,21 +166,41 @@ impl OverlayView<'_, '_> {
 
 fn show_presentation(
     presentation: Res<InspectorPresentation>,
-    mut docks: Query<&mut Node, (With<OverlayDock>, Without<FloatingPanels>)>,
-    mut layers: Query<&mut Node, (With<FloatingPanels>, Without<OverlayDock>)>,
+    mut parts: Query<
+        (&mut Node, Has<OverlayDock>, Has<FloatingPanels>),
+        Or<(
+            With<OverlayDock>,
+            With<FloatingPanels>,
+            With<OverlayToolbar>,
+        )>,
+    >,
 ) {
-    let (dock, floating) = match *presentation {
-        InspectorPresentation::Docked => (Display::Flex, Display::None),
-        InspectorPresentation::Floating => (Display::None, Display::Flex),
-    };
-    for mut node in &mut docks {
-        if node.display != dock {
-            node.display = dock;
+    let floating = *presentation == InspectorPresentation::Floating;
+    let toolbar = !matches!(*presentation, InspectorPresentation::Registered(_));
+    for (mut node, is_dock, is_layer) in &mut parts {
+        let shown = match (is_dock, is_layer) {
+            (true, _) => !floating,
+            (_, true) => floating,
+            _ => toolbar,
+        };
+        let display = if shown { Display::Flex } else { Display::None };
+        if node.display != display {
+            node.display = display;
         }
     }
-    for mut node in &mut layers {
-        if node.display != floating {
-            node.display = floating;
+}
+
+fn close_floating_panels(
+    panels: Res<InspectorPanels>,
+    boxes: Query<(Entity, &FloatingPanel)>,
+    mut commands: Commands,
+) {
+    if !panels.is_changed() {
+        return;
+    }
+    for (entity, FloatingPanel(key)) in &boxes {
+        if !panels.is_open(key) {
+            commands.entity(entity).despawn();
         }
     }
 }
@@ -284,7 +227,7 @@ fn spawn_floating_panels(
             .map(|panel| panel.0.as_str())
             .collect();
         for (key, panel) in panels.iter() {
-            if spawned.contains(&key) {
+            if spawned.contains(&key) || !panels.is_open(key) {
                 continue;
             }
             let rect = keep_in_view(default_rect(&panels, key, view), view);
@@ -505,11 +448,13 @@ fn set_box_rect(node: &mut Node, transform: &mut UiTransform, rect: Rect) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::operations::{ClosePanel, OpenPanel};
+    use crate::overlay::presentations::{PresentationMenu, PresentationMenuItem};
     use crate::{
         details_panel::InspectorDetailsBody,
         entity_tree::InspectorTreeView,
         overlay::{
-            tests::{press, shows, single, test_app, DETAILS, ENTITIES, RESOURCES},
+            tests::{press, run, shows, single, test_app, DETAILS, ENTITIES, RESOURCES},
             InspectorPanel, InspectorPanelAppExt, InspectorPanelPlacement,
         },
         resource_list::InspectorResourceList,
@@ -524,8 +469,8 @@ mod tests {
         events::{Pointer, PointerDrag, PointerDragEnd, PointerDragStart, PointerPress},
         pointer::{Location, PointerButton, PointerId},
     };
-    use bevy_ui::{IsDefaultUiCamera, NodeEdge};
-    use bevy_ui_widgets::{DialogPlugin, DialogResizeHandle};
+    use bevy_ui::{Checked, IsDefaultUiCamera, NodeEdge};
+    use bevy_ui_widgets::{DialogPlugin, DialogResizeHandle, ValueChange};
     use bevy_window::{PrimaryWindow, Window, WindowRef, WindowResolution};
 
     const VIEW: Vec2 = Vec2::new(1280.0, 720.0);
@@ -893,7 +838,7 @@ mod tests {
     fn the_view_menu_opens_above_the_boxes() {
         let mut app = floating_app();
         app.update();
-        let popup = single::<With<FeathersMenuPopup>>(&mut app);
+        let popup = single::<With<PresentationMenu>>(&mut app);
         let toolbar = single::<With<OverlayToolbar>>(&mut app);
         assert!(is_under(app.world(), popup, toolbar));
         app.world_mut()
@@ -1148,5 +1093,19 @@ mod tests {
             &[Vec2::new(-40.0, 0.0), Vec2::ZERO],
         );
         assert_eq!(rect_of(&mut app, DETAILS).max.x, edge);
+    }
+
+    #[test]
+    fn a_closed_panel_loses_its_box_until_it_is_opened_again() {
+        let mut app = floating_app();
+        run::<ClosePanel>(&mut app, ClosePanel::args(DETAILS));
+        app.update();
+        assert_eq!(keys(&mut app), sorted(&[ENTITIES, RESOURCES, STATS]));
+        run::<OpenPanel>(&mut app, OpenPanel::args(DETAILS));
+        app.update();
+        assert_eq!(
+            keys(&mut app),
+            sorted(&[ENTITIES, RESOURCES, DETAILS, STATS])
+        );
     }
 }

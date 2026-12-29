@@ -190,6 +190,7 @@ const ENGINE_CRATES: &[&str] = &[
     "bevy_diagnostic",
     "bevy_dylib",
     "bevy_ecs",
+    "bevy_editor",
     "bevy_encase_derive",
     "bevy_extract",
     "bevy_feathers",

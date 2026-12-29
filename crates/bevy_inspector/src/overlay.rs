@@ -11,17 +11,19 @@
 //! [`InspectorMode`]. Tabs can be dragged between groups or to the edge of one, and a draggable
 //! toolbar switches the mode and holds the [`time_controls`].
 //!
-//! The View menu on the toolbar switches the [`InspectorPresentation`]. In
+//! The Panel menu on the toolbar opens and closes panels, and the View menu switches the
+//! [`InspectorPresentation`]. In
 //! [`Floating`](InspectorPresentation::Floating), the dock is hidden and each panel is a box of
 //! its own over the app, which is moved by its title bar, resized from its edges and corners, and
-//! kept inside the visible area when the view shrinks or a box is let go outside it.
+//! kept inside the visible area when the view shrinks or a box is let go outside it. Other crates
+//! can add presentations with rows of their own around the dock, see [`InspectorPresentations`].
 //!
 //! The overlay shows the panels in [`InspectorPanels`]. The inspector registers its own panels
 //! there, and apps or other crates can add their own with
 //! [`register_inspector_panel`](InspectorPanelAppExt::register_inspector_panel).
 
-use bevy_app::{App, Plugin, PostUpdate, PreUpdate, Update};
-use bevy_camera::visibility::Visibility;
+use bevy_app::{App, Plugin, PostStartup, PostUpdate, PreStartup, PreUpdate, Update};
+use bevy_camera::{visibility::Visibility, CameraUpdateSystems};
 use bevy_ecs::{
     change_detection::{DetectChanges, DetectChangesMut, Ref},
     component::Component,
@@ -33,11 +35,11 @@ use bevy_ecs::{
     query::{Changed, Has, With},
     resource::Resource,
     schedule::{common_conditions::resource_changed, IntoScheduleConfigs},
-    system::{Commands, Query, Res, ResMut},
+    system::{Commands, InRef, Query, Res, ResMut, SystemParam},
     template::template,
 };
 use bevy_feathers::{
-    constants::icons,
+    constants::{icons, size},
     controls::{ButtonVariant, FeathersButton, FeathersDock},
     dark_theme::create_dark_theme,
     display::{caption, icon},
@@ -48,6 +50,14 @@ use bevy_feathers::{
 use bevy_input::{keyboard::KeyCode, ButtonInput, InputSystems};
 use bevy_input_focus::{tab_navigation::TabGroup, InputFocus};
 use bevy_log::warn;
+use bevy_operations::{
+    args::OperationArgs,
+    keys::{
+        ActiveOperationContexts, KeyBinding, KeyChord, OperationContextSystems,
+        OperationKeymapAppExt, OperationKeymapSystems,
+    },
+    operation::OperationOutcome,
+};
 use bevy_picking::{cursor::EntityCursor, Pickable};
 use bevy_scene::prelude::*;
 use bevy_ui::{
@@ -64,25 +74,41 @@ use bevy_window::SystemCursorIcon;
 use crate::{
     details_panel::{details_body, CollapseState, DetailsCollapsed},
     entity_tree::{entity_tree_body, InspectorUi},
+    icons as panel_icons,
+    operations::{register_overlay_operations, ToggleCommandPalette},
+    palette,
+    pane_header::{
+        attach_center_headers, attach_pane_headers, build_pane_menus, sync_pane_header_slots,
+        sync_pane_selector_checks, sync_pane_selector_icons,
+    },
+    panel_menu::{build_panel_menu, panel_menu, sync_panel_menu},
     resource_list::resource_list_body,
     settings::{
-        activate_panels, record_active_panels, record_settings, record_toolbar_offset,
-        restore_toolbar_offset, InspectorSettings, RecordSettings,
+        activate_panels, record_active_panels, record_overlay, record_settings,
+        record_toolbar_offset, restore_overlay, restore_toolbar_offset, InspectorSettings,
+        RecordSettings,
     },
     time_controls::{time_control_keys, time_controls, TimeControlKeys},
-    InspectorMode, InspectorPlugin,
+    InspectorKeyboardSystems, InspectorMode, InspectorPlugin,
 };
 
 mod floating;
+mod presentations;
 
-pub use floating::InspectorPresentation;
-use floating::{add_floating_presentation, floating_panels_scene, presentation_menu};
+use floating::{add_floating_presentation, floating_panels_scene};
+use presentations::{add_presentations, presentation_menu, presentation_rows, PresentationRows};
+pub use presentations::{
+    presentation_dropdown, InspectorPresentation, InspectorPresentationAppExt,
+    InspectorPresentations, RegisteredPresentation,
+};
 
 /// Adds the inspector to an app as an overlay, hidden until [`toggle_key`](Self::toggle_key) is
 /// pressed.
 ///
 /// The inspector only walks the world while a view of it is showing. While it is shown, the pause
-/// and step keys act as the Play, Pause and Step buttons of the [`time_controls`].
+/// and step keys act as the Play, Pause and Step buttons of the [`time_controls`], and the key
+/// bindings of [`KEY_CONTEXT`](Self::KEY_CONTEXT) are active, among them `Ctrl+Shift+P` for
+/// [`ToggleCommandPalette`].
 pub struct InspectorOverlayPlugin {
     /// The key that shows and hides the overlay.
     pub toggle_key: KeyCode,
@@ -92,6 +118,15 @@ pub struct InspectorOverlayPlugin {
     /// The key that runs one frame of paused virtual time while the overlay is shown, or `None`
     /// for no key.
     pub step_key: Option<KeyCode>,
+    /// The presentation the overlay starts with. It can be registered after this plugin is added.
+    pub presentation: InspectorPresentation,
+    /// Whether the overlay is shown when the app starts.
+    pub show_at_startup: bool,
+}
+
+impl InspectorOverlayPlugin {
+    /// The key binding context that is active while the overlay is shown.
+    pub const KEY_CONTEXT: &'static str = "inspector";
 }
 
 impl Default for InspectorOverlayPlugin {
@@ -100,6 +135,8 @@ impl Default for InspectorOverlayPlugin {
             toggle_key: KeyCode::F12,
             pause_key: Some(KeyCode::F9),
             step_key: Some(KeyCode::F10),
+            presentation: InspectorPresentation::Docked,
+            show_at_startup: false,
         }
     }
 }
@@ -112,38 +149,98 @@ impl Plugin for InspectorOverlayPlugin {
                 pause: self.pause_key,
                 step: self.step_key,
             })
-            .add_systems(
+            .insert_resource(self.presentation)
+            .configure_sets(
                 PreUpdate,
-                (toggle_inspector_overlay, time_control_keys)
-                    .chain()
-                    .after(InputSystems)
-                    .before(bevy_picking::hover::generate_hovermap),
-            )
-            .add_systems(Update, sync_mode_toggles)
-            .add_systems(
-                PostUpdate,
-                add_registered_panels
-                    .run_if(resource_changed::<InspectorPanels>)
-                    .before(DockSystems::Structure),
-            )
-            .add_systems(
-                PostUpdate,
-                (build_overlay_panels, see_through_empty_groups).in_set(DockSystems::Panels),
-            )
-            .add_systems(
-                PostUpdate,
-                (
-                    restore_toolbar_offset,
-                    (record_toolbar_offset, record_active_panels),
-                )
-                    .chain()
-                    .in_set(RecordSettings)
-                    .before(record_settings),
+                OperationKeymapSystems.before(bevy_picking::hover::generate_hovermap),
             );
-        add_floating_presentation(app);
+        add_overlay_systems(app);
+        if self.show_at_startup {
+            app.add_systems(PostStartup, show_at_startup.after(CameraUpdateSystems));
+        }
         app.world_mut()
             .resource_mut::<DetailsCollapsed>()
             .by_default = CollapseState::Collapsed;
+    }
+}
+
+fn add_overlay_systems(app: &mut App) {
+    register_overlay_operations(app);
+    palette::build(app);
+    app.add_key_binding(
+        KeyBinding::of::<ToggleCommandPalette>(KeyChord::character('p').with_ctrl().with_shift())
+            .in_context(InspectorOverlayPlugin::KEY_CONTEXT),
+    )
+    .configure_sets(
+        PreUpdate,
+        OperationKeymapSystems.before(InspectorKeyboardSystems),
+    )
+    .add_systems(
+        PreUpdate,
+        (
+            (toggle_inspector_overlay, time_control_keys)
+                .chain()
+                .after(InputSystems)
+                .after(OperationKeymapSystems)
+                .before(bevy_picking::hover::generate_hovermap),
+            activate_key_context.in_set(OperationContextSystems),
+        ),
+    )
+    .add_systems(
+        Update,
+        (
+            sync_mode_toggles,
+            (build_panel_menu, sync_panel_menu).chain(),
+        ),
+    )
+    .add_systems(
+        PostUpdate,
+        follow_registered_panels
+            .run_if(resource_changed::<InspectorPanels>)
+            .before(DockSystems::Structure),
+    )
+    .add_systems(
+        PostUpdate,
+        (
+            build_overlay_panels,
+            (
+                see_through_empty_groups,
+                attach_pane_headers,
+                attach_center_headers,
+                build_pane_menus,
+                sync_pane_selector_checks,
+                sync_pane_selector_icons,
+                sync_pane_header_slots,
+            )
+                .chain(),
+        )
+            .in_set(DockSystems::Panels),
+    )
+    .add_systems(
+        PostUpdate,
+        (
+            restore_toolbar_offset,
+            (record_toolbar_offset, record_active_panels, record_overlay),
+        )
+            .chain()
+            .in_set(RecordSettings)
+            .before(record_settings),
+    );
+    app.add_systems(PreStartup, restore_overlay);
+    add_presentations(app);
+    add_floating_presentation(app);
+}
+
+fn activate_key_context(
+    overlays: Query<&Visibility, With<InspectorOverlay>>,
+    mut contexts: ResMut<ActiveOperationContexts>,
+) {
+    let context = InspectorOverlayPlugin::KEY_CONTEXT;
+    let shown = overlays
+        .iter()
+        .any(|visibility| *visibility != Visibility::Hidden);
+    if contexts.is_active(context) != shown {
+        contexts.set(context, shown);
     }
 }
 
@@ -222,6 +319,8 @@ pub struct InspectorPanel {
     title: String,
     placement: InspectorPanelPlacement,
     scene: Box<dyn Fn() -> Box<dyn Scene> + Send + Sync>,
+    header: Option<Box<dyn Fn() -> Box<dyn Scene> + Send + Sync>>,
+    icon: Option<String>,
 }
 
 impl InspectorPanel {
@@ -235,7 +334,27 @@ impl InspectorPanel {
             title: title.into(),
             placement,
             scene: Box::new(move || -> Box<dyn Scene> { Box::new(scene()) }),
+            header: None,
+            icon: None,
         }
+    }
+
+    /// Adds controls built by `header`, which the pane header shows while the panel's tab is
+    /// active.
+    pub fn with_header<S: Scene>(mut self, header: impl Fn() -> S + Send + Sync + 'static) -> Self {
+        self.header = Some(Box::new(move || -> Box<dyn Scene> { Box::new(header()) }));
+        self
+    }
+
+    /// Sets the asset path of the icon the pane selector and the panel lists show for the panel.
+    pub fn with_icon(mut self, icon: impl Into<String>) -> Self {
+        self.icon = Some(icon.into());
+        self
+    }
+
+    /// The asset path of the panel's icon, if it has one.
+    pub fn icon(&self) -> Option<&str> {
+        self.icon.as_deref()
     }
 
     /// The title shown on the panel's tab.
@@ -252,22 +371,33 @@ impl InspectorPanel {
     pub fn scene(&self) -> Box<dyn Scene> {
         (self.scene)()
     }
+
+    /// Builds the panel's header controls, if it has any.
+    pub fn header_scene(&self) -> Option<Box<dyn Scene>> {
+        self.header.as_ref().map(|header| header())
+    }
+
+    pub(crate) fn has_header(&self) -> bool {
+        self.header.is_some()
+    }
 }
 
-struct RegisteredPanel {
+pub(crate) struct RegisteredPanel {
     key: String,
-    panel: InspectorPanel,
-    revision: u64,
+    pub(crate) panel: InspectorPanel,
+    pub(crate) revision: u64,
 }
 
 /// The panels of the inspector overlay by dock panel key, in registration order.
 ///
 /// The order of tabs in the group is controlled by their registration order, with
 /// `bevy_inspector`'s panels typically registered first, and a panel placed within another
-/// follows it.
+/// follows it. A panel is open until it is closed with [`set_open`](Self::set_open), and a closed
+/// panel stays closed when it is registered again.
 #[derive(Resource)]
 pub struct InspectorPanels {
     panels: Vec<RegisteredPanel>,
+    closed: Vec<String>,
     next_revision: u64,
 }
 
@@ -275,6 +405,7 @@ impl Default for InspectorPanels {
     fn default() -> Self {
         let mut panels = Self {
             panels: Vec::new(),
+            closed: Vec::new(),
             next_revision: 0,
         };
         panels
@@ -284,7 +415,8 @@ impl Default for InspectorPanels {
                     "Entities",
                     InspectorPanelPlacement::edge(DockEdge::Left),
                     entity_tree_body,
-                ),
+                )
+                .with_icon(panel_icons::ENTITIES_PANEL),
             )
             .register(
                 Self::RESOURCES,
@@ -292,7 +424,8 @@ impl Default for InspectorPanels {
                     "Resources",
                     InspectorPanelPlacement::within(Self::ENTITIES),
                     resource_list_body,
-                ),
+                )
+                .with_icon(panel_icons::RESOURCES_PANEL),
             )
             .register(
                 Self::DETAILS,
@@ -300,7 +433,8 @@ impl Default for InspectorPanels {
                     "Details",
                     InspectorPanelPlacement::edge(DockEdge::Right),
                     details_body,
-                ),
+                )
+                .with_icon(panel_icons::DETAILS_PANEL),
             );
         panels
     }
@@ -368,7 +502,30 @@ impl InspectorPanels {
             .map(|registered| (registered.key.as_str(), &registered.panel))
     }
 
-    fn registered(&self, key: &str) -> Option<&RegisteredPanel> {
+    /// Whether a panel is registered under `key` and not closed.
+    pub fn is_open(&self, key: &str) -> bool {
+        self.registered(key).is_some() && !self.is_closed(key)
+    }
+
+    /// Opens or closes the panel under `key`. A panel opened again goes back to its placement.
+    pub fn set_open(&mut self, key: &str, open: bool) -> &mut Self {
+        if open {
+            self.closed.retain(|closed| closed != key);
+        } else if !self.is_closed(key) {
+            self.closed.push(key.into());
+        }
+        self
+    }
+
+    pub(crate) fn closed(&self) -> &[String] {
+        &self.closed
+    }
+
+    fn is_closed(&self, key: &str) -> bool {
+        self.closed.iter().any(|closed| closed == key)
+    }
+
+    pub(crate) fn registered(&self, key: &str) -> Option<&RegisteredPanel> {
         self.panels.iter().find(|registered| registered.key == key)
     }
 }
@@ -427,41 +584,64 @@ struct SeeThroughGroup {
 #[derive(Component, Clone, Copy, Debug, Default)]
 struct ModeToggle(InspectorMode);
 
-fn toggle_inspector_overlay(
-    key: Res<InspectorOverlayKey>,
-    keys: Option<Res<ButtonInput<KeyCode>>>,
-    mut overlays: Query<(Entity, &mut Visibility), With<InspectorOverlay>>,
-    parents: Query<&ChildOf>,
-    focus: Option<ResMut<InputFocus>>,
-    mut theme: ResMut<UiTheme>,
-    ui_camera: DefaultUiCamera,
-    mut commands: Commands,
-) {
-    if !keys.is_some_and(|keys| keys.just_pressed(key.0)) {
-        return;
-    }
-    if let Ok((overlay, mut visibility)) = overlays.single_mut() {
+/// Shows and hides the overlay.
+#[derive(SystemParam)]
+pub(crate) struct OverlayToggle<'w, 's> {
+    overlays: Query<'w, 's, (Entity, &'static mut Visibility), With<InspectorOverlay>>,
+    parents: Query<'w, 's, &'static ChildOf>,
+    focus: Option<ResMut<'w, InputFocus>>,
+    theme: ResMut<'w, UiTheme>,
+    ui_camera: DefaultUiCamera<'w, 's>,
+    commands: Commands<'w, 's>,
+}
+
+impl OverlayToggle<'_, '_> {
+    pub(crate) fn toggle(&mut self) {
+        let Ok((overlay, mut visibility)) = self.overlays.single_mut() else {
+            self.spawn();
+            return;
+        };
         *visibility = match *visibility {
             Visibility::Hidden => Visibility::Inherited,
             _ => Visibility::Hidden,
         };
         if *visibility == Visibility::Hidden
-            && let Some(mut focus) = focus
+            && let Some(focus) = &mut self.focus
             && focus.get().is_some_and(|focused| {
-                focused == overlay || parents.iter_ancestors(focused).any(|e| e == overlay)
+                focused == overlay || self.parents.iter_ancestors(focused).any(|e| e == overlay)
             })
         {
             focus.clear();
         }
-        return;
     }
-    if theme.0.token_assignments.is_empty() {
-        theme.0 = create_dark_theme();
+
+    fn spawn(&mut self) {
+        if self.theme.0.token_assignments.is_empty() {
+            self.theme.0 = create_dark_theme();
+        }
+        if self.ui_camera.get().is_none() {
+            warn!(
+                "The inspector overlay renders through the default UI camera, but there is none."
+            );
+        }
+        self.commands.spawn_scene(overlay_scene());
     }
-    if ui_camera.get().is_none() {
-        warn!("The inspector overlay renders through the default UI camera, but there is none.");
+}
+
+fn toggle_inspector_overlay(
+    key: Res<InspectorOverlayKey>,
+    keys: Option<Res<ButtonInput<KeyCode>>>,
+    mut overlay: OverlayToggle,
+) {
+    if keys.is_some_and(|keys| keys.just_pressed(key.0)) {
+        overlay.toggle();
     }
-    commands.spawn_scene(overlay_scene());
+}
+
+fn show_at_startup(mut overlay: OverlayToggle) {
+    if overlay.overlays.is_empty() {
+        overlay.spawn();
+    }
 }
 
 fn on_mode_toggle(
@@ -523,17 +703,167 @@ fn build_overlay_panels(
     }
 }
 
-fn add_registered_panels(
+fn follow_registered_panels(
     panels: Res<InspectorPanels>,
     mut docks: Query<(&mut DockTree, &mut EdgeGroupPanels), With<OverlayDock>>,
 ) -> bevy_ecs::error::Result {
     for (mut tree, mut edge_panels) in &mut docks {
-        let Some((center, _)) = tree.leaves().find(|(_, leaf)| leaf.is_persistent()) else {
-            continue;
-        };
-        add_missing_panels(&mut tree, &mut edge_panels, &panels, center)?;
+        follow_panels(&panels, &mut tree, &mut edge_panels)?;
     }
     Ok(())
+}
+
+fn follow_panels(
+    panels: &InspectorPanels,
+    tree: &mut DockTree,
+    edge_panels: &mut EdgeGroupPanels,
+) -> Result<(), DockError> {
+    for key in &panels.closed {
+        while let Some((_, tab)) = tree.find_panel(key) {
+            tree.remove_tab(tab)?;
+        }
+    }
+    match center_group(tree) {
+        Some(center) => add_missing_panels(tree, edge_panels, panels, center),
+        None => Ok(()),
+    }
+}
+
+/// The group in the middle that shows the app.
+pub(crate) fn center_group(tree: &DockTree) -> Option<DockNodeId> {
+    tree.leaves()
+        .find(|(_, leaf)| leaf.is_persistent())
+        .map(|(leaf, _)| leaf)
+}
+
+pub(crate) fn open_panel(
+    InRef(args): InRef<OperationArgs>,
+    mut panels: ResMut<InspectorPanels>,
+    mut docks: Query<(Entity, &mut DockTree, &mut EdgeGroupPanels), With<OverlayDock>>,
+    groups: Query<&DockNodeBinding>,
+) -> OperationOutcome {
+    let key = args.required::<String>("key").as_str();
+    let target = args
+        .get::<Entity>("group")
+        .and_then(|group| groups.get(*group).ok());
+    if !panels.is_open(key) {
+        panels.set_open(key, true);
+    }
+    for (dock, mut tree, mut edge_panels) in &mut docks {
+        let target = target
+            .filter(|target| target.dock == dock)
+            .map(|target| target.node);
+        if let Err(error) = show_tab(&panels, &mut tree, &mut edge_panels, key, target) {
+            warn!("Could not open the inspector panel `{key}`: {error}");
+            return OperationOutcome::Canceled;
+        }
+    }
+    OperationOutcome::Finished
+}
+
+fn show_tab(
+    panels: &InspectorPanels,
+    tree: &mut DockTree,
+    edge_panels: &mut EdgeGroupPanels,
+    key: &str,
+    target: Option<DockNodeId>,
+) -> Result<(), DockError> {
+    match (tree.find_panel(key), target) {
+        (Some((group, tab)), Some(target)) if group != target => {
+            tree.move_tab(tab, target, None)?;
+        }
+        (None, Some(target)) => {
+            tree.add_tab(target, key)?;
+        }
+        (None, None) => follow_panels(panels, tree, edge_panels)?,
+        (Some(_), _) => {}
+    }
+    match tree.find_panel(key) {
+        Some((group, tab)) => tree.set_active(group, tab),
+        None => Ok(()),
+    }
+}
+
+fn open_panel_blocker(
+    args: &OperationArgs,
+    panels: &InspectorPanels,
+    docks: &Query<&DockTree, With<OverlayDock>>,
+    groups: &Query<&DockNodeBinding>,
+) -> Option<&'static str> {
+    if panels.get(args.required::<String>("key")).is_none() {
+        return Some("No panel is registered under this key");
+    }
+    let group = args.get::<Entity>("group")?;
+    let in_dock = groups.get(*group).is_ok_and(|binding| {
+        docks
+            .get(binding.dock)
+            .is_ok_and(|tree| tree.leaf(binding.node).is_some())
+    });
+    (!in_dock).then_some("The pane no longer exists")
+}
+
+pub(crate) fn open_panel_available(
+    InRef(args): InRef<OperationArgs>,
+    panels: Res<InspectorPanels>,
+    docks: Query<&DockTree, With<OverlayDock>>,
+    groups: Query<&DockNodeBinding>,
+) -> bool {
+    open_panel_blocker(args, &panels, &docks, &groups).is_none()
+}
+
+pub(crate) fn open_panel_unavailable_reason(
+    InRef(args): InRef<OperationArgs>,
+    panels: Res<InspectorPanels>,
+    docks: Query<&DockTree, With<OverlayDock>>,
+    groups: Query<&DockNodeBinding>,
+) -> Option<String> {
+    open_panel_blocker(args, &panels, &docks, &groups).map(Into::into)
+}
+
+pub(crate) fn close_panel(
+    InRef(args): InRef<OperationArgs>,
+    mut panels: ResMut<InspectorPanels>,
+) -> OperationOutcome {
+    let key = args.required::<String>("key");
+    if !panels.is_open(key) {
+        return OperationOutcome::Canceled;
+    }
+    panels.set_open(key, false);
+    OperationOutcome::Finished
+}
+
+pub(crate) fn toggle_panel(
+    InRef(args): InRef<OperationArgs>,
+    mut panels: ResMut<InspectorPanels>,
+) -> OperationOutcome {
+    let key = args.required::<String>("key");
+    if panels.get(key).is_none() {
+        return OperationOutcome::Canceled;
+    }
+    let open = panels.is_open(key);
+    panels.set_open(key, !open);
+    OperationOutcome::Finished
+}
+
+pub(crate) fn reset_layout(
+    _: InRef<OperationArgs>,
+    mut panels: ResMut<InspectorPanels>,
+    mut docks: Query<(&mut DockTree, &mut EdgeGroupPanels), With<OverlayDock>>,
+) -> OperationOutcome {
+    panels.closed.clear();
+    for (mut tree, mut edge_panels) in &mut docks {
+        match overlay_dock_tree(&panels) {
+            Ok((default, default_edges)) => {
+                *tree = default;
+                *edge_panels = default_edges;
+            }
+            Err(error) => {
+                warn!("Could not build the default inspector layout: {error}");
+                return OperationOutcome::Canceled;
+            }
+        }
+    }
+    OperationOutcome::Finished
 }
 
 fn see_through_empty_groups(
@@ -608,7 +938,7 @@ fn pass_pointer(commands: &mut Commands, entity: Entity, pass: bool) {
 }
 
 #[derive(Component, Default)]
-struct EdgeGroupPanels(Vec<(String, DockEdge)>);
+pub(crate) struct EdgeGroupPanels(Vec<(String, DockEdge)>);
 
 impl EdgeGroupPanels {
     fn placed_at(&self, key: &str, edge: DockEdge) -> bool {
@@ -648,7 +978,7 @@ fn add_missing_panels(
 ) -> Result<(), DockError> {
     let mut pending: Vec<(&str, &InspectorPanel)> = panels
         .iter()
-        .filter(|(key, _)| tree.find_panel(key).is_none())
+        .filter(|(key, _)| panels.is_open(key) && tree.find_panel(key).is_none())
         .collect();
     while !pending.is_empty() {
         let waits = |panel: &InspectorPanel| {
@@ -695,6 +1025,7 @@ fn add_panel(
         }
         _ => {
             let edge = placement.side();
+            edge_panels.0.retain(|(placed, _)| placed != key);
             edge_panels.0.push((key.into(), edge));
             if let Some(group) = edge_panels.group(tree, edge) {
                 return add_inactive_tab(tree, group, key);
@@ -797,10 +1128,13 @@ fn overlay_scene() -> impl Scene {
             position_type: PositionType::Absolute,
             width: percent(100),
             height: percent(100),
+            flex_direction: FlexDirection::Column,
         }
         DragOverlayRoot
         Pickable::IGNORE
         Children [
+            @presentation_rows(PresentationRows::Above)
+            --
             OverlayDock
             FeathersDock
             template(|context| {
@@ -820,9 +1154,38 @@ fn overlay_scene() -> impl Scene {
             Pickable::IGNORE
             on(dock_self_update)
             --
+            @presentation_rows(PresentationRows::Below)
+            --
             @floating_panels_scene()
             --
             @toolbar()
+        ]
+    }
+}
+
+/// A pair of buttons that set the [`InspectorMode`] to Edit or Preview, with the button of the
+/// current mode selected.
+pub fn mode_toggle() -> impl Scene {
+    bsn! {
+        Node {
+            flex_direction: FlexDirection::Row,
+            align_items: AlignItems::Center,
+            column_gap: px(1),
+        }
+        Children [
+            @FeathersButton {
+                @caption: bsn! { @caption("Edit") },
+                @corners: RoundedCorners::Left,
+            }
+            ModeToggle(InspectorMode::Edit)
+            on(on_mode_toggle)
+            --
+            @FeathersButton {
+                @caption: bsn! { @caption("Preview") },
+                @corners: RoundedCorners::Right,
+            }
+            ModeToggle(InspectorMode::Preview)
+            on(on_mode_toggle)
         ]
     }
 }
@@ -849,30 +1212,13 @@ fn toolbar() -> impl Scene {
         ThemeBorderColor(tokens::DIALOG_BORDER)
         InheritableThemeTextColor(tokens::DIALOG_TEXT)
         Children [
-            Node {
-                flex_direction: FlexDirection::Row,
-                align_items: AlignItems::Center,
-                column_gap: px(1),
-            }
-            Children [
-                @FeathersButton {
-                    @caption: bsn! { @caption("Edit") },
-                    @corners: RoundedCorners::Left,
-                }
-                ModeToggle(InspectorMode::Edit)
-                on(on_mode_toggle)
-                --
-                @FeathersButton {
-                    @caption: bsn! { @caption("Preview") },
-                    @corners: RoundedCorners::Right,
-                }
-                ModeToggle(InspectorMode::Preview)
-                on(on_mode_toggle)
-            ]
+            @mode_toggle()
             --
             @time_controls()
             --
             @presentation_menu()
+            --
+            @panel_menu(ButtonVariant::Normal, true, size::MEDIUM_FONT)
             --
             DialogDragHandle
             EntityCursor::System(SystemCursorIcon::Grab)
@@ -887,7 +1233,7 @@ fn toolbar() -> impl Scene {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::{
         details_panel_visible,
@@ -895,6 +1241,10 @@ mod tests {
         entity_tree_visible,
         resource_list::{InspectorResourceList, InspectorResourceRow, ResourceListSync},
         resource_list_visible, InspectableEntity, InspectorSelection, InspectorSource,
+    };
+    use crate::{
+        operations::{ClosePanel, OpenPanel, ResetLayout, SetPresentation, TogglePanel},
+        panel_menu::PanelMenuItem,
     };
     use bevy_ecs::{
         entity::Entity, hierarchy::ChildOf, name::Name, prelude::*, system::RunSystemOnce,
@@ -909,6 +1259,7 @@ mod tests {
         ButtonState,
     };
     use bevy_math::Vec2;
+    use bevy_operations::{operation::Operation, run::OperationsWorldExt};
     use bevy_time::{Real, Time};
     use bevy_ui::{UiSystems, UiTransform, Val2};
     use bevy_ui_widgets::{
@@ -916,11 +1267,11 @@ mod tests {
     };
     use bevy_window::{PrimaryWindow, Window};
 
-    pub(super) const ENTITIES: &str = InspectorPanels::ENTITIES;
-    pub(super) const RESOURCES: &str = InspectorPanels::RESOURCES;
-    pub(super) const DETAILS: &str = InspectorPanels::DETAILS;
+    pub(crate) const ENTITIES: &str = InspectorPanels::ENTITIES;
+    pub(crate) const RESOURCES: &str = InspectorPanels::RESOURCES;
+    pub(crate) const DETAILS: &str = InspectorPanels::DETAILS;
 
-    pub(super) fn test_app() -> App {
+    pub(crate) fn test_app() -> App {
         test_app_with(|_| {})
     }
 
@@ -943,61 +1294,104 @@ mod tests {
             pause: Some(KeyCode::F9),
             step: None,
         });
-        app.add_systems(
-            PreUpdate,
-            (toggle_inspector_overlay, time_control_keys)
-                .chain()
-                .after(InputSystems),
-        );
-        app.add_systems(Update, sync_mode_toggles);
-        app.add_systems(
-            PostUpdate,
-            add_registered_panels
-                .run_if(resource_changed::<InspectorPanels>)
-                .before(DockSystems::Structure),
-        );
-        app.add_systems(
-            PostUpdate,
-            (build_overlay_panels, see_through_empty_groups).in_set(DockSystems::Panels),
-        );
-        add_floating_presentation(&mut app);
-        app.add_systems(
-            PostUpdate,
-            (
-                restore_toolbar_offset,
-                (record_toolbar_offset, record_active_panels),
-            )
-                .chain()
-                .in_set(RecordSettings)
-                .before(record_settings),
-        );
+        add_overlay_systems(&mut app);
         app.configure_sets(PostUpdate, (UiSystems::Prepare, UiSystems::Content).chain());
         app.configure_sets(PostUpdate, FeathersSystems.in_set(UiSystems::Content));
         app
     }
 
-    pub(super) fn press(app: &mut App) {
+    pub(crate) fn press(app: &mut App) {
         press_key(app, KeyCode::F12, Key::F12);
     }
 
     fn press_key(app: &mut App, key_code: KeyCode, logical_key: Key) {
-        let input = |state| KeyboardInput {
+        send_key(app, &[], key_code, logical_key);
+    }
+
+    /// Presses `key_code`, which produces `logical_key`, while `modifiers` are held, runs a frame
+    /// and releases every key.
+    pub(crate) fn send_key(
+        app: &mut App,
+        modifiers: &[KeyCode],
+        key_code: KeyCode,
+        logical_key: Key,
+    ) {
+        for &modifier in modifiers {
+            write_key(app, modifier, Key::Control, ButtonState::Pressed);
+        }
+        write_key(app, key_code, logical_key.clone(), ButtonState::Pressed);
+        app.update();
+        write_key(app, key_code, logical_key, ButtonState::Released);
+        for &modifier in modifiers {
+            write_key(app, modifier, Key::Control, ButtonState::Released);
+        }
+    }
+
+    pub(crate) fn write_key(
+        app: &mut App,
+        key_code: KeyCode,
+        logical_key: Key,
+        state: ButtonState,
+    ) {
+        let world = app.world_mut();
+        let window = world
+            .query_filtered::<Entity, With<PrimaryWindow>>()
+            .iter(world)
+            .next()
+            .unwrap_or(Entity::PLACEHOLDER);
+        world.write_message(KeyboardInput {
             key_code,
-            logical_key: logical_key.clone(),
-            state,
             text: match &logical_key {
                 Key::Character(text) => Some(text.clone()),
                 _ => None,
             },
+            logical_key,
+            state,
             repeat: false,
-            window: Entity::PLACEHOLDER,
-        };
-        app.world_mut().write_message(input(ButtonState::Pressed));
-        app.update();
-        app.world_mut().write_message(input(ButtonState::Released));
+            window,
+            timestamp: core::time::Duration::ZERO,
+        });
     }
 
-    fn overlays(app: &mut App) -> Vec<Entity> {
+    pub(crate) fn run<O: Operation>(app: &mut App, args: OperationArgs) {
+        app.world_mut()
+            .run_operation_by_id_with(O::ID, args)
+            .unwrap();
+        app.update();
+    }
+
+    pub(crate) fn group_tabs(app: &mut App, panel: &str) -> (Vec<String>, Option<String>) {
+        let tree = dock_tree(app);
+        let (leaf, _) = tree.find_panel(panel).unwrap();
+        let leaf = tree.leaf(leaf).unwrap();
+        (
+            leaf.tabs()
+                .iter()
+                .map(|tab| tab.panel.as_str().into())
+                .collect(),
+            leaf.active_tab().map(|tab| tab.panel.as_str().into()),
+        )
+    }
+
+    pub(crate) fn choose_item(app: &mut App, item: Entity) {
+        let world = app.world_mut();
+        if world
+            .get::<bevy_ui_widgets::MenuItemCheckbox>(item)
+            .is_some()
+        {
+            let value = world.get::<bevy_ui::Checked>(item).is_none();
+            world.trigger(ValueChange {
+                source: item,
+                value,
+                is_final: true,
+            });
+        } else {
+            world.trigger(Activate { entity: item });
+        }
+        app.update();
+    }
+
+    pub(crate) fn overlays(app: &mut App) -> Vec<Entity> {
         let world = app.world_mut();
         world
             .query_filtered::<Entity, With<InspectorOverlay>>()
@@ -1014,7 +1408,7 @@ mod tests {
             .count()
     }
 
-    pub(super) fn shows(app: &mut App, panel: &str) -> bool {
+    pub(crate) fn shows(app: &mut App, panel: &str) -> bool {
         let world = app.world_mut();
         match panel {
             ENTITIES => world.run_system_once(entity_tree_visible),
@@ -1025,12 +1419,12 @@ mod tests {
         .unwrap()
     }
 
-    fn dock_tree(app: &mut App) -> DockTree {
+    pub(crate) fn dock_tree(app: &mut App) -> DockTree {
         let dock = single::<With<OverlayDock>>(app);
         app.world().get::<DockTree>(dock).unwrap().clone()
     }
 
-    fn edit_dock(app: &mut App, edit: DockEdit) {
+    pub(crate) fn edit_dock(app: &mut App, edit: DockEdit) {
         let dock = single::<With<OverlayDock>>(app);
         app.world_mut().trigger(DockChange {
             dock,
@@ -1040,7 +1434,7 @@ mod tests {
         app.update();
     }
 
-    fn activate(app: &mut App, panel: &str) {
+    pub(crate) fn activate(app: &mut App, panel: &str) {
         let (leaf, tab) = dock_tree(app).find_panel(panel).unwrap();
         edit_dock(app, DockEdit::Activate { leaf, tab });
     }
@@ -1419,7 +1813,7 @@ mod tests {
     #[derive(Resource)]
     struct Marker;
 
-    pub(super) fn single<F: bevy_ecs::query::QueryFilter>(app: &mut App) -> Entity {
+    pub(crate) fn single<F: bevy_ecs::query::QueryFilter>(app: &mut App) -> Entity {
         let world = app.world_mut();
         world.query_filtered::<Entity, F>().single(world).unwrap()
     }
@@ -1707,19 +2101,6 @@ mod tests {
 
     fn register(app: &mut App, key: &str, title: &str, placement: InspectorPanelPlacement) {
         app.register_inspector_panel(key, InspectorPanel::new(title, placement, app_panel));
-    }
-
-    fn group_tabs(app: &mut App, panel: &str) -> (Vec<String>, Option<String>) {
-        let tree = dock_tree(app);
-        let (leaf, _) = tree.find_panel(panel).unwrap();
-        let leaf = tree.leaf(leaf).unwrap();
-        (
-            leaf.tabs()
-                .iter()
-                .map(|tab| tab.panel.as_str().into())
-                .collect(),
-            leaf.active_tab().map(|tab| tab.panel.as_str().into()),
-        )
     }
 
     fn panel_content(app: &mut App, panel: &str) -> Entity {
@@ -2166,6 +2547,7 @@ mod tests {
     fn with_no_side_groups_a_bottom_group_spans_the_dock_until_a_side_group_wraps_it() {
         let mut panels = InspectorPanels {
             panels: Vec::new(),
+            closed: Vec::new(),
             next_revision: 0,
         };
         panels.register(
@@ -2579,7 +2961,6 @@ mod tests {
             Camera, CameraPlugin, ComputedCameraValues, RenderTarget, RenderTargetInfo,
         };
         use bevy_ecs::message::Messages;
-        use bevy_feathers::controls::FeathersMenuPopup;
         use bevy_math::{UVec2, Vec2};
         use bevy_picking::{
             backend::PointerHits,
@@ -2637,17 +3018,13 @@ mod tests {
             .id();
         press(&mut app);
         let overlay = overlays(&mut app)[0];
-        let toolbar = single::<With<Dialog>>(&mut app);
+        let toolbar = single::<With<OverlayToolbar>>(&mut app);
+        let popup = single::<With<presentations::PresentationMenu>>(&mut app);
         app.world_mut()
-            .commands()
-            .entity(toolbar)
-            .queue_spawn_related_scenes::<Children>(bsn! {
-                @FeathersMenuPopup
-                Visibility::Visible
-            });
+            .entity_mut(popup)
+            .insert(Visibility::Visible);
         app.update();
         app.update();
-        let popup = single::<With<FeathersMenuPopup>>(&mut app);
 
         let index = |entity: Entity| {
             app.world()
@@ -2748,8 +3125,7 @@ mod tests {
             .init_resource::<bevy_picking::events::PointerState>()
             .init_resource::<bevy_ui::UiScale>()
             .init_resource::<bevy_input_focus::InputFocusVisible>();
-        app.world_mut()
-            .spawn((bevy_window::Window::default(), bevy_window::PrimaryWindow));
+        app.world_mut().spawn((Window::default(), PrimaryWindow));
         press(&mut app);
         let filter = single::<With<EntityTreeFilterInput>>(&mut app);
         app.world_mut()
@@ -2772,5 +3148,159 @@ mod tests {
         press_key(&mut app, KeyCode::KeyB, Key::Character("b".into()));
         app.update();
         assert_eq!(queued(&app), before + 1);
+    }
+
+    fn is_open(app: &App, key: &str) -> bool {
+        app.world().resource::<InspectorPanels>().is_open(key)
+    }
+
+    #[test]
+    fn a_closed_panel_loses_its_tab_until_it_is_opened_again() {
+        let mut app = test_app();
+        press(&mut app);
+        run::<ClosePanel>(&mut app, ClosePanel::args(RESOURCES));
+        assert!(!is_open(&app, RESOURCES));
+        assert!(dock_tree(&mut app).find_panel(RESOURCES).is_none());
+
+        app.register_inspector_panel(
+            "app.stats",
+            InspectorPanel::new(
+                "Stats",
+                InspectorPanelPlacement::edge(DockEdge::Left),
+                || {
+                    bsn! { Node }
+                },
+            ),
+        );
+        app.update();
+        assert_eq!(group_tabs(&mut app, ENTITIES).0, [ENTITIES, "app.stats"]);
+
+        run::<OpenPanel>(&mut app, OpenPanel::args(RESOURCES));
+        assert!(is_open(&app, RESOURCES));
+        let (tabs, active) = group_tabs(&mut app, ENTITIES);
+        assert_eq!(tabs, [ENTITIES, "app.stats", RESOURCES]);
+        assert_eq!(active.as_deref(), Some(RESOURCES));
+    }
+
+    #[test]
+    fn a_panel_closed_before_the_overlay_opens_has_no_tab() {
+        let mut app = test_app();
+        app.update();
+        run::<TogglePanel>(&mut app, TogglePanel::args(RESOURCES));
+        press(&mut app);
+        assert!(dock_tree(&mut app).find_panel(RESOURCES).is_none());
+
+        run::<TogglePanel>(&mut app, TogglePanel::args(RESOURCES));
+        assert!(dock_tree(&mut app).find_panel(RESOURCES).is_some());
+    }
+
+    #[test]
+    fn opening_an_unknown_panel_is_unavailable() {
+        let mut app = test_app();
+        press(&mut app);
+        let before = dock_tree(&mut app);
+        assert!(app
+            .world_mut()
+            .run_operation_by_id_with(OpenPanel::ID, OpenPanel::args("app.missing"))
+            .is_err());
+        app.update();
+        assert_eq!(dock_tree(&mut app), before);
+    }
+
+    #[test]
+    fn resetting_the_layout_restores_the_tree_and_opens_every_panel() {
+        let mut app = test_app();
+        press(&mut app);
+        let default = dock_tree(&mut app);
+        let (_, details) = default.find_panel(DETAILS).unwrap();
+        let (left, _) = default.find_panel(ENTITIES).unwrap();
+        edit_dock(
+            &mut app,
+            DockEdit::MoveTab {
+                tab: details,
+                to_leaf: left,
+                index: None,
+            },
+        );
+        run::<ClosePanel>(&mut app, ClosePanel::args(RESOURCES));
+        run::<ResetLayout>(&mut app, OperationArgs::new());
+        assert!(is_open(&app, RESOURCES));
+        assert_eq!(group_tabs(&mut app, ENTITIES).0, [ENTITIES, RESOURCES]);
+        assert_eq!(group_tabs(&mut app, DETAILS).0, [DETAILS]);
+    }
+
+    #[test]
+    fn the_panel_menu_lists_the_panels_and_checks_the_open_ones() {
+        let mut app = test_app();
+        press(&mut app);
+        app.update();
+        run::<ClosePanel>(&mut app, ClosePanel::args(RESOURCES));
+        app.update();
+        let entries = |app: &mut App| -> Vec<(String, bool)> {
+            let world = app.world_mut();
+            let mut entries: Vec<_> = world
+                .query::<(&PanelMenuItem, Has<bevy_ui::Checked>)>()
+                .iter(world)
+                .map(|(item, checked)| (item.0.clone(), checked))
+                .collect();
+            entries.sort();
+            entries
+        };
+        let mut wanted = [
+            (ENTITIES.into(), true),
+            (RESOURCES.into(), false),
+            (DETAILS.into(), true),
+        ];
+        wanted.sort();
+        assert_eq!(entries(&mut app), wanted);
+
+        let world = app.world_mut();
+        let item = world
+            .query::<(Entity, &PanelMenuItem)>()
+            .iter(world)
+            .find(|(_, item)| item.0 == RESOURCES)
+            .unwrap()
+            .0;
+        choose_item(&mut app, item);
+        app.update();
+        assert!(is_open(&app, RESOURCES));
+        assert!(entries(&mut app).iter().all(|(_, checked)| *checked));
+    }
+
+    #[test]
+    fn the_overlay_can_be_shown_at_startup() {
+        let mut app = test_app();
+        app.add_systems(PostStartup, show_at_startup);
+        app.update();
+        assert_eq!(overlays(&mut app).len(), 1);
+        assert!(shows(&mut app, ENTITIES));
+        app.update();
+        press(&mut app);
+        assert!(!shows(&mut app, ENTITIES));
+    }
+
+    #[test]
+    fn closed_panels_and_the_presentation_are_restored_and_recorded() {
+        let mut app = test_app();
+        app.insert_resource(InspectorSettings {
+            presentation: "floating".into(),
+            closed_panels: vec![RESOURCES.into()],
+            ..Default::default()
+        });
+        press(&mut app);
+        assert_eq!(
+            *app.world().resource::<InspectorPresentation>(),
+            InspectorPresentation::Floating
+        );
+        assert!(!is_open(&app, RESOURCES));
+
+        run::<OpenPanel>(&mut app, OpenPanel::args(RESOURCES));
+        run::<SetPresentation>(
+            &mut app,
+            SetPresentation::args(InspectorPresentation::Docked),
+        );
+        let settings = app.world().resource::<InspectorSettings>();
+        assert_eq!(settings.presentation, "docked");
+        assert!(settings.closed_panels.is_empty());
     }
 }

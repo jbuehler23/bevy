@@ -28,7 +28,10 @@ use bevy_window::{PrimaryWindow, Window};
 use crate::{
     details_panel::{CollapseState, ComponentKey, DetailsCollapsed},
     entity_tree::EntityTreeFilter,
-    overlay::{OverlayDock, OverlayToolbar, TOOLBAR_LEFT_PERCENT, TOOLBAR_TOP},
+    overlay::{
+        InspectorPanels, InspectorPresentation, InspectorPresentations, OverlayDock,
+        OverlayToolbar, TOOLBAR_LEFT_PERCENT, TOOLBAR_TOP,
+    },
     resource_list::ResourceListFilter,
     InspectableEntity, InspectorSelection, InspectorSource, InspectorSources,
 };
@@ -59,6 +62,11 @@ pub struct InspectorSettings {
     pub resource_filter: String,
     /// The keys of the overlay dock panels whose tabs are active in their groups.
     pub active_panels: Vec<String>,
+    /// The [key](crate::overlay::InspectorPresentation::key) of the overlay's presentation, or
+    /// empty until it changes.
+    pub presentation: String,
+    /// The keys of the closed panels.
+    pub closed_panels: Vec<String>,
     /// The type path of the selected resource, or empty if no resource is selected.
     pub selected_resource: String,
     /// The states chosen in [`DetailsCollapsed::chosen`], by component type path.
@@ -96,6 +104,39 @@ pub(crate) fn restore_settings(
     }
     if !settings.selected_resource.is_empty() {
         pending.0 = Some(settings.selected_resource.clone());
+    }
+}
+
+/// Closes the saved panels and switches to the saved presentation, if it is registered.
+pub(crate) fn restore_overlay(
+    settings: Res<InspectorSettings>,
+    presentations: Res<InspectorPresentations>,
+    mut presentation: ResMut<InspectorPresentation>,
+    mut panels: ResMut<InspectorPanels>,
+) {
+    if let Some(saved) = presentations.find(&settings.presentation) {
+        presentation.set_if_neq(saved);
+    }
+    for key in &settings.closed_panels {
+        panels.set_open(key, false);
+    }
+}
+
+/// Records the presentation once it is changed and the closed panels in the
+/// [`InspectorSettings`].
+pub(crate) fn record_overlay(
+    presentation: Res<InspectorPresentation>,
+    panels: Res<InspectorPanels>,
+    mut settings: ResMut<InspectorSettings>,
+) {
+    if presentation.is_changed()
+        && !presentation.is_added()
+        && settings.presentation != presentation.key()
+    {
+        settings.presentation = presentation.key().into();
+    }
+    if panels.is_changed() && settings.closed_panels != panels.closed() {
+        settings.closed_panels = panels.closed().to_vec();
     }
 }
 
@@ -470,6 +511,8 @@ mod tests {
             entity_filter: "camera".into(),
             resource_filter: String::new(),
             active_panels: alloc::vec!["inspector.resources".into()],
+            presentation: "floating".into(),
+            closed_panels: alloc::vec!["inspector.details".into()],
             selected_resource: Tuning::type_path().into(),
             collapsed: [(Tuning::type_path().into(), CollapseState::Collapsed)].into(),
         };

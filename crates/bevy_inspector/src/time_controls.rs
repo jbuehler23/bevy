@@ -105,7 +105,7 @@ fn stopped(time: &Time<Virtual>) -> bool {
     time.is_paused() || time.relative_speed() == 0.0
 }
 
-fn is_paused(time: &Time<Virtual>, step: Option<&FrameStep>) -> bool {
+pub(crate) fn is_paused(time: &Time<Virtual>, step: Option<&FrameStep>) -> bool {
     step.is_some_and(FrameStep::running) || stopped(time)
 }
 
@@ -233,7 +233,7 @@ pub(crate) fn time_control_keys(
     apply_time_control(control, time, step);
 }
 
-fn apply_time_control(
+pub(crate) fn apply_time_control(
     control: TimeControl,
     mut time: ResMut<Time<Virtual>>,
     step: Option<ResMut<FrameStep>>,
@@ -474,6 +474,7 @@ mod tests {
             text: None,
             repeat: false,
             window: Entity::PLACEHOLDER,
+            timestamp: Duration::ZERO,
         };
         app.world_mut().write_message(input(ButtonState::Pressed));
         app.update();
