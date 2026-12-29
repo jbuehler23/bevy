@@ -148,14 +148,15 @@ impl KeyChord {
         self
     }
 
-    /// Whether a focused text input uses the chord: it has no Ctrl, Alt or Super, and its key
-    /// enters or edits text or moves the caret.
+    /// Whether a focused text input uses the chord. It has no Ctrl, Alt or Super, and its key
+    /// enters or edits text or moves the caret. Or it is one of the chords for selecting all,
+    /// copying, cutting, pasting, undo and redo, or for moving and deleting by words, with Ctrl or
+    /// Super.
     pub fn edits_text(&self) -> bool {
-        !self.modifiers.has_command()
-            && match self.key {
-                ChordKey::Character(_) => true,
-                ChordKey::Code(code) => TEXT_KEYS.contains(&code),
-            }
+        match self.key {
+            ChordKey::Character(character) => edits_text(None, Some(character), self.modifiers),
+            ChordKey::Code(code) => edits_text(Some(code), None, self.modifiers),
+        }
     }
 
     fn matches(&self, code: KeyCode, character: Option<char>, modifiers: KeyModifiers) -> bool {
@@ -172,6 +173,22 @@ impl KeyChord {
             }
         }
     }
+}
+
+fn edits_text(code: Option<KeyCode>, character: Option<char>, modifiers: KeyModifiers) -> bool {
+    let is_in = |keys: &[KeyCode]| code.is_some_and(|code| keys.contains(&code));
+    if !modifiers.has_command() {
+        return character.is_some() || is_in(&TEXT_KEYS);
+    }
+    if modifiers.alt || modifiers.ctrl == modifiers.super_key {
+        return false;
+    }
+    is_in(&TEXT_COMMAND_KEYS)
+        || match character {
+            Some('z') => true,
+            Some('a' | 'c' | 'v' | 'x' | 'y') => !modifiers.shift,
+            _ => false,
+        }
 }
 
 impl KeyModifiers {
@@ -226,6 +243,18 @@ const TEXT_KEYS: [KeyCode; 15] = [
     KeyCode::PageUp,
     KeyCode::PageDown,
     KeyCode::Escape,
+];
+
+/// The keys that edit text or move the caret together with Ctrl or Super.
+const TEXT_COMMAND_KEYS: [KeyCode; 8] = [
+    KeyCode::Backspace,
+    KeyCode::Delete,
+    KeyCode::ArrowUp,
+    KeyCode::ArrowDown,
+    KeyCode::ArrowLeft,
+    KeyCode::ArrowRight,
+    KeyCode::Home,
+    KeyCode::End,
 ];
 
 const CODE_NAMES: &[(KeyCode, &str)] = &[
@@ -784,8 +813,7 @@ fn run_pressed_chords(
             continue;
         }
         let character = pressed_character(&press.logical_key);
-        let edits_text = character.is_some() || TEXT_KEYS.contains(&press.key_code);
-        if text_focus.0 && edits_text && !modifiers.has_command() {
+        if text_focus.0 && edits_text(Some(press.key_code), character, modifiers) {
             continue;
         }
         let candidates: Vec<(Cow<'static, str>, OperationArgs)> = keymap
@@ -1377,6 +1405,30 @@ mod tests {
         focus_text_input(&mut app, false);
         press(&mut app, &[KeyCode::KeyP]);
         assert_eq!(log(&app), ["f5", "ctrl", "alt", "plain"]);
+    }
+
+    #[test]
+    fn a_focused_text_input_keeps_the_chords_that_edit_text() {
+        let ctrl = |key| KeyChord::character(key).with_ctrl();
+        for key in "acvxyz".chars() {
+            assert!(ctrl(key).edits_text(), "{key}");
+        }
+        assert!(ctrl('z').with_shift().edits_text());
+        assert!(KeyChord::character('z').with_super().edits_text());
+        assert!(KeyChord::code(KeyCode::Delete).with_ctrl().edits_text());
+        assert!(!ctrl('c').with_shift().edits_text());
+        assert!(!ctrl('c').with_alt().edits_text());
+        assert!(!ctrl('d').edits_text());
+        assert!(!KeyChord::code(KeyCode::Enter).with_ctrl().edits_text());
+
+        let mut app = test_app();
+        app.bind_operation::<Say>(ctrl('a'));
+        focus_text_input(&mut app, true);
+        press(&mut app, &[KeyCode::ControlLeft, KeyCode::KeyA]);
+        assert!(log(&app).is_empty());
+        focus_text_input(&mut app, false);
+        press(&mut app, &[KeyCode::ControlLeft, KeyCode::KeyA]);
+        assert_eq!(log(&app), ["say"]);
     }
 
     #[cfg(feature = "ui")]
