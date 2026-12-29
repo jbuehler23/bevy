@@ -2885,6 +2885,119 @@ mod tests {
         assert_eq!(menu.args.get::<Entity>("entity"), Some(&lamp));
     }
 
+    #[test]
+    fn a_row_dropped_on_another_says_where() {
+        use crate::row_drag::{
+            DraggableEntityRows, EntityRowDropMarker, EntityRowDropped, EntityRowPlace,
+        };
+        use bevy_picking::{
+            backend::HitData,
+            events::{Pointer, PointerDragDrop, PointerDragEnd, PointerDragOver, PointerDragStart},
+            pointer::{Location, PointerId},
+        };
+
+        #[derive(Resource, Default)]
+        struct Drops(Vec<EntityRowDropped>);
+
+        let (mut app, _) = tree_app();
+        app.init_resource::<bevy_picking::hover::PointerCaptureMap>();
+        app.init_resource::<Drops>().add_observer(
+            |drop: On<EntityRowDropped>, mut drops: ResMut<Drops>| drops.0.push(*drop),
+        );
+        app.world_mut().register_component::<bevy_window::Window>();
+        let mut spawn = |name, parent: Option<Entity>| {
+            let mut entity = app.world_mut().spawn(Name::new(name));
+            if let Some(parent) = parent {
+                entity.insert(ChildOf(parent));
+            }
+            entity.id()
+        };
+        let room = spawn("Room", None);
+        let [lamp, table] = ["Lamp", "Table"].map(|name| spawn(name, Some(room)));
+        app.update();
+        sync(&mut app);
+        expand(&mut app, room);
+        app.update();
+
+        let header = |app: &App, entity| {
+            child_with::<FeathersTreeItemHeader>(app.world(), row_of(app, entity)).unwrap()
+        };
+        let drag = |app: &mut App, dragged, target, y: f32| {
+            let [from, to] = [dragged, target].map(|entity| header(app, entity));
+            app.world_mut().entity_mut(to).insert((
+                ComputedNode {
+                    size: bevy_math::Vec2::new(100.0, 20.0),
+                    inverse_scale_factor: 1.0,
+                    ..Default::default()
+                },
+                bevy_ui::UiGlobalTransform::from_xy(50.0, 110.0),
+            ));
+            let location = Location {
+                target: bevy_camera::NormalizedRenderTarget::None {
+                    width: 1,
+                    height: 1,
+                },
+                position: bevy_math::Vec2::new(10.0, 100.0 + y),
+            };
+            let pointer = Pointer::new(PointerId::Mouse, location);
+            let button = PointerButton::Primary;
+            let hit = HitData::new(to, 0.0, None, None);
+            let world = app.world_mut();
+            world.trigger(PointerDragStart {
+                entity: from,
+                pointer: pointer.clone(),
+                button,
+                hit: hit.clone(),
+            });
+            world.trigger(PointerDragOver {
+                entity: to,
+                pointer: pointer.clone(),
+                button,
+                dragged: from,
+                hit: hit.clone(),
+            });
+            world.flush();
+            let mut markers = world.query::<&EntityRowDropMarker>();
+            let shown = markers.iter(world).count();
+            world.trigger(PointerDragDrop {
+                entity: to,
+                pointer: pointer.clone(),
+                button,
+                dropped: from,
+                hit,
+            });
+            world.trigger(PointerDragEnd {
+                entity: from,
+                pointer,
+                button,
+                distance: bevy_math::Vec2::ZERO,
+            });
+            world.flush();
+            assert_eq!(markers.iter(world).count(), 0);
+            let drops = core::mem::take(&mut world.resource_mut::<Drops>().0);
+            assert_eq!(drops.len(), shown);
+            let drop = drops.first()?;
+            assert_eq!((drop.dragged, drop.target), (dragged, target));
+            Some(drop.place)
+        };
+        assert_eq!(drag(&mut app, lamp, table, 1.0), None);
+        app.insert_resource(DraggableEntityRows);
+        assert_eq!(
+            [1.0, 10.0, 19.0].map(|y| drag(&mut app, lamp, table, y)),
+            [
+                Some(EntityRowPlace::Before),
+                Some(EntityRowPlace::Inside),
+                Some(EntityRowPlace::After),
+            ]
+        );
+        assert_eq!(
+            drag(&mut app, lamp, room, 1.0),
+            Some(EntityRowPlace::Inside)
+        );
+        assert_eq!(drag(&mut app, room, lamp, 10.0), None);
+        assert_eq!(drag(&mut app, lamp, lamp, 10.0), None);
+    }
+
     fn label_color(app: &App, entity: Entity) -> ThemeToken {
         let label = row_label_entity(app.world(), row_of(app, entity)).unwrap();
         app.world().get::<ThemeTextColor>(label).unwrap().0.clone()

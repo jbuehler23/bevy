@@ -54,6 +54,7 @@ pub mod query_list;
 #[cfg(feature = "remote")]
 pub mod remote;
 pub mod resource_list;
+pub mod row_drag;
 pub mod settings;
 mod stand_in;
 pub mod time_controls;
@@ -529,6 +530,7 @@ impl Plugin for InspectorPlugin {
         operations::register_inspector_operations(app);
 
         time_controls::add_time_controls(app);
+        row_drag::add_row_drag(app);
         keyboard::add_keyboard_capture(app);
         app.init_resource::<InspectorSources>()
             .init_resource::<InspectorPanels>()
