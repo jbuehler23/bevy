@@ -7,12 +7,26 @@ use bevy_bsn::{
 };
 use bevy_ecs::{
     reflect::AppTypeRegistry,
+    resource::Resource,
     world::{FromWorld, World},
 };
 use bevy_reflect::TypePath;
 use core::str::Utf8Error;
 use std::io::Error as IoError;
 use thiserror::Error;
+use tracing::warn;
+
+/// What a [`BsnLoader`] does with an entry that does not match the types of the app.
+///
+/// Insert this before the [`ScenePlugin`](crate::ScenePlugin) is added.
+#[derive(Resource, Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum UnresolvedEntries {
+    /// The scene fails to load.
+    #[default]
+    Fail,
+    /// The entry is left out of the scene, with a warning. This is for tools that load the scenes of an app without its types.
+    LeaveOut,
+}
 
 /// An [`AssetLoader`] that loads `.bsn` files as [`ScenePatch`] assets.
 ///
@@ -21,12 +35,17 @@ use thiserror::Error;
 #[derive(TypePath)]
 pub struct BsnLoader {
     type_registry: AppTypeRegistry,
+    unresolved_entries: UnresolvedEntries,
 }
 
 impl FromWorld for BsnLoader {
     fn from_world(world: &mut World) -> Self {
         Self {
             type_registry: world.resource::<AppTypeRegistry>().clone(),
+            unresolved_entries: world
+                .get_resource::<UnresolvedEntries>()
+                .copied()
+                .unwrap_or_default(),
         }
     }
 }
@@ -65,7 +84,16 @@ impl AssetLoader for BsnLoader {
         let root = ParseStream::from(Span::from(text)).parse::<BsnRoot>()?;
         let type_registry = self.type_registry.read();
         let mut asset_server = load_context.asset_server();
-        let scene = BsnConverter::new(&type_registry, &mut asset_server).convert_scene(&root.0)?;
+        let scene = BsnConverter::new(&type_registry, &mut asset_server).convert_scene_with(
+            &root.0,
+            &mut |_, error| match self.unresolved_entries {
+                UnresolvedEntries::Fail => Err(error),
+                UnresolvedEntries::LeaveOut => {
+                    warn!("Left out an entry of '{}': {error}", load_context.path());
+                    Ok(())
+                }
+            },
+        )?;
         Ok(ScenePatch::load_with(load_context, scene))
     }
 
@@ -78,7 +106,7 @@ impl AssetLoader for BsnLoader {
 mod tests {
     use crate::{
         self as bevy_scene, bsn, CachedSceneAsset, Scene, ScenePatch, ScenePatchInstance,
-        ScenePlugin, WorldSceneExt,
+        ScenePlugin, UnresolvedEntries, WorldSceneExt,
     };
     use bevy_app::{App, TaskPoolPlugin};
     use bevy_asset::{
@@ -216,7 +244,12 @@ mod tests {
     }
 
     fn test_app(files: &[(&str, &str)]) -> (App, Dir) {
+        test_app_with(files, UnresolvedEntries::Fail)
+    }
+
+    fn test_app_with(files: &[(&str, &str)], unresolved_entries: UnresolvedEntries) -> (App, Dir) {
         let mut app = App::new();
+        app.insert_resource(unresolved_entries);
         let dir = Dir::default();
         for (path, text) in files {
             dir.insert_asset_text(Path::new(path), text);
@@ -280,6 +313,21 @@ mod tests {
             LoadState::Failed(error) => error.to_string(),
             state => panic!("{state:?}"),
         }
+    }
+
+    #[test]
+    fn unresolved_entries_can_be_left_out() {
+        let files = [
+            ("scene.bsn", ":\"base.bsn\" Gone Pair(1)"),
+            ("base.bsn", "Marker { a: 1 } Mood::Calm Children [ Gone ]"),
+        ];
+        let (mut app, _) = test_app_with(&files, UnresolvedEntries::LeaveOut);
+        let entity = spawn(&mut app, CachedSceneAsset::from("scene.bsn"));
+        let entity = app.world().entity(entity);
+        assert_eq!(entity.get::<Pair>(), Some(&Pair(1, 0.0)));
+        assert_eq!(entity.get::<Mood>(), Some(&Mood::Calm));
+        assert_eq!(entity.get::<Children>().unwrap().len(), 1);
+        assert!(!entity.contains::<Marker>());
     }
 
     #[test]
