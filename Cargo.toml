@@ -452,6 +452,9 @@ bevy_inspector = [
   "system_clipboard",
 ]
 
+# Adds the editor presentation of the inspector, with a menu bar and a status bar, to `DefaultPlugins`.
+bevy_editor = ["bevy_internal/bevy_editor", "inspector"]
+
 # Adds an entity inspector to `DefaultPlugins`, hidden until F12 is pressed.
 inspector = [
   "bevy_internal/inspector",
@@ -5002,6 +5005,18 @@ required-features = ["inspector"]
 [package.metadata.example.custom_inspector_panel]
 name = "Custom Inspector Panel"
 description = "Adds a custom panel to the inspector overlay"
+category = "Dev tools"
+wasm = false
+
+[[example]]
+name = "editor"
+path = "examples/inspector/editor.rs"
+doc-scrape-examples = true
+required-features = ["bevy_editor", "bevy_settings"]
+
+[package.metadata.example.editor]
+name = "Editor"
+description = "Shows the inspector as an editor with a menu bar, a dock and a status bar"
 category = "Dev tools"
 wasm = false
 
