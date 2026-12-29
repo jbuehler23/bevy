@@ -619,9 +619,11 @@ mod tests {
             .spawn_scene(CachedSceneAsset::from("b.bsn"))
             .err()
             .unwrap();
-        assert_eq!(
-            error.to_string(),
-            "The cached scene b.bsn has not been resolved."
+        assert!(
+            error
+                .to_string()
+                .contains("the asset dependency b.bsn is not present"),
+            "{error}"
         );
         set(&dir, &app, "a.bsn", "Pair(3)");
         update(&mut app);
