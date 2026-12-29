@@ -84,6 +84,7 @@ mod tests {
     use crate::ComputedUiRenderTargetInfo;
     use crate::ComputedUiTargetCamera;
     use crate::IsDefaultUiCamera;
+    use crate::NeverDefaultUiCamera;
     use crate::Node;
     use crate::UiScale;
     use crate::UiTargetCamera;
@@ -243,6 +244,37 @@ mod tests {
                 }
             );
         }
+    }
+
+    #[test]
+    fn a_camera_marked_as_never_default_gets_no_ui_without_a_target() {
+        let mut app = setup_test_app();
+        let world = app.world_mut();
+        world.spawn(bevy_window::PrimaryWindow);
+        let app_camera = world.spawn(Camera2d).id();
+        let tool_camera = world
+            .spawn((
+                Camera2d,
+                Camera {
+                    order: 10,
+                    ..default()
+                },
+                NeverDefaultUiCamera,
+            ))
+            .id();
+        let app_root = world.spawn(Node::default()).id();
+        let tool_root = world
+            .spawn((Node::default(), UiTargetCamera(tool_camera)))
+            .id();
+        app.update();
+        let camera = |root| {
+            app.world()
+                .get::<ComputedUiTargetCamera>(root)
+                .unwrap()
+                .get()
+        };
+        assert_eq!(camera(app_root), Some(app_camera));
+        assert_eq!(camera(tool_root), Some(tool_camera));
     }
 
     #[test]

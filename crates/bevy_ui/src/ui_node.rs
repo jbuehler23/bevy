@@ -4304,9 +4304,22 @@ impl UiTargetCamera {
 #[reflect(Component, Default)]
 pub struct IsDefaultUiCamera;
 
+/// Marker for a [`Camera`] that is never the default UI camera, whatever its order.
+///
+/// Use it for the camera of a tool that draws its own UI over an app, with a [`UiTargetCamera`] on
+/// the roots of that UI, so that the app's UI stays on the app's camera.
+#[derive(Component, Default, Clone, Copy, Reflect)]
+#[reflect(Component, Default)]
+pub struct NeverDefaultUiCamera;
+
 #[derive(SystemParam)]
 pub struct DefaultUiCamera<'w, 's> {
-    cameras: Query<'w, 's, (Entity, &'static Camera, &'static RenderTarget)>,
+    cameras: Query<
+        'w,
+        's,
+        (Entity, &'static Camera, &'static RenderTarget),
+        Without<NeverDefaultUiCamera>,
+    >,
     default_cameras: Query<'w, 's, Entity, (With<Camera>, With<IsDefaultUiCamera>)>,
     primary_window: Query<'w, 's, Entity, With<PrimaryWindow>>,
 }
