@@ -1,4 +1,5 @@
 use crate::{BsnConverter, DynamicSceneError, ScenePatch};
+use alloc::sync::Arc;
 use bevy_asset::{io::Reader, AssetLoader, LoadContext};
 use bevy_bsn::{
     parse_stream::{ParseError, ParseStream},
@@ -25,6 +26,7 @@ pub enum UnresolvedEntries {
     #[default]
     Fail,
     /// The entry is left out of the scene, with a warning. This is for tools that load the scenes of an app without its types.
+    /// All entries are kept in [`ScenePatch::bsn`].
     LeaveOut,
 }
 
@@ -94,7 +96,11 @@ impl AssetLoader for BsnLoader {
                 }
             },
         )?;
-        Ok(ScenePatch::load_with(load_context, scene))
+        let mut patch = ScenePatch::load_with(load_context, scene);
+        if self.unresolved_entries == UnresolvedEntries::LeaveOut {
+            patch.bsn = Some(Arc::new(root));
+        }
+        Ok(patch)
     }
 
     fn extensions(&self) -> &[&str] {
@@ -322,12 +328,17 @@ mod tests {
             ("base.bsn", "Marker { a: 1 } Mood::Calm Children [ Gone ]"),
         ];
         let (mut app, _) = test_app_with(&files, UnresolvedEntries::LeaveOut);
+        let handle = app.world().resource::<AssetServer>().load("scene.bsn");
         let entity = spawn(&mut app, CachedSceneAsset::from("scene.bsn"));
         let entity = app.world().entity(entity);
         assert_eq!(entity.get::<Pair>(), Some(&Pair(1, 0.0)));
         assert_eq!(entity.get::<Mood>(), Some(&Mood::Calm));
         assert_eq!(entity.get::<Children>().unwrap().len(), 1);
         assert!(!entity.contains::<Marker>());
+
+        let patches = app.world().resource::<Assets<ScenePatch>>();
+        let bsn = patches.get(&handle).unwrap().bsn.as_ref().unwrap();
+        assert_eq!(bsn.0.entries.len(), 3);
     }
 
     #[test]
