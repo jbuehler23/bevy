@@ -13,7 +13,9 @@ use bevy_reflect::TypeRegistry;
 use serde_json::Value;
 
 use crate::schemas::{
-    json_schema::{export_type, JsonSchemaBevyType, SchemaAnnotations, SchemaKind},
+    json_schema::{
+        export_type, ComponentMetadata, JsonSchemaBevyType, SchemaAnnotations, SchemaKind,
+    },
     SchemaTypesMetadata,
 };
 
@@ -51,6 +53,14 @@ impl SchemaRegistry {
     /// Returns the schema of the type with the given type path.
     pub fn get(&self, type_path: &str) -> Option<TypeSchema<'_>> {
         self.schemas.get(type_path).map(|schema| TypeSchema {
+            registry: self,
+            schema,
+        })
+    }
+
+    /// Returns the schemas of all types, in no particular order.
+    pub fn iter(&self) -> impl Iterator<Item = TypeSchema<'_>> {
+        self.schemas.values().map(|schema| TypeSchema {
             registry: self,
             schema,
         })
@@ -114,6 +124,26 @@ impl<'a> TypeSchema<'a> {
     /// The full type path of the type.
     pub fn type_path(&self) -> &'a str {
         &self.schema.type_path
+    }
+
+    /// The type path without the modules, such as `Option<Vec3>`.
+    pub fn short_path(&self) -> &'a str {
+        &self.schema.short_path
+    }
+
+    /// The name of the crate the type is part of.
+    pub fn crate_name(&self) -> Option<&'a str> {
+        self.schema.crate_name.as_deref()
+    }
+
+    /// The names of the traits the type reflects, such as `Component` or `Default`.
+    pub fn reflect_types(&self) -> &'a [String] {
+        &self.schema.reflect_types
+    }
+
+    /// How the type is stored as a component, and the components it requires.
+    pub fn component_info(&self) -> Option<&'a ComponentMetadata> {
+        self.schema.component_info.as_ref()
     }
 
     /// The kind of the type.
@@ -315,6 +345,19 @@ mod tests {
             registry.register::<Mode>();
         }
         registry
+    }
+
+    #[test]
+    fn lists_types_with_their_crate_and_reflected_traits() {
+        let index = local_index();
+        let outer = index
+            .iter()
+            .find(|schema| schema.short_path() == "Outer")
+            .unwrap();
+        assert_eq!(outer.type_path(), Outer::type_path());
+        assert_eq!(outer.crate_name(), Some("bevy_remote"));
+        assert_eq!(outer.reflect_types(), ["Default"]);
+        assert_eq!(outer.component_info(), None);
     }
 
     fn local_index() -> SchemaRegistry {
