@@ -4,8 +4,8 @@ use bevy::{
     editor::{
         is_document_unsaved,
         scene_document::{
-            edit_scene, mark_scene_saved, scene_root, update_scene_text, OpenSceneError,
-            SceneDocument, SceneEdit, SceneNode,
+            edit_scene, mark_scene_saved, scene_root, update_scene_text, SceneDocument, SceneEdit,
+            SceneNode,
         },
         EditorDocument, EditorDocuments,
     },
@@ -24,6 +24,7 @@ use super::{
     files::{asset_file, Stamp},
     not_a_scene, save_scene, show_problem, SceneFile,
 };
+use crate::types::Problem;
 
 const CHANGED: &str = "changed on disk";
 const GONE: &str = "not on disk";
@@ -41,18 +42,18 @@ impl Default for DiskCheckInterval {
 /// What another program did to the file of a scene.
 #[derive(Clone, Debug)]
 pub struct DiskChange {
-    /// The new text, or `None` if the file is gone.
-    text: Option<String>,
+    /// The new content, or `None` if the file is gone.
+    content: Option<Vec<u8>>,
     /// Whether the user was asked about it.
     is_asked: bool,
-    /// Whether the text is not a scene.
+    /// Whether the content is not a scene.
     is_broken: bool,
 }
 
 impl DiskChange {
-    /// Whether the file has another text, which saving would replace.
-    pub fn has_text(&self) -> bool {
-        self.text.is_some()
+    /// Whether the file has other content, which saving would replace.
+    pub fn has_content(&self) -> bool {
+        self.content.is_some()
     }
 }
 
@@ -66,50 +67,52 @@ pub fn check_files(world: &mut World, mut last: Local<Option<Instant>>) {
     *last = Some(Instant::now());
     let mut scenes = world.query_filtered::<Entity, (With<SceneFile>, With<SceneDocument>)>();
     for scene in scenes.iter(world).collect::<Vec<_>>() {
-        look_at_file(world, scene, false);
-        settle_change(world, scene);
+        if look_at_file(world, scene, false).is_ok() {
+            settle_change(world, scene);
+        }
     }
 }
 
 /// Compares the file of `scene` with what it was read from or saved as. Unless `always` is set, a file
 /// with the same time and size is not read.
-pub fn look_at_file(world: &mut World, scene: Entity, always: bool) {
+pub fn look_at_file(world: &mut World, scene: Entity, always: bool) -> io::Result<()> {
     let Some(known) = world.get::<SceneFile>(scene) else {
-        return;
+        return Ok(());
     };
     let Ok((_, file)) = asset_file(world, &known.path) else {
-        return;
+        return Ok(());
     };
     let stamp = Stamp::of(&file);
     if !always && stamp == known.stamp && stamp.is_settled() {
-        return;
+        return Ok(());
     }
-    let text = match fs::read_to_string(&file) {
-        Ok(text) => Some(text),
+    let content = match fs::read(&file) {
+        Ok(content) => Some(content),
         Err(error) if error.kind() == io::ErrorKind::NotFound => None,
-        Err(_) => return,
+        Err(error) => return Err(error),
     };
     let last = match &known.change {
-        Some(change) => change.text.as_ref(),
-        None => Some(&known.text),
+        Some(change) => change.content.as_ref(),
+        None => Some(&known.content),
     };
-    let is_same = text.as_ref() == last;
+    let is_same = content.as_ref() == last;
     let mut known = world.get_mut::<SceneFile>(scene).unwrap();
     known.bypass_change_detection().stamp = stamp;
     if is_same {
-        return;
+        return Ok(());
     }
-    let note = match &text {
+    let note = match &content {
         None => GONE,
-        Some(text) if *text == known.text => "",
+        Some(content) if *content == known.content => "",
         Some(_) => CHANGED,
     };
     known.change = (!note.is_empty()).then_some(DiskChange {
-        text,
+        content,
         is_asked: false,
         is_broken: false,
     });
     set_note(world, scene, note);
+    Ok(())
 }
 
 pub fn set_note(world: &mut World, scene: Entity, note: &str) {
@@ -124,7 +127,7 @@ fn settle_change(world: &mut World, scene: Entity) {
     let Some(file) = world.get::<SceneFile>(scene) else {
         return;
     };
-    let Some(change) = file.change.as_ref().filter(|change| change.has_text()) else {
+    let Some(change) = file.change.as_ref().filter(|change| change.has_content()) else {
         return;
     };
     let (is_asked, is_broken) = (change.is_asked, change.is_broken);
@@ -150,13 +153,14 @@ fn settle_change(world: &mut World, scene: Entity) {
     }
 }
 
-/// Changes `scene` to the text its file has now, as a step that can be undone.
+/// Changes `scene` to the one its file has now, as a step that can be undone.
 pub fn reload_scene(world: &mut World, scene: Entity) {
     let Some(file) = world.get::<SceneFile>(scene) else {
         return;
     };
     let path = file.path.clone();
-    let Some(text) = file.change.as_ref().and_then(|change| change.text.clone()) else {
+    let change = file.change.as_ref();
+    let Some(content) = change.and_then(|change| change.content.clone()) else {
         return;
     };
     let selected = world.resource::<InspectorSelection>().0.clone();
@@ -169,7 +173,9 @@ pub fn reload_scene(world: &mut World, scene: Entity) {
         .map(ToOwned::to_owned);
     let step = SceneEdit::new(format!("Reload {path}"));
     let updated = edit_scene(world, scene, step, |world| {
-        update_scene_text(world, scene, &text)?;
+        let text = str::from_utf8(&content)
+            .map_err(|error| Problem::new(format!("{path} is not a scene"), error.to_string()))?;
+        update_scene_text(world, scene, text).map_err(|error| not_a_scene(&path, error))?;
         if let Some(selected) = selected
             && scene_root(world, selected).is_none()
         {
@@ -177,22 +183,22 @@ pub fn reload_scene(world: &mut World, scene: Entity) {
             let found = found.map(|entity| InspectableEntity::new(entity, InspectorSource::Local));
             world.resource_mut::<InspectorSelection>().0 = found;
         }
-        Ok::<(), OpenSceneError>(())
+        Ok::<(), Problem>(())
     });
     let mut file = world.get_mut::<SceneFile>(scene).unwrap();
     match updated {
         Ok(()) => {
-            file.text = text;
+            file.content = content;
             file.change = None;
             mark_scene_saved(world, scene);
             set_note(world, scene, "");
             show_problem(world, &path, None);
         }
-        Err(error) => {
+        Err(problem) => {
             if let Some(change) = &mut file.change {
                 change.is_broken = true;
             }
-            show_problem(world, &path, Some(not_a_scene(&path, error)));
+            show_problem(world, &path, Some(problem));
         }
     }
 }
@@ -214,8 +220,8 @@ pub fn keep_mine(world: &mut World, scene: Entity, saves: bool) {
     let Some(mut file) = world.get_mut::<SceneFile>(scene) else {
         return;
     };
-    if let Some(text) = file.change.take().and_then(|change| change.text) {
-        file.text = text;
+    if let Some(content) = file.change.take().and_then(|change| change.content) {
+        file.content = content;
     }
     set_note(world, scene, "");
     if saves {

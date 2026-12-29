@@ -4,8 +4,8 @@ use bevy::{
     editor::{
         activate_document,
         scene_document::{
-            mark_scene_saved, open_scene, scene_root, scene_text, OpenSceneError, SceneDocument,
-            SceneHistory, SceneNode, SceneProblems,
+            mark_scene_saved, open_scene, scene_bsn, scene_root, scene_text, spawn_scene_text,
+            OpenSceneError, SceneDocument, SceneHistory, SceneNode, SceneProblems,
         },
         DocumentSave, EditorDocument, EditorDocuments, EditorMenuEntry, EditorMenus, EditorPlugin,
         EditorScenePlugin,
@@ -92,8 +92,8 @@ impl Plugin for SceneFilePlugin {
 pub struct SceneFile {
     /// The path in the asset folder.
     pub path: String,
-    /// The text the scene was read from or saved as last.
-    text: String,
+    /// The bytes the scene was read from or saved as last.
+    content: Vec<u8>,
     stamp: Stamp,
     /// What another program did to the file since.
     change: Option<DiskChange>,
@@ -327,7 +327,7 @@ fn open_file(world: &mut World, path: &str) -> Result<Entity, Problem> {
             let document = scene_tab(file_name(&path)).with_location(path.clone());
             let file = SceneFile {
                 path: path.clone(),
-                text,
+                content: text.into_bytes(),
                 stamp,
                 change: None,
             };
@@ -344,15 +344,23 @@ fn open_file(world: &mut World, path: &str) -> Result<Entity, Problem> {
 /// the file is replaced.
 fn save_scene(world: &mut World, scene: Entity) -> DocumentSave {
     let asking = |dialog: Option<Entity>| dialog.map_or(DocumentSave::Failed, DocumentSave::Asking);
-    look_at_file(world, scene, true);
     let Some(file) = world.get::<SceneFile>(scene) else {
         return asking(ask_for_path(world, scene));
     };
-    if file.change.as_ref().is_some_and(DiskChange::has_text) {
+    let path = file.path.clone();
+    let looked = look_at_file(world, scene, true).map_err(|error| {
+        Problem::new(
+            format!("{path} cannot be saved"),
+            format!("The file cannot be compared with the scene: {error}"),
+        )
+    });
+    let change = world
+        .get::<SceneFile>(scene)
+        .and_then(|file| file.change.as_ref());
+    if change.is_some_and(DiskChange::has_content) {
         return asking(ask_about_change(world, scene, true));
     }
-    let path = file.path.clone();
-    let problem = write_scene(world, scene, &path).err();
+    let problem = looked.and_then(|()| write_scene(world, scene, &path)).err();
     let saved = match problem {
         None => DocumentSave::Saved,
         Some(_) => DocumentSave::Failed,
@@ -367,6 +375,13 @@ fn write_scene(world: &mut World, scene: Entity, path: &str) -> Result<(), Probl
     let text = scene_text(world, scene)
         .ok_or_else(|| failed(NO_SCENE.to_owned()))?
         .map_err(|error| failed(error.to_string()))?;
+    let mut check = World::new();
+    let read = spawn_scene_text(&mut check, &text)
+        .map_err(|error| failed(format!("It could not be opened again: {error}")))?;
+    if scene_bsn(&check, read) != scene_bsn(world, scene) {
+        let details = "It would not be the same scene when it is opened again";
+        return Err(failed(details.to_owned()));
+    }
     replace_file(&file, &text).map_err(|error| failed(error.to_string()))?;
     let stamp = Stamp::of(&file);
     mark_scene_saved(world, scene);
@@ -377,7 +392,7 @@ fn write_scene(world: &mut World, scene: Entity, path: &str) -> Result<(), Probl
     }
     let file = SceneFile {
         path,
-        text,
+        content: text.into_bytes(),
         stamp,
         change: None,
     };

@@ -1,7 +1,10 @@
 use bevy::{
     editor::{
         leave_all_documents,
-        scene_document::{edit_component, edit_scene, preview_of, undo_scene_edit, SceneEdit},
+        scene_document::{
+            children_list, edit_component, edit_scene, paste_scene_text, preview_of,
+            undo_scene_edit, PasteError, SceneEdit, ScenePlace,
+        },
         CloseDocument, Quit, SaveDocument,
     },
     input_focus::InputFocus,
@@ -693,4 +696,91 @@ fn every_way_out_asks_about_unsaved_edits_first() {
     asks(&mut app);
     assert!(app.world().get_entity(second).is_err());
     assert!(app.world().get_entity(window).is_ok());
+}
+
+#[test]
+fn a_scene_that_would_not_open_again_is_not_saved() {
+    let (mut app, folder) = scene_app();
+    open(&mut app, "room.bsn");
+    let room = scene(&mut app).unwrap();
+    edit_scene(app.world_mut(), room, SceneEdit::new("Nest"), |world| {
+        let mut parent = room;
+        for _ in 0..50 {
+            let list = children_list(world, parent).unwrap();
+            let place = ScenePlace {
+                parent,
+                list,
+                index: 0,
+            };
+            parent = paste_scene_text(world, "#Deep", place)?;
+        }
+        Ok::<(), PasteError>(())
+    })
+    .unwrap();
+    save(&mut app);
+    let problem = file_problem(&app).unwrap();
+    assert_eq!(problem.message, "room.bsn cannot be saved");
+    assert!(problem.details.contains("48 levels"));
+    assert_eq!(on_disk(&folder, "assets/room.bsn"), ROOM);
+    assert!(is_unsaved(&app, room));
+}
+
+#[test]
+fn a_file_that_is_no_longer_text_is_replaced_only_when_the_user_wants_it() {
+    let (mut app, folder) = scene_app();
+    open(&mut app, "room.bsn");
+    let room = scene(&mut app).unwrap();
+    move_to(&mut app, 2.5);
+    let file = folder.0.join("assets/room.bsn");
+    let other = [0xff, 0xfe, 0x00];
+    fs::write(&file, other).unwrap();
+    save(&mut app);
+    assert_eq!(fs::read(&file).unwrap(), other);
+    press(&mut app, "Reload");
+    assert!(file_problem(&app).is_some());
+    assert!(current_text(&app, room).contains("2.5"));
+    save(&mut app);
+    assert_eq!(fs::read(&file).unwrap(), other);
+    press(&mut app, "Keep Mine");
+    assert!(on_disk(&folder, "assets/room.bsn").contains("2.5"));
+    assert!(!is_unsaved(&app, room));
+}
+
+#[test]
+fn saving_leaves_other_files_in_the_folder() {
+    let (mut app, folder) = scene_app();
+    folder.write("assets/room.bsn.new", "mine");
+    let own = format!("assets/.room.bsn.{}-0.new", std::process::id());
+    folder.write(&own, "mine too");
+    open(&mut app, "room.bsn");
+    move_to(&mut app, 2.5);
+    save(&mut app);
+    assert!(on_disk(&folder, "assets/room.bsn").contains("2.5"));
+    assert_eq!(on_disk(&folder, "assets/room.bsn.new"), "mine");
+    assert_eq!(on_disk(&folder, &own), "mine too");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_without_its_file_stays_a_link() {
+    use std::os::unix::fs::symlink;
+
+    let (mut app, folder) = scene_app();
+    let link = folder.0.join("assets/link.bsn");
+    folder.write("shared/hall.bsn", "#Hall\nTransform\n");
+    symlink("../shared/hall.bsn", &link).unwrap();
+    open(&mut app, "link.bsn");
+    move_to(&mut app, 2.5);
+    fs::remove_file(folder.0.join("shared/hall.bsn")).unwrap();
+    save(&mut app);
+    assert!(link.is_symlink());
+    assert!(on_disk(&folder, "shared/hall.bsn").contains("2.5"));
+
+    move_to(&mut app, 3.5);
+    fs::rename(folder.0.join("shared"), folder.0.join("away")).unwrap();
+    save(&mut app);
+    assert!(link.is_symlink());
+    assert!(file_problem(&app).is_some());
+    let hall = scene(&mut app).unwrap();
+    assert!(is_unsaved(&app, hall));
 }
