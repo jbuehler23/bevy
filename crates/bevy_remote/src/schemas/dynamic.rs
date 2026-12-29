@@ -530,7 +530,7 @@ fn leaf(json: &Value, type_path: &str) -> Option<Box<dyn PartialReflect>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::schemas::{index::SchemaRegistry, SchemaTypesMetadata};
+    use crate::schemas::{index::SchemaRegistry, json_schema::export_type, SchemaTypesMetadata};
     use bevy_ecs::component::Components;
     use bevy_math::{Mat4, Vec3};
     use bevy_platform::collections::HashMap;
@@ -774,6 +774,73 @@ mod tests {
             value.reflect_ref().as_tuple_struct().unwrap().field_len(),
             2
         );
+    }
+
+    /// Replaces the value at `position`, counting each value in `value` in order.
+    fn replace_nth(value: &mut Value, position: &mut usize, new: &Value) {
+        if *position == 0 {
+            *value = new.clone();
+        }
+        *position = position.wrapping_sub(1);
+        match value {
+            Value::Object(fields) => {
+                for field in fields.values_mut() {
+                    replace_nth(field, position, new);
+                }
+            }
+            Value::Array(items) => {
+                for item in items {
+                    replace_nth(item, position, new);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    #[test]
+    fn a_description_with_any_mistake_can_be_used() {
+        let mut types = TypeRegistry::default();
+        types.register::<Everything>();
+        let (metadata, components) = (SchemaTypesMetadata::default(), Components::default());
+        let schemas = types.iter().map(|ty| {
+            let (path, schema) = export_type(ty, &metadata, &components, &types);
+            (path, serde_json::to_value(schema).unwrap())
+        });
+        let schemas = schemas.collect::<Vec<_>>();
+        let mistakes = serde_json::json!([
+            null, -1, 0, 3, 1.5, "x", false, [], {}, { "$ref": "#/$defs/nothing" },
+            "Struct", "TupleStruct", "Enum", "Tuple", "List", "Array", "Value"
+        ]);
+        let mut count = 0;
+        for (index, (_, schema)) in schemas.iter().enumerate() {
+            for (number, mistake) in mistakes.as_array().unwrap().iter().enumerate() {
+                for position in (number..200).step_by(31) {
+                    let mut broken = schema.clone();
+                    replace_nth(&mut broken, &mut position.clone(), mistake);
+                    if broken == *schema {
+                        break;
+                    }
+                    let read = schemas.iter().enumerate().map(|(other, (path, schema))| {
+                        let schema = if other == index { &broken } else { schema };
+                        Some((
+                            path.to_string(),
+                            serde_json::from_value(schema.clone()).ok()?,
+                        ))
+                    });
+                    let Some(read) = read.collect::<Option<Vec<_>>>() else {
+                        continue;
+                    };
+                    count += 1;
+                    let schemas = SchemaRegistry::from_schemas(read);
+                    for ty in schemas.iter() {
+                        default_dynamic(ty);
+                        unknown_dynamic(ty);
+                        starting_dynamic(ty);
+                    }
+                }
+            }
+        }
+        assert!(count > 100, "{count}");
     }
 
     #[test]
