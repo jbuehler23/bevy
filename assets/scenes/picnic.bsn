@@ -1,0 +1,58 @@
+// A small scene for the editor. The meshes and materials come from glTF files.
+#Picnic
+Transform
+Visibility::Visible
+Children [
+    // The sun, low in the afternoon.
+    #Sun
+    DirectionalLight {
+        illuminance: 6000.0,
+        shadow_maps_enabled: true,
+    }
+    Transform {
+        rotation: Quat { x: -0.35, y: 0.35, z: 0.13, w: 0.86 },
+    }
+    --
+    #Lantern
+    PointLight {
+        intensity: 60000.0, // brighter than a real one
+        color: Color::Srgba(Srgba { red: 1.0, green: 0.7, blue: 0.4 }),
+    }
+    Transform {
+        translation: Vec3 { y: 2.0, z: 1.0 },
+    }
+    --
+    :"scenes/picnic_place.bsn"
+    #Left
+    Transform {
+        translation: Vec3 { x: -1.5, z: 0.0 },
+    }
+    --
+    :"scenes/picnic_place.bsn"
+    #Middle
+    Transform {
+        translation: Vec3 { x: 0.0, z: 0.0 },
+    }
+    --
+    :"scenes/picnic_place.bsn"
+    #Right
+    Transform {
+        translation: Vec3 { x: 1.5, z: 0.0 },
+    }
+    --
+    #Guest
+    WorldAssetRoot("models/AlienCake/alien.glb#Scene0")
+    Transform {
+        translation: Vec3 { x: 0.75, z: 1.2 },
+    }
+    // The editor has no such type. It is kept as it is.
+    picnic::Hungry { slices: 3, favorite: "birthday" }
+    Children [
+        #Ball
+        WorldAssetRoot("models/GolfBall/GolfBall.glb#Scene0")
+        Transform {
+            translation: Vec3 { x: 0.6, y: 0.2 },
+            scale: Vec3 { x: 0.2, y: 0.2, z: 0.2 },
+        }
+    ]
+]

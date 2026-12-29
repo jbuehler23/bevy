@@ -1,0 +1,14 @@
+// One place at the table. The scene that includes this moves it and can change its parts.
+#Place
+Transform
+Visibility::Inherited
+Children [
+    #Tile
+    WorldAssetRoot("models/AlienCake/tile.glb#Scene0")
+    --
+    #Cake
+    WorldAssetRoot("models/AlienCake/cakeBirthday.glb#Scene0")
+    Transform {
+        translation: Vec3 { y: 0.2 },
+    }
+]
