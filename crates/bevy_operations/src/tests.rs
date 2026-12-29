@@ -1379,6 +1379,16 @@ fn replacing_from_world_returns_the_replaced_operation() {
 }
 
 #[test]
+fn a_label_can_be_changed() {
+    let mut app = test_app();
+    let mut operations = app.world_mut().resource_mut::<Operations>();
+    assert!(operations.set_label(Greet::ID, "Greet Anna"));
+    assert!(!operations.set_label(Greet::ID, "Greet Anna"));
+    assert!(!operations.set_label("missing", "Greet"));
+    assert_eq!(operations.get(Greet::ID).unwrap().label(), "Greet Anna");
+}
+
+#[test]
 fn required_argument_is_read_by_type() {
     let entity = Entity::from_raw_u32(7).unwrap();
     let args = OperationArgs::new()

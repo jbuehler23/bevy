@@ -136,6 +136,19 @@ impl Operations {
         self.entry(id).map(|entry| &entry.info)
     }
 
+    /// Changes the label of the operation registered under `id`, for one whose effect depends on what
+    /// happened before. Returns whether it is another one now.
+    pub fn set_label(&mut self, id: &str, label: impl Into<Cow<'static, str>>) -> bool {
+        let label = label.into();
+        match self.entries.get_mut(id) {
+            Some(entry) if entry.info.label != label => {
+                entry.info.label = label;
+                true
+            }
+            _ => false,
+        }
+    }
+
     /// Returns true if an operation is registered under `id`.
     pub fn contains(&self, id: &str) -> bool {
         self.entries.contains_key(id)
