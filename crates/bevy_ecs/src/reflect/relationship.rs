@@ -12,22 +12,52 @@ use core::any::{type_name, TypeId};
 /// Add it to a type with `#[reflect(RelationshipTarget)]`.
 #[derive(Clone)]
 pub struct ReflectRelationshipTarget {
+    relationship_type_id: TypeId,
+    relationship_name: &'static str,
+    push_relationship: unsafe fn(&mut BundleWriter, &mut ComponentsRegistrator, Entity),
+    push_relationship_target: unsafe fn(&mut BundleWriter, &mut ComponentsRegistrator, usize),
+}
+
+impl ReflectRelationshipTarget {
     /// The [`TypeId`] of the [`RelationshipTarget::Relationship`].
-    pub relationship_type_id: TypeId,
+    pub fn relationship_type_id(&self) -> TypeId {
+        self.relationship_type_id
+    }
+
     /// The type name of the [`RelationshipTarget::Relationship`].
-    pub relationship_name: &'static str,
-    /// Pushes the [`RelationshipTarget::Relationship`] with the given target entity.
+    pub fn relationship_name(&self) -> &'static str {
+        self.relationship_name
+    }
+
+    /// Pushes the [`RelationshipTarget::Relationship`] with the given target entity to a [`BundleWriter`].
     ///
     /// # Safety
     ///
-    /// The [`ComponentsRegistrator`] must be from the World that the [`BundleWriter`] has been and will be used with.
-    pub insert_relationship: unsafe fn(&mut BundleWriter, &mut ComponentsRegistrator, Entity),
-    /// Pushes an empty [`RelationshipTarget`] with the given capacity.
+    /// `components` must be from the World that `bundle_writer` has been and will be used with.
+    pub unsafe fn push_relationship(
+        &self,
+        bundle_writer: &mut BundleWriter,
+        components: &mut ComponentsRegistrator,
+        target: Entity,
+    ) {
+        // SAFETY: the caller follows the contract of this function, which is the same
+        unsafe { (self.push_relationship)(bundle_writer, components, target) };
+    }
+
+    /// Pushes an empty [`RelationshipTarget`] with the given capacity to a [`BundleWriter`].
     ///
     /// # Safety
     ///
-    /// The [`ComponentsRegistrator`] must be from the World that the [`BundleWriter`] has been and will be used with.
-    pub insert_relationship_target: unsafe fn(&mut BundleWriter, &mut ComponentsRegistrator, usize),
+    /// `components` must be from the World that `bundle_writer` has been and will be used with.
+    pub unsafe fn push_relationship_target(
+        &self,
+        bundle_writer: &mut BundleWriter,
+        components: &mut ComponentsRegistrator,
+        capacity: usize,
+    ) {
+        // SAFETY: the caller follows the contract of this function, which is the same
+        unsafe { (self.push_relationship_target)(bundle_writer, components, capacity) };
+    }
 }
 
 impl<T: RelationshipTarget> CreateTypeData<T> for ReflectRelationshipTarget {
@@ -35,12 +65,12 @@ impl<T: RelationshipTarget> CreateTypeData<T> for ReflectRelationshipTarget {
         Self {
             relationship_type_id: TypeId::of::<T::Relationship>(),
             relationship_name: type_name::<T::Relationship>(),
-            insert_relationship: |bundle_writer, components, target| {
+            push_relationship: |bundle_writer, components, target| {
                 let relationship = <T::Relationship as Relationship>::from(target);
                 // SAFETY: the caller only uses `components` that match the World of `bundle_writer`
                 unsafe { bundle_writer.push_component(components, relationship) };
             },
-            insert_relationship_target: |bundle_writer, components, capacity| {
+            push_relationship_target: |bundle_writer, components, capacity| {
                 // SAFETY: the caller only uses `components` that match the World of `bundle_writer`
                 unsafe { bundle_writer.push_component(components, T::with_capacity(capacity)) };
             },

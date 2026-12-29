@@ -3,7 +3,6 @@ use alloc::sync::Arc;
 use bevy_asset::{AssetPath, AssetServer, Assets, Handle, UntypedAssetId};
 use bevy_ecs::{
     bundle::{Bundle, BundleScratch, BundleWriter},
-    component::ComponentsRegistrator,
     entity::Entity,
     error::{BevyError, Result},
     reflect::ReflectRelationshipTarget,
@@ -275,7 +274,7 @@ impl ResolvedScene {
             // This inserts empty RelationshipTarget collections to avoid archetype moves when then related entities are spawned
             // It pre-allocates space in the collection to avoid reallocs as related entities are added.
             for related in self.related.values() {
-                (related.insert_relationship_target)(
+                related.relationship_target.push_relationship_target(
                     &mut bundle_writer,
                     components,
                     related.scenes.len(),
@@ -389,13 +388,18 @@ impl ResolvedScene {
                                 // SAFETY: `context` is used to write all previous `bundle_writer` components
                                 // and is also used to write this relationship component
                                 unsafe {
-                                    (related_resolved_scenes.insert_relationship)(
-                                        bundle_writer,
-                                        // SAFETY: World is only used for component registration, which does not affect
-                                        // the entity location
-                                        &mut context.entity.world_mut().components_registrator(),
-                                        target,
-                                    );
+                                    related_resolved_scenes
+                                        .relationship_target
+                                        .push_relationship(
+                                            bundle_writer,
+                                            // SAFETY: World is only used for component registration, which does not affect
+                                            // the entity location
+                                            &mut context
+                                                .entity
+                                                .world_mut()
+                                                .components_registrator(),
+                                            target,
+                                        );
                                 }
                             },
                         )
@@ -610,7 +614,7 @@ impl ResolvedScene {
         relationship_target: &ReflectRelationshipTarget,
     ) -> &mut RelatedResolvedScenes {
         self.related
-            .entry(relationship_target.relationship_type_id)
+            .entry(relationship_target.relationship_type_id())
             .or_insert_with(|| RelatedResolvedScenes::from_reflect(relationship_target))
     }
 
@@ -721,10 +725,8 @@ pub enum ApplySceneError {
 pub struct RelatedResolvedScenes {
     /// The related resolved scenes. Each entry in the list corresponds to a new related entity that will be spawned with the given scene.
     pub scenes: Vec<ResolvedScene>,
-    /// The function that will be called to add the relationship to the spawned related scene.
-    insert_relationship: unsafe fn(&mut BundleWriter, &mut ComponentsRegistrator, target: Entity),
-    /// The function that will be called to add the relationship target to the spawned scene with the given capacity.
-    insert_relationship_target: unsafe fn(&mut BundleWriter, &mut ComponentsRegistrator, usize),
+    /// Adds the relationship to the related scenes and the relationship target to the scene they are related to.
+    relationship_target: ReflectRelationshipTarget,
     /// The type name of the relationship. This is used for more helpful error message.
     pub relationship_name: &'static str,
 }
@@ -749,9 +751,8 @@ impl RelatedResolvedScenes {
     pub(crate) fn from_reflect(relationship_target: &ReflectRelationshipTarget) -> Self {
         Self {
             scenes: Vec::new(),
-            insert_relationship: relationship_target.insert_relationship,
-            insert_relationship_target: relationship_target.insert_relationship_target,
-            relationship_name: relationship_target.relationship_name,
+            relationship_target: relationship_target.clone(),
+            relationship_name: relationship_target.relationship_name(),
         }
     }
 }
@@ -778,7 +779,7 @@ impl SkipTemplates<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bevy_ecs::template::template;
+    use bevy_ecs::{component::Component, template::template};
 
     #[derive(Component)]
     struct Number(u32);
