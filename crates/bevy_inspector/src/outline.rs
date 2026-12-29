@@ -20,7 +20,7 @@ use bevy_reflect::Reflect;
 use bevy_shape::{Aabb3d, BoundingVolume};
 use bevy_transform::{components::GlobalTransform, TransformSystems};
 
-use crate::{inspector_shown, InspectorMode, InspectorSelection, InspectorSource};
+use crate::{inspector_shown, InspectorMode, InspectorSelection, InspectorSource, StandIns};
 
 #[derive(Clone, Default, Reflect, GizmoConfigGroup)]
 struct InspectorOutline;
@@ -71,6 +71,7 @@ fn selection_outline(
     In(visible): In<bool>,
     mode: Res<InspectorMode>,
     selection: Res<InspectorSelection>,
+    stand_ins: StandIns,
     bounds: Query<(&Aabb, &GlobalTransform, Option<&RenderLayers>)>,
     children: Query<&Children>,
     mut cache: ResMut<DescendantBounds>,
@@ -85,7 +86,7 @@ fn selection_outline(
         .0
         .as_ref()
         .filter(|selection| selection.source == InspectorSource::Local)
-        .map(|selection| selection.entity)
+        .map(|selection| stand_ins.in_app(selection.entity))
     else {
         cache.selection = None;
         return None;
@@ -262,6 +263,18 @@ mod tests {
             .abs_diff_eq(Vec3::new(2.5, 1.5, 4.0).into(), 1e-5));
         assert_eq!(outline.transform, GlobalTransform::IDENTITY);
         assert_eq!(outline.layers, RenderLayers::from_layers(&[0, 1]));
+    }
+
+    #[test]
+    fn a_stand_in_is_outlined_for_the_selection() {
+        let mut world = world(true);
+        let selected = world.spawn_empty().id();
+        let cube = unit_box(&mut world, Vec3::ONE);
+        world
+            .entity_mut(cube)
+            .insert(crate::InspectorStandIn(selected));
+        let outline = outline(&mut world, selected).unwrap();
+        assert_eq!(outline.transform.translation(), Vec3::ONE);
     }
 
     #[test]

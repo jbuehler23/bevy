@@ -221,6 +221,7 @@ const ENGINE_CRATES: &[&str] = &[
     "bevy_remote",
     "bevy_render",
     "bevy_scene",
+    "bevy_scene_document",
     "bevy_settings",
     "bevy_shader",
     "bevy_shape",

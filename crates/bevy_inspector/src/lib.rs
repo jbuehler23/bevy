@@ -55,6 +55,7 @@ pub mod query_list;
 pub mod remote;
 pub mod resource_list;
 pub mod settings;
+mod stand_in;
 pub mod time_controls;
 pub mod world_tabs;
 
@@ -113,6 +114,10 @@ use crate::resource_list::{
 use crate::settings::{
     record_settings, restore_settings, track_resource_selection, InspectorSettings,
     PendingResourceSelection, RecordSettings,
+};
+pub use crate::stand_in::{
+    DetailsGroup, InspectorDetails, InspectorStandIn, InspectorStandIns, InspectorTreeRoots,
+    StandIns,
 };
 
 /// Where the inspector reads its data from.

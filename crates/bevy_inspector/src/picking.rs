@@ -35,6 +35,7 @@ use crate::{
     overlay::{InspectorPanels, OverlayDock},
     world_tabs::{InspectorPage, InspectorPageBody, InspectorPageTab},
     InspectableEntity, InspectorMode, InspectorSelection, InspectorSource, InspectorSources,
+    StandIns,
 };
 
 #[derive(SystemParam)]
@@ -427,6 +428,7 @@ pub(crate) fn pick_for_inspector(
     mut meshes: MeshFallback,
     mut selection: ResMut<InspectorSelection>,
     mut reveal: ResMut<TreeReveal>,
+    stand_ins: StandIns,
     mut entities_page: EntitiesPage,
     mut commands: Commands,
 ) {
@@ -550,6 +552,7 @@ pub(crate) fn pick_for_inspector(
                 }
                 match pressed {
                     Pick::Entity(entity) => {
+                        let entity = stand_ins.in_inspector(entity);
                         selection.0 = Some(InspectableEntity::new(entity, InspectorSource::Local));
                         reveal.0 = Some(entity);
                         entities_page.show();
@@ -721,6 +724,20 @@ mod tests {
             app.world().get::<SelectedTreeItem>(tree).unwrap().0,
             row(&app, near)
         );
+    }
+
+    #[test]
+    fn clicking_a_stand_in_selects_the_entity_it_stands_for() {
+        let mut app = test_app();
+        spawn_panel(&mut app);
+        let subject = app.world_mut().spawn(Name::new("Subject")).id();
+        let stand_in = app.world_mut().spawn(crate::InspectorStandIn(subject)).id();
+        let part = app.world_mut().spawn(ChildOf(stand_in)).id();
+        for clicked in [stand_in, part] {
+            click(&mut app, &[(clicked, 1.0)]);
+            assert_eq!(selected(&app), Some(subject));
+            click(&mut app, &[]);
+        }
     }
 
     #[test]

@@ -33,20 +33,20 @@ use bevy_reflect::{
     prelude::ReflectDefault,
     structs::DynamicStruct,
     tuple::DynamicTuple,
-    GetPath, PartialReflect, ReflectRef, TypeInfo, TypeRegistry,
+    GetPath, PartialReflect, Reflect, ReflectRef, TypeInfo, TypeRegistry,
 };
 use bevy_text::{EditableText, TextEditChange};
 use bevy_ui_widgets::{NumericValue, ValueChange};
 
 use super::{
-    annotations::clamp_to_range,
+    annotations::{clamp_to_range, FieldAnnotations},
     rows::{apply_value, color_to_hex, replace_text},
     sync::refresh_details_panel,
     ticks::record_inspector_write,
     walk::{scalar_value, walk_entries},
     ComponentKey, DetailsIndex, FieldEdit, FieldValue, InspectorField,
 };
-use crate::{InspectorSource, InspectorSources};
+use crate::{InspectorDetails, InspectorSource, InspectorSources};
 
 /// Records a widget's new value, writes it back into the widget and emits a [`FieldEdit`] for the
 /// entity the panel was built for.
@@ -327,6 +327,9 @@ fn write_field_edit(world: &mut World, edit: &FieldEdit) {
     if edit.source != InspectorSource::Local {
         return;
     }
+    if world.get::<InspectorDetails>(edit.entity).is_some() {
+        return;
+    }
     let Some(registry) = world.get_resource::<AppTypeRegistry>().cloned() else {
         return;
     };
@@ -361,11 +364,7 @@ fn write_field_edit(world: &mut World, edit: &FieldEdit) {
         return;
     };
 
-    let annotations = walk_entries(component.as_partial_reflect(), &registry, Some(&edit.path))
-        .into_iter()
-        .find(|entry| entry.path == edit.path)
-        .map(|entry| entry.annotations)
-        .unwrap_or_default();
+    let annotations = field_annotations(component.as_partial_reflect(), &edit.path, &registry);
     if annotations.read_only {
         warn!("`{}` at `{}` is read-only", edit.component, edit.path);
         return;
@@ -452,6 +451,39 @@ fn assign<T: PartialEq>(target: &mut T, value: T) -> FieldWrite {
         *target = value;
         FieldWrite::Written
     }
+}
+
+/// Writes `value` into the field at `path` of `target`, limited to the range the field is annotated
+/// with. Returns `false` if the value cannot be written there or the field is read-only.
+pub fn write_field(
+    target: &mut dyn Reflect,
+    path: &str,
+    value: &FieldValue,
+    registry: &TypeRegistry,
+) -> bool {
+    let annotations = field_annotations(target.as_partial_reflect(), path, registry);
+    if annotations.read_only {
+        return false;
+    }
+    let value = clamp_to_range(value, annotations.range.as_ref());
+    let field = if path.is_empty() {
+        Ok(target.as_partial_reflect_mut())
+    } else {
+        target.reflect_path_mut(path)
+    };
+    field.is_ok_and(|field| write_field_value(field, &value, registry) != FieldWrite::Rejected)
+}
+
+fn field_annotations(
+    target: &dyn PartialReflect,
+    path: &str,
+    registry: &TypeRegistry,
+) -> FieldAnnotations {
+    walk_entries(target, registry, Some(path))
+        .into_iter()
+        .find(|entry| entry.path == path)
+        .map(|entry| entry.annotations)
+        .unwrap_or_default()
 }
 
 fn write_field_value(

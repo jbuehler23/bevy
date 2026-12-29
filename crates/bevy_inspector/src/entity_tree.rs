@@ -61,7 +61,10 @@ use bevy_ui_widgets::{
 };
 use bevy_utils::DebugName;
 
-use crate::{InspectableEntity, InspectorSelection, InspectorSource, InspectorSources, PanelSync};
+use crate::{
+    InspectableEntity, InspectorSelection, InspectorSource, InspectorSources, InspectorTreeRoots,
+    PanelSync,
+};
 
 /// The minimum height of a row's header line, in logical pixels.
 const ROW_HEIGHT: f32 = 21.0;
@@ -490,6 +493,13 @@ pub(crate) fn reveal_in_tree(world: &mut World) {
         ancestors.push(current);
     }
     ancestors.reverse();
+    let root = ancestors.first().unwrap_or(&target);
+    if let Some(only) = world.get_resource::<InspectorTreeRoots>()
+        && !only.roots.contains(root)
+    {
+        world.resource_mut::<TreeReveal>().0 = None;
+        return;
+    }
 
     let mut expanded = false;
     for _ in 0..=ancestors.len() {
@@ -791,6 +801,16 @@ impl<'w> Sources<'w> {
         self.inspectable_worlds
             .iter()
             .map(|(source, inspected)| {
+                if *source == InspectorSource::Local
+                    && let Some(only) = inspected.get_resource::<InspectorTreeRoots>()
+                {
+                    let roots = only.roots.iter().copied();
+                    let roots = roots
+                        .filter(|entity| !is_excluded(inspected, *entity))
+                        .map(|root| InspectableEntity::new(root, *source))
+                        .collect();
+                    return (*source, roots);
+                }
                 let mut roots: Vec<Entity> = inspected
                     .iter_entities()
                     .filter(|entity_ref| !entity_ref.contains::<ChildOf>())
@@ -963,8 +983,11 @@ fn diff_header_container(
     }
 
     for source in expected.iter().cloned() {
-        let label = header_label(source);
-        let Some(_row) = existing.get(&source).copied() else {
+        let label = match world.get_resource::<InspectorTreeRoots>() {
+            Some(only) if source == InspectorSource::Local => only.label.clone(),
+            _ => header_label(source),
+        };
+        let Some(row) = existing.get(&source).copied() else {
             plan.header_spawn.push(HeaderSpawn {
                 container,
                 source,
@@ -972,6 +995,18 @@ fn diff_header_container(
             });
             continue;
         };
+        if let Some(label_entity) = row_label_entity(world, row)
+            && world
+                .get::<InspectorRowLabel>(label_entity)
+                .is_some_and(|shown| shown.text != label)
+        {
+            let matched = Vec::new();
+            let label = InspectorRowLabel {
+                text: label,
+                matched,
+            };
+            plan.relabel.push((label_entity, label));
+        }
     }
 }
 
@@ -2258,6 +2293,29 @@ mod tests {
     #[derive(Component, Reflect)]
     #[reflect(Component)]
     struct Health;
+
+    #[test]
+    fn the_tree_can_be_limited_to_some_roots() {
+        let mut app = test_app();
+        let first = app.world_mut().spawn(Name::new("First")).id();
+        let second = app.world_mut().spawn(Name::new("Second")).id();
+        let (_, tree) = spawn_tree(&mut app);
+        sync(&mut app);
+        assert!(has_row(&app, first));
+        app.insert_resource(InspectorTreeRoots {
+            roots: vec![second],
+            label: "Mine".into(),
+        });
+        app.world_mut().resource_mut::<TreeReveal>().0 = Some(first);
+        app.world_mut().resource_mut::<InspectorSelection>().0 =
+            Some(InspectableEntity::new(first, InspectorSource::Local));
+        sync(&mut app);
+        assert_eq!(app.world().resource::<TreeReveal>().0, None);
+        assert_eq!(local_rows(&app, tree), [second]);
+        let header = local_header(&header_rows(app.world(), tree)).unwrap();
+        let label = row_label_entity(app.world(), header).unwrap();
+        assert_eq!(app.world().get::<Text>(label).unwrap().0, "Mine");
+    }
 
     #[test]
     fn filter_shows_matches_with_their_ancestors_expanded() {

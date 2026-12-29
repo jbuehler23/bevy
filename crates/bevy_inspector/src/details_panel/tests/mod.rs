@@ -57,6 +57,7 @@ mod annotations;
 mod copy;
 mod edit;
 mod entity_section;
+mod replaced;
 mod rows;
 mod sync;
 mod tick_log;

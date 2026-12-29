@@ -62,8 +62,8 @@ use super::{
     InspectorHiddenComponents, RowLayout, CARD_PADDING, CARD_RADIUS,
 };
 use crate::{
-    column_split::ColumnSplit, entity_tree::InspectorUi, InspectableEntity, InspectorSelection,
-    InspectorSource,
+    column_split::ColumnSplit, entity_tree::InspectorUi, InspectableEntity, InspectorDetails,
+    InspectorSelection, InspectorSource,
 };
 
 fn empty_message(text: &'static str) -> impl Scene {
@@ -120,6 +120,7 @@ pub fn sync_details_panel(world: &mut World) {
     if local
         && matches!(empty, None | Some(EmptyState::NoComponents))
         && let Some(entity) = maybe_selected
+        && inspected.get::<InspectorDetails>(entity).is_none()
     {
         prepend_entity_section(inspected, entity, &mut components);
     }
@@ -206,6 +207,10 @@ pub(crate) fn inspect_components(
             ..Default::default()
         },
     };
+
+    if local && let Some(details) = world.get::<InspectorDetails>(selection.entity) {
+        return details.0.iter().map(ComponentDetails::from).collect();
+    }
 
     let Ok(inspection) = world.inspect(selection.entity, settings) else {
         return Vec::new();

@@ -19,6 +19,8 @@ pub use sync::sync_details_panel;
 pub(crate) use tick_log::{record_tick_time, TickLog};
 pub use walk::field_entries;
 
+pub use edit::write_field;
+
 pub(crate) use edit::apply_field_edit;
 #[cfg(test)]
 pub(crate) use sync::inspect_components;
