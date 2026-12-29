@@ -2,7 +2,7 @@ use crate::{
     parse_stream::{Parse, ParseError, ParseStream},
     types::{
         Bool, Colon, Comma, DoubleColon, DoubleMinus, Float, Hash, Ident, Int, LBrace, LBracket,
-        LParen, RBrace, RParen, StringLit,
+        LParen, RBrace, RBracket, RParen, StringLit,
     },
     types::{
         Bsn, BsnEntry, BsnFields, BsnNamedField, BsnRoot, BsnScene, BsnSceneList,
@@ -183,6 +183,11 @@ impl Parse for BsnValue {
         } else if input.peek::<Ident>() {
             let value = input.parse::<BsnType>()?;
             BsnValue::Type(value)
+        } else if input.peek::<LBracket>() {
+            let _ = input.parse::<LBracket>()?;
+            let items = parse_comma_separated(input)?;
+            let _ = input.parse::<RBracket>()?;
+            BsnValue::List(items)
         } else {
             return Err(input.error("Expected a value type"));
         })
@@ -434,6 +439,53 @@ Children [
             }) => values,
             entry => panic!("{entry:?}"),
         }
+    }
+
+    #[test]
+    fn lists() {
+        let root = parse(r#"A([], [1, -2.5,], [["a"], B { c: [true] }, [ /*a*/ ]])"#);
+        let values = unnamed_fields(&root);
+        assert_eq!(values[0].node, BsnValue::List(Vec::new()));
+        assert_eq!(
+            values[1].node,
+            BsnValue::List(vec![BsnValue::Int(1).into(), BsnValue::Float(-2.5).into()])
+        );
+        assert_eq!(
+            values[2].node,
+            BsnValue::List(vec![
+                BsnValue::List(vec![BsnValue::String("a".into()).into()]).into(),
+                BsnValue::Type(BsnType::new(
+                    ["B"],
+                    BsnFields::NamedFields(vec![BsnNamedField::new(
+                        "c",
+                        BsnValue::List(vec![BsnValue::Bool(true).into()])
+                    )
+                    .into()])
+                ))
+                .into(),
+                Commented {
+                    node: BsnValue::List(Vec::new()),
+                    comments: comments("", "a", ""),
+                },
+            ])
+        );
+    }
+
+    #[test]
+    fn brackets_after_a_path_are_related_entities_only_in_a_scene() {
+        let root = parse("Children [ A([B]) ]");
+        assert!(matches!(
+            root.0.entries[0].node,
+            BsnEntry::RelatedSceneList { .. }
+        ));
+        assert_eq!(
+            parse_error("A { b: Children [ C ] }"),
+            "Unexpected Token LBracket. Line 1, column 17: ["
+        );
+        assert_eq!(
+            parse_error("A([1 -- 2])"),
+            "Unexpected Token DoubleMinus. Line 1, column 6: --"
+        );
     }
 
     #[test]

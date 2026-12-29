@@ -96,6 +96,7 @@ impl Item for BsnValue {
                 false
             }
             BsnValue::Type(value) => value.fields != BsnFields::Unit,
+            BsnValue::List(_) => true,
         }
     }
 
@@ -257,6 +258,7 @@ impl Printer {
                 reject_leading_colon(&value.path)?;
                 self.bsn_type(value, inside)?;
             }
+            BsnValue::List(items) => self.items(['[', ']'], "", items, inside)?,
         }
         Ok(())
     }
@@ -490,6 +492,29 @@ Children [
             assert!(printed.lines().all(|line| line.len() <= 100), "{printed}");
             assert_eq!(parse(&printed), parse(&text));
         }
+    }
+
+    #[test]
+    fn lists_print_like_unnamed_fields() {
+        let word = "a".repeat(60);
+        assert_prints(
+            &format!(
+                r#"A {{ b: [1,[],C(2),], c: ["{word}", "{word}"], d: [1 /* one */, /* no more */], }}"#
+            ),
+            &format!(
+                r#"A {{
+    b: [1, [], C(2)],
+    c: [
+        "{word}",
+        "{word}",
+    ],
+    d: [
+        1, /* one */ /* no more */
+    ],
+}}
+"#
+            ),
+        );
     }
 
     #[test]

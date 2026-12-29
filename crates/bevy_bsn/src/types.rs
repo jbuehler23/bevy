@@ -154,6 +154,8 @@ pub enum BsnValue {
     String(String),
     /// A BSN type
     Type(BsnType),
+    /// A list of values: [1.0, 2.0]
+    List(Vec<Commented<BsnValue>>),
 }
 
 /// A path to a type. This follows Rust conventions.
