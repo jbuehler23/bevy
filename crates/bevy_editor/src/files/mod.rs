@@ -227,7 +227,11 @@ impl ProjectFiles {
     /// Shows why nothing was done with the file at `path`, until something else is done.
     fn refuse(&mut self, path: &str, problem: &str) {
         warn!("Nothing was done with {path}: {problem}");
-        self.refusal = Some(format!("{}: {problem}", listing::name_of(path)));
+        let name = listing::name_of(path);
+        self.refusal = Some(match problem.starts_with(name) {
+            true => problem.to_owned(),
+            false => format!("{name}: {problem}"),
+        });
     }
 
     fn update(&mut self, listing: Listing) {
