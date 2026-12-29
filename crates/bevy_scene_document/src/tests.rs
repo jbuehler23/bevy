@@ -22,6 +22,7 @@ use std::{collections::HashMap, path::Path};
 mod described;
 mod history;
 mod preview;
+mod random;
 mod text;
 
 #[derive(Component, Reflect, Default, Clone, PartialEq, Debug)]

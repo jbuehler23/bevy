@@ -3,7 +3,7 @@ use super::*;
 type Done = Result<(), String>;
 
 impl Fixture {
-    fn step(&mut self, label: &str, change: impl FnOnce(&mut World, Entity)) {
+    pub(super) fn step(&mut self, label: &str, change: impl FnOnce(&mut World, Entity)) {
         let root = self.root();
         edit_scene(self.world(), root, SceneEdit::new(label), |world| {
             change(world, root);
@@ -20,12 +20,12 @@ impl Fixture {
             .unwrap()
     }
 
-    fn undo(&mut self) -> Option<SceneTravel> {
+    pub(super) fn undo(&mut self) -> Option<SceneTravel> {
         let root = self.root();
         undo_scene_edit(self.world(), root)
     }
 
-    fn redo(&mut self) -> Option<SceneTravel> {
+    pub(super) fn redo(&mut self) -> Option<SceneTravel> {
         let root = self.root();
         redo_scene_edit(self.world(), root)
     }
@@ -462,10 +462,10 @@ fn an_entity_added_and_removed_in_one_edit_is_despawned() {
     assert_eq!(fixture.scene("Gate"), gate);
 }
 
-struct Dice(u64);
+pub(super) struct Dice(pub(super) u64);
 
 impl Dice {
-    fn roll(&mut self, sides: usize) -> usize {
+    pub(super) fn roll(&mut self, sides: usize) -> usize {
         self.0 ^= self.0 << 13;
         self.0 ^= self.0 >> 7;
         self.0 ^= self.0 << 17;
@@ -484,7 +484,7 @@ fn nodes_in(world: &World, root: Entity) -> Vec<Entity> {
     found
 }
 
-fn random_change(world: &mut World, root: Entity, dice: &mut Dice, number: usize) {
+pub(super) fn random_change(world: &mut World, root: Entity, dice: &mut Dice, number: usize) {
     let nodes = nodes_in(world, root);
     let entity = nodes[dice.roll(nodes.len())];
     match dice.roll(7) {
