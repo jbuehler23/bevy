@@ -1,9 +1,9 @@
 use crate::{
-    described::{unwritable_reason, FindError},
+    described::{is_unknown, unwritable_reason, FindError},
     preview::include_of,
-    resolve::{component_parts, ComponentPart, Include},
+    resolve::{base_of, component_parts, Base, ComponentPart, Include},
     value::{child, unwritable_value_reason, UnwritableValue, ValueType},
-    DescribedPart, SceneNode, SceneTypes,
+    DescribedPart, RefusedEdit, SceneNode, SceneTypes,
 };
 use alloc::{
     string::{String, ToString},
@@ -47,6 +47,13 @@ pub enum EditSceneError {
     /// The field has to be written, as its type does not have a default for it.
     #[error("The field `{0}` has no default")]
     Required(String),
+    /// The fields of a tuple struct are written in order, and the value of one before the changed one
+    /// is not known.
+    #[error("The value of the field `{0}` is not known, so the fields after it cannot be written")]
+    AfterUnknown(usize),
+    /// The scene could not be saved after the edit.
+    #[error(transparent)]
+    Refused(#[from] RefusedEdit),
 }
 
 /// How much is written of a field that is not in the scene yet.
@@ -92,7 +99,24 @@ pub fn edit_scene_component(
     component: &SceneComponent,
     change: impl FnOnce(&mut dyn PartialReflect),
 ) -> Result<bool, EditSceneError> {
-    edit_part(world, entity, component, |part| change(part.value_mut()))
+    edit_part(world, entity, component, None, |part| {
+        change(part.value_mut());
+    })
+}
+
+/// Like [`edit_scene_component`], for a `change` that sets the field at `path`. The field is also
+/// written if it has the same value as before, but only because the included scene that it comes from
+/// is not loaded.
+pub fn set_scene_field(
+    world: &mut World,
+    entity: Entity,
+    component: &SceneComponent,
+    path: &str,
+    change: impl FnOnce(&mut dyn PartialReflect),
+) -> Result<bool, EditSceneError> {
+    edit_part(world, entity, component, Some(path), |part| {
+        change(part.value_mut());
+    })
 }
 
 /// Writes a field that has no known default, with a value to start from such as zero or an empty
@@ -114,7 +138,7 @@ pub fn start_scene_field(
         })
     });
     let start = start.ok_or_else(|| EditSceneError::Required(path.to_string()))?;
-    edit_part(world, entity, component, |part| {
+    edit_part(world, entity, component, Some(path), |part| {
         if let FoundPart::Described(part) = &mut part.part {
             part.value = replace_dynamic(&*part.value, &accesses, &*start);
         }
@@ -142,13 +166,17 @@ fn edit_part(
     world: &mut World,
     entity: Entity,
     component: &SceneComponent,
+    path: Option<&str>,
     change: impl FnOnce(&mut Found),
 ) -> Result<bool, EditSceneError> {
     let (mut node, include) = node_of(world, entity)?;
-    let type_path = component_path(world, component).ok_or(EditSceneError::UnknownComponent)?;
+    let type_path = component_path(world, component)?;
     let type_name = type_path.to_type_path();
     let old = match find_part(world, &node, include.as_ref(), component) {
         Some(part) => part,
+        None if has_entry(world, &node, component) => {
+            return Err(EditSceneError::Unusable(type_name));
+        }
         None => {
             insert_component(&mut node, type_path);
             find_part(world, &node, include.as_ref(), component)
@@ -157,7 +185,13 @@ fn edit_part(
     };
     let mut new = old.duplicate();
     change(&mut new);
-    if is_same(old.value(), new.value()) {
+    let is_base_unknown = matches!(base_of(&node, include.as_ref()), Base::Unknown);
+    let forced = path
+        .filter(|path| {
+            is_base_unknown && !is_field_written(&node, old.entries(), old.value(), path)
+        })
+        .map(parse);
+    if forced.is_none() && is_same(old.value(), new.value()) {
         return match old.value().reflect_partial_eq(new.value()) {
             Some(_) => Ok(false),
             None => Err(EditSceneError::NotKept(type_name)),
@@ -168,7 +202,13 @@ fn edit_part(
         let mut edited = node.clone();
         with_type(world, component, |ty| {
             let is_variant = |patch: &BsnType| names_variant(world, component, patch);
-            Writer { missing }.component(&mut edited, &old, new.value(), ty, is_variant)
+            let change = Change {
+                old: old.value(),
+                new: new.value(),
+                ty,
+                forced: forced.as_deref(),
+            };
+            Writer { missing }.component(&mut edited, old.entries(), change, is_variant)
         })?;
         let kept = find_part(world, &edited, include.as_ref(), component);
         if kept
@@ -190,6 +230,7 @@ pub fn reset_scene_field(
     component: &SceneComponent,
     path: &str,
 ) -> Result<bool, EditSceneError> {
+    component_path(world, component)?;
     let (node, include) = node_of(world, entity)?;
     let find =
         |world: &World, node: &SceneNode| find_part(world, node, include.as_ref(), component);
@@ -254,9 +295,12 @@ pub fn add_scene_component(
     component: &SceneComponent,
 ) -> Result<bool, EditSceneError> {
     let (mut node, include) = node_of(world, entity)?;
-    let mut path = component_path(world, component).ok_or(EditSceneError::UnknownComponent)?;
+    let mut path = component_path(world, component)?;
     if find_part(world, &node, include.as_ref(), component).is_some() {
         return Ok(false);
+    }
+    if has_entry(world, &node, component) {
+        return Err(EditSceneError::Unusable(path.to_type_path()));
     }
     if let Some(variant) = first_variant(world, component) {
         path.segments.push(variant.as_str().into());
@@ -288,10 +332,13 @@ pub fn remove_scene_component(
 
 /// Whether `entity` has an entry of its own for a component.
 pub fn has_scene_component(world: &World, entity: Entity, component: &SceneComponent) -> bool {
-    world.get::<SceneNode>(entity).is_some_and(|node| {
-        let mut entries = node.entries.iter();
-        entries.any(|entry| is_entry_of(world, &entry.node, component))
-    })
+    let node = world.get::<SceneNode>(entity);
+    node.is_some_and(|node| has_entry(world, node, component))
+}
+
+fn has_entry(world: &World, node: &SceneNode, component: &SceneComponent) -> bool {
+    let mut entries = node.entries.iter();
+    entries.any(|entry| is_entry_of(world, &entry.node, component))
 }
 
 fn is_entry_of(world: &World, entry: &BsnEntry, component: &SceneComponent) -> bool {
@@ -474,9 +521,13 @@ fn first_variant(world: &World, component: &SceneComponent) -> Option<String> {
     }
 }
 
-/// The shortest path that only the component has.
-fn component_path(world: &World, component: &SceneComponent) -> Option<Path> {
-    let registry = world.get_resource::<AppTypeRegistry>()?.read();
+/// The shortest path that only the component has. A type with parameters has none that can be written.
+fn component_path(world: &World, component: &SceneComponent) -> Result<Path, EditSceneError> {
+    let unknown = EditSceneError::UnknownComponent;
+    let Some(registry) = world.get_resource::<AppTypeRegistry>() else {
+        return Err(unknown);
+    };
+    let registry = registry.read();
     let types = world.get_resource::<SceneTypes>();
     let is_described = |short_path: &str, type_path: &str| match types.map(|t| t.find(short_path)) {
         Some(Ok(ty)) => ty.type_path() == type_path,
@@ -484,9 +535,12 @@ fn component_path(world: &World, component: &SceneComponent) -> Option<Path> {
         Some(Err(FindError::Unknown)) | None => true,
     };
     let (short_path, type_path) = match component {
-        SceneComponent::Own(component) if *component == TypeId::of::<Name>() => return None,
+        SceneComponent::Own(component) if *component == TypeId::of::<Name>() => {
+            return Err(unknown);
+        }
         SceneComponent::Own(component) => {
-            let table = registry.get(*component)?.type_info().type_path_table();
+            let registration = registry.get(*component).ok_or(unknown)?;
+            let table = registration.type_info().type_path_table();
             let short_path = table.short_path();
             let is_unique = registry
                 .get_with_short_type_path(short_path)
@@ -494,15 +548,20 @@ fn component_path(world: &World, component: &SceneComponent) -> Option<Path> {
             (is_unique.then_some(short_path), table.path())
         }
         SceneComponent::Described(type_path) => {
-            let ty = types?.get(type_path)?;
-            (Some(ty.short_path()), type_path.as_str())
+            let ty = types.and_then(|types| types.get(type_path));
+            (Some(ty.ok_or(unknown)?.short_path()), type_path.as_str())
         }
     };
+    if type_path.contains('<') {
+        return Err(EditSceneError::Unwritable(UnwritableValue {
+            type_path: type_path.to_string(),
+        }));
+    }
     let path = short_path
         .filter(|short_path| is_described(short_path, type_path))
         .unwrap_or(type_path);
     let segments = path.split("::").map(PathSegment::from);
-    Some(segments.collect::<Vec<_>>().into())
+    Ok(segments.collect::<Vec<_>>().into())
 }
 
 /// One name or index of the path of a field.
@@ -725,8 +784,14 @@ fn is_same(old: &dyn PartialReflect, new: &dyn PartialReflect) -> bool {
                     .zip(new.iter())
                     .all(|(old, new)| is_same(old, new))
         }
-        _ => old.reflect_partial_eq(new) != Some(false),
+        _ => old.reflect_partial_eq(new) != Some(false) || (is_nan(old) && is_nan(new)),
     }
+}
+
+fn is_nan(value: &dyn PartialReflect) -> bool {
+    let small = value.try_downcast_ref::<f32>();
+    let large = value.try_downcast_ref::<f64>();
+    small.is_some_and(|value| value.is_nan()) || large.is_some_and(|value| value.is_nan())
 }
 
 struct Writer {
@@ -739,24 +804,20 @@ struct Change<'v> {
     old: &'v dyn PartialReflect,
     new: &'v dyn PartialReflect,
     ty: ValueType<'v>,
+    /// The path below the field to one that is written even if it stays the same.
+    forced: Option<&'v [Access<'static>]>,
 }
 
 impl Writer {
     fn component(
         &self,
         node: &mut SceneNode,
-        old: &Found,
-        new: &dyn PartialReflect,
-        ty: ValueType<'_>,
+        entries: &[usize],
+        change: Change<'_>,
         names_variant: impl Fn(&BsnType) -> bool,
     ) -> Result<(), EditSceneError> {
-        let entries = old.entries();
+        let Change { new, ty, .. } = change;
         let last = *entries.last().expect("a part has an entry");
-        let change = Change {
-            old: old.value(),
-            new,
-            ty,
-        };
         if let (ReflectRef::Enum(old), ReflectRef::Enum(new)) =
             (change.old.reflect_ref(), new.reflect_ref())
         {
@@ -837,6 +898,9 @@ impl Writer {
         }
         for index in items.len()..index {
             if let Some(value) = child(Some(whole.new), &Access::TupleIndex(index)) {
+                if is_unknown(value) {
+                    return Err(EditSceneError::AfterUnknown(index));
+                }
                 items.push(whole.ty.field(whole.new, index).write(value)?.into());
             }
         }
@@ -846,15 +910,19 @@ impl Writer {
 
     /// The text for a field that is not written yet.
     fn missing(&self, change: Change<'_>) -> Result<BsnValue, EditSceneError> {
-        let Change { old, new, ty } = change;
+        let Change { old, new, ty, .. } = change;
         if self.missing == Missing::Changes
             && let Some(name) = ty.name(new)
         {
+            let changes = |name: String| {
+                let mut value = BsnValue::Type(BsnType::path([name]));
+                self.value(&mut value, change)?;
+                Ok(value)
+            };
             match (old.reflect_ref(), new.reflect_ref()) {
-                (_, ReflectRef::Struct(_)) => {
-                    let mut value = BsnValue::Type(BsnType::path([name]));
-                    self.value(&mut value, change)?;
-                    return Ok(value);
+                (_, ReflectRef::Struct(_)) => return changes(name),
+                (ReflectRef::TupleStruct(_), ReflectRef::TupleStruct(_)) => {
+                    return ty.write(new).or_else(|_| changes(name));
                 }
                 (ReflectRef::Enum(old), ReflectRef::Enum(new))
                     if old.variant_name() != new.variant_name() && !ty.is_option(change.new) =>
@@ -871,7 +939,7 @@ impl Writer {
 
     /// Changes a value that is written already, and keeps the parts of it that stay the same.
     fn value(&self, value: &mut BsnValue, change: Change<'_>) -> Result<(), EditSceneError> {
-        let Change { old, new, ty } = change;
+        let Change { old, new, ty, .. } = change;
         match (value, old.reflect_ref(), new.reflect_ref()) {
             (value, ReflectRef::Enum(old), ReflectRef::Enum(_))
                 if old.variant_name() == "Some"
@@ -915,7 +983,16 @@ impl Writer {
     ) -> Result<(), EditSceneError> {
         for (item, (old, new)) in items.iter_mut().zip(values) {
             if !is_same(old, new) {
-                self.value(item, Change { old, new, ty })?;
+                let forced = None;
+                self.value(
+                    item,
+                    Change {
+                        old,
+                        new,
+                        ty,
+                        forced,
+                    },
+                )?;
             }
         }
         Ok(())
@@ -923,7 +1000,7 @@ impl Writer {
 }
 
 impl<'v> Change<'v> {
-    /// The fields that differ, of a struct or of two enums with the same variant.
+    /// The fields that are written, of a struct or of two enums with the same variant.
     fn fields(self) -> Result<Vec<(Access<'v>, Change<'v>)>, UnwritableValue> {
         let (ty, new) = (self.ty, self.new);
         let len = match new.reflect_ref() {
@@ -942,12 +1019,16 @@ impl<'v> Change<'v> {
                 Some(name) => Access::Field(name.to_string().into()),
                 None => Access::TupleIndex(index),
             };
+            let forced = self.forced.and_then(|path| path.split_first());
+            let forced = forced.filter(|(first, _)| **first == access);
             let field = Change {
                 old: child(Some(self.old), &access)?,
                 new: child(Some(new), &access)?,
                 ty: ty.field(new, index),
+                forced: forced.map(|(_, path)| path),
             };
-            (!is_same(field.old, field.new)).then_some((access, field))
+            let is_changed = field.forced.is_some() || !is_same(field.old, field.new);
+            is_changed.then_some((access, field))
         };
         Ok((0..len).filter_map(field).collect())
     }

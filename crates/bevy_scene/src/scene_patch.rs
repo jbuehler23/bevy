@@ -4,6 +4,7 @@ use crate::{
 };
 use alloc::sync::Arc;
 use bevy_asset::{Asset, AssetServer, Assets, Handle, LoadFromPath, UntypedHandle};
+use bevy_bsn::types::BsnRoot;
 use bevy_derive::{Deref, DerefMut};
 use bevy_ecs::{
     bundle::BundleScratch,
@@ -27,6 +28,8 @@ pub struct ScenePatch {
     // TODO: consider breaking this out to prevent mutating asset events when resolved. Assets as Entities will enable this!
     // TODO: This Arc exists to allow nested ResolvedSceneRoot::apply when borrowing cached ScenePatch assets (see the ResolvedSceneRoot::apply implementation).
     pub resolved: Option<Arc<ResolvedSceneRoot>>,
+    /// The BSN of a `.bsn` file, if it was loaded with [`UnresolvedEntries::LeaveOut`](crate::UnresolvedEntries::LeaveOut).
+    pub bsn: Option<Arc<BsnRoot>>,
 }
 
 impl ScenePatch {
@@ -49,6 +52,7 @@ impl ScenePatch {
             scene: Some(Box::new(scene)),
             dependencies,
             resolved: None,
+            bsn: None,
         }
     }
 

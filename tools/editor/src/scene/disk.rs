@@ -228,3 +228,9 @@ pub fn keep_mine(world: &mut World, scene: Entity, saves: bool) {
         save_scene(world, scene);
     }
 }
+
+impl From<bevy::editor::scene_document::RefusedEdit> for Problem {
+    fn from(refused: bevy::editor::scene_document::RefusedEdit) -> Self {
+        Self::new("The scene cannot be saved".to_string(), refused.0)
+    }
+}

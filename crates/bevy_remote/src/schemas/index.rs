@@ -21,6 +21,9 @@ use crate::schemas::{
 
 const REF_PREFIX: &str = "#/";
 
+/// The largest number of fields of a type. A `fieldIndex` above it is ignored.
+const MAX_FIELDS: usize = 4096;
+
 /// A set of [`JsonSchemaBevyType`] schemas indexed by type path, resolving `$ref`s between them.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct SchemaRegistry {
@@ -110,7 +113,8 @@ impl SchemaRegistry {
 }
 
 fn field_index(value: &Value) -> Option<usize> {
-    usize::try_from(value.get("fieldIndex")?.as_u64()?).ok()
+    let index = usize::try_from(value.get("fieldIndex")?.as_u64()?).ok()?;
+    (index < MAX_FIELDS).then_some(index)
 }
 
 fn annotations(value: &Value) -> Option<SchemaAnnotations> {

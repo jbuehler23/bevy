@@ -1,13 +1,20 @@
-use crate::{scene_root, InSceneList, SceneNode};
-use alloc::{string::String, sync::Arc, vec::Vec};
+use crate::{scene_root, InSceneList, SceneDocument, SceneNode};
+use alloc::{
+    string::{String, ToString},
+    sync::Arc,
+    vec::Vec,
+};
+use bevy_bsn::{parse_stream::MAX_NESTING, print::PrintError, types::BsnRoot};
 use bevy_ecs::{
     change_detection::{DetectChanges, Tick},
     entity::{EntityHashMap, EntityHashSet},
     lifecycle::HookContext,
     prelude::*,
+    system::SystemChangeTick,
     world::DeferredWorld,
 };
 use core::mem;
+use thiserror::Error;
 
 /// The steps of an open scene that can be undone and redone, on its root. It is dropped with the
 /// scene.
@@ -23,19 +30,35 @@ pub struct SceneHistory {
     position: usize,
     /// The position at which the scene was saved, while it can be reached.
     saved: Option<usize>,
-    /// The interaction that the last step belongs to, while it goes on.
-    gesture: Option<(Entity, String)>,
+    /// The interactions that go on, and the position of the step of each.
+    gestures: Vec<(Gesture, usize)>,
     /// The scene as it was after the last edit.
     known: Option<Snapshot>,
     /// The scene as it was before each edit that is being made now.
     editing: Vec<Snapshot>,
+    /// The entities that were taken out of the scene during the edit that is being made now.
+    detached: Vec<Entity>,
+}
+
+/// The entity and the name of an interaction, see [`SceneEdit::in_gesture`].
+type Gesture = (Entity, String);
+
+/// Why [`edit_scene`] took back an edit: the scene could not be saved and opened again after it.
+#[derive(Error, Clone, Debug, PartialEq, Eq)]
+#[error("The scene could not be saved after this: {0}")]
+pub struct RefusedEdit(pub String);
+
+impl From<RefusedEdit> for String {
+    fn from(refused: RefusedEdit) -> Self {
+        refused.to_string()
+    }
 }
 
 /// What an edit of a scene is called, and which interaction it is part of. See [`edit_scene`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SceneEdit {
     label: String,
-    gesture: Option<(Entity, String)>,
+    gesture: Option<Gesture>,
 }
 
 impl SceneEdit {
@@ -47,8 +70,9 @@ impl SceneEdit {
         }
     }
 
-    /// Adds the edit to the step before it if that has the same `entity` and `gesture`, so that a
-    /// drag is one step. The step ends at any other edit and with [`end_scene_gesture`].
+    /// Adds the edit to the step that has the same `entity` and `gesture`, so that a drag is one step.
+    /// Another gesture can go on at the same time if it changes other entities. The step ends at an
+    /// edit without a gesture and with [`end_scene_gesture`].
     pub fn in_gesture(mut self, entity: Entity, gesture: impl Into<String>) -> Self {
         self.gesture = Some((entity, gesture.into()));
         self
@@ -89,11 +113,15 @@ struct NodeState {
     node: SceneNode,
     /// The entities in the scene lists, sorted by their list.
     children: Vec<(usize, Entity)>,
+    /// The [`Bsn::nesting`](bevy_bsn::types::Bsn::nesting) of the node.
+    nesting: usize,
 }
 
 #[derive(Clone)]
 struct Snapshot {
     nodes: EntityHashMap<Arc<NodeState>>,
+    /// The [`Bsn::nesting`](bevy_bsn::types::Bsn::nesting) of the whole scene.
+    nesting: usize,
     tick: Tick,
 }
 
@@ -103,9 +131,10 @@ impl Default for SceneHistory {
             steps: Vec::new(),
             position: 0,
             saved: Some(0),
-            gesture: None,
+            gestures: Vec::new(),
             known: None,
             editing: Vec::new(),
+            detached: Vec::new(),
         }
     }
 }
@@ -128,7 +157,8 @@ impl SceneHistory {
     }
 
     /// Whether the scene is another one than when it was opened or [`mark_scene_saved`] was called.
-    /// Undoing back to that point counts as saved.
+    /// Undoing back to that point counts as saved. A change that was made without [`edit_scene`] counts
+    /// from the next update of the app on.
     pub fn is_unsaved(&self) -> bool {
         self.saved != Some(self.position)
     }
@@ -160,25 +190,47 @@ impl SceneHistory {
         if self.saved > Some(self.position) {
             self.saved = None;
         }
-        let continues = edit.gesture.is_some() && self.gesture == edit.gesture;
-        self.gesture = edit.gesture;
-        match self.steps.last_mut() {
-            Some(last) if continues => {
-                unused.extend(last.changes.iter().map(|change| change.entity));
-                last.add(changes, selected);
-                if last.changes.is_empty() {
-                    self.steps.pop();
-                    self.gesture = None;
+        let continued = self.continued(&edit, &changes);
+        if edit.gesture.is_none() {
+            self.gestures.clear();
+        }
+        match continued {
+            Some(index) => {
+                let step = &mut self.steps[index];
+                unused.extend(step.changes.iter().map(|change| change.entity));
+                step.add(changes, selected);
+                if step.changes.is_empty() {
+                    self.steps.remove(index);
+                    self.gestures.retain(|(_, step)| *step != index);
+                    for (_, step) in &mut self.gestures {
+                        *step -= usize::from(*step > index);
+                    }
                 }
             }
-            _ => self.steps.push(Step {
-                label: edit.label,
-                changes,
-                selected,
-            }),
+            None => {
+                if let Some(gesture) = edit.gesture {
+                    self.gestures.retain(|(known, _)| *known != gesture);
+                    self.gestures.push((gesture, self.steps.len()));
+                }
+                self.steps.push(Step {
+                    label: edit.label,
+                    changes,
+                    selected,
+                });
+            }
         }
         self.position = self.steps.len();
         self.despawn_unused(world, unused);
+    }
+
+    /// The step that an edit is added to: that of its gesture, unless a later step changes one of the
+    /// same entities.
+    fn continued(&self, edit: &SceneEdit, changes: &[Change]) -> Option<usize> {
+        let gesture = edit.gesture.as_ref()?;
+        let (_, index) = self.gestures.iter().find(|(known, _)| known == gesture)?;
+        let later = entities_of(self.steps.get(index + 1..)?);
+        let mut changes = changes.iter();
+        (!changes.any(|change| later.contains(&change.entity))).then_some(*index)
     }
 
     /// Despawns those of `entities` that are not in the scene and that no step can bring back.
@@ -190,6 +242,33 @@ impl SceneHistory {
             if !self.is_known(entity)
                 && let Ok(entity) = world.get_entity_mut(entity)
             {
+                entity.despawn();
+            }
+        }
+    }
+
+    /// Despawns those of `detached`, and of the entities below them, that no step can bring back.
+    fn despawn_detached(&self, world: &mut World, detached: Vec<Entity>) {
+        let mut unused = Vec::new();
+        let mut open = detached;
+        let kept = entities_of(&self.steps);
+        while let Some(entity) = open.pop() {
+            let Ok(entity_ref) = world.get_entity(entity) else {
+                continue;
+            };
+            let is_part = entity_ref.contains::<SceneNode>();
+            if !is_part || self.is_known(entity) || scene_root(world, entity).is_some() {
+                continue;
+            }
+            if kept.contains(&entity) {
+                world.entity_mut(entity).remove::<ChildOf>();
+                continue;
+            }
+            open.extend(world.get::<Children>(entity).into_iter().flatten());
+            unused.push(entity);
+        }
+        for entity in unused {
+            if let Ok(entity) = world.get_entity_mut(entity) {
                 entity.despawn();
             }
         }
@@ -243,6 +322,7 @@ impl SceneHistory {
         }
         self.known = Some(Snapshot {
             nodes: mem::take(nodes),
+            nesting: 0,
             tick: next_tick(world),
         });
         changed.sort_unstable();
@@ -295,8 +375,9 @@ impl Snapshot {
     fn take(world: &mut World, root: Entity, old: Option<&Snapshot>) -> Self {
         let now = world.change_tick();
         let mut nodes = EntityHashMap::default();
-        let mut open = Vec::from([root]);
-        while let Some(entity) = open.pop() {
+        let mut nesting = 0;
+        let mut open = Vec::from([(root, 0)]);
+        while let Some((entity, depth)) = open.pop() {
             let Some(node) = world
                 .get_entity(entity)
                 .ok()
@@ -305,7 +386,7 @@ impl Snapshot {
                 continue;
             };
             let children = placed_children(world, entity);
-            open.extend(children.iter().map(|(_, child)| *child));
+            open.extend(children.iter().map(|(_, child)| (*child, depth + 1)));
             let same = old.and_then(|old| {
                 old.nodes.get(&entity).filter(|state| {
                     let is_changed = node.last_changed().is_newer_than(old.tick, now);
@@ -316,12 +397,15 @@ impl Snapshot {
                 Arc::new(NodeState {
                     node: SceneNode::clone(&node),
                     children,
+                    nesting: node.nesting(),
                 })
             });
+            nesting = nesting.max(depth + state.nesting);
             nodes.insert(entity, state);
         }
         Self {
             nodes,
+            nesting,
             tick: next_tick(world),
         }
     }
@@ -454,6 +538,57 @@ fn despawn_unused_entities(mut world: DeferredWorld, context: HookContext) {
     }
 }
 
+/// Notes a change that was made without [`edit_scene`], so that [`SceneHistory::is_unsaved`] knows.
+pub(crate) fn find_direct_changes(
+    changed: Query<
+        (
+            Entity,
+            Ref<SceneNode>,
+            Option<Ref<Children>>,
+            Option<Ref<InSceneList>>,
+        ),
+        Or<(Changed<SceneNode>, Changed<Children>, Changed<InSceneList>)>,
+    >,
+    mut emptied: RemovedComponents<Children>,
+    nodes: Query<(), With<SceneNode>>,
+    parents: Query<&ChildOf>,
+    scenes: Query<&SceneHistory, With<SceneDocument>>,
+    ticks: SystemChangeTick,
+    mut commands: Commands,
+) {
+    let changed = changed.iter().filter_map(|(entity, node, children, list)| {
+        let root = parents.root_ancestor(entity);
+        let known = scenes.get(root).ok()?.known.as_ref()?.tick;
+        let is_new = |tick: Tick| tick.is_newer_than(known, ticks.this_run());
+        let is_changed = is_new(node.last_changed())
+            || children.is_some_and(|children| is_new(children.last_changed()))
+            || list.is_some_and(|list| is_new(list.last_changed()));
+        is_changed.then_some(root)
+    });
+    let emptied = emptied.read().filter(|entity| nodes.contains(*entity));
+    let emptied = emptied.map(|entity| parents.root_ancestor(entity));
+    let roots = changed.chain(emptied).collect::<EntityHashSet>();
+    for root in roots.into_iter().filter(|root| scenes.contains(*root)) {
+        commands.queue(move |world: &mut World| {
+            if world.get::<SceneNode>(root).is_some() {
+                let mut history = take_out(world, root);
+                history.catch_up(world, root);
+                put_back(world, root, history);
+            }
+        });
+    }
+}
+
+/// Keeps `entity`, which was taken out of the scene of `root`, in mind until the edit that is being
+/// made ends.
+pub(crate) fn note_detached(world: &mut World, root: Entity, entity: Entity) {
+    if let Some(mut history) = world.get_mut::<SceneHistory>(root)
+        && !history.editing.is_empty()
+    {
+        history.detached.push(entity);
+    }
+}
+
 /// Takes the history out while the world is changed. [`put_back`] has to follow.
 fn take_out(world: &mut World, root: Entity) -> SceneHistory {
     let mut root = world.entity_mut(root);
@@ -474,14 +609,14 @@ fn put_back(world: &mut World, root: Entity, history: SceneHistory) {
 }
 
 /// Changes the open scene that `entity` is part of, and adds one step to its [`SceneHistory`] for all
-/// that `change` does to it. If `change` fails, what it did to the scene is taken back and there is no
-/// step.
+/// that `change` does to it. If `change` fails, or if the scene has no text that can be read again
+/// afterwards, what it did to the scene is taken back and there is no step.
 ///
 /// An edit inside of another one becomes part of the step of the outer one. If it fails, only what it
 /// did itself is taken back. Changes to anything but the scene are not kept in a step.
 ///
 /// If `entity` is not part of an open scene, `change` only runs.
-pub fn edit_scene<R, E>(
+pub fn edit_scene<R, E: From<RefusedEdit>>(
     world: &mut World,
     entity: Entity,
     edit: SceneEdit,
@@ -499,7 +634,7 @@ pub fn edit_scene<R, E>(
     history.editing.extend(history.known.clone());
     put_back(world, root, history);
 
-    let result = change(world);
+    let mut result = change(world);
     world.flush();
 
     if world.get::<SceneNode>(root).is_none() {
@@ -512,6 +647,11 @@ pub fn edit_scene<R, E>(
         return result;
     };
     let changes = changes(&before, &after);
+    if result.is_ok()
+        && let Err(error) = check_text(&before, &after, &changes)
+    {
+        result = Err(RefusedEdit(error.to_string()).into());
+    }
     history.known = Some(after);
     if result.is_err() {
         let added = changes.iter().filter(|change| change.before.is_none());
@@ -528,8 +668,32 @@ pub fn edit_scene<R, E>(
         let selected = selected_before.zip(selected(world)).map(<[_; 2]>::from);
         history.push(world, edit, changes, selected);
     }
+    if history.editing.is_empty() {
+        let detached = mem::take(&mut history.detached);
+        history.despawn_detached(world, detached);
+    }
     put_back(world, root, history);
     result
+}
+
+/// Checks that the changed entities can be printed, and that the scene is not nested too deep. An
+/// entity that could not be printed before does not have to be.
+fn check_text(before: &Snapshot, after: &Snapshot, changes: &[Change]) -> Result<(), PrintError> {
+    if after.nesting > MAX_NESTING && after.nesting > before.nesting {
+        return Err(PrintError::TooDeep);
+    }
+    for change in changes {
+        let print = |state: &Option<Arc<NodeState>>| match state {
+            Some(state) => BsnRoot(state.node.0.clone()).to_text().map(|_| ()),
+            None => Ok(()),
+        };
+        if let Err(error) = print(&change.after)
+            && print(&change.before).is_ok()
+        {
+            return Err(error);
+        }
+    }
+    Ok(())
 }
 
 /// Takes back the last step of the scene that `root` is the root of. Returns `None` if there is none,
@@ -550,7 +714,7 @@ fn travel(world: &mut World, root: Entity, back: bool) -> Option<SceneTravel> {
     }
     let mut history = take_out(world, root);
     history.catch_up(world, root);
-    history.gesture = None;
+    history.gestures.clear();
     let index = match back {
         true => history.position.checked_sub(1),
         false => Some(history.position),
@@ -584,9 +748,9 @@ fn travel(world: &mut World, root: Entity, back: bool) -> Option<SceneTravel> {
 /// [`SceneEdit::in_gesture`].
 pub fn end_scene_gesture(world: &mut World, root: Entity) {
     if let Some(mut history) = world.get_mut::<SceneHistory>(root)
-        && history.gesture.is_some()
+        && !history.gestures.is_empty()
     {
-        history.gesture = None;
+        history.gestures.clear();
     }
 }
 
@@ -597,7 +761,7 @@ pub fn mark_scene_saved(world: &mut World, root: Entity) {
     }
     let mut history = take_out(world, root);
     history.catch_up(world, root);
-    history.gesture = None;
+    history.gestures.clear();
     history.saved = Some(history.position);
     put_back(world, root, history);
 }

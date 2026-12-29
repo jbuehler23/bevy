@@ -4,22 +4,24 @@ use crate::{
 };
 use alloc::{
     boxed::Box,
+    format,
     string::{String, ToString},
     sync::Arc,
     vec::Vec,
 };
-use bevy_asset::{AssetServer, Assets, Handle, LoadState};
-use bevy_bsn::types::{BsnEntry, BsnFields, BsnScene, BsnType, Location, Path};
+use bevy_asset::{AssetId, AssetPath, AssetServer, Assets, Handle, LoadState};
+use bevy_bsn::types::{BsnEntry, BsnFields, BsnScene, BsnType, Commented, Location, Path};
 use bevy_ecs::{
     name::Name,
     prelude::*,
     reflect::{AppTypeRegistry, ReflectFromTemplate, ReflectRelationshipTarget},
     template::ErasedTemplate,
 };
+use bevy_platform::collections::HashSet;
 use bevy_reflect::{Reflect, ReflectFromPtr, TypeRegistry};
 use bevy_scene::{
-    BsnConverter, DynamicSceneError, DynamicSceneErrorKind, ResolveContext, ResolveSceneError,
-    ResolvedScene, ResolvedSceneRoot, Scene, ScenePatch,
+    find_include_cycle, BsnConverter, DynamicSceneError, DynamicSceneErrorKind, ResolveContext,
+    ResolveSceneError, ResolvedScene, ResolvedSceneRoot, Scene, ScenePatch,
 };
 use core::any::TypeId;
 
@@ -42,6 +44,9 @@ pub(crate) struct Include {
     pub handle: Option<Handle<ScenePatch>>,
     /// The scene as it was when it was last loaded without an error.
     pub scene: Option<Arc<ResolvedSceneRoot>>,
+    /// The entries for the entity itself in `scene` and in the scenes that it includes, in the order
+    /// they are applied.
+    pub entries: Arc<Vec<Commented<BsnEntry>>>,
     pub failure: Option<String>,
 }
 
@@ -72,9 +77,80 @@ impl Include {
             {
                 Some("A scene that this scene includes cannot be loaded".to_string())
             }
+            _ if loaded.is_none() => find_cycle(handle.id(), patches, &mut HashSet::default())
+                .map(|cycle| format!("The scene includes itself: {cycle}")),
             _ => None,
         };
         (loaded.or_else(|| self.scene.clone()), failure)
+    }
+
+    /// Looks up the loaded scene again.
+    pub fn update(&mut self, assets: &AssetServer, patches: &Assets<ScenePatch>) {
+        let (scene, failure) = self.look_up(assets, patches);
+        if !self.is_same_scene(&scene)
+            && let Some(handle) = &self.handle
+        {
+            let mut entries = Vec::new();
+            included_entries(handle.id(), assets, patches, &mut entries);
+            self.entries = Arc::new(entries);
+        }
+        self.scene = scene;
+        self.failure = failure;
+    }
+}
+
+/// Finds a scene that includes itself among the one with this id and those that it includes.
+fn find_cycle(
+    id: AssetId<ScenePatch>,
+    patches: &Assets<ScenePatch>,
+    visited: &mut HashSet<AssetId<ScenePatch>>,
+) -> Option<String> {
+    if !visited.insert(id) {
+        return None;
+    }
+    find_include_cycle(id, patches).or_else(|| {
+        let mut included = patches.get(id)?.dependencies.iter();
+        included.find_map(|handle| find_cycle(handle.id().try_typed().ok()?, patches, visited))
+    })
+}
+
+fn included_entries(
+    id: AssetId<ScenePatch>,
+    assets: &AssetServer,
+    patches: &Assets<ScenePatch>,
+    entries: &mut Vec<Commented<BsnEntry>>,
+) {
+    let Some(bsn) = patches.get(id).and_then(|patch| patch.bsn.as_ref()) else {
+        return;
+    };
+    let include = bsn.0.entries.first().and_then(|entry| match &entry.node {
+        BsnEntry::CachedScene(BsnScene::Asset(path)) => AssetPath::try_parse(&path.0).ok(),
+        _ => None,
+    });
+    if let Some(handle) = include.and_then(|path| assets.get_handle::<ScenePatch>(path)) {
+        included_entries(handle.id(), assets, patches, entries);
+    }
+    let own = bsn.0.entries.iter();
+    let own = own.filter(|entry| matches!(entry.node, BsnEntry::FromTemplatePatch(_)));
+    entries.extend(own.cloned());
+}
+
+/// What the entries of a node are applied to.
+#[derive(Clone, Copy)]
+pub(crate) enum Base<'a> {
+    /// The default of each type.
+    Default,
+    /// The values from an included scene.
+    Included(&'a [Commented<BsnEntry>]),
+    /// The values from an included scene that is not loaded.
+    Unknown,
+}
+
+pub(crate) fn base_of<'a>(node: &SceneNode, include: Option<&'a Include>) -> Base<'a> {
+    match include {
+        _ if include_path(node).is_none() => Base::Default,
+        Some(include) if include.scene.is_some() => Base::Included(&include.entries),
+        _ => Base::Unknown,
     }
 }
 
@@ -121,7 +197,7 @@ pub(crate) fn resolve(world: &World, node: &SceneNode, include: Option<&Include>
     };
     let registry = registry.read();
     let mut context = ResolveContext { assets, patches };
-    let (described, mut mistakes) = described_parts(world, &registry, node);
+    let (described, mut mistakes) = described_parts(world, &registry, node, include);
     let is_described = |entry: usize| {
         let mut parts = described.iter();
         parts.any(|part| part.entries.contains(&entry))
@@ -153,6 +229,7 @@ fn described_parts(
     world: &World,
     registry: &TypeRegistry,
     node: &SceneNode,
+    include: Option<&Include>,
 ) -> (Vec<DescribedPart>, Vec<SceneProblem>) {
     let mut problems = Vec::new();
     let mut found: Vec<(&str, Vec<usize>)> = Vec::new();
@@ -187,7 +264,8 @@ fn described_parts(
     let parts = found
         .into_iter()
         .filter_map(|(type_path, entries)| {
-            let (part, mistakes) = read_component(types, node, entries, types.get(type_path)?);
+            let (base, ty) = (base_of(node, include), types.get(type_path)?);
+            let (part, mistakes) = read_component(types, node, entries, ty, base);
             problems.extend(mistakes.into_iter().map(|(entry, (location, message))| {
                 SceneProblem {
                     entry,

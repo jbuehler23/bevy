@@ -1,9 +1,9 @@
 use super::*;
 
-type Done = Result<(), ()>;
+type Done = Result<(), String>;
 
 impl Fixture {
-    fn step(&mut self, label: &str, change: impl FnOnce(&mut World, Entity)) {
+    pub(super) fn step(&mut self, label: &str, change: impl FnOnce(&mut World, Entity)) {
         let root = self.root();
         edit_scene(self.world(), root, SceneEdit::new(label), |world| {
             change(world, root);
@@ -20,12 +20,12 @@ impl Fixture {
             .unwrap()
     }
 
-    fn undo(&mut self) -> Option<SceneTravel> {
+    pub(super) fn undo(&mut self) -> Option<SceneTravel> {
         let root = self.root();
         undo_scene_edit(self.world(), root)
     }
 
-    fn redo(&mut self) -> Option<SceneTravel> {
+    pub(super) fn redo(&mut self) -> Option<SceneTravel> {
         let root = self.root();
         redo_scene_edit(self.world(), root)
     }
@@ -189,9 +189,9 @@ fn a_failed_edit_leaves_nothing_behind() {
         rename(world, well, "Spring");
         duplicate_scene_entity(world, well).unwrap();
         world.despawn(well);
-        Err::<(), _>("broken")
+        Done::Err("broken".into())
     });
-    assert_eq!(failed, Err("broken"));
+    assert_eq!(failed, Err("broken".into()));
     assert_eq!(fixture.text(root), SCENE);
     assert_eq!(fixture.labels(), (vec![], 0));
     assert_eq!(fixture.count::<SceneNode>(), nodes);
@@ -213,7 +213,7 @@ fn an_edit_inside_of_another_is_part_of_it() {
         assert!(kept.is_ok());
         let failed = edit_scene(world, root, inner, |world| {
             rename(world, well, "Lake");
-            Done::Err(())
+            Done::Err("broken".into())
         });
         assert!(failed.is_err());
         assert_eq!(undo_scene_edit(world, root), None);
@@ -376,10 +376,96 @@ fn a_problem_of_a_pasted_entity_has_no_line_in_the_file() {
     assert!(fixture.world().get::<SceneProblems>(root).is_none());
 }
 
-struct Dice(u64);
+#[test]
+fn gestures_that_go_on_at_the_same_time_are_one_step_each() {
+    let mut fixture = Fixture::new(&[]);
+    let root = fixture.open(SCENE);
+    let gate = fixture.scene("Gate");
+    let before = fixture.text(root);
+    for number in 0..20 {
+        fixture.set_health(
+            SceneEdit::new("Health").in_gesture(root, "health"),
+            number as f32,
+        );
+        let edit = SceneEdit::new("Pair").in_gesture(gate, "pair");
+        edit_scene(fixture.world(), gate, edit, |world| {
+            edit_component(world, gate, TypeId::of::<Pair>(), |value| {
+                value.downcast_mut::<Pair>().unwrap().0 = number + 10;
+            })
+        })
+        .unwrap();
+    }
+    let after = fixture.text(root);
+    assert_eq!(fixture.labels(), (vec!["Health".into(), "Pair".into()], 2));
+    fixture.undo().unwrap();
+    fixture.undo().unwrap();
+    assert_eq!(fixture.text(root), before);
+    fixture.redo().unwrap();
+    fixture.redo().unwrap();
+    assert_eq!(fixture.text(root), after);
+}
+
+#[test]
+fn a_change_without_a_step_is_unsaved() {
+    let mut fixture = Fixture::new(&[]);
+    let root = fixture.open(SCENE);
+    assert!(!fixture.history().is_unsaved());
+    let mut node = fixture.world().get_mut::<SceneNode>(root).unwrap();
+    node.entries.remove(1);
+    fixture.app.update();
+    assert!(fixture.history().is_unsaved());
+    fixture.undo().unwrap();
+    assert!(!fixture.history().is_unsaved());
+
+    let well = fixture.scene("Well");
+    let bucket = fixture.scene("Bucket");
+    detach_scene_entity(fixture.world(), bucket).unwrap();
+    fixture.app.update();
+    assert!(fixture.history().is_unsaved());
+    fixture.undo().unwrap();
+    assert_eq!(fixture.text(root), SCENE);
+    assert_eq!(
+        scene_place(fixture.app.world(), bucket).unwrap().parent,
+        well
+    );
+    fixture.update();
+    assert_eq!(fixture.labels().1, 0);
+}
+
+#[test]
+fn an_entity_added_and_removed_in_one_edit_is_despawned() {
+    let mut fixture = Fixture::new(&[]);
+    let root = fixture.open(SCENE);
+    let count = fixture.count::<SceneNode>();
+    let (gate, well) = (fixture.scene("Gate"), fixture.scene("Well"));
+    fixture.step("Copy", |world, _| {
+        let copy = duplicate_scene_entity(world, well).unwrap();
+        remove_scene_entity(world, copy);
+    });
+    assert_eq!(fixture.count::<SceneNode>(), count);
+    assert_eq!(fixture.labels().1, 0);
+
+    fixture.step("Put Away", |world, _| {
+        let copy = duplicate_scene_entity(world, well).unwrap();
+        let list = children_list(world, copy).unwrap();
+        let place = ScenePlace {
+            parent: copy,
+            list,
+            index: 0,
+        };
+        move_scene_entity(world, gate, place).unwrap();
+        remove_scene_entity(world, copy);
+    });
+    assert_eq!(fixture.count::<SceneNode>(), count);
+    fixture.undo().unwrap();
+    assert_eq!(fixture.text(root), SCENE);
+    assert_eq!(fixture.scene("Gate"), gate);
+}
+
+pub(super) struct Dice(pub(super) u64);
 
 impl Dice {
-    fn roll(&mut self, sides: usize) -> usize {
+    pub(super) fn roll(&mut self, sides: usize) -> usize {
         self.0 ^= self.0 << 13;
         self.0 ^= self.0 >> 7;
         self.0 ^= self.0 << 17;
@@ -398,7 +484,7 @@ fn nodes_in(world: &World, root: Entity) -> Vec<Entity> {
     found
 }
 
-fn random_change(world: &mut World, root: Entity, dice: &mut Dice, number: usize) {
+pub(super) fn random_change(world: &mut World, root: Entity, dice: &mut Dice, number: usize) {
     let nodes = nodes_in(world, root);
     let entity = nodes[dice.roll(nodes.len())];
     match dice.roll(7) {

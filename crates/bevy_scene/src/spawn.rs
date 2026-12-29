@@ -746,8 +746,8 @@ fn reload_including_scenes(
     }
 }
 
-/// Returns the paths that lead from the given scene back to itself, if it includes itself.
-fn find_include_cycle(id: AssetId<ScenePatch>, patches: &Assets<ScenePatch>) -> Option<String> {
+/// Returns the paths that lead from the given scene back to itself, if it includes itself. Such a scene is never resolved.
+pub fn find_include_cycle(id: AssetId<ScenePatch>, patches: &Assets<ScenePatch>) -> Option<String> {
     fn visit(
         id: AssetId<ScenePatch>,
         target: AssetId<ScenePatch>,

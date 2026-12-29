@@ -3,7 +3,7 @@ use bevy::{
         leave_all_documents,
         scene_document::{
             children_list, edit_component, edit_scene, paste_scene_text, preview_of,
-            undo_scene_edit, PasteError, SceneEdit, ScenePlace,
+            undo_scene_edit, SceneEdit, ScenePlace,
         },
         CloseDocument, OpenFile, PlaceFile, ProjectFilesPlugin, Quit, SaveDocument,
     },
@@ -704,20 +704,17 @@ fn a_scene_that_would_not_open_again_is_not_saved() {
     let (mut app, folder) = scene_app();
     open(&mut app, "room.bsn");
     let room = scene(&mut app).unwrap();
-    edit_scene(app.world_mut(), room, SceneEdit::new("Nest"), |world| {
-        let mut parent = room;
-        for _ in 0..50 {
-            let list = children_list(world, parent).unwrap();
-            let place = ScenePlace {
-                parent,
-                list,
-                index: 0,
-            };
-            parent = paste_scene_text(world, "#Deep", place)?;
-        }
-        Ok::<(), PasteError>(())
-    })
-    .unwrap();
+    let world = app.world_mut();
+    let mut parent = room;
+    for _ in 0..50 {
+        let list = children_list(world, parent).unwrap();
+        let place = ScenePlace {
+            parent,
+            list,
+            index: 0,
+        };
+        parent = paste_scene_text(world, "#Deep", place).unwrap();
+    }
     save(&mut app);
     let problem = file_problem(&app).unwrap();
     assert_eq!(problem.message, "room.bsn cannot be saved");
