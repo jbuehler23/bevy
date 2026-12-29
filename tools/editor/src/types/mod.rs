@@ -13,9 +13,13 @@ mod worker;
 mod tests;
 
 use bevy::{
-    editor::{EditorMenuAppExt, EditorMenuEntry, EditorMenus, EditorShellAppExt, EditorStatusItem},
+    editor::{
+        scene_document::SceneTypes, EditorMenuAppExt, EditorMenuEntry, EditorMenus,
+        EditorShellAppExt, EditorStatusItem,
+    },
     feathers::display::caption,
     operations::prelude::*,
+    platform::sync::Arc,
     prelude::*,
     remote::schemas::index::SchemaRegistry,
 };
@@ -40,7 +44,7 @@ impl Plugin for ProjectTypesPlugin {
             .add_editor_status_item("project.build", EditorStatusItem::right(-10, build_status))
             .add_systems(Startup, start_worker)
             .add_systems(PreUpdate, read_reports.run_if(resource_exists::<Worker>))
-            .add_systems(Update, show_build_status);
+            .add_systems(Update, (show_build_status, describe_scene_types));
         panel::build(app);
         problems::build(app);
     }
@@ -50,7 +54,7 @@ impl Plugin for ProjectTypesPlugin {
 #[derive(Resource, Default)]
 pub struct ProjectTypes {
     /// The last good answer, or `None` until there is one.
-    pub types: Option<SchemaRegistry>,
+    pub types: Option<Arc<SchemaRegistry>>,
     /// What went wrong with the last build. Empty after a good one.
     pub problems: Vec<Problem>,
     /// What the background build is doing.
@@ -61,7 +65,7 @@ pub struct ProjectTypes {
 
 impl ProjectTypes {
     fn set_types(&mut self, types: SchemaRegistry) {
-        self.types = Some(types);
+        self.types = Some(Arc::new(types));
         self.revision += 1;
     }
 }
@@ -114,6 +118,16 @@ fn read_reports(worker: Res<Worker>, mut project_types: ResMut<ProjectTypes>) {
                 project_types.activity = Activity::Failed;
             }
         }
+    }
+}
+
+/// Lets the open scene use the types of the project.
+fn describe_scene_types(types: Res<ProjectTypes>, mut shown: Local<u32>, mut commands: Commands) {
+    if *shown != types.revision
+        && let Some(described) = &types.types
+    {
+        *shown = types.revision;
+        commands.insert_resource(SceneTypes::new(described.clone()));
     }
 }
 

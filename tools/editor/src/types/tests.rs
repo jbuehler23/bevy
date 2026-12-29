@@ -7,6 +7,7 @@ use std::{
 
 use bevy::{
     ecs::reflect::AppTypeRegistry,
+    editor::scene_document::SceneTypes,
     prelude::*,
     remote::{
         builtin_methods::BrpJsonSchemaResponse,
@@ -27,7 +28,7 @@ use super::{
 use crate::{
     project::Project,
     tests::{fake_game, TestFolder},
-    types::{panel, problems, Activity, ProjectTypes},
+    types::{describe_scene_types, panel, problems, Activity, ProjectTypes},
 };
 
 /// Prints lines that look like an answer, then writes the types of a crate named `game`.
@@ -531,4 +532,22 @@ fn the_problems_panel_shows_errors_and_is_open_only_after_a_failure() {
     update(&mut app);
     assert!(!open(&app));
     assert!(texts(&mut app).is_empty());
+}
+
+#[test]
+fn an_open_scene_gets_the_types_of_each_answer() {
+    let mut app = App::new();
+    app.init_resource::<ProjectTypes>()
+        .add_systems(Update, describe_scene_types);
+    app.update();
+    assert!(!app.world().contains_resource::<SceneTypes>());
+    for types in [described_types(), SchemaRegistry::default()] {
+        let has_types = types.get(Bench::type_path()).is_some();
+        app.world_mut()
+            .resource_mut::<ProjectTypes>()
+            .set_types(types);
+        app.update();
+        let shared = app.world().resource::<SceneTypes>();
+        assert_eq!(shared.get(Bench::type_path()).is_some(), has_types);
+    }
 }

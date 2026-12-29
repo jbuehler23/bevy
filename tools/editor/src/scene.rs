@@ -83,7 +83,7 @@ pub struct SceneFile {
 pub struct SceneFileProblems {
     /// Why the last file could not be opened or saved.
     pub file: Option<Problem>,
-    /// The entries of the open scene that are not in the preview.
+    /// What is wrong with entries of the open scene.
     pub entries: Vec<Problem>,
 }
 

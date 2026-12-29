@@ -42,6 +42,7 @@ bevy_picking = { path = "../bevy_picking", version = "0.20.0-dev", features = [
 bevy_platform = { path = "../bevy_platform", version = "0.20.0-dev" }
 bevy_render = { path = "../bevy_render", version = "0.20.0-dev" }
 bevy_reflect = { path = "../bevy_reflect", version = "0.20.0-dev" }
+bevy_remote = { path = "../bevy_remote", version = "0.20.0-dev", default-features = false }
 bevy_scene = { path = "../bevy_scene", version = "0.20.0-dev" }
 bevy_scene_document = { path = "../bevy_scene_document", version = "0.20.0-dev" }
 bevy_text = { path = "../bevy_text", version = "0.20.0-dev" }
@@ -57,6 +58,7 @@ bevy_window = { path = "../bevy_window", version = "0.20.0-dev" }
 default = []
 
 [dev-dependencies]
+bevy_annotations = { path = "../bevy_annotations", version = "0.20.0-dev" }
 bevy_mesh = { path = "../bevy_mesh", version = "0.20.0-dev" }
 bevy_shader = { path = "../bevy_shader", version = "0.20.0-dev" }
 bevy_shape = { path = "../bevy_shape", version = "0.20.0-dev" }

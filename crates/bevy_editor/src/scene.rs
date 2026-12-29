@@ -8,7 +8,7 @@ use alloc::{
 
 use bevy_app::{App, Plugin, PostUpdate};
 use bevy_ecs::{
-    change_detection::DetectChangesMut,
+    change_detection::{DetectChanges, DetectChangesMut},
     component::Component,
     entity::Entity,
     event::EntityEvent,
@@ -30,20 +30,16 @@ use bevy_input::{
 };
 use bevy_input_focus::{FocusLost, FocusedInput, InputFocus};
 use bevy_inspector::{
-    details_panel::{
-        field_entries, sync_details_panel, write_field, ComponentKey, FieldEdit, FieldEntry,
-        FieldValue, InspectorField,
-    },
+    details_panel::{sync_details_panel, FieldEdit, FieldMarkEdit, FieldValue, InspectorField},
     entity_tree::sync_entity_tree,
-    DetailsGroup, InspectorDetails, InspectorSelection, InspectorSource, InspectorStandIn,
-    InspectorTreeRoots,
+    InspectorDetails, InspectorSelection, InspectorSource, InspectorStandIn, InspectorTreeRoots,
 };
 use bevy_log::warn;
-use bevy_reflect::{GetPath, Reflect, TypePath, TypeRegistration, TypeRegistry};
+use bevy_reflect::TypePath;
 use bevy_scene_document::{
-    edit_component, edit_scene, end_scene_gesture, rename_scene_entity, scene_parts, scene_root,
-    value_to_bsn, BsnValue, PreviewOf, SceneDocument, SceneDocumentPlugin, SceneEdit, SceneNode,
-    ScenePart, ScenePreviews, SceneProblems, SceneSelection,
+    edit_component, edit_scene, end_scene_gesture, rename_scene_entity, reset_scene_field,
+    scene_root, start_scene_field, PreviewOf, SceneDocument, SceneDocumentPlugin, SceneEdit,
+    SceneNode, ScenePreviews, SceneProblems, SceneSelection, SceneTypes,
 };
 use bevy_text::EditableTextSystems;
 use bevy_transform::components::Transform;
@@ -65,6 +61,7 @@ use operations::label_of;
 #[derive(Default)]
 pub struct EditorScenePlugin;
 
+mod fields;
 mod operations;
 mod rename;
 
@@ -92,6 +89,7 @@ impl Plugin for EditorScenePlugin {
         .insert_resource(SceneSelection(selected_in_scene))
         .add_observer(stand_in_for_scene)
         .add_observer(edit_field)
+        .add_observer(change_field_mark)
         .add_observer(end_typing_on_focus_lost)
         .add_observer(end_typing_on_enter)
         .add_systems(
@@ -162,6 +160,7 @@ type SceneChanged = Or<(
 fn show_scene_details(
     world: &World,
     selection: Res<InspectorSelection>,
+    types: Option<Res<SceneTypes>>,
     changed: Query<(), SceneChanged>,
     details: Query<Entity, With<InspectorDetails>>,
     nodes: Query<(), With<SceneNode>>,
@@ -174,88 +173,17 @@ fn show_scene_details(
         .map(|selection| selection.entity)
         .filter(|entity| nodes.contains(*entity));
     if let Some(entity) = selected
-        && (changed.contains(entity) || !details.contains(entity))
+        && (changed.contains(entity)
+            || !details.contains(entity)
+            || types.is_some_and(|types| types.is_changed()))
     {
         commands
             .entity(entity)
-            .insert(InspectorDetails(details_groups(world, entity)));
+            .insert(InspectorDetails(fields::details_groups(world, entity)));
     }
     for entity in details.iter().filter(|entity| Some(*entity) != selected) {
         commands.entity(entity).remove::<InspectorDetails>();
     }
-}
-
-fn details_groups(world: &World, entity: Entity) -> Vec<DetailsGroup> {
-    let registry = world.resource::<AppTypeRegistry>().read();
-    let problems = world.get::<SceneProblems>(entity);
-    let problem_of = |entry: usize| {
-        let problem = problems?.0.iter().find(|problem| problem.entry == entry)?;
-        Some(FieldEntry::text("problem", problem.message.clone()))
-    };
-    scene_parts(world, entity)
-        .into_iter()
-        .filter_map(|part| {
-            Some(match part {
-                ScenePart::Name { name, .. } => DetailsGroup {
-                    key: Name::type_path().into(),
-                    name: "Name".into(),
-                    fields: field_entries(&name, &registry),
-                },
-                ScenePart::Include { entry, path } => DetailsGroup {
-                    key: entry_key(entry),
-                    name: "Included scene".into(),
-                    fields: core::iter::once(FieldEntry::text("path", path))
-                        .chain(problem_of(entry))
-                        .collect(),
-                },
-                ScenePart::Component(part) => {
-                    let table = registry.get(part.component)?.type_info().type_path_table();
-                    DetailsGroup {
-                        key: table.path().into(),
-                        name: table.short_path().into(),
-                        fields: component_fields(part.value(), &registry),
-                    }
-                }
-                ScenePart::Unresolved {
-                    entry,
-                    name,
-                    fields,
-                } => DetailsGroup {
-                    key: entry_key(entry),
-                    name,
-                    fields: problem_of(entry)
-                        .into_iter()
-                        .chain(
-                            fields
-                                .into_iter()
-                                .map(|(label, value)| FieldEntry::text(&label, value)),
-                        )
-                        .collect(),
-                },
-            })
-        })
-        .collect()
-}
-
-fn component_fields(value: &dyn Reflect, registry: &TypeRegistry) -> Vec<FieldEntry> {
-    let mut fields = field_entries(value.as_partial_reflect(), registry);
-    for field in &mut fields {
-        let FieldValue::Label(label) = &mut field.value else {
-            continue;
-        };
-        let held = match field.path.is_empty() {
-            true => Some(value.as_partial_reflect()),
-            false => value.reflect_path(field.path.as_str()).ok(),
-        };
-        if let Some(Ok(BsnValue::String(path))) = held.map(|held| value_to_bsn(held, registry)) {
-            *label = path;
-        }
-    }
-    fields
-}
-
-fn entry_key(entry: usize) -> ComponentKey {
-    format!("#entry {entry}").as_str().into()
 }
 
 fn edit_field(edit: On<FieldEdit>, nodes: Query<(), With<SceneNode>>, mut commands: Commands) {
@@ -277,16 +205,62 @@ fn edit_field(edit: On<FieldEdit>, nodes: Query<(), With<SceneNode>>, mut comman
     });
 }
 
+/// Sets or resets a field when the button in its row is clicked.
+fn change_field_mark(
+    edit: On<FieldMarkEdit>,
+    nodes: Query<(), With<SceneNode>>,
+    mut commands: Commands,
+) {
+    if edit.source != InspectorSource::Local || !nodes.contains(edit.entity) {
+        return;
+    }
+    let edit = edit.event().clone();
+    commands.queue(move |world: &mut World| {
+        let action = if edit.set { "Set" } else { "Reset" };
+        let component = component_name(world, &edit.component);
+        let label = format!(
+            "{action} {} in {component} of {}",
+            edit.path,
+            label_of(world, edit.entity)
+        );
+        end_gestures(world);
+        let result = edit_scene(world, edit.entity, SceneEdit::new(label), |world| {
+            let component = fields::component_of_key(world, &edit.component)?;
+            let changed = match edit.set {
+                true => start_scene_field(world, edit.entity, &component, &edit.path),
+                false => reset_scene_field(world, edit.entity, &component, &edit.path),
+            };
+            changed.map_err(|error| error.to_string())
+        });
+        if let Err(error) = result {
+            warn!("`{}` was not changed: {error}", edit.component);
+        }
+    });
+}
+
 fn field_label(world: &World, edit: &FieldEdit) -> String {
     let entity = label_of(world, edit.entity);
     if edit.component == Name::type_path() {
         return format!("Rename {entity}");
     }
+    format!(
+        "Edit {} of {entity}",
+        component_name(world, &edit.component)
+    )
+}
+
+/// The short name of the component with the type path `key`.
+fn component_name(world: &World, key: &str) -> String {
     let registry = world.resource::<AppTypeRegistry>().read();
-    let component = registry
-        .get_with_type_path(&edit.component)
-        .map(|component| component.type_info().type_path_table().short_path());
-    format!("Edit {} of {entity}", component.unwrap_or("Component"))
+    if let Some(component) = registry.get_with_type_path(key) {
+        let table = component.type_info().type_path_table();
+        return table.short_path().to_string();
+    }
+    let types = world.get_resource::<SceneTypes>();
+    types
+        .and_then(|types| types.get(key))
+        .map_or("Component", |ty| ty.short_path())
+        .to_string()
 }
 
 fn end_gestures(world: &mut World) {
@@ -326,17 +300,8 @@ fn write_edit(world: &mut World, edit: &FieldEdit) -> Result<(), String> {
         };
         return rename_scene_entity(world, edit.entity, name).map_err(|error| error.to_string());
     }
-    let registry = world.resource::<AppTypeRegistry>().clone();
-    let component = registry
-        .read()
-        .get_with_type_path(&edit.component)
-        .map(TypeRegistration::type_id)
-        .ok_or("the type is not registered")?;
-    let mut written = false;
-    edit_component(world, edit.entity, component, |value| {
-        written = write_field(value, &edit.path, &edit.value, &registry.read());
-    })
-    .map_err(|error| error.to_string())?;
+    let component = fields::component_of_key(world, &edit.component)?;
+    let written = fields::write(world, edit.entity, &component, &edit.path, &edit.value)?;
     written
         .then_some(())
         .ok_or_else(|| format!("the value does not fit `{}`", edit.path))

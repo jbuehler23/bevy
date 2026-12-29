@@ -20,6 +20,7 @@ use crate::{
 };
 use bevy_gizmos::transform_gizmo::TransformGizmoFocus;
 
+mod fields;
 mod operations;
 
 #[derive(Component, Reflect, Default, Clone, PartialEq, Debug)]

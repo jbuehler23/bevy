@@ -1,0 +1,242 @@
+//! The rows of the details panel for an entity of a scene, and writing their values.
+//!
+//! The text of the scene is what both read and change. The value of a component comes from the entries
+//! of the scene, on top of the default of its type. The type is one of the app, or one that
+//! [`SceneTypes`] describes.
+
+use alloc::{
+    format,
+    string::{String, ToString},
+    vec::Vec,
+};
+
+use bevy_ecs::{entity::Entity, name::Name, reflect::AppTypeRegistry, world::World};
+use bevy_inspector::{
+    details_panel::{
+        described_field_entries, field_entries, write_described_field, write_field, ComponentKey,
+        FieldEntry, FieldMark, FieldValue,
+    },
+    DetailsGroup,
+};
+use bevy_reflect::{PartialReflect, ReflectPath, TypePath, TypeRegistration, TypeRegistry};
+use bevy_remote::schemas::dynamic::OpaqueJson;
+use bevy_scene_document::{
+    edit_scene_component, is_field_written, scene_parts, unwritable_field_reason, value_to_bsn,
+    BsnValue, SceneComponent, SceneNode, ScenePart, SceneProblems, SceneTypes,
+};
+
+/// The groups of rows for `entity` of a scene.
+pub(super) fn details_groups(world: &World, entity: Entity) -> Vec<DetailsGroup> {
+    let registry = world.resource::<AppTypeRegistry>().read();
+    let types = world.get_resource::<SceneTypes>();
+    let text_group = |entry: usize, name: String, fields: Vec<FieldEntry>| DetailsGroup {
+        key: format!("#entry {entry}").as_str().into(),
+        name,
+        fields: problem_rows(world, entity, &[entry])
+            .into_iter()
+            .chain(fields)
+            .collect(),
+    };
+    scene_parts(world, entity)
+        .into_iter()
+        .filter_map(|part| {
+            Some(match part {
+                ScenePart::Name { name, .. } => DetailsGroup {
+                    key: Name::type_path().into(),
+                    name: "Name".into(),
+                    fields: field_entries(&name, &registry),
+                },
+                ScenePart::Include { entry, path } => text_group(
+                    entry,
+                    "Included scene".into(),
+                    [FieldEntry::text("path", path)].into(),
+                ),
+                ScenePart::Component(part) => {
+                    let table = registry.get(part.component)?.type_info().type_path_table();
+                    let value = part.value().as_partial_reflect();
+                    let mut fields = field_entries(value, &registry);
+                    show_asset_paths(value, &registry, &mut fields);
+                    let component = SceneComponent::Own(part.component);
+                    DetailsGroup {
+                        key: table.path().into(),
+                        name: table.short_path().into(),
+                        fields: mark(world, entity, &component, &part.entries, value, fields),
+                    }
+                }
+                ScenePart::Described(part) => {
+                    let ty = types?.get(&part.type_path)?;
+                    let fields = described_field_entries(part.value(), ty);
+                    let component = SceneComponent::Described(part.type_path.clone());
+                    let value = part.value();
+                    let mut rows = problem_rows(world, entity, &part.entries);
+                    rows.extend(mark(
+                        world,
+                        entity,
+                        &component,
+                        &part.entries,
+                        value,
+                        fields,
+                    ));
+                    rows.push(FieldEntry::text("preview", "Not drawn".into()));
+                    DetailsGroup {
+                        key: ComponentKey::from(part.type_path.as_str()),
+                        name: ty.short_path().into(),
+                        fields: rows,
+                    }
+                }
+                ScenePart::DescribedList { entry, name } => {
+                    let text = "The entities in this list are not drawn".into();
+                    text_group(entry, name, [FieldEntry::text("preview", text)].into())
+                }
+                ScenePart::Unresolved {
+                    entry,
+                    name,
+                    fields,
+                } => {
+                    let fields = fields.into_iter();
+                    let fields = fields.map(|(label, value)| FieldEntry::text(&label, value));
+                    text_group(entry, name, fields.collect())
+                }
+            })
+        })
+        .collect()
+}
+
+/// A row for each problem of the entries at the positions `entries`.
+fn problem_rows(world: &World, entity: Entity, entries: &[usize]) -> Vec<FieldEntry> {
+    let Some(problems) = world.get::<SceneProblems>(entity) else {
+        return Vec::new();
+    };
+    problems
+        .0
+        .iter()
+        .filter(|problem| entries.contains(&problem.entry))
+        .enumerate()
+        .map(|(index, problem)| {
+            let mut row = FieldEntry::text("problem", problem.message.clone());
+            row.path = format!("#problem {index}");
+            row
+        })
+        .collect()
+}
+
+/// Marks the rows that the scene sets, and makes those that have no text read-only.
+fn mark(
+    world: &World,
+    entity: Entity,
+    component: &SceneComponent,
+    entries: &[usize],
+    value: &dyn PartialReflect,
+    fields: Vec<FieldEntry>,
+) -> Vec<FieldEntry> {
+    let Some(node) = world.get::<SceneNode>(entity) else {
+        return fields;
+    };
+    let mut unwritable: Option<String> = None;
+    fields
+        .into_iter()
+        .map(|mut field| {
+            let is_inside = |path: &String| {
+                field
+                    .path
+                    .strip_prefix(path.as_str())
+                    .is_some_and(|rest| path.is_empty() || rest.starts_with(['.', '[']))
+            };
+            if unwritable.as_ref().is_some_and(is_inside) {
+                return field.into_read_only();
+            }
+            if let Some(reason) = unwritable_field_reason(world, component, value, &field.path) {
+                unwritable = Some(field.path.clone());
+                let mut field = field.into_read_only();
+                if let FieldValue::Label(text) = &mut field.value {
+                    *text = match text.is_empty() {
+                        true => reason,
+                        false => format!("{text} ({reason})"),
+                    };
+                }
+                return field;
+            }
+            let is_item = field.path.ends_with(']');
+            if field.path.is_empty() || is_item || field.annotations.read_only {
+                return field;
+            }
+            field.mark = if is_field_written(node, entries, value, &field.path) {
+                FieldMark::Set
+            } else if is_unknown(value, &field.path) {
+                FieldMark::Missing
+            } else {
+                FieldMark::Default
+            };
+            field
+        })
+        .collect()
+}
+
+/// Whether the field at `path` is not written and has no known default.
+fn is_unknown(value: &dyn PartialReflect, path: &str) -> bool {
+    path.reflect_element(value).is_ok_and(|field| {
+        let json = field.try_downcast_ref::<OpaqueJson>();
+        json.is_some_and(|json| json.0.is_none())
+    })
+}
+
+/// Shows the path of the asset in the rows of handles.
+fn show_asset_paths(
+    value: &dyn PartialReflect,
+    registry: &TypeRegistry,
+    fields: &mut [FieldEntry],
+) {
+    for field in fields {
+        let FieldValue::Label(label) = &mut field.value else {
+            continue;
+        };
+        let held = match field.path.is_empty() {
+            true => Some(value),
+            false => field.path.as_str().reflect_element(value).ok(),
+        };
+        if let Some(Ok(BsnValue::String(path))) = held.map(|held| value_to_bsn(held, registry)) {
+            *label = path;
+        }
+    }
+}
+
+/// The component that a group with the key `key` is for.
+pub(super) fn component_of_key(world: &World, key: &str) -> Result<SceneComponent, String> {
+    let registry = world.resource::<AppTypeRegistry>().read();
+    let own = registry
+        .get_with_type_path(key)
+        .map(TypeRegistration::type_id);
+    let types = world.get_resource::<SceneTypes>();
+    own.map(SceneComponent::Own)
+        .or_else(|| {
+            types?.get(key)?;
+            Some(SceneComponent::Described(key.into()))
+        })
+        .ok_or_else(|| "the type is not known".to_string())
+}
+
+/// Writes `value` into the field at `path` of a component. Returns whether the value fits the field.
+pub(super) fn write(
+    world: &mut World,
+    entity: Entity,
+    component: &SceneComponent,
+    path: &str,
+    value: &FieldValue,
+) -> Result<bool, String> {
+    let registry = world.resource::<AppTypeRegistry>().clone();
+    let types = world.get_resource::<SceneTypes>().cloned();
+    let mut fits = false;
+    edit_scene_component(world, entity, component, |target| {
+        fits = match component {
+            SceneComponent::Own(_) => target
+                .try_as_reflect_mut()
+                .is_some_and(|target| write_field(target, path, value, &registry.read())),
+            SceneComponent::Described(type_path) => types
+                .as_ref()
+                .and_then(|types| types.get(type_path))
+                .is_some_and(|ty| write_described_field(target, path, value, ty)),
+        };
+    })
+    .map_err(|error| error.to_string())?;
+    Ok(fits)
+}
