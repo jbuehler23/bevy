@@ -25,9 +25,11 @@ pub mod web;
 #[cfg(test)]
 pub mod gated;
 
+mod overlay;
 mod source;
 
 pub use futures_lite::AsyncWriteExt;
+pub use overlay::OverlayAssetReader;
 pub use source::*;
 
 use alloc::{boxed::Box, sync::Arc, vec::Vec};

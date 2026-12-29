@@ -402,7 +402,8 @@ impl Plugin for AssetPlugin {
                         .add_systems(bevy_app::Startup, AssetProcessor::start);
                     } else {
                         let mut builders = app.world_mut().resource_mut::<AssetSourceBuilders>();
-                        let sources = builders.build_sources(false, watch);
+                        let mut sources = builders.build_sources(false, watch);
+                        builders.overlay_processed(&mut sources);
                         app.insert_resource(AssetServer::new_with_meta_check(
                             Arc::new(sources),
                             AssetServerMode::Processed,

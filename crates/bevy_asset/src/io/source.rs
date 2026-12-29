@@ -14,7 +14,7 @@ use core::{fmt::Display, hash::Hash, time::Duration};
 use thiserror::Error;
 use tracing::warn;
 
-use super::{ErasedAssetReader, ErasedAssetWriter};
+use super::{ErasedAssetReader, ErasedAssetWriter, OverlayAssetReader};
 
 /// A reference to an "asset source", which maps to an [`AssetReader`](crate::io::AssetReader) and/or [`AssetWriter`](crate::io::AssetWriter).
 ///
@@ -329,6 +329,7 @@ impl AssetSourceBuilder {
 pub struct AssetSourceBuilders {
     sources: HashMap<CowArc<'static, str>, AssetSourceBuilder>,
     default: Option<AssetSourceBuilder>,
+    default_overlay: Option<Box<dyn FnMut() -> Box<dyn ErasedAssetReader> + Send + Sync>>,
 }
 
 impl AssetSourceBuilders {
@@ -368,13 +369,37 @@ impl AssetSourceBuilders {
             sources.insert(id.clone_owned(), source);
         }
 
-        AssetSources {
-            sources,
-            default: self
-                .default
-                .as_mut()
-                .map(|p| p.build(AssetSourceId::Default, watch, watch_processed))
-                .expect(MISSING_DEFAULT_SOURCE),
+        let mut default = self
+            .default
+            .as_mut()
+            .map(|p| p.build(AssetSourceId::Default, watch, watch_processed))
+            .expect(MISSING_DEFAULT_SOURCE);
+        if let Some(overlay) = &mut self.default_overlay {
+            default.reader = Box::new(OverlayAssetReader::new(overlay(), default.reader));
+        }
+        AssetSources { sources, default }
+    }
+
+    /// Lets the default source look for each file in `reader` before its own reader. This also covers a
+    /// default source that is added later.
+    ///
+    /// The files of `reader` are not watched for changes. Without an asset processor, processed assets
+    /// come from it as they are.
+    pub fn overlay_default_source(
+        &mut self,
+        reader: impl FnMut() -> Box<dyn ErasedAssetReader> + Send + Sync + 'static,
+    ) {
+        self.default_overlay = Some(Box::new(reader));
+    }
+
+    /// Puts the reader of [`overlay_default_source`](Self::overlay_default_source) in front of the
+    /// processed assets too.
+    pub(crate) fn overlay_processed(&mut self, sources: &mut AssetSources) {
+        if let Some(overlay) = &mut self.default_overlay
+            && let Some(processed) = sources.default.processed_reader.take()
+        {
+            let reader = OverlayAssetReader::new(overlay(), processed);
+            sources.default.processed_reader = Some(Arc::new(reader));
         }
     }
 
