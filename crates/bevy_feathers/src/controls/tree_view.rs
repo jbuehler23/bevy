@@ -174,7 +174,7 @@ impl FeathersTreeItem {
                     flex_direction: FlexDirection::Row,
                     align_items: AlignItems::Center,
                     column_gap: px(4),
-                    padding: UiRect::all(px(ROW_PADDING)),
+                    padding: UiRect::axes(px(ROW_PADDING), px(2)),
                     border_radius: {BorderRadius::all(px(4))},
                 }
                 Hovered

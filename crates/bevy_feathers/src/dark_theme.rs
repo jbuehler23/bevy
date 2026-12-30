@@ -71,7 +71,7 @@ pub fn create_dark_theme() -> ThemeProps {
             (semantic::FILL_ITEM_PRESSED, palette::GRAY_1.lighter(0.1)),
             (
                 semantic::FILL_ITEM_SELECTED,
-                palette::ACCENT.with_alpha(0.3),
+                palette::ACCENT.with_alpha(0.16),
             ),
             (semantic::FILL_ITEM_SHADED, palette::WARM_GRAY_1),
             (
