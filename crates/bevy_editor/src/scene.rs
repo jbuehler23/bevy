@@ -30,7 +30,10 @@ use bevy_input::{
 };
 use bevy_input_focus::{FocusLost, FocusedInput, InputFocus};
 use bevy_inspector::{
-    details_panel::{sync_details_panel, FieldEdit, FieldMarkEdit, FieldValue, InspectorField},
+    details_panel::{
+        sync_details_panel, FieldEdit, FieldMarkEdit, FieldValue, InspectorField, ItemChange,
+        ItemEdit,
+    },
     entity_tree::{sync_entity_tree, EntityTreeSync, VisibilityEdit},
     icons, ComponentIcon, ComponentIconsAppExt, InspectorComponents, InspectorDetails,
     InspectorSelection, InspectorSource, InspectorStandIn, InspectorTreeRoots,
@@ -152,6 +155,7 @@ impl Plugin for EditorScenePlugin {
         .add_observer(stand_in_for_scene)
         .add_observer(show_active_scene)
         .add_observer(edit_field)
+        .add_observer(edit_items)
         .add_observer(edit_visibility)
         .register_component_icon::<WorldAssetRoot>(
             ComponentIcon::new(icons::MESH).for_entities(ASSET_ROOT_PRIORITY),
@@ -384,6 +388,35 @@ fn edit_field(edit: On<FieldEdit>, nodes: Query<(), With<SceneNode>>, mut comman
         }
         if edit.is_final {
             end_gesture(world);
+        }
+    });
+}
+
+/// Writes a change of the items of a list into the scene.
+fn edit_items(edit: On<ItemEdit>, nodes: Query<(), With<SceneNode>>, mut commands: Commands) {
+    if edit.source != InspectorSource::Local || !nodes.contains(edit.entity) {
+        return;
+    }
+    let edit = edit.event().clone();
+    commands.queue(move |world: &mut World| {
+        let action = match edit.change {
+            ItemChange::Add | ItemChange::AddKey(_) => "Add to",
+            ItemChange::Remove(_) => "Remove from",
+            ItemChange::Move { .. } => "Reorder",
+        };
+        let component = component_name(world, &edit.component);
+        let label = format!(
+            "{action} {} in {component} of {}",
+            edit.path,
+            label_of(world, edit.entity)
+        );
+        end_gesture(world);
+        let result = edit_scene(world, edit.entity, SceneEdit::new(label), |world| {
+            let component = component_of_key(world, &edit.component)?;
+            fields::write_items(world, edit.entity, &component, &edit.path, &edit.change)
+        });
+        if let Err(error) = result {
+            warn!("`{}` was not changed: {error}", edit.component);
         }
     });
 }

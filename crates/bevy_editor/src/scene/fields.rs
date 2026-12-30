@@ -20,12 +20,13 @@ use bevy_ecs::{
 };
 use bevy_inspector::{
     details_panel::{
-        described_field_entries, field_entries, write_described_field, write_field, ComponentKey,
-        FieldEntry, FieldMark, FieldValue,
+        change_described_items, change_items, default_item, described_field_entries, field_entries,
+        write_described_field, write_field, ComponentKey, FieldEntry, FieldMark, FieldValue,
+        ItemChange,
     },
     DetailsGroup,
 };
-use bevy_reflect::{PartialReflect, ReflectPath, TypePath, TypeRegistration};
+use bevy_reflect::{list::DynamicList, PartialReflect, ReflectPath, TypePath, TypeRegistration};
 use bevy_remote::schemas::dynamic::OpaqueJson;
 use bevy_scene_document::{
     is_field_written, scene_parts, set_scene_field, unwritable_field_reason, SceneComponent,
@@ -162,6 +163,11 @@ fn mark(
                 }
                 return field;
             }
+            if let Some(items) = &mut field.items
+                && items.problem.is_none()
+            {
+                items.problem = no_new_item(world, component, value, &field.path);
+            }
             let is_item = field.path.ends_with(']');
             if field.path.is_empty() || is_item || field.annotations.read_only {
                 return field;
@@ -176,6 +182,51 @@ fn mark(
             field
         })
         .collect()
+}
+
+/// Why an item with the default of its type cannot be written in the list at `path`.
+fn no_new_item(
+    world: &World,
+    component: &SceneComponent,
+    value: &dyn PartialReflect,
+    path: &str,
+) -> Option<String> {
+    let SceneComponent::Own(_) = component else {
+        return None;
+    };
+    let registry = world.resource::<AppTypeRegistry>().read();
+    let list = match path {
+        "" => value,
+        path => path.reflect_element(value).ok()?,
+    };
+    let item = default_item(list, &registry)?;
+    if let Some(FieldValue::Asset { path: None, .. }) = field_entries(&*item, &registry)
+        .first()
+        .map(|field| &field.value)
+    {
+        return Some("An empty handle cannot be written in a scene".into());
+    }
+    let mut items = DynamicList::default();
+    items.push_box(item);
+    unwritable_field_reason(world, component, &items, "[0]")
+}
+
+fn change_value(
+    registry: &AppTypeRegistry,
+    types: Option<&SceneTypes>,
+    component: &SceneComponent,
+    value: &mut dyn PartialReflect,
+    path: &str,
+    change: &ItemChange,
+) -> Result<(), String> {
+    match component {
+        SceneComponent::Own(_) => change_items(value, path, change, &registry.read()),
+        SceneComponent::Described(type_path) => {
+            let ty = types.and_then(|types| types.get(type_path));
+            let ty = ty.ok_or("the type is not described")?;
+            change_described_items(value, path, change, ty)
+        }
+    }
 }
 
 /// Whether the field at `path` is not written and has no known default.
@@ -252,4 +303,22 @@ pub(crate) fn write(
     })
     .map_err(|error| error.to_string())?;
     Ok(fits)
+}
+
+/// Changes the items of the list at `path` of a component.
+pub(crate) fn write_items(
+    world: &mut World,
+    entity: Entity,
+    component: &SceneComponent,
+    path: &str,
+    change: &ItemChange,
+) -> Result<(), String> {
+    let registry = world.resource::<AppTypeRegistry>().clone();
+    let types = world.get_resource::<SceneTypes>().cloned();
+    let mut changed = Ok(());
+    set_scene_field(world, entity, component, path, |target| {
+        changed = change_value(&registry, types.as_ref(), component, target, path, change);
+    })
+    .map_err(|error| error.to_string())?;
+    changed
 }
