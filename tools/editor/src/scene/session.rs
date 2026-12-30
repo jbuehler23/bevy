@@ -7,8 +7,8 @@ use bevy::{
 };
 use std::path::Path;
 
-use super::{open_file, show_problem, OpenScene, SceneFile};
-use crate::project::Project;
+use super::{open_file, show_problem, OpenScene, SceneFile, SceneFileProblems};
+use crate::{project::Project, types::Problem};
 
 const MOST_PROJECTS: usize = 20;
 const MOST_RECENT: usize = 10;
@@ -71,15 +71,21 @@ pub fn add_recent(world: &mut World, path: &str) {
 }
 
 /// Opens the scenes that were open when the project was last closed. Those that cannot be opened are
-/// left out and listed as problems.
+/// left out and listed as problems. The Problems panel stays closed for files that do not exist.
 pub fn restore_scenes(world: &mut World) {
     let folder = world.resource::<Project>().folder.clone();
     let Some(last) = world.resource::<ProjectScenes>().of(&folder).cloned() else {
         return;
     };
+    let assets = world.resource::<Project>().assets();
     let mut active = None;
+    let mut missing = Vec::new();
     let mut problems = Vec::new();
     for path in &last.open {
+        if matches!(assets.join(path).try_exists(), Ok(false)) {
+            missing.push(path);
+            continue;
+        }
         match open_file(world, path) {
             Ok(scene) if *path == last.active => active = Some(scene),
             Ok(_) => {}
@@ -91,6 +97,15 @@ pub fn restore_scenes(world: &mut World) {
     }
     for (path, problem) in problems {
         show_problem(world, path, Some(problem));
+    }
+    for path in missing {
+        warn!("{path} was open last time and does not exist any more");
+        let problem = Problem::new(
+            format!("{path} does not exist any more"),
+            "It was open when the editor was closed.",
+        );
+        let mut problems = world.resource_mut::<SceneFileProblems>();
+        problems.files.push((path.clone(), problem));
     }
     world
         .resource_mut::<ProjectScenes>()

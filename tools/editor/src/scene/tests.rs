@@ -631,13 +631,43 @@ fn open_scenes_come_back_at_the_next_start() {
     assert_eq!(file_problem(&app), None);
     drop(app);
 
-    fs::remove_file(folder.0.join("assets/parts/lamp.bsn")).unwrap();
-    let app = app_in(&folder, Duration::MAX, scenes);
+    folder.write("assets/parts/lamp.bsn", "Transform { translation 1 }");
+    let app = app_with(&folder, Duration::MAX, scenes, close_problems);
     assert_eq!(documents(&app), ["room.bsn"]);
-    assert!(file_problem(&app)
-        .unwrap()
-        .message
-        .contains("parts/lamp.bsn"));
+    let message = &file_problem(&app).unwrap().message;
+    assert_eq!(message, "parts/lamp.bsn is not a scene");
+    let panels = app.world().resource::<InspectorPanels>();
+    assert!(panels.is_open(PROBLEMS_PANEL));
+}
+
+fn close_problems(app: &mut App) {
+    let mut panels = app.world_mut().resource_mut::<InspectorPanels>();
+    panels.set_open(PROBLEMS_PANEL, false);
+}
+
+#[test]
+fn an_open_scene_whose_file_is_gone_is_skipped_at_the_next_start() {
+    let folder = project_folder();
+    let scenes = ProjectScenes {
+        projects: vec![ScenesOfProject {
+            folder: folder.0.to_string_lossy().into_owned(),
+            open: vec!["gone/hall.bsn".to_owned(), "room.bsn".to_owned()],
+            active: "gone/hall.bsn".to_owned(),
+            ..default()
+        }],
+    };
+    let mut app = app_with(&folder, Duration::MAX, scenes, close_problems);
+    assert_eq!(documents(&app), ["room.bsn"]);
+    assert!(dialogs::<ModalDialog>(&mut app).is_empty());
+    let panels = app.world().resource::<InspectorPanels>();
+    assert!(!panels.is_open(PROBLEMS_PANEL));
+    let problems = &app.world().resource::<SceneFileProblems>().files;
+    let paths = problems.iter().map(|(path, _)| path.as_str());
+    assert_eq!(paths.collect::<Vec<_>>(), ["gone/hall.bsn"]);
+    let scenes = app.world().resource::<ProjectScenes>();
+    let known = scenes.of(&folder.0).unwrap();
+    assert_eq!(known.open, ["room.bsn"]);
+    assert_eq!(known.active, "room.bsn");
 }
 
 #[test]
