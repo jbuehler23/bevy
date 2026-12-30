@@ -3,7 +3,7 @@ use alloc::{
     string::{String, ToString},
     vec::Vec,
 };
-use bevy_asset::ReflectHandle;
+use bevy_asset::{AssetPath, ReflectHandle};
 use bevy_bsn::types::{
     Bsn, BsnEntry, BsnFields, BsnNamedField, BsnRoot, BsnType, BsnValue, Commented, Comments, Path,
 };
@@ -293,8 +293,23 @@ fn literal(value: &dyn PartialReflect) -> Option<Option<BsnValue>> {
     text.map(|text| Some(BsnValue::String(text)))
 }
 
+fn is_handle_template(value: &dyn PartialReflect) -> bool {
+    value.get_represented_type_info().is_some_and(|info| {
+        let table = info.type_path_table();
+        table.crate_name() == Some("bevy_asset") && table.ident() == Some("HandleTemplate")
+    })
+}
+
 /// Returns `Some(None)` for a handle of an asset without a path.
 fn handle_path(value: &dyn PartialReflect, registry: &TypeRegistry) -> Option<Option<String>> {
+    if let ReflectRef::Enum(template) = value.reflect_ref()
+        && is_handle_template(value)
+    {
+        let held = template.field_at(0)?;
+        let path = held.try_downcast_ref::<AssetPath<'static>>();
+        let path = path.map(ToString::to_string);
+        return Some(path.or_else(|| handle_path(held, registry).flatten()));
+    }
     let value = value.try_as_reflect()?.as_any();
     let handle = registry
         .get_type_data::<ReflectHandle>(value.type_id())?

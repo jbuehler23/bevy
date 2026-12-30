@@ -839,6 +839,9 @@ fn is_empty_struct(written: &BsnValue, value: Option<&dyn PartialReflect>) -> bo
 
 /// Fields that cannot be compared count as the same, and do not hide a change in other fields.
 fn is_same(old: &dyn PartialReflect, new: &dyn PartialReflect) -> bool {
+    if is_handle(old) {
+        return old.reflect_partial_eq(new) != Some(false);
+    }
     match (old.reflect_ref(), new.reflect_ref()) {
         (ReflectRef::Struct(old), ReflectRef::Struct(new)) => {
             let mut fields = old.iter_fields().zip(new.iter_fields());
@@ -862,6 +865,13 @@ fn is_same(old: &dyn PartialReflect, new: &dyn PartialReflect) -> bool {
         }
         _ => old.reflect_partial_eq(new) != Some(false) || (is_nan(old) && is_nan(new)),
     }
+}
+
+fn is_handle(value: &dyn PartialReflect) -> bool {
+    value.get_represented_type_info().is_some_and(|info| {
+        let table = info.type_path_table();
+        table.crate_name() == Some("bevy_asset") && table.ident() == Some("Handle")
+    })
 }
 
 fn is_nan(value: &dyn PartialReflect) -> bool {
