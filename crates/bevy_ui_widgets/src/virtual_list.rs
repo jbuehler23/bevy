@@ -2,7 +2,7 @@ use bevy_app::{App, Plugin, PostUpdate};
 use bevy_ecs::{
     change_detection::DetectChangesMut,
     component::Component,
-    entity::Entity,
+    entity::{Entity, EntityHashMap},
     event::EntityEvent,
     hierarchy::{ChildOf, Children},
     observer::On,
@@ -10,6 +10,7 @@ use bevy_ecs::{
     reflect::{ReflectComponent, ReflectEvent},
     schedule::{IntoScheduleConfigs, SystemSet},
     system::{Commands, Query},
+    world::World,
 };
 use bevy_log::warn_once;
 use bevy_platform::collections::HashSet;
@@ -234,8 +235,11 @@ fn sync_virtual_lists(
                 ))
                 .id(),
         };
+        let is_first = present.is_empty();
+        let mut is_added = false;
         for index in shown.items.clone() {
             if !present.contains(&index) {
+                is_added = true;
                 commands.spawn((
                     VirtualListItem { list, index },
                     settings.item_node(index, shown.columns),
@@ -243,7 +247,25 @@ fn sync_virtual_lists(
                 ));
             }
         }
+        if is_added && !is_first {
+            commands.queue(move |world: &mut World| sort_items(world, content));
+        }
         view.set_if_neq(shown);
+    }
+}
+
+/// Puts the items in the order in which they are shown.
+fn sort_items(world: &mut World, content: Entity) {
+    let Some(children) = world.get::<Children>(content) else {
+        return;
+    };
+    let index_of = |child: &Entity| Some(world.get::<VirtualListItem>(*child)?.index);
+    let places = children
+        .iter()
+        .map(|child| (*child, index_of(child)))
+        .collect::<EntityHashMap<_>>();
+    if let Some(mut children) = world.get_mut::<Children>(content) {
+        children.sort_by_key(|child| places[child]);
     }
 }
 
@@ -269,7 +291,6 @@ fn scroll_to_item(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bevy_ecs::world::World;
     use bevy_math::Vec2;
 
     fn list_app(list: VirtualList, size: Vec2) -> (App, Entity) {
@@ -360,6 +381,25 @@ mod tests {
             app.world_mut().trigger(ScrollToVirtualItem { list, index });
             let position = app.world().get::<ScrollPosition>(list).unwrap();
             assert_eq!(position.y, scrolled, "item {index}");
+        }
+    }
+
+    #[test]
+    fn items_stay_in_order_when_the_list_is_scrolled() {
+        let list = VirtualList {
+            count: 100,
+            item_height: 20.0,
+            min_item_width: None,
+        };
+        let (mut app, list) = list_app(list, Vec2::new(200.0, 100.0));
+        for y in [1000.0, 940.0, 400.0, 460.0] {
+            scroll(&mut app, list, y);
+            let world = app.world();
+            let content = world.get::<Children>(list).unwrap()[0];
+            let items = world.get::<Children>(content).unwrap().iter();
+            let items = items.map(|item| world.get::<VirtualListItem>(*item).unwrap().index);
+            let items = items.collect::<Vec<_>>();
+            assert!(items.is_sorted(), "{items:?}");
         }
     }
 }
