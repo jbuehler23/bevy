@@ -294,7 +294,7 @@ fn describe_entities(
     for entity in entities {
         let components = written_components(world, entity);
         if world.get::<InspectorComponents>(entity) != Some(&components) {
-            commands.entity(entity).insert(components);
+            commands.entity(entity).try_insert(components);
         }
     }
 }
@@ -358,11 +358,11 @@ fn show_scene_details(
             outdated.remove(&entity);
             commands
                 .entity(entity)
-                .insert(InspectorDetails(details_groups(world, entity)));
+                .try_insert(InspectorDetails(details_groups(world, entity)));
         }
     }
     for entity in details.iter().filter(|entity| !selected.contains(entity)) {
-        commands.entity(entity).remove::<InspectorDetails>();
+        commands.entity(entity).try_remove::<InspectorDetails>();
     }
 }
 

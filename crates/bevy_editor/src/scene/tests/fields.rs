@@ -349,3 +349,25 @@ fn a_rotation_is_turned_in_degrees_and_written_as_a_quaternion() {
         assert_eq!(text(&app, hall), start);
     }
 }
+
+#[test]
+fn a_selected_entity_can_go_away_while_it_is_described() {
+    let (mut app, _, lamp) = scene_app();
+    select(&mut app, lamp);
+    app.add_systems(
+        PostUpdate,
+        (move |mut commands: Commands, nodes: Query<(), With<SceneNode>>| {
+            if nodes.contains(lamp) {
+                commands.entity(lamp).despawn();
+            }
+        })
+        .before_ignore_deferred(show_scene_details)
+        .before_ignore_deferred(describe_entities),
+    );
+    app.world_mut()
+        .get_mut::<SceneNode>(lamp)
+        .unwrap()
+        .set_changed();
+    app.update();
+    assert!(app.world().get_entity(lamp).is_err());
+}
