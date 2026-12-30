@@ -11,8 +11,9 @@ use std::path::Component as PathPart;
 use bevy_asset::{AssetPath, AssetServer, ReflectHandle};
 use bevy_ecs::{prelude::*, world::CommandQueue};
 use bevy_feathers::{
-    constants::size,
+    constants::{fonts, size},
     controls::FeathersButton,
+    font_styles::InheritableFont,
     theme::{ThemeBorderColor, ThemeTextColor, ThemedText},
     tokens,
 };
@@ -29,6 +30,7 @@ use bevy_reflect::TypePath;
 use bevy_scene::prelude::*;
 use bevy_scene_document::{reset_scene_field, scene_root};
 use bevy_tasks::futures::now_or_never;
+use bevy_text::{FontSourceTemplate, FontWeight};
 use bevy_ui::{px, AlignItems, BorderRadius, JustifyContent, Node, Overflow, PositionType, UiRect};
 use bevy_ui_widgets::popover::PopoverSide;
 
@@ -143,6 +145,11 @@ fn field_button(node: Entity, args: OperationArgs) -> impl Scene {
             column_gap: px(6),
             padding: UiRect::horizontal(px(4)),
             overflow: Overflow::clip(),
+        }
+        InheritableFont {
+            font: FontSourceTemplate::Families(fonts::SANS),
+            font_size: size::SMALL_FONT,
+            weight: FontWeight::NORMAL,
         }
         template(move |_| Ok(run.clone()))
         @{tooltip}
