@@ -501,7 +501,7 @@ fn spawn_field_row(
     entry: &FieldEntry,
     indent: usize,
 ) -> Option<()> {
-    let stacked = matches!(entry.value, FieldValue::Color(_));
+    let stacked = matches!(entry.value, FieldValue::Color(_) | FieldValue::Asset { .. });
     let row = world
         .spawn((
             InspectorUi,
@@ -812,18 +812,17 @@ fn spawn_widget(world: &mut World, row: Entity, entry: &FieldEntry) -> Option<Fi
             }
         }
         FieldValue::Asset { asset_type, .. } => {
+            let node = Node {
+                min_width: px(0),
+                ..Default::default()
+            };
+            let node = (InspectorUi, ThemedText, node, ChildOf(row));
+            let node = world.spawn(node).id();
             if world.contains_resource::<AssetFieldWidget>() {
-                let node = Node {
-                    flex_grow: 1.0,
-                    flex_basis: px(0),
-                    min_width: px(0),
-                    ..Default::default()
-                };
-                let node = (InspectorUi, ThemedText, node, ChildOf(row));
-                world.spawn(node).id()
+                node
             } else {
                 let placeholder = Placeholder::new(ShortName(asset_type).to_string());
-                let text = spawn_text_input(world, row, px(0), 1.0)?;
+                let text = spawn_text_input(world, node, px(0), 1.0)?;
                 world
                     .entity_mut(text)
                     .insert(placeholder)
