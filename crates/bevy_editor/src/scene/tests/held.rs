@@ -131,7 +131,7 @@ fn an_entity_taken_out_of_the_scene_during_a_drag_is_not_counted() {
     })
     .unwrap();
     hold_handles(&mut app, TransformGizmoAxis::X, |at| {
-        at.translation.x += 1.0
+        at.translation.x += 1.0;
     });
     release_handles(&mut app);
     assert_eq!(steps(&app, room), ["Take", "Move 2 Entities"]);
@@ -220,7 +220,7 @@ Children [
     for selected in [[a, lamp, c], [a, c, lamp]] {
         select_all(&mut app, &selected);
         hold_handles(&mut app, TransformGizmoAxis::X, |at| {
-            at.translation.x += 1.5
+            at.translation.x += 1.5;
         });
         release_handles(&mut app);
         let moved = text(&app, room);
