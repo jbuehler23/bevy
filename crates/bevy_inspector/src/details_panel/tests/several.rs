@@ -163,7 +163,21 @@ fn drag<T: Clone + Send + Sync + 'static>(
     value: T,
     is_final: bool,
 ) {
-    let shift = NumberInputShift { from, by };
+    let shift = NumberInputShift {
+        from,
+        by,
+        is_at_start: by == 0.0,
+    };
+    drag_by(app, input, shift, value, is_final);
+}
+
+fn drag_by<T: Clone + Send + Sync + 'static>(
+    app: &mut App,
+    input: Entity,
+    shift: NumberInputShift,
+    value: T,
+    is_final: bool,
+) {
     app.world_mut().entity_mut(input).insert(shift);
     app.world_mut().trigger(ValueChange {
         source: input,
@@ -474,4 +488,20 @@ fn compared_fields_say_what_differs() {
         ]
     );
     assert_eq!(fields[0].mark, FieldMark::Set);
+}
+
+#[test]
+fn a_drag_that_snaps_to_the_next_step_changes_the_value() {
+    let (mut app, entities) = placed_app([1.0, 1.3].map(|x| Placed {
+        at: Vec3::new(x, 0.0, 0.0),
+        ..Default::default()
+    }));
+    let input = field_widget(&mut app, "at.x");
+    let shift = NumberInputShift {
+        from: NumericValue::F32(1.3),
+        by: 0.0,
+        is_at_start: false,
+    };
+    drag_by(&mut app, input, shift, 1.5_f32, true);
+    assert_eq!(all(&app, &entities)[1].at.x, 1.5);
 }

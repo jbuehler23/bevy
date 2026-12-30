@@ -544,9 +544,11 @@ pub struct NumberInputMixed;
 pub struct NumberInputShift {
     /// The value the input had before.
     pub from: NumericValue,
-    /// The distance from that value, which no limit applies to. It is zero when a drag is back where it
-    /// started.
+    /// The distance from that value, which no limit applies to. It can be zero for a value that was
+    /// between two steps and is now at the next one.
     pub by: f64,
+    /// Whether a drag is where it started, so that the input has the value from before again.
+    pub is_at_start: bool,
 }
 
 impl NumberInputShift {
@@ -555,7 +557,11 @@ impl NumberInputShift {
             (NumericValue::I64(start), NumericValue::I64(end)) => end.saturating_sub(start) as f64,
             _ => without_noise(decimal(end) - decimal(start)),
         };
-        Self { from, by }
+        Self {
+            from,
+            by,
+            is_at_start: false,
+        }
     }
 }
 
@@ -1590,6 +1596,7 @@ fn emit_drag_value_change(
             NumberInputShift {
                 from: base,
                 by: 0.0,
+                is_at_start: true,
             },
         )
     } else {
@@ -3349,6 +3356,36 @@ mod tests {
         assert_eq!(NumberInputShift::new(large, large, large).by, 0.0);
     }
 
+    #[test]
+    fn a_drag_that_snaps_to_the_next_step_is_not_at_its_start() {
+        let mut world = World::new();
+        let input = world.spawn_empty().id();
+        let mut drag_state = DragState {
+            base_value: NumericValue::F32(1.3),
+            drag_speed: 0.01,
+            ..Default::default()
+        };
+        for (value_offset, is_at_start) in [(0.02, false), (0.0, true)] {
+            drag_state.value_offset = value_offset;
+            emit_drag_value_change(
+                &mut world.commands(),
+                input,
+                &Dimensionless,
+                None,
+                None,
+                None,
+                Some(&NumberInputStep(0.5)),
+                true,
+                None,
+                &mut drag_state,
+                false,
+            );
+            world.flush();
+            let shift = world.get::<NumberInputShift>(input).unwrap();
+            assert_eq!((shift.by, shift.is_at_start), (0.0, is_at_start));
+        }
+    }
+
     fn adaptive_drag(
         units: &dyn UnitsFormat,
         base: NumericValue,
@@ -4559,7 +4596,13 @@ mod tests {
         world.flush();
 
         let from = start;
-        let shift = |by| Some(NumberInputShift { from, by });
+        let shift = |by| {
+            Some(NumberInputShift {
+                from,
+                by,
+                is_at_start: by == 0.0,
+            })
+        };
         assert_eq!(
             app.world().resource::<Shifts>().0,
             [

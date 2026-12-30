@@ -309,7 +309,7 @@ pub(super) fn shift_values(
         before
     });
 
-    edit.is_at_start = shift.by == 0.0;
+    edit.is_at_start = shift.is_at_start;
     if edit.is_at_start {
         edit.value = before.own;
         edit.others = before.others;
