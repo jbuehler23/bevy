@@ -20,6 +20,7 @@ use bevy_transform::components::{GlobalTransform, Transform};
 use super::{
     camera::CameraDrag,
     drag::{HandlePivot, MovableSelection},
+    overlays::EditorOverlays,
     snapping::Snapping,
     tools::EditorHandles,
     EditorViewport, EditorViewportCamera,
@@ -72,6 +73,7 @@ pub(super) fn sync_gizmo(
     viewport_cameras: Query<(Entity, &EditorViewportCamera, Has<CameraDrag>)>,
     pointers: Query<&PointerLocation, With<EditorViewport>>,
     handles: Res<EditorHandles>,
+    overlays: Res<EditorOverlays>,
     snapping: Snapping,
     selection: MovableSelection,
     pivots: Query<(Entity, &Transform), With<HandlePivot>>,
@@ -154,6 +156,7 @@ pub(super) fn sync_gizmo(
     let place = handles
         .tool
         .mode()
+        .filter(|_| overlays.is_shown(EditorOverlays::HANDLES))
         .and_then(|_| selection.pivot(handles.pivot));
     for focused in &gizmo.focus {
         if !pivots.contains(focused) {

@@ -10,6 +10,7 @@ mod gizmo;
 mod light;
 mod markers;
 mod operations;
+mod overlays;
 mod snapping;
 mod tools;
 
@@ -17,8 +18,9 @@ mod tools;
 pub(crate) mod tests;
 
 pub use camera::EditorViewportControls;
-pub use markers::{EditorMarkerAppExt, EditorMarkers, MarkerShape, ToggleMarkers};
+pub use markers::{EditorMarkerAppExt, MarkerShape};
 pub use operations::{EditorGrid, FrameSelection, ToggleGrid, NO_VIEWPORT};
+pub use overlays::{EditorOverlayAppExt, EditorOverlays, ToggleOverlay, ToggleOverlays};
 pub use snapping::{EditorSnapping, SetMoveStep, SetScaleStep, SetTurnStep, ToggleSnapping};
 pub use tools::{
     EditorHandles, EditorPivot, EditorTool, MoveTool, RotateTool, ScaleTool, SelectTool, SetPivot,
@@ -110,6 +112,7 @@ use gizmo::{hide_gizmo_entities, keep_handles_from_picking, sync_gizmo, EditorGi
 use light::light_unlit_scene;
 use markers::add_markers;
 use operations::sync_grid;
+use overlays::{add_overlays, fill_overlay_menus};
 use snapping::{add_snapping, read_modifiers};
 use tools::{add_tools, sync_tool_buttons, ToolChoice};
 
@@ -140,9 +143,10 @@ use tools::{add_tools, sync_tool_buttons, ToolChoice};
 /// scroll.
 ///
 /// Entities of an open scene that draw nothing, such as lights and cameras, have a shape in the
-/// viewports that can be clicked, see [`EditorMarkers`] and [`EditorMarkerAppExt`].
+/// viewports that can be clicked, see [`EditorMarkerAppExt`]. They, the handles and the boxes around the
+/// selected entities can be hidden, see [`EditorOverlays`].
 ///
-/// [`FrameSelection`], [`ToggleGrid`], [`ToggleMarkers`] and [`ToggleSnapping`] are in the View menu
+/// [`FrameSelection`], [`ToggleGrid`], [`ToggleOverlays`] and [`ToggleSnapping`] are in the View menu
 /// of the scene pane, and the tools are in its [`ScenePaneTools`](crate::ScenePaneTools). Their key
 /// bindings are active in [`KEY_CONTEXT`](Self::KEY_CONTEXT), but not while a button that moves the
 /// camera is held.
@@ -309,7 +313,9 @@ impl Plugin for EditorViewportPlugin {
             )
             .add_systems(
                 Update,
-                sync_tool_buttons.run_if(any_with_component::<ToolChoice>),
+                (fill_overlay_menus, sync_tool_buttons)
+                    .chain()
+                    .run_if(any_with_component::<ToolChoice>),
             )
             .add_systems(
                 PostUpdate,
@@ -339,6 +345,7 @@ impl Plugin for EditorViewportPlugin {
             );
         add_tools(app);
         add_snapping(app);
+        add_overlays(app);
         add_markers(app);
         #[cfg(feature = "bevy_settings")]
         save_on_change::<EditorGrid>(app);
@@ -500,6 +507,7 @@ fn sync_viewports(
     transforms: TransformHelper<'_, '_>,
     windows: Query<&Window, With<PrimaryWindow>>,
     documents: Option<Res<EditorDocuments>>,
+    overlays: Res<EditorOverlays>,
     mut views: ResMut<EditorViews>,
     mut images: ResMut<Assets<Image>>,
     mut commands: Commands,
@@ -517,8 +525,11 @@ fn sync_viewports(
     let layers = app_camera
         .map(|camera| app_cameras.layers(camera))
         .unwrap_or_default()
-        .with(GRID_LAYER)
-        .with(OUTLINE_LAYER);
+        .with(GRID_LAYER);
+    let layers = match overlays.is_shown(EditorOverlays::OUTLINES) {
+        true => layers.with(OUTLINE_LAYER),
+        false => layers.without(OUTLINE_LAYER),
+    };
 
     let document = documents.as_ref().and_then(|documents| documents.active());
     if let Some(documents) = documents.filter(DetectChanges::is_changed) {

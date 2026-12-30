@@ -441,8 +441,10 @@ impl ScenePaneTools {
     pub const STEPS: &'static str = "editor.snapping.steps";
     /// The key of the button that shows and hides the grid.
     pub const GRID: &'static str = "editor.viewport.grid";
-    /// The key of the button that shows and hides the shapes for entities that draw nothing.
-    pub const MARKERS: &'static str = "editor.viewport.markers";
+    /// The key of the button that shows and hides the overlays.
+    pub const OVERLAYS: &'static str = "editor.viewport.overlays";
+    /// The key of the menu with the overlays, which is also the group of both.
+    pub const OVERLAY_MENU: &'static str = "editor.viewport.overlays.menu";
 
     /// Registers `tool` under `key`, replacing the tool registered there.
     pub fn insert(&mut self, key: impl Into<String>, tool: ScenePaneTool) -> &mut Self {

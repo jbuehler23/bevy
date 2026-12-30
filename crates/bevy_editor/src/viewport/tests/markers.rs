@@ -249,7 +249,7 @@ fn a_click_on_a_marker_selects_its_entity_before_a_model() {
     settle(&mut app);
     click(&mut app, CENTER);
     assert_eq!(selected(&app), Some(light));
-    app.world_mut().run_operation::<ToggleMarkers>().unwrap();
+    app.world_mut().run_operation::<ToggleOverlays>().unwrap();
     click(&mut app, Vec2::new(5.0, 5.0));
     settle(&mut app);
     click(&mut app, CENTER);
@@ -264,7 +264,7 @@ fn a_box_selects_the_markers_it_touches() {
     drag_box(&mut app, Vec2::new(2.0, 290.0), Vec2::new(to.x, 2.0));
     assert_eq!(all_selected(&app), [light]);
 
-    app.world_mut().run_operation::<ToggleMarkers>().unwrap();
+    app.world_mut().run_operation::<ToggleOverlays>().unwrap();
     app.update();
     drag_box(&mut app, Vec2::new(2.0, 290.0), Vec2::new(to.x, 2.0));
     assert_eq!(all_selected(&app), []);
@@ -412,10 +412,10 @@ fn markers_come_and_go_with_the_viewport_the_toggle_and_the_scene() {
     let (mut app, root) = marker_app(SCENE);
     assert_eq!(count::<With<MarkerLines>>(&mut app), 1);
     assert!(!lines(&mut app).is_empty());
-    app.world_mut().run_operation::<ToggleMarkers>().unwrap();
+    app.world_mut().run_operation::<ToggleOverlays>().unwrap();
     settle(&mut app);
     assert_eq!(count::<With<MarkerLines>>(&mut app), 0);
-    app.world_mut().run_operation::<ToggleMarkers>().unwrap();
+    app.world_mut().run_operation::<ToggleOverlays>().unwrap();
     settle(&mut app);
     assert_eq!(count::<With<MarkerLines>>(&mut app), 1);
 
@@ -444,7 +444,7 @@ fn another_camera_of_the_editor_shows_markers_only_if_it_asks_for_them() {
     assert_eq!(count::<With<MarkerLines>>(&mut app), 1);
 
     app.world_mut().entity_mut(camera).insert(ShowMarkers);
-    app.world_mut().run_operation::<ToggleMarkers>().unwrap();
+    app.world_mut().run_operation::<ToggleOverlays>().unwrap();
     settle(&mut app);
     let drawing = single::<With<MarkerLines>>(&mut app);
     let layers = app.world().get::<RenderLayers>(drawing).unwrap();
@@ -456,14 +456,14 @@ fn another_camera_of_the_editor_shows_markers_only_if_it_asks_for_them() {
 
 #[cfg(feature = "bevy_settings")]
 #[test]
-fn the_grid_and_the_markers_are_saved_with_the_settings_of_the_editor() {
+fn the_grid_and_the_overlays_are_saved_with_the_settings_of_the_editor() {
     use bevy_settings::ReflectSettingsGroup;
 
     let app = viewport_app();
     let registry = app.world().resource::<AppTypeRegistry>().read();
     for (ty, name) in [
         (TypeId::of::<EditorGrid>(), "grid"),
-        (TypeId::of::<EditorMarkers>(), "markers"),
+        (TypeId::of::<EditorOverlays>(), "overlays"),
     ] {
         let group = registry.get_type_data::<ReflectSettingsGroup>(ty).unwrap();
         assert_eq!(group.settings_group_name(), name);

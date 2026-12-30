@@ -233,6 +233,7 @@ fn every_tool_is_an_operation_in_the_palette() {
             .iter()
             .find(|entry| entry.operation == button.id && entry.args == button.args);
         assert!(entry.is_some(), "{button:?} is not in the palette");
+        world.resource_mut::<EditorOverlays>().shown = true;
         let run = world.run_operation_by_id_with(&button.id, button.args.clone());
         assert_eq!(run.unwrap(), OperationOutcome::Finished);
     }

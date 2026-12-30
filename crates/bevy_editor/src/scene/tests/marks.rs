@@ -23,8 +23,8 @@ use crate::{
         all_selected, drag_handles, select_all,
         selection::{drag_box, screen},
     },
-    HideEntity, HideOthers, LockEntity, SceneMarks, ShowAll, ShowEntity, ShowHidden, ToggleMarkers,
-    UnlockAll, UnlockEntity,
+    HideEntity, HideOthers, LockEntity, SceneMarks, ShowAll, ShowEntity, ShowHidden,
+    ToggleOverlays, UnlockAll, UnlockEntity,
 };
 
 const ROOM: &str = "#Room
@@ -165,7 +165,7 @@ fn a_hidden_entity_stays_hidden_while_its_scene_is_edited() {
 fn clicks_and_boxes_look_through_hidden_and_locked_entities() {
     let (mut app, room) = room_app();
     let [wall, lamp] = named(&app, room, ["Wall", "Lamp"]);
-    run::<ToggleMarkers>(&mut app, OperationArgs::new());
+    run::<ToggleOverlays>(&mut app, OperationArgs::new());
     let everything = |app: &mut App| {
         drag_box(app, Vec2::new(2.0, 2.0), Vec2::new(398.0, 298.0));
         let mut selected = all_selected(app);

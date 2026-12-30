@@ -28,27 +28,16 @@ use bevy_light::{
     cluster::ClusterVisibilityClass, DirectionalLight, PointLight, RectLight, SpotLight,
 };
 use bevy_math::{Mat4, Rect, Vec2, Vec3};
-use bevy_operations::{
-    args::OperationArgs,
-    operation::{AvailabilitySystem, Operation, OperationOutcome, OperationSystem, ReasonSystem},
-    run::OperationsAppExt,
-};
 use bevy_picking::{
     backend::{HitData, PointerHits},
     pointer::{PointerId, PointerLocation},
     PickingSystems,
 };
-use bevy_reflect::{std_traits::ReflectDefault, Reflect};
 use bevy_scene_document::{PreviewOf, PreviewScene, SceneNode};
-#[cfg(feature = "bevy_settings")]
-use bevy_settings::{ReflectSettingsGroup, SettingsGroup};
 use bevy_transform::{components::GlobalTransform, TransformSystems};
 
-use super::{
-    operations::{viewport_not_shown, viewport_shown},
-    EditorViewport, EditorViewportCamera, LightLayer,
-};
-use crate::{scene::hide_previews, EditorMenuAppExt, EditorMenuEntry, ScenePaneMenus};
+use super::{overlays::EditorOverlays, EditorViewport, EditorViewportCamera, LightLayer};
+use crate::scene::hide_previews;
 
 /// How far a shape reaches from its middle, in logical pixels.
 const MARKER_RADIUS: f32 = 11.0;
@@ -60,56 +49,6 @@ const LONGEST_LINE: f32 = 2.4;
 /// [`MARKER_RADIUS`].
 const SELECTED_FRAME: f32 = 1.35;
 const LINE_WIDTH: f32 = 2.0;
-
-/// Whether the viewports show a shape for the entities of the open scene that draw nothing, such as
-/// lights, cameras and empty entities.
-///
-/// It is saved between runs with the `bevy_settings` feature and `SettingsPlugin`.
-#[derive(Resource, Reflect, Clone, Copy, Debug, PartialEq, Eq)]
-#[reflect(Resource, Default, Clone, Debug, PartialEq)]
-#[cfg_attr(feature = "bevy_settings", derive(SettingsGroup))]
-#[cfg_attr(feature = "bevy_settings", reflect(SettingsGroup))]
-#[cfg_attr(
-    feature = "bevy_settings",
-    settings_group(group = "markers", file = "editor")
-)]
-pub struct EditorMarkers {
-    /// Shows the shapes when `true`, the default.
-    pub shown: bool,
-}
-
-impl Default for EditorMarkers {
-    fn default() -> Self {
-        Self { shown: true }
-    }
-}
-
-/// Shows or hides the shapes for entities that draw nothing, see [`EditorMarkers`].
-pub struct ToggleMarkers;
-
-impl Operation for ToggleMarkers {
-    const ID: &'static str = "editor.viewport.toggle_markers";
-    const LABEL: &'static str = "Toggle Markers";
-    const DESCRIPTION: &'static str =
-        "Shows or hides the shapes for lights, cameras and other entities that draw nothing";
-
-    fn system() -> OperationSystem {
-        OperationSystem::new(
-            |_: InRef<OperationArgs>, mut markers: ResMut<EditorMarkers>| {
-                markers.shown = !markers.shown;
-                OperationOutcome::Finished
-            },
-        )
-    }
-
-    fn run_if() -> Option<AvailabilitySystem> {
-        Some(viewport_shown())
-    }
-
-    fn unavailable_reason() -> Option<ReasonSystem> {
-        Some(viewport_not_shown())
-    }
-}
 
 /// The lines that stand for an entity in a viewport.
 ///
@@ -286,19 +225,12 @@ pub(super) fn add_markers(app: &mut App) {
         )
         .with_path([(0.3, 0.0), (1.0, 0.5), (1.0, -0.5), (0.3, 0.0)].map(Vec2::from))
         .with_direction();
-    app.init_resource::<EditorMarkers>()
-        .register_type::<EditorMarkers>()
-        .register_viewport_marker::<DirectionalLight>(directional)
+    app.register_viewport_marker::<DirectionalLight>(directional)
         .register_viewport_marker::<PointLight>(point)
         .register_viewport_marker::<SpotLight>(spot)
         .register_viewport_marker::<RectLight>(rect)
         .register_viewport_marker::<Camera2d>(camera.clone())
         .register_viewport_marker::<Camera3d>(camera)
-        .register_operation::<ToggleMarkers>()
-        .add_scene_pane_menu_entry(
-            ScenePaneMenus::VIEW,
-            EditorMenuEntry::operation::<ToggleMarkers>(),
-        )
         .add_systems(PreUpdate, pick_markers.in_set(PickingSystems::Backend))
         .add_systems(
             PostUpdate,
@@ -312,8 +244,6 @@ pub(super) fn add_markers(app: &mut App) {
                 .before(VisibilitySystems::CheckVisibility)
                 .before(AssetEventSystems),
         );
-    #[cfg(feature = "bevy_settings")]
-    super::save_on_change::<EditorMarkers>(app);
 }
 
 fn plain_shape() -> MarkerShape {
@@ -399,7 +329,7 @@ struct Visited {
 /// plain shape if they are written in the open scene and nothing below them is drawn. A group of
 /// other markers gets none, and neither does the root of the scene.
 fn find_marked_entities(
-    markers: Res<EditorMarkers>,
+    overlays: Res<EditorOverlays>,
     shapes: Res<RegisteredMarkers>,
     viewports: Query<(), With<EditorViewportCamera>>,
     others: Query<(), With<ShowMarkers>>,
@@ -410,7 +340,7 @@ fn find_marked_entities(
     mut marked: ResMut<MarkedEntities>,
 ) {
     let is_changed = changes.any() || shapes.is_changed();
-    if (viewports.is_empty() || !markers.shown) && others.is_empty() {
+    if (viewports.is_empty() || !overlays.is_shown(EditorOverlays::MARKERS)) && others.is_empty() {
         if marked.is_current || !marked.entities.is_empty() {
             marked.entities.clear();
             marked.is_current = false;
@@ -540,7 +470,7 @@ impl Lens {
 /// The markers that the viewports show.
 #[derive(SystemParam)]
 pub(super) struct ShownMarkers<'w, 's> {
-    settings: Res<'w, EditorMarkers>,
+    overlays: Res<'w, EditorOverlays>,
     marked: Res<'w, MarkedEntities>,
     transforms: Query<'w, 's, &'static GlobalTransform>,
     locked: LockedEntities<'w, 's>,
@@ -553,7 +483,8 @@ impl ShownMarkers<'_, '_> {
         camera: &Camera,
         transform: &GlobalTransform,
     ) -> impl Iterator<Item = (&Marked, Vec2, f32)> {
-        let lens = Lens::new(camera, transform).filter(|_| self.settings.shown);
+        let lens = Lens::new(camera, transform)
+            .filter(|_| self.overlays.is_shown(EditorOverlays::MARKERS));
         let eye = transform.translation();
         lens.into_iter().flat_map(move |lens| {
             self.marked.entities.iter().filter_map(move |marked| {
@@ -630,7 +561,7 @@ type MarkerCamera = (
 /// Draws the markers for each camera on the layer that only this camera has. The lines are made again
 /// only when the camera, a marker or the selection changes.
 fn draw_markers(
-    settings: Res<EditorMarkers>,
+    overlays: Res<EditorOverlays>,
     shapes: Res<RegisteredMarkers>,
     selection: Res<InspectorSelection>,
     also: Res<InspectorAlsoSelected>,
@@ -655,9 +586,10 @@ fn draw_markers(
     {
         marked.version += 1;
     }
+    let is_shown = overlays.is_shown(EditorOverlays::MARKERS);
     let shows = |camera: Entity| {
         cameras.get(camera).is_ok_and(|(.., is_viewport, always)| {
-            !marked.entities.is_empty() && (always || (is_viewport && settings.shown))
+            !marked.entities.is_empty() && (always || (is_viewport && is_shown))
         })
     };
     let mut drawn = EntityHashSet::default();

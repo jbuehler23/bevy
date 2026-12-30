@@ -38,12 +38,12 @@ use bevy_operations::{
 };
 use bevy_reflect::Reflect;
 use bevy_scene::prelude::*;
-use bevy_ui::{Checked, Node};
+use bevy_ui::{px, Checked, Node};
 use bevy_ui_widgets::popover::PopoverSide;
 
 use super::{
-    markers::{EditorMarkers, ToggleMarkers},
     operations::{viewport_not_shown, viewport_shown, EditorGrid, ToggleGrid},
+    overlays::{EditorOverlays, OverlayMenu, ToggleOverlays},
     snapping::{EditorSnapping, SetMoveStep, SetScaleStep, SetTurnStep, ToggleSnapping},
     EditorViewportCamera,
 };
@@ -307,10 +307,15 @@ pub(super) fn add_tools(app: &mut App) {
             ScenePaneTool::new(60, step_menu).in_group(ScenePaneTools::STEPS),
         ),
         (
-            ScenePaneTools::MARKERS,
+            ScenePaneTools::OVERLAYS,
             ScenePaneTool::right(70, || {
-                tool_button::<ToggleMarkers>(icons::OVERLAYS, ToolChoice::Markers)
-            }),
+                tool_button::<ToggleOverlays>(icons::OVERLAYS, ToolChoice::Overlays)
+            })
+            .in_group(ScenePaneTools::OVERLAY_MENU),
+        ),
+        (
+            ScenePaneTools::OVERLAY_MENU,
+            ScenePaneTool::right(75, overlay_menu).in_group(ScenePaneTools::OVERLAY_MENU),
         ),
         (
             ScenePaneTools::GRID,
@@ -335,7 +340,8 @@ pub(super) enum ToolChoice {
     TurnStep(f32),
     ScaleStep(f32),
     Grid,
-    Markers,
+    Overlays,
+    Overlay(&'static str),
 }
 
 impl Default for ToolChoice {
@@ -350,7 +356,7 @@ impl ToolChoice {
         handles: &EditorHandles,
         snapping: &EditorSnapping,
         grid: &EditorGrid,
-        markers: &EditorMarkers,
+        overlays: &EditorOverlays,
     ) -> bool {
         match self {
             Self::Tool(tool) => handles.tool == tool,
@@ -361,10 +367,13 @@ impl ToolChoice {
             Self::TurnStep(step) => snapping.turn_step == step,
             Self::ScaleStep(step) => snapping.scale_step == step,
             Self::Grid => grid.shown,
-            Self::Markers => markers.shown,
+            Self::Overlays => overlays.shown,
+            Self::Overlay(key) => overlays.is_chosen(key),
         }
     }
 }
+
+const CHEVRON_WIDTH: f32 = 12.0;
 
 /// The icon of the menu with the axes, which shows those that are chosen.
 #[derive(Component, Clone, Copy, Debug, Default)]
@@ -431,7 +440,7 @@ fn menu_tooltip<R: Resource>(label: &'static str, text: fn(&R) -> String) -> imp
     })
 }
 
-fn item<O: Operation>(
+pub(super) fn item<O: Operation>(
     text: impl Into<String>,
     choice: ToolChoice,
     args: OperationArgs,
@@ -486,6 +495,31 @@ fn space_menu() -> impl Scene {
     }
 }
 
+/// The narrow button beside a toggle that opens its menu.
+fn chevron() -> impl Scene {
+    bsn! {
+        @FeathersMenuIconButton
+        Node {
+            width: px(CHEVRON_WIDTH),
+            min_width: px(CHEVRON_WIDTH),
+        }
+    }
+}
+
+fn overlay_menu() -> impl Scene {
+    bsn! {
+        @FeathersMenu
+        Node { height: size::ICON_BUTTON }
+        Children [
+            @chevron()
+            @menu_tooltip("Overlays", |_: &EditorOverlays| "What is drawn over the scene".into())
+            --
+            @FeathersMenuPopup
+            OverlayMenu
+        ]
+    }
+}
+
 fn step_menu() -> impl Scene {
     let moves = EditorSnapping::MOVE_STEPS
         .map(|step| {
@@ -535,7 +569,7 @@ fn step_menu() -> impl Scene {
 
 pub(super) fn sync_tool_buttons(
     grid: Res<EditorGrid>,
-    markers: Res<EditorMarkers>,
+    overlays: Res<EditorOverlays>,
     handles: Res<EditorHandles>,
     snapping: Res<EditorSnapping>,
     cameras: Query<(), With<EditorViewportCamera>>,
@@ -545,7 +579,7 @@ pub(super) fn sync_tool_buttons(
     asset_server: Res<AssetServer>,
     mut commands: Commands,
 ) {
-    let is_chosen = |choice: &ToolChoice| choice.is_chosen(&handles, &snapping, &grid, &markers);
+    let is_chosen = |choice: &ToolChoice| choice.is_chosen(&handles, &snapping, &grid, &overlays);
     for (choice, mut variant) in &mut buttons {
         let selected = !cameras.is_empty() && is_chosen(choice);
         variant.set_if_neq(ButtonVariant::toggled(selected));
