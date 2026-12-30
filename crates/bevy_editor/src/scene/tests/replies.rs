@@ -1,13 +1,13 @@
 use bevy_operations::prelude::*;
 use bevy_remote::schemas::dynamic::OpaqueJson;
-use bevy_scene_document::undo_scene_edit;
+use bevy_scene_document::{undo_scene_edit, SceneHistory};
 use serde_json::{json, Value};
 
 use super::{
     fields::{door_app, settle},
     *,
 };
-use crate::{ShowDocument, Unattended};
+use crate::{scene::selected_entities, ShowDocument, Unattended};
 
 fn run(app: &mut App, id: &str, args: OperationArgs) -> Result<Vec<Entity>, String> {
     let ran = app.world_mut().run_operation_for_reply(id, args);
@@ -53,6 +53,37 @@ fn an_operation_replies_with_the_entities_it_made() {
         .with("name", String::from("no name"));
     let problem = run(&mut app, RenameEntity::ID, args).unwrap_err();
     assert!(problem.contains("no name"), "{problem}");
+}
+
+#[test]
+fn chosen_entities_are_selected_without_a_step() {
+    let (mut app, room, lamp) = scene_app();
+    let table = run(&mut app, AddEntity::ID, AddEntity::args("#Table")).unwrap()[0];
+    let label = |app: &App| {
+        let history = app.world().get::<SceneHistory>(room).unwrap();
+        history.undo_label().map(ToString::to_string)
+    };
+    let last = label(&app);
+    let outside = app.world_mut().spawn_empty().id();
+    let before = selected_entities(app.world()).collect::<Vec<_>>();
+    for wrong in [outside, Entity::PLACEHOLDER] {
+        let args = SelectEntities::args([lamp, wrong]);
+        let problem = run(&mut app, SelectEntities::ID, args).unwrap_err();
+        assert!(problem.contains(&wrong.to_string()), "{problem}");
+        assert!(selected_entities(app.world()).eq(before.iter().copied()));
+    }
+    for (chosen, expected) in [
+        (vec![lamp], vec![lamp]),
+        (vec![lamp, table, room], vec![lamp, table, room]),
+        (vec![table, lamp, table], vec![lamp, table]),
+        (vec![], vec![]),
+    ] {
+        run(&mut app, SelectEntities::ID, SelectEntities::args(chosen)).unwrap();
+        app.update();
+        let selected = selected_entities(app.world()).collect::<Vec<_>>();
+        assert_eq!(selected, expected);
+        assert_eq!(label(&app), last);
+    }
 }
 
 #[test]

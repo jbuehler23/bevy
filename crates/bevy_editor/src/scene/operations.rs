@@ -77,6 +77,7 @@ pub(super) fn add_scene_operations(app: &mut App) {
         .register_operation::<MoveEntity>()
         .register_operation::<CopyEntity>()
         .register_operation::<PasteEntity>()
+        .register_operation::<SelectEntities>()
         .register_operation::<SelectSiblings>()
         .register_operation::<ClearSelection>()
         .add_scene_edit_operation::<AddEntity>()
@@ -86,6 +87,7 @@ pub(super) fn add_scene_operations(app: &mut App) {
         .add_scene_edit_operation::<MoveEntity>()
         .add_scene_edit_operation::<CopyEntity>()
         .add_scene_edit_operation::<PasteEntity>()
+        .add_scene_edit_operation::<SelectEntities>()
         .add_scene_edit_operation::<SelectSiblings>();
 
     let ctrl = |key| KeyChord::character(key).with_ctrl();
@@ -1004,6 +1006,49 @@ impl Operation for PasteEntity {
                 }
                 Ok(pasted)
             })
+        })
+    }
+
+    fn run_if() -> Option<AvailabilitySystem> {
+        Some(with_scene())
+    }
+
+    fn unavailable_reason() -> Option<ReasonSystem> {
+        Some(no_scene())
+    }
+}
+
+/// Selects entities of the scene in place of the selected ones. The last one becomes the primary one.
+pub struct SelectEntities;
+
+impl SelectEntities {
+    /// The arguments that select `entities`, or nothing if there are none.
+    pub fn args(entities: impl IntoIterator<Item = Entity>) -> OperationArgs {
+        OperationArgs::new().with("entities", entities.into_iter().collect::<Vec<_>>())
+    }
+}
+
+impl Operation for SelectEntities {
+    const ID: &'static str = "scene.select.entities";
+    const LABEL: &'static str = "Select Entities";
+    const DESCRIPTION: &'static str = "Selects entities of the scene and no others";
+    const PARAMETERS: &'static [OperationParam] = &[OperationParam::new::<Vec<Entity>>(
+        "entities",
+        "The entities, with the primary one last. Nothing is selected if the list is empty",
+    )];
+
+    fn system() -> OperationSystem {
+        OperationSystem::new(|InRef(args): InRef<OperationArgs>, world: &mut World| {
+            let entities = args.required::<Vec<Entity>>("entities").clone();
+            let scene = active_scene(world);
+            let is_outside =
+                |entity: &&Entity| scene.is_none() || scene_root(world, **entity) != scene;
+            if let Some(entity) = entities.iter().find(is_outside) {
+                let problem = format!("The entity {entity} is not in the scene");
+                return cancel_with(world, problem);
+            }
+            select_entities(world, entities);
+            OperationOutcome::Finished
         })
     }
 

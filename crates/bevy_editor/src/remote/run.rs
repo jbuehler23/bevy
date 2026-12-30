@@ -260,23 +260,31 @@ fn find_entities(
         _ => EntityScope::Any,
     };
     let params = info.parameters().iter();
-    for param in params.filter(|param| param.type_info().is::<Entity>()) {
-        let Some(Value::String(text)) = parameters.get_mut(param.name()) else {
-            continue;
+    for param in params {
+        let ty = param.type_info();
+        let given = match parameters.get_mut(param.name()) {
+            Some(Value::Array(items)) if ty.is::<Vec<Entity>>() => items.as_mut_slice(),
+            Some(value) if ty.is::<Entity>() => core::slice::from_mut(value),
+            _ => continue,
         };
-        let found = match (text.strip_prefix('$'), made) {
-            (Some(reference), Some(made)) => made.find(reference).map_err(invalid_params),
-            _ => entity_named(world, text, scope),
-        };
-        let entity = found.map_err(|error| BrpError {
-            message: format!(
-                "The parameter `{}` is wrong: {}",
-                param.name(),
-                error.message
-            ),
-            ..error
-        })?;
-        *text = entity.to_string();
+        for value in given {
+            let Value::String(text) = value else {
+                continue;
+            };
+            let found = match (text.strip_prefix('$'), made) {
+                (Some(reference), Some(made)) => made.find(reference).map_err(invalid_params),
+                _ => entity_named(world, text, scope),
+            };
+            let entity = found.map_err(|error| BrpError {
+                message: format!(
+                    "The parameter `{}` is wrong: {}",
+                    param.name(),
+                    error.message
+                ),
+                ..error
+            })?;
+            *text = entity.to_string();
+        }
     }
     Ok(())
 }

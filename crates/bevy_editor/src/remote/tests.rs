@@ -1153,3 +1153,54 @@ fn a_list_that_fails_keeps_the_whole_selection() {
         assert_eq!(selected, [shelf, lamp]);
     }
 }
+
+#[test]
+fn a_script_selects_entities_by_id_and_by_path() {
+    let mut editor = editor();
+    let lamp = editor.find("/Lamp");
+    let shelf = editor.find("/Shelf");
+    let before = editor.text();
+    let selected = |editor: &mut Editor| {
+        let status = editor.call("editor.status", json!({})).unwrap();
+        let selected = status["selected"].as_array().unwrap().iter();
+        let paths = selected.map(|entity| entity["path"].as_str().unwrap().to_string());
+        paths.collect::<Vec<_>>()
+    };
+    let select = |editor: &mut Editor, entities: Value| {
+        editor.run("scene.select.entities", json!({ "entities": entities }))
+    };
+    select(&mut editor, json!([lamp, "/Shelf"])).unwrap();
+    assert_eq!(selected(&mut editor), ["/Lamp", "/Shelf"]);
+    for (wrong, part) in [
+        (json!(["/Lamp", "/No"]), "`/No`"),
+        (json!(["/Shelf/Book"]), "more than one"),
+        (json!(["$0"]), "`$0`"),
+        (json!(["/Lamp", 5]), "id of an entity"),
+        (json!("/Lamp"), "a list of entities"),
+    ] {
+        let problem = message(select(&mut editor, wrong));
+        assert!(problem.contains(part), "{problem}");
+        assert_eq!(selected(&mut editor), ["/Lamp", "/Shelf"]);
+    }
+    select(&mut editor, json!([])).unwrap();
+    assert!(selected(&mut editor).is_empty());
+    assert_eq!(editor.undo_label(), None);
+
+    let add = json!({ "operation": "scene.entity.add", "as": "table",
+        "parameters": { "entity": "/", "scene": "#Table" } });
+    let choose = json!({ "operation": "scene.select.entities",
+        "parameters": { "entities": [shelf, "$table"] } });
+    let fail = json!({ "operation": "scene.entity.delete", "parameters": { "entity": "/No" } });
+    editor.run_list(json!([add, choose, fail])).unwrap_err();
+    assert!(selected(&mut editor).is_empty());
+    assert_eq!(editor.text(), before);
+    editor.run_list(json!([add, choose])).unwrap();
+    assert_eq!(selected(&mut editor), ["/Shelf", "/Table"]);
+    editor.run_list(json!([choose_only(&lamp)])).unwrap();
+    assert_eq!(selected(&mut editor), ["/Lamp"]);
+    assert_eq!(editor.undo_label().unwrap(), "Run 2 Operations");
+}
+
+fn choose_only(entity: &str) -> Value {
+    json!({ "operation": "scene.select.entities", "parameters": { "entities": [entity] } })
+}

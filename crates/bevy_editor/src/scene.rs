@@ -77,7 +77,7 @@ pub use components::{AddComponent, RemoveComponent, SetComponent};
 pub use drag::write_handle_drag;
 pub use operations::{
     AddEntity, ClearSelection, CopyEntity, DeleteEntity, DuplicateEntity, MoveEntity, PasteEntity,
-    RedoSceneEdit, RenameEntity, SelectSiblings, UndoSceneEdit,
+    RedoSceneEdit, RenameEntity, SelectEntities, SelectSiblings, UndoSceneEdit,
 };
 
 #[cfg(feature = "remote")]
