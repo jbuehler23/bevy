@@ -158,6 +158,28 @@ fn a_gesture_is_one_step() {
 }
 
 #[test]
+fn a_gesture_can_be_taken_back_while_it_goes_on() {
+    let mut fixture = Fixture::new(&[]);
+    let root = fixture.open(SCENE);
+    let drag = SceneEdit::new("Drag").in_gesture(root, "health");
+    assert!(!restore_scene_gesture(fixture.world(), root, "health"));
+    fixture.set_health(drag.clone(), 5.0);
+    fixture.set_health(drag.clone(), 6.0);
+    assert!(!restore_scene_gesture(fixture.world(), root, "other"));
+    assert!(restore_scene_gesture(fixture.world(), root, "health"));
+    assert_eq!(fixture.text(root), SCENE);
+    assert_eq!(fixture.labels(), (vec![], 0));
+    assert!(!fixture.history().is_unsaved());
+
+    fixture.set_health(drag.clone(), 7.0);
+    assert_eq!(fixture.labels(), (vec!["Drag".into()], 1));
+    let well = fixture.scene("Well");
+    fixture.step("Rename Well", |world, _| rename(world, well, "Spring"));
+    assert!(!restore_scene_gesture(fixture.world(), root, "health"));
+    assert_eq!(fixture.labels().1, 2);
+}
+
+#[test]
 fn a_new_edit_drops_what_was_undone() {
     let mut fixture = Fixture::new(&[]);
     fixture.open(SCENE);

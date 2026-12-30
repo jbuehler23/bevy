@@ -200,11 +200,7 @@ impl SceneHistory {
                 unused.extend(step.changes.iter().map(|change| change.entity));
                 step.add(changes, selected);
                 if step.changes.is_empty() {
-                    self.steps.remove(index);
-                    self.gestures.retain(|(_, step)| *step != index);
-                    for (_, step) in &mut self.gestures {
-                        *step -= usize::from(*step > index);
-                    }
+                    self.remove(index);
                 }
             }
             None => {
@@ -221,6 +217,15 @@ impl SceneHistory {
         }
         self.position = self.steps.len();
         self.despawn_unused(world, unused);
+    }
+
+    /// Removes a step that the scene does not differ by.
+    fn remove(&mut self, index: usize) -> Step {
+        self.gestures.retain(|(_, step)| *step != index);
+        for (_, step) in &mut self.gestures {
+            *step -= usize::from(*step > index);
+        }
+        self.steps.remove(index)
     }
 
     /// The step that an edit is added to: that of its gesture, unless a later step changes one of the
@@ -752,6 +757,46 @@ pub fn end_scene_gesture(world: &mut World, root: Entity) {
     {
         history.gestures.clear();
     }
+}
+
+/// Takes back what an interaction has changed so far, and removes its step. The interaction can go on.
+/// See [`SceneEdit::in_gesture`].
+///
+/// Returns `false` if it has changed nothing, or if a later step changed one of the same entities.
+pub fn restore_scene_gesture(world: &mut World, entity: Entity, gesture: &str) -> bool {
+    let Some(root) = scene_root(world, entity) else {
+        return false;
+    };
+    let is_edited = |history: &SceneHistory| !history.editing.is_empty();
+    if world.get(root).is_none_or(is_edited) {
+        return false;
+    }
+    let mut history = take_out(world, root);
+    history.catch_up(world, root);
+    let mut gestures = history.gestures.iter();
+    let index = gestures
+        .find(|((of, name), _)| *of == entity && name == gesture)
+        .map(|(_, index)| *index);
+    let index = index.filter(|index| {
+        let later = entities_of(&history.steps[index + 1..]);
+        let mut changes = history.steps[*index].changes.iter();
+        !changes.any(|change| later.contains(&change.entity))
+    });
+    if let Some(index) = index {
+        let step = history.remove(index);
+        let unused = entities_of(core::slice::from_ref(&step));
+        let targets = step.changes.into_iter();
+        history.restore(
+            world,
+            targets
+                .map(|change| (change.entity, change.before))
+                .collect(),
+        );
+        history.position = history.steps.len();
+        history.despawn_unused(world, unused);
+    }
+    put_back(world, root, history);
+    index.is_some()
 }
 
 /// Makes the scene as it is now the one that [`SceneHistory::is_unsaved`] compares with.
