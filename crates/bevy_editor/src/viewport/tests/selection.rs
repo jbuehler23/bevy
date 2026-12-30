@@ -1,5 +1,5 @@
 use bevy_camera::{Camera, CameraProjection, OrthographicProjection, Viewport};
-use bevy_math::Rect;
+use bevy_math::{Quat, Rect};
 use bevy_transform::components::GlobalTransform;
 use bevy_ui::percent;
 
@@ -207,9 +207,10 @@ fn what_is_near_the_camera_is_cut_off_before_it_is_compared() {
     assert!(!is_in(Vec3::NAN, Vec3::NAN, all));
 
     let corner = Rect::from_corners(Vec2::new(300.0, 0.0), Vec2::new(310.0, 10.0));
-    let turned = GlobalTransform::from(Transform::from_xyz(0.0, 0.0, -10.0).with_rotation(
-        bevy_math::Quat::from_rotation_z(core::f32::consts::FRAC_PI_4),
-    ));
+    let turned = GlobalTransform::from(
+        Transform::from_xyz(0.0, 0.0, -10.0)
+            .with_rotation(Quat::from_rotation_z(core::f32::consts::FRAC_PI_4)),
+    );
     let box_of = Aabb::from_min_max(Vec3::splat(-3.0), Vec3::splat(3.0));
     let corners = bounds::corners(&box_of, &turned);
     let seen = bounds::Silhouette::new(corners, projection.get_clip_from_view(), all).unwrap();
@@ -433,4 +434,28 @@ fn what_an_orthographic_camera_does_not_draw_has_no_silhouette() {
     }
     assert_eq!(seen_at(9.0), None);
     assert_eq!(seen_at(-1002.0), None);
+}
+
+#[test]
+fn an_entity_below_a_mirrored_parent_turns_with_the_others() {
+    let mut app = viewport_app();
+    let mirrored = Transform::from_scale(Vec3::new(-2.0, 2.0, 2.0));
+    let parent = app.world_mut().spawn(mirrored).id();
+    let at = Transform::from_xyz(1.0, 0.5, 0.0).with_rotation(Quat::from_rotation_y(0.3));
+    let child = app.world_mut().spawn((at, ChildOf(parent))).id();
+    let primary = cube(&mut app, Vec3::X * 3.0);
+    select_all(&mut app, &[child, primary]);
+    app.world_mut().run_operation::<RotateTool>().unwrap();
+    app.update();
+    let place = |app: &App| app.world().get::<GlobalTransform>(child).unwrap().affine();
+    let before = place(&app);
+    let turn = Quat::from_rotation_z(0.7);
+    drag_handles(&mut app, TransformGizmoAxis::Z, |at| {
+        at.rotation = turn * at.rotation;
+    });
+    let after = place(&app);
+    for axis in [Vec3::X, Vec3::Y, Vec3::Z] {
+        let expected = turn * before.transform_vector3(axis);
+        assert!(after.transform_vector3(axis).abs_diff_eq(expected, 1e-4));
+    }
 }
