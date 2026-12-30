@@ -1,10 +1,10 @@
 //! A panel showing the components of the selected entity, and the systems that keep it in sync.
 
 mod annotations;
-mod copy;
 mod edit;
 mod entity_section;
 mod marks;
+mod menu;
 mod rows;
 mod sync;
 mod tick_log;
@@ -16,7 +16,7 @@ mod walk;
 mod tests;
 
 pub use annotations::FieldAnnotations;
-pub use copy::InspectorDetailsCopy;
+pub use menu::{CopyTypePath, InspectorDetailsMenuButton};
 pub use sync::sync_details_panel;
 pub(crate) use tick_log::{record_tick_time, TickLog};
 pub use walk::{described_field_entries, field_entries};
@@ -52,7 +52,7 @@ use bevy_ecs::{
 };
 use bevy_feathers::{
     containers::{subpane, subpane_body, subpane_header},
-    controls::{format_number, FeathersScrollbar, ScrollbarGutter},
+    controls::{format_number, FeathersScrollbar},
     display::caption,
     theme::ThemedText,
 };
@@ -100,16 +100,20 @@ const CARD_PADDING: f32 = 6.0;
 #[reflect(Component, Debug, Default, Clone)]
 pub struct InspectorDetailsBody;
 
-/// Marker for the empty node below the scrolling component groups of the details panel. An app can add
+/// Marker for the empty node above the scrolling component groups of the details panel. An app can add
 /// its own controls to it, such as a button.
 #[derive(Component, Debug, Default, Clone, Copy, Reflect)]
 #[reflect(Component, Debug, Default, Clone)]
-pub struct InspectorDetailsFooter;
+pub struct InspectorDetailsToolbar;
 
 /// The name of the context menu on the headers of the component groups of the local world. The
 /// operations in it get the entity as the argument `entity` and the [`ComponentKey`] as the text
 /// `component`.
 pub const COMPONENT_CONTEXT_MENU: &str = "inspector.component";
+
+/// The name of the context menu on the headers of the component groups of a remote world. The
+/// operations in it get the [`ComponentKey`] as the text `component`.
+pub const REMOTE_COMPONENT_CONTEXT_MENU: &str = "inspector.remote.component";
 
 /// Marker for the body of a component group, which holds the field rows of that component.
 #[derive(Component, Debug, Default, Clone, Copy, Reflect)]
@@ -614,15 +618,9 @@ pub fn details_body() -> impl Scene {
     bsn! {
         @subpane_body()
         Node {
-            padding: UiRect {
-                top: px(6),
-                left: px(6),
-                right: px(14),
-                bottom: px(6),
-            },
             min_height: px(0),
+            row_gap: px(0),
         }
-        ScrollbarGutter(px(14))
         Children [
             SelectionCountNote
             @caption("")
@@ -630,6 +628,13 @@ pub fn details_body() -> impl Scene {
                 display: Display::None,
                 flex_shrink: 0.0,
                 margin: UiRect::bottom(px(6)),
+            }
+            --
+            InspectorDetailsToolbar
+            Node {
+                flex_direction: FlexDirection::Column,
+                align_items: AlignItems::Stretch,
+                flex_shrink: 0.0,
             }
             --
             #inner
@@ -650,17 +655,10 @@ pub fn details_body() -> impl Scene {
             }
             Node {
                 position_type: PositionType::Absolute,
-                right: px(4),
-                top: px(0),
-                bottom: px(0),
+                right: px(1),
+                top: px(6),
+                bottom: px(6),
                 width: px(4),
-            }
-            --
-            InspectorDetailsFooter
-            Node {
-                flex_direction: FlexDirection::Column,
-                align_items: AlignItems::Stretch,
-                flex_shrink: 0.0,
             }
         ]
     }

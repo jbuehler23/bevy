@@ -14,14 +14,20 @@ use bevy_ecs::{
     prelude::*,
     reflect::{AppTypeRegistry, ReflectComponent, ReflectFromTemplate, ReflectResource},
 };
-use bevy_feathers::{controls::FeathersButton, display::caption};
+use bevy_feathers::{
+    constants::{fonts, size},
+    controls::FeathersButton,
+    display::{caption, icon},
+    theme::{SurfaceLevel, ThemeContext, ThemedText},
+};
 use bevy_inspector::{
-    details_panel::{InspectorDetailsFooter, COMPONENT_CONTEXT_MENU},
-    open_palette_with, InspectorSelection,
+    details_panel::{InspectorDetailsToolbar, COMPONENT_CONTEXT_MENU},
+    icons, open_palette_with, InspectorSelection,
 };
 use bevy_operations::{
     menu::OperationContextMenuAppExt, palette::PaletteEntry, prelude::*, ui::RunOperation,
 };
+use bevy_picking::Pickable;
 use bevy_reflect::{
     prelude::ReflectDefault, PartialReflect, ReflectRef, TypePath, TypeRegistration,
 };
@@ -36,7 +42,8 @@ use bevy_scene_document::{
     add_scene_component, has_scene_component, remove_scene_component, replace_described_field,
     scene_parts, set_scene_field, SceneComponent, SceneNode, ScenePart, SceneTypes,
 };
-use bevy_ui::{px, Display, Node, UiRect};
+use bevy_text::{FontSourceTemplate, FontWeight, TextFont};
+use bevy_ui::{px, AlignItems, Display, Node, UiRect};
 use serde_json::{Map, Value};
 
 use super::{
@@ -60,25 +67,44 @@ pub(super) fn add_component_operations(app: &mut bevy_app::App) {
         );
 }
 
-/// Marker for the button below the components of an entity of a scene.
+/// Marker for the button above the components of an entity of a scene.
 #[derive(Component, Clone, Debug, Default)]
 pub(super) struct AddComponentButton;
 
-fn add_button(footer: On<Add<InspectorDetailsFooter>>, mut commands: Commands) {
+fn add_button(toolbar: On<Add<InspectorDetailsToolbar>>, mut commands: Commands) {
     let button = bsn! {
         @FeathersButton {
-            @caption: bsn! { @caption("Add Component...") },
+            @caption: bsn! {
+                Node {
+                    align_items: AlignItems::Center,
+                    column_gap: px(6),
+                }
+                Pickable::IGNORE
+                ThemedText
+                Children [
+                    @icon(icons::DETAILS_PANEL)
+                    --
+                    @caption("Add Component")
+                    TextFont {
+                        font: FontSourceTemplate::Families(fonts::SANS),
+                        font_size: size::SMALL_FONT,
+                        weight: FontWeight::MEDIUM,
+                    }
+                ]
+            },
         }
         AddComponentButton
         Node {
             display: Display::None,
-            margin: UiRect::top(px(6)),
+            height: px(26),
+            margin: UiRect::bottom(px(6)),
             flex_shrink: 0.0,
         }
+        ThemeContext(SurfaceLevel::Base)
         template(|_| Ok(RunOperation::new::<AddComponent>()))
     };
     commands
-        .entity(footer.entity)
+        .entity(toolbar.entity)
         .queue_spawn_related_scenes::<Children>(alloc::vec![button]);
 }
 

@@ -5,6 +5,7 @@ use alloc::{
     vec::Vec,
 };
 
+use bevy_app::PropagateOver;
 use bevy_camera::visibility::Visibility;
 use bevy_color::{Color, Srgba};
 use bevy_ecs::{
@@ -36,10 +37,10 @@ use bevy_feathers::{
 use bevy_log::warn;
 use bevy_picking::{cursor::EntityCursor, events::PointerClick, pointer::PointerButton};
 use bevy_scene::{bsn, on, Scene, WorldSceneExt};
-use bevy_text::{EditableText, FontSource, FontWeight, LineBreak, TextEdit, TextLayout};
+use bevy_text::{EditableText, FontSource, FontWeight, LineBreak, TextEdit, TextFont, TextLayout};
 use bevy_ui::{
-    percent, px, widget::Text, AlignItems, Checked, Display, FlexDirection, JustifyContent, Node,
-    Overflow, UiRect, Val,
+    percent, px, widget::Text, AlignItems, Checked, Display, FlexDirection, FlexWrap,
+    JustifyContent, Node, Overflow, UiRect, Val,
 };
 use bevy_ui_widgets::{Activate, ToggleChecked, ValueChange};
 use bevy_window::SystemCursorIcon;
@@ -125,6 +126,9 @@ fn track_widget(
     );
 }
 
+/// The width below which the number inputs of a vector wrap to another line, in logical pixels.
+const MIN_AXIS_WIDTH: f32 = 60.0;
+
 /// The names of the vector axes, and the color of the strip marking each one.
 const AXES: [(&str, ThemeToken); 4] = [
     ("X", tokens::TEXT_INPUT_X_AXIS),
@@ -187,7 +191,9 @@ fn spawn_vector_row(
             Node {
                 display: Display::Flex,
                 flex_direction: FlexDirection::Row,
-                column_gap: px(8),
+                flex_wrap: FlexWrap::Wrap,
+                column_gap: px(6),
+                row_gap: px(4),
                 min_width: px(0),
                 ..Default::default()
             },
@@ -204,6 +210,9 @@ fn spawn_vector_row(
             component: component.key.clone(),
             path: axis_entry.path.clone(),
         });
+        if let Some(mut node) = world.get_mut::<Node>(input) {
+            node.min_width = px(MIN_AXIS_WIDTH);
+        }
         let widget = FieldWidget {
             entity: input,
             text: None,
@@ -369,10 +378,19 @@ fn spawn_row_label(
     }
     .id();
     let label = spawn_child_scene(world, cell, caption(text))?;
-    world.entity_mut(label).insert(TextLayout {
-        linebreak: LineBreak::NoWrap,
-        ..Default::default()
-    });
+    world.entity_mut(label).insert((
+        TextLayout {
+            linebreak: LineBreak::NoWrap,
+            ..Default::default()
+        },
+        TextFont {
+            font: FontSource::Families(fonts::SANS.into()),
+            font_size: size::FIELD_NAME_FONT,
+            weight: FontWeight::NORMAL,
+            ..Default::default()
+        },
+        PropagateOver::<TextFont>::default(),
+    ));
     Some(label)
 }
 

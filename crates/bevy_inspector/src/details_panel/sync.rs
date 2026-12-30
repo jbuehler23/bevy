@@ -7,7 +7,6 @@ use alloc::{
 };
 
 use bevy_app::{Propagate, PropagateOver};
-use bevy_color::Srgba;
 use bevy_dev_tools::inspection::{
     component_inspection::{ComponentDetailLevel, ComponentInspectionSettings},
     entity_inspection::EntityInspectionSettings,
@@ -25,7 +24,7 @@ use bevy_ecs::{
 use bevy_feathers::{
     constants::{fonts, size},
     controls::FeathersDisclosureToggle,
-    display::caption,
+    display::{caption, SvgIcon, ThemedIcon},
     font_styles::InheritableFont,
     theme::{
         InheritableThemeTextColor, SurfaceLevel, ThemeBackgroundColor, ThemeBorderColor,
@@ -34,24 +33,24 @@ use bevy_feathers::{
     tokens,
 };
 use bevy_input_focus::{FocusCause, InputFocus};
-use bevy_picking::cursor::EntityCursor;
+use bevy_picking::{cursor::EntityCursor, Pickable};
 use bevy_platform::collections::{HashMap, HashSet};
 use bevy_reflect::PartialReflect;
-use bevy_scene::{bsn, on, Scene};
+use bevy_scene::{bsn, bsn_list, on, Scene};
 use bevy_text::{FontSourceTemplate, FontStyle, FontWeight, LineBreak, TextFont, TextLayout};
 use bevy_ui::{
-    px, widget::Text, AlignItems, BoxShadow, Checked, Display, FlexDirection, JustifyContent, Node,
-    Overflow, UiRect,
+    px, widget::Text, AlignItems, Checked, Display, FlexDirection, JustifyContent, Node, Overflow,
+    UiRect,
 };
 use bevy_window::SystemCursorIcon;
 
 use super::{
     annotations::FieldAnnotations,
-    copy::{component_text, copy_button, InspectorDetailsCopy},
     edit::same_value,
-    entity_section::prepend_entity_section,
+    entity_section::{is_entity_section, prepend_entity_section},
     inspector_details_toggled,
     marks::update_mark,
+    menu::menu_button,
     rows::{apply_value, descendant_with, spawn_child_scene, spawn_fields, toggle_on_header_click},
     ticks::{
         changed_paths, rows_of, show_ticks, spawn_ticks_row, written_by_app, UNWRITTEN_BAR,
@@ -64,8 +63,8 @@ use super::{
     InspectorHiddenComponents, RowLayout, CARD_PADDING, CARD_RADIUS, COMPONENT_CONTEXT_MENU,
 };
 use crate::{
-    column_split::ColumnSplit, entity_tree::InspectorUi, InspectableEntity, InspectorDetails,
-    InspectorSelection, InspectorSource,
+    column_split::ColumnSplit, entity_tree::InspectorUi, ComponentIcons, InspectableEntity,
+    InspectorDetails, InspectorSelection, InspectorSource,
 };
 use bevy_operations::{args::OperationArgs, menu::OperationContextMenu};
 use bevy_ui_widgets::HasContextMenu;
@@ -416,22 +415,26 @@ fn sync_groups(
     }
 }
 
-/// Gives the headers of the local world's groups a context menu.
+/// Gives the headers of the groups a context menu.
 fn offer_context_menus(world: &mut World) {
     let index = world.resource::<DetailsIndex>();
-    let local = index
-        .selection
-        .as_ref()
-        .filter(|selection| selection.source == InspectorSource::Local);
+    let selection = index.selection.as_ref();
     let headers: Vec<_> = index
         .groups
         .iter()
         .filter_map(|(key, group)| {
-            let menu = local.map(|selection| {
-                let args = OperationArgs::new()
-                    .with("entity", selection.entity)
-                    .with("component", String::from(&*key.0));
-                OperationContextMenu::new(COMPONENT_CONTEXT_MENU).with_args(args)
+            let selection = selection.filter(|_| !is_entity_section(key));
+            let menu = selection.map(|selection| {
+                let args = OperationArgs::new().with("component", String::from(&*key.0));
+                match selection.source {
+                    InspectorSource::Local => OperationContextMenu::new(COMPONENT_CONTEXT_MENU)
+                        .with_args(args.with("entity", selection.entity)),
+                    #[cfg(feature = "remote")]
+                    InspectorSource::Remote(_) => {
+                        OperationContextMenu::new(super::REMOTE_COMPONENT_CONTEXT_MENU)
+                            .with_args(args)
+                    }
+                }
             });
             Some((group.header?, menu))
         })
@@ -637,11 +640,17 @@ fn spawn_group(
     judged_rows: usize,
 ) {
     let expanded = state.is_expanded();
-    let Some(group) = spawn_child_scene(
-        world,
-        body,
-        component_group(component.name.clone(), component.memory.clone()),
-    ) else {
+    let icon = world
+        .get_resource::<ComponentIcons>()
+        .and_then(|icons| icons.of_component(&component.key.0))
+        .map(String::from);
+    let scene = component_group(
+        component.name.clone(),
+        component.memory.clone(),
+        icon,
+        !is_entity_section(&component.key),
+    );
+    let Some(group) = spawn_child_scene(world, body, scene) else {
         return;
     };
     let header = descendant_with::<InspectorDetailsHeader>(world, group);
@@ -660,12 +669,6 @@ fn spawn_group(
             marked: HashSet::default(),
         },
     );
-
-    if let Some(slot) = descendant_with::<InspectorDetailsHeaderSlot>(world, group)
-        && component_text(world, &component.key).is_some()
-    {
-        spawn_copy_button(world, slot, &component.key);
-    }
 
     if let Some(toggle) = descendant_with::<FeathersDisclosureToggle>(world, group) {
         let mut toggle = world.entity_mut(toggle);
@@ -702,37 +705,28 @@ fn spawn_group(
     spawn_fields(world, container, component, &component.fields, 0);
 }
 
-/// Puts a copy button for `key` in place of the header `slot`.
-fn spawn_copy_button(world: &mut World, slot: Entity, key: &ComponentKey) {
-    let Some(&ChildOf(parent)) = world.get::<ChildOf>(slot) else {
-        return;
-    };
-    let Some(index) = world
-        .get::<Children>(parent)
-        .and_then(|children| children.iter().position(|&child| child == slot))
-    else {
-        return;
-    };
-    let Some(button) = spawn_child_scene(world, parent, copy_button()) else {
-        return;
-    };
-    world
-        .entity_mut(button)
-        .insert(InspectorDetailsCopy(key.clone()));
-    world.entity_mut(parent).insert_child(index, button);
-    world.entity_mut(slot).despawn();
-}
-
 #[derive(Component, Debug, Default, Clone, Copy)]
 pub(super) struct InspectorDetailsName;
 
 #[derive(Component, Debug, Default, Clone, Copy)]
-struct InspectorDetailsHeaderSlot;
-
-#[derive(Component, Debug, Default, Clone, Copy)]
 struct InspectorDetailsHeader;
 
-fn component_group(name: String, memory: String) -> impl Scene {
+fn component_group(name: String, memory: String, icon: Option<String>, menu: bool) -> impl Scene {
+    let icon = icon.map(|icon| {
+        bsn_list! {
+            Node {
+                width: px(14),
+                height: px(14),
+                flex_shrink: 0.0,
+            }
+            SvgIcon {
+                svg: {icon},
+            }
+            ThemedIcon
+            Pickable::IGNORE
+        }
+    });
+    let menu = menu.then(|| bsn_list! { @menu_button() });
     bsn! {
         InspectorUi
         Node {
@@ -744,14 +738,7 @@ fn component_group(name: String, memory: String) -> impl Scene {
             overflow: Overflow::clip(),
         }
         ThemeBackgroundColor(tokens::SUBPANE_BODY_BG)
-        ThemeBorderColor(tokens::SUBPANE_BODY_BORDER)
-        BoxShadow::new(
-            Srgba::BLACK.with_alpha(0.88).into(),
-            px(0),
-            px(0),
-            px(0),
-            px(1),
-        )
+        ThemeBorderColor(tokens::CARD_BORDER)
         Children [
             InspectorDetailsHeader
             Node {
@@ -760,10 +747,14 @@ fn component_group(name: String, memory: String) -> impl Scene {
                 align_items: AlignItems::Center,
                 column_gap: px(6),
                 height: px(26),
-                padding: UiRect::horizontal(px(8)),
+                flex_shrink: 0.0,
+                padding: UiRect {
+                    left: px(8),
+                    right: px(CARD_PADDING - WRITE_BAR_WIDTH),
+                },
                 border: UiRect::right(px(WRITE_BAR_WIDTH)),
             }
-            ThemeBackgroundColor(tokens::SUBPANE_HEADER_BG)
+            ThemeBackgroundColor(tokens::CARD_HEADER_BG)
             ThemeBorderColor(UNWRITTEN_BAR)
             EntityCursor::System(SystemCursorIcon::Pointer)
             on(toggle_on_header_click)
@@ -788,9 +779,13 @@ fn component_group(name: String, memory: String) -> impl Scene {
                 ThemedText
                 Node {
                     min_width: px(0),
+                    align_items: AlignItems::Center,
+                    column_gap: px(6),
                     overflow: Overflow::clip(),
                 }
                 Children [
+                    {icon}
+                    --
                     @caption(name)
                     InspectorDetailsName
                     ThemeTextColor(tokens::LISTROW_TEXT)
@@ -820,12 +815,7 @@ fn component_group(name: String, memory: String) -> impl Scene {
                     }
                     ThemeTextColor(tokens::TEXT_DIM)
                     --
-                    InspectorDetailsHeaderSlot
-                    Node {
-                        width: px(15),
-                        height: px(15),
-                        flex_shrink: 0.0,
-                    }
+                    {menu}
                 ]
             ]
             --
@@ -833,7 +823,7 @@ fn component_group(name: String, memory: String) -> impl Scene {
             Node {
                 display: Display::Flex,
                 flex_direction: FlexDirection::Column,
-                row_gap: px(6),
+                row_gap: px(4),
                 padding: {UiRect::all(px(CARD_PADDING)).with_right(px(0))},
             }
             Propagate::<ThemeContext>(ThemeContext(SurfaceLevel::Base))

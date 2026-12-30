@@ -1,6 +1,6 @@
 use bevy_annotations::Tooltip;
 use bevy_ecs::component::Component;
-use bevy_inspector::details_panel::COMPONENT_CONTEXT_MENU;
+use bevy_inspector::details_panel::{CopyTypePath, COMPONENT_CONTEXT_MENU};
 use bevy_operations::{
     args::OperationArgs, menu::OperationContextMenus, operation::OperationOutcome,
     run::OperationsWorldExt,
@@ -169,7 +169,10 @@ fn a_component_of_the_app_is_removed_from_its_menu() {
     let menus = app.world().resource::<OperationContextMenus>();
     assert_eq!(
         menus.entries(COMPONENT_CONTEXT_MENU),
-        [EditorMenuEntry::operation::<RemoveComponent>()]
+        [
+            EditorMenuEntry::operation::<CopyTypePath>(),
+            EditorMenuEntry::operation::<RemoveComponent>()
+        ]
     );
     let world = app.world_mut();
     let args_of_name = args::<Name>(hall);

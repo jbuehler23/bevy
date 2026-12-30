@@ -15,6 +15,7 @@ use bevy_ecs::{
 use bevy_operations::{
     args::OperationArgs,
     keys::OperationKeymap,
+    menu::{OperationContextMenuAppExt, OperationMenuEntry},
     operation::{
         AvailabilitySystem, Operation, OperationOutcome, OperationParam, OperationSystem,
         ReasonSystem,
@@ -24,6 +25,7 @@ use bevy_operations::{
 use bevy_time::{Time, Virtual};
 
 use crate::{
+    details_panel::{CopyTypePath, COMPONENT_CONTEXT_MENU, REMOTE_COMPONENT_CONTEXT_MENU},
     overlay::{self, InspectorPresentation, InspectorPresentations, OverlayToggle},
     palette,
     time_controls::{apply_time_control, is_paused, FrameStep, TimeControl},
@@ -34,7 +36,16 @@ pub(crate) fn register_inspector_operations(app: &mut App) {
     app.register_operation::<PlayTime>()
         .register_operation::<PauseTime>()
         .register_operation::<StepTime>()
-        .register_operation::<SetInspectorMode>();
+        .register_operation::<SetInspectorMode>()
+        .register_operation::<CopyTypePath>()
+        .add_context_menu_entry(
+            COMPONENT_CONTEXT_MENU,
+            OperationMenuEntry::operation::<CopyTypePath>(),
+        )
+        .add_context_menu_entry(
+            REMOTE_COMPONENT_CONTEXT_MENU,
+            OperationMenuEntry::operation::<CopyTypePath>(),
+        );
 }
 
 pub(crate) fn register_overlay_operations(app: &mut App) {
