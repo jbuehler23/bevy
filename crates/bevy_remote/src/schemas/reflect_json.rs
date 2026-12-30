@@ -126,6 +126,10 @@ pub fn value_to_json(value: &dyn PartialReflect, registry: &TypeRegistry) -> Val
 
 fn enum_to_json(value: &dyn Enum, registry: &TypeRegistry) -> Value {
     let to_json = |value: &dyn PartialReflect| value_to_json(value, registry);
+    #[cfg(feature = "bevy_asset")]
+    if is_handle_template(value) {
+        return value.field_at(0).map(to_json).unwrap_or_default();
+    }
     let name = value.variant_name();
     let fields = value.iter_fields().collect::<Vec<_>>();
     let held = match fields.as_slice() {
@@ -180,6 +184,16 @@ fn opaque_to_json(value: &dyn PartialReflect, registry: &TypeRegistry) -> Value 
     );
     let json = serde_json::to_value(TypedReflectSerializer::new(value, registry));
     json.unwrap_or_default()
+}
+
+/// Whether `value` is a [`HandleTemplate`](bevy_asset::HandleTemplate), which is written like a handle.
+#[cfg(feature = "bevy_asset")]
+fn is_handle_template(value: &dyn Enum) -> bool {
+    let info = value.get_represented_type_info();
+    info.is_some_and(|info| {
+        let path = info.type_path_table();
+        path.crate_name() == Some("bevy_asset") && path.ident() == Some("HandleTemplate")
+    })
 }
 
 /// The path of the asset if `value` is a handle, or `Some(None)` for a handle without a path.
@@ -851,6 +865,21 @@ mod tests {
             "`shape`: Expected one of the variants `Point`, `Ball`, `Tube`, `Panel`, not \"Cube\""
         );
         assert_eq!(messages[4], "`steps`: Expected a list, not 3");
+    }
+
+    #[cfg(feature = "bevy_asset")]
+    #[test]
+    fn the_template_of_a_handle_is_written_as_the_path() {
+        use bevy_asset::{Asset, HandleTemplate};
+
+        #[derive(Asset, Reflect)]
+        struct Model;
+
+        let template = HandleTemplate::<Model>::Path("models/lamp.glb#Scene0".into());
+        let mut registry = TypeRegistry::new();
+        registry.register::<HandleTemplate<Model>>();
+        let written = value_to_json(&template, &registry);
+        assert_eq!(written, json!("models/lamp.glb#Scene0"));
     }
 
     #[test]
