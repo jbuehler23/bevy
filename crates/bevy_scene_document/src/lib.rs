@@ -48,4 +48,4 @@ pub use tree::*;
 pub use update::update_scene_text;
 pub use value::{value_text, value_to_bsn, UnwritableValue};
 
-pub use bevy_bsn::types::BsnValue;
+pub use bevy_bsn::types::{BsnRoot, BsnValue};
