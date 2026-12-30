@@ -5,7 +5,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use bevy_asset::{AssetServer, Assets, Handle};
+use bevy_asset::{io::AssetSourceId, AssetPath, AssetServer, Assets, Handle};
 use bevy_camera::visibility::{DynamicSkinnedMeshBounds, Visibility};
 use bevy_ecs::{
     archetype::{Archetype, ArchetypeEntity},
@@ -107,10 +107,10 @@ fn meshes(model: &WorldAsset, registry: &TypeRegistry) -> Option<DynamicWorld> {
 /// The module of the component that gives a mesh a material of any type.
 pub(super) const MATERIALS: &str = "bevy_pbr::mesh_material";
 
-/// The buffers and textures that the glTF file `file` names.
-pub(super) fn files_of_model(file: &Path) -> Vec<PathBuf> {
-    let folder = file.parent().unwrap_or(Path::new(""));
-    let model = read_json(file).unwrap_or_default();
+/// The buffers and textures that the glTF file at `path` in `folder` names.
+pub(super) fn files_of_model(folder: &Path, path: &str) -> Vec<PathBuf> {
+    let model = read_json(&folder.join(path)).unwrap_or_default();
+    let path = AssetPath::from_path(Path::new(path));
     let parts = ["buffers", "images"]
         .into_iter()
         .filter_map(|key| model.get(key)?.as_array())
@@ -118,7 +118,9 @@ pub(super) fn files_of_model(file: &Path) -> Vec<PathBuf> {
     parts
         .filter_map(|part| part.get("uri")?.as_str())
         .filter(|uri| !uri.starts_with("data:"))
-        .map(|uri| folder.join(decode(uri)))
+        .filter_map(|uri| path.resolve_embed_str(&decode(uri)).ok())
+        .filter(|used| *used.source() == AssetSourceId::Default)
+        .map(|used| folder.join(used.path()))
         .collect()
 }
 

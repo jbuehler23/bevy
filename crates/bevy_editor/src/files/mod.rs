@@ -48,7 +48,7 @@ use crate::{
     ScenePaneMenus,
 };
 use listing::{folder_of, Listing};
-use picture::{make_pictures, show_pictures, PictureNode, Pictures, Stage};
+use picture::{make_pictures, show_pictures, PictureNode, Pictures, StageLight};
 
 const NO_FILE: &str = "No file is selected";
 /// The time between two looks at the folder.
@@ -75,7 +75,6 @@ pub struct ProjectFilesPlugin {
     /// The folder to show.
     pub folder: PathBuf,
     /// The folder where the pictures of files are kept between runs, or `None` to make them again.
-    /// Nothing else may be in it.
     pub picture_folder: Option<PathBuf>,
 }
 
@@ -147,8 +146,9 @@ impl Plugin for ProjectFilesPlugin {
             Update,
             (
                 read_folder.run_if(any_with_component::<panel::FilesPanel>),
-                make_pictures
-                    .run_if(any_with_component::<PictureNode>.or_else(any_with_component::<Stage>)),
+                make_pictures.run_if(
+                    any_with_component::<PictureNode>.or_else(any_with_component::<StageLight>),
+                ),
             ),
         )
         .add_systems(

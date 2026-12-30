@@ -45,6 +45,9 @@ const LIMIT: Duration = Duration::from_secs(60);
 /// The most time that one frame counts for [`LIMIT`]. While the window is hidden, frames can be far
 /// apart.
 const LONGEST_FRAME: Duration = Duration::from_millis(100);
+/// How long the renderer can prepare the same pipelines until pictures are drawn without them. One that
+/// misses a shader is never ready.
+pub(super) const PATIENCE: Duration = Duration::from_secs(10);
 /// For how many frames in a row the renderer has to be ready before a picture is taken. Meshes and
 /// materials reach it some frames after they are loaded.
 const SETTLED_FRAMES: u32 = 4;
@@ -89,13 +92,33 @@ enum Progress {
 }
 
 #[derive(Component)]
-struct StageLight;
+pub(in crate::files) struct StageLight;
 
 #[derive(Default)]
 pub(super) struct Stages {
     last_frame: Option<Instant>,
+    /// How many pipelines are not ready, and since when.
+    waiting: Option<(usize, Instant)>,
+    /// How many of them are not waited for.
+    stuck: usize,
     /// The pictures that are cut out and written in the background.
     finishing: Vec<(String, Stamp, Task<Option<Image>>)>,
+}
+
+impl Stages {
+    /// Whether a picture could miss something as `count` pipelines are not ready.
+    fn has_to_wait(&mut self, count: usize, now: Instant, patience: Duration) -> bool {
+        self.stuck = self.stuck.min(count);
+        match self.waiting {
+            Some((known, since)) if known == count => {
+                if now - since >= patience {
+                    self.stuck = count;
+                }
+            }
+            _ => self.waiting = Some((count, now)),
+        }
+        count > self.stuck
+    }
 }
 
 /// Draws the pictures that are wanted, a few at a time.
@@ -110,6 +133,9 @@ pub(in crate::files) fn make_pictures(
     let mut pictures = world.resource_mut::<Pictures>();
     let last = pictures.stages.last_frame.replace(now).unwrap_or(now);
     let frame = (now - last).min(LONGEST_FRAME);
+    let patience = pictures.patience;
+    let has_to_wait =
+        waiting.is_some_and(|count| pictures.stages.has_to_wait(count, now, patience));
     keep_finished(world);
 
     let mut paths = BTreeSet::new();
@@ -131,7 +157,7 @@ pub(in crate::files) fn make_pictures(
     let running = running.collect::<Vec<_>>();
     for (root, _, _, is_wanted) in &running {
         if *is_wanted {
-            step(world, *root, frame, waiting.unwrap_or_default());
+            step(world, *root, frame, has_to_wait);
         } else {
             world.entity_mut(*root).despawn();
         }
@@ -142,7 +168,8 @@ pub(in crate::files) fn make_pictures(
     let finishing = &pictures.stages.finishing;
     let next = wanted.into_iter().find(|(_, path, stamp, since)| {
         let known = pictures.known.get(path);
-        now - *since >= VIEW_TIME
+        let delay = known.map_or(VIEW_TIME, |_| VIEW_TIME.max(pictures.settled_age));
+        now - *since >= delay
             && known.is_none_or(|known| known.stamp != *stamp)
             && !running.iter().any(|(_, running, ..)| running == path)
             && !finishing.iter().any(|(finishing, ..)| finishing == path)
@@ -240,7 +267,7 @@ fn set_stage(world: &mut World, path: &str, stamp: Stamp, slot: usize) {
         .add_child(camera);
 }
 
-fn step(world: &mut World, root: Entity, frame: Duration, waiting: usize) {
+fn step(world: &mut World, root: Entity, frame: Duration, has_to_wait: bool) {
     let mut stage = world.get_mut::<Stage>(root).unwrap();
     stage.took += frame;
     if stage.took > LIMIT {
@@ -277,9 +304,12 @@ fn step(world: &mut World, root: Entity, frame: Duration, waiting: usize) {
                 give_up(world, root);
                 return;
             }
-            let is_ready = view.is_some() && waiting == 0;
+            let is_ready = view.is_some() && !has_to_wait;
             if let Some((transform, projection)) = view {
-                let mut camera = world.entity_mut(camera);
+                let Ok(mut camera) = world.get_entity_mut(camera) else {
+                    give_up(world, root);
+                    return;
+                };
                 camera.insert((transform, Projection::Perspective(projection)));
                 camera.get_mut::<Camera>().unwrap().is_active = true;
             }

@@ -9,7 +9,7 @@ mod stage;
 mod tests;
 
 pub use model::model_picture;
-pub(super) use stage::{make_pictures, Stage};
+pub(super) use stage::{make_pictures, StageLight};
 
 use alloc::{
     collections::BTreeMap,
@@ -44,7 +44,7 @@ const MOST_BYTES: u64 = 128 * 1024 * 1024;
 const SETTLED_AGE: Duration = Duration::from_millis(1500);
 
 type Show = Arc<dyn Fn(&mut World, &PictureStage) -> PictureProgress + Send + Sync>;
-type UsedFiles = Arc<dyn Fn(&Path) -> Vec<PathBuf> + Send + Sync>;
+type UsedFiles = Arc<dyn Fn(&Path, &str) -> Vec<PathBuf> + Send + Sync>;
 
 /// How a picture of a file is made, for [`FileType::with_picture`](super::FileType::with_picture).
 ///
@@ -92,11 +92,11 @@ impl FilePicture {
         }
     }
 
-    /// Makes a new picture also when one of the files changes that `used_files` returns for a file. It is
-    /// called in the background.
+    /// Makes a new picture also when one of the files changes that `used_files` returns. It is called in
+    /// the background with the folder of the project and the path of the file in it.
     pub fn with_used_files(
         mut self,
-        used_files: impl Fn(&Path) -> Vec<PathBuf> + Send + Sync + 'static,
+        used_files: impl Fn(&Path, &str) -> Vec<PathBuf> + Send + Sync + 'static,
     ) -> Self {
         self.used_files = Some(Arc::new(used_files));
         self
@@ -171,6 +171,7 @@ pub(super) struct Pictures {
     uses: u64,
     listing: Option<Arc<Listing>>,
     settled_age: Duration,
+    patience: Duration,
     stages: stage::Stages,
 }
 
@@ -188,6 +189,7 @@ impl Pictures {
             uses: 0,
             listing: None,
             settled_age: SETTLED_AGE,
+            patience: stage::PATIENCE,
             stages: Default::default(),
         }
     }
@@ -214,17 +216,21 @@ fn to_image(picture: RgbaImage) -> Image {
     )
 }
 
-/// Finds the picture of the file at `path`, of which the one with the stamp `known` is there already.
+/// Finds the picture of the file at `path` in `project`, of which the one with the stamp `known` is there already.
 fn look(
     picture: &FilePicture,
-    file: &Path,
+    project: &Path,
     path: &str,
     folder: Option<&Path>,
     known: Option<Stamp>,
     settled_age: Duration,
 ) -> Look {
-    let used = picture.used_files.as_ref().map(|used| used(file));
-    let Some(sources) = cache::look_up(file, &used.unwrap_or_default(), picture.version) else {
+    let file = project.join(path);
+    if !file.is_file() {
+        return Look::NoFile;
+    }
+    let used = picture.used_files.as_ref().map(|used| used(project, path));
+    let Some(sources) = cache::look_up(&file, &used.unwrap_or_default(), picture.version) else {
         return Look::NoFile;
     };
     let stamp = sources.stamp;
@@ -328,14 +334,14 @@ pub(super) fn show_pictures(
             continue;
         };
         looks += 1;
-        let (path, file) = (node.path.clone(), files.folder().join(&node.path));
+        let (path, project) = (node.path.clone(), files.folder().to_path_buf());
         let (folder, settled_age) = (pictures.folder.clone(), pictures.settled_age);
         let known = pictures.known.get(&path).map(|known| known.stamp);
         let known = known.or(node.shown.map(|(_, stamp)| stamp));
         let task = AsyncComputeTaskPool::get().spawn(async move {
             look(
                 &picture,
-                &file,
+                &project,
                 &path,
                 folder.as_deref(),
                 known,

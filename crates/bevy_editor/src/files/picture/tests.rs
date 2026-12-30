@@ -31,7 +31,7 @@ use super::{
     cache::{look_up, read, tidy, write},
     model::{files_of_model, LoadedModel},
     shrink::{cut_out, DRAWN_SIZE, SIZE},
-    stage::find_view,
+    stage::{find_view, Stage},
     *,
 };
 use crate::{
@@ -140,15 +140,20 @@ fn the_oldest_pictures_are_removed() {
         [false, true, true, true, true]
     );
     assert!(folder.0.join("notes.txt").exists());
-    assert!(folder.0.join("now.part").exists());
-    assert!(!folder.0.join("left.part").exists());
+    assert!(folder.0.join(now).exists());
+    assert!(!folder.0.join(left).exists());
+    tidy(&folder.0, 0);
+    assert!(!is_kept(4));
+    for other in ["photo.png", "0123456789abcdefg.png", "other.part"] {
+        assert!(folder.0.join(other).exists());
+    }
     tidy(&folder.0.join("nothing"), 0);
 }
 
 #[test]
 fn the_files_that_a_model_uses_are_found() {
     let json = r#"{"buffers":[{"uri":"rock%20one.bin"},{"uri":"data:;base64,AA=="},{}],
-        "images":[{"uri":"../textures/100%.png"},{"bufferView":1}]}"#;
+        "images":[{"uri":"../textures/100%.png"},{"uri":"/wall.png"},{"uri":"other://wall.png"},{"bufferView":1}]}"#;
     let folder = TestFolder::new(&["broken.gltf", "broken.glb"]);
     folder.write("models/rock.gltf", json);
     let length = (json.len() as u32).to_le_bytes();
@@ -164,12 +169,13 @@ fn the_files_that_a_model_uses_are_found() {
     let models = folder.0.join("models");
     let used = [
         models.join("rock one.bin"),
-        models.join("../textures/100%.png"),
+        folder.0.join("textures/100%.png"),
+        folder.0.join("wall.png"),
     ];
-    assert_eq!(files_of_model(&models.join("rock.gltf")), used);
-    assert_eq!(files_of_model(&models.join("rock.glb")), used);
+    assert_eq!(files_of_model(&folder.0, "models/rock.gltf"), used);
+    assert_eq!(files_of_model(&folder.0, "models/rock.glb"), used);
     for none in ["broken.gltf", "broken.glb", "missing.gltf"] {
-        assert!(files_of_model(&folder.0.join(none)).is_empty());
+        assert!(files_of_model(&folder.0, none).is_empty());
     }
 }
 
@@ -230,6 +236,8 @@ fn the_camera_sees_the_whole_model() {
         (Vec3::new(500.0, 20.0, -90.0), Vec3::new(0.01, 0.3, 0.02)),
         (Vec3::Y, Vec3::new(4000.0, 0.0, 900.0)),
         (Vec3::NEG_ONE, Vec3::new(0.0, 0.0, 2.0)),
+        (Vec3::ZERO, Vec3::splat(1.0e-12)),
+        (Vec3::ZERO, Vec3::splat(1.0e12)),
     ] {
         let corners = around(middle, half).collect::<Vec<_>>();
         let (transform, projection) = find_view(&corners).unwrap();
@@ -296,6 +304,72 @@ fn picture_app(folder: &TestFolder, calls: &Calls) -> App {
     pictures.folder = Some(folder.0.join(".pictures"));
     pictures.settled_age = Duration::ZERO;
     app
+}
+
+#[test]
+fn pictures_are_drawn_while_a_pipeline_is_never_ready() {
+    let folder = TestFolder::new(&["a.box", "b.box"]);
+    let mut app = picture_app(&folder, &Calls::default());
+    app.world_mut().resource_mut::<Pictures>().patience = Duration::from_millis(300);
+    app.world()
+        .resource::<WaitingPipelines>()
+        .0
+        .store(1, Ordering::Relaxed);
+    wait_until(&mut app, |app| {
+        shows_picture(app, "a.box") && shows_picture(app, "b.box")
+    });
+}
+
+#[test]
+fn a_replaced_file_is_not_drawn_before_the_asset_server_can_notice_it() {
+    let folder = TestFolder::new(&["a.box"]);
+    let old = std::time::SystemTime::now() - Duration::from_secs(7200);
+    set_modified(&folder.0.join("a.box"), old);
+    let mut app = picture_app(&folder, &Calls::default());
+    let settled_age = Duration::from_millis(500);
+    app.world_mut().resource_mut::<Pictures>().settled_age = settled_age;
+    wait_until(&mut app, |app| shows_picture(app, "a.box"));
+
+    folder.write("a.box", "larger");
+    set_modified(&folder.0.join("a.box"), old - Duration::from_secs(1));
+    wait_until(&mut app, |app| {
+        let world = app.world_mut();
+        let mut nodes = world.query::<&PictureNode>();
+        nodes
+            .iter(world)
+            .any(|node| matches!(node.state, PictureState::Wanted(..)))
+    });
+    let start = Instant::now();
+    wait_until(&mut app, |app| count::<With<Stage>>(app) == 1);
+    assert!(start.elapsed() >= settled_age / 2);
+}
+
+#[test]
+fn a_picture_that_removes_its_camera_is_given_up() {
+    let folder = TestFolder::new(&["a.gone"]);
+    let mut app = picture_app(&folder, &Calls::default());
+    let show = |world: &mut World, stage: &PictureStage| {
+        world.entity_mut(stage.root).despawn_children();
+        let bounds = Aabb::from_min_max(Vec3::NEG_ONE, Vec3::ONE);
+        world.spawn((bounds, Transform::default(), ChildOf(stage.root)));
+        PictureProgress::Ready
+    };
+    app.register_file_type(
+        "gone",
+        FileType::new("Gone", ["gone"]).with_picture(FilePicture::new(show)),
+    );
+    wait_until(&mut app, |app| count::<With<Stage>>(app) == 1);
+    wait_until(&mut app, is_done);
+    assert!(!shows_picture(&mut app, "a.gone"));
+}
+
+#[test]
+fn the_lights_go_when_nothing_is_drawn_any_more() {
+    let folder = TestFolder::new(&["notes.md"]);
+    let mut app = picture_app(&folder, &Calls::default());
+    app.world_mut().spawn(StageLight);
+    app.update();
+    assert_eq!(count::<With<StageLight>>(&mut app), 0);
 }
 
 fn shows_picture(app: &mut App, path: &str) -> bool {
