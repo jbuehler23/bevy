@@ -370,6 +370,37 @@ fn edits_write_every_kind_of_value() {
 }
 
 #[test]
+fn list_items_that_stay_keep_their_text() {
+    let mut fixture = Fixture::new(&[]);
+    let list = |items: &[&str]| {
+        let items = items.iter().map(|item| match *item {
+            "gate" => "        // The gate.\n        Spot { x: 1.0 },\n".to_string(),
+            item => format!("        {item},\n"),
+        });
+        let items = items.collect::<String>();
+        format!("#A\nStats {{\n    path: [\n{items}    ],\n}}\n")
+    };
+    let root = fixture.open(&list(&["gate", "Spot { y: 2.0 }"]));
+    let mut change = |change: fn(&mut Vec<Spot>), expected: &[&str]| {
+        let changed = fixture.edit::<Stats>("A", |stats| change(&mut stats.path));
+        assert_eq!(changed, Ok(true));
+        assert_eq!(fixture.text(root), list(expected));
+    };
+    let new = "Spot { x: 0.0, y: 0.0 }";
+    change(
+        |path| path.push(Spot::default()),
+        &["gate", "Spot { y: 2.0 }", new],
+    );
+    change(|path| path.swap(0, 1), &["Spot { y: 2.0 }", "gate", new]);
+    change(
+        |path| {
+            path.remove(0);
+        },
+        &["gate", new],
+    );
+}
+
+#[test]
 fn a_value_without_text_is_refused() {
     let mut fixture = Fixture::new(&[]);
     let root = fixture.open(SCENE);

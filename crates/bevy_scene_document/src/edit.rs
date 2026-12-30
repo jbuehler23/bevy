@@ -1047,39 +1047,68 @@ impl Writer {
                 }
             }
             (BsnValue::List(items), ReflectRef::List(old), ReflectRef::List(new))
-                if items.len() == new.len() && old.len() == new.len() =>
+                if items.len() == old.len() =>
             {
-                self.items(items, old.iter().zip(new.iter()), ty.item())?;
+                self.items(items, old.iter().collect(), new.iter().collect(), ty.item())?;
             }
             (BsnValue::List(items), ReflectRef::Array(old), ReflectRef::Array(new))
-                if items.len() == new.len() =>
+                if items.len() == old.len() =>
             {
-                self.items(items, old.iter().zip(new.iter()), ty.item())?;
+                self.items(items, old.iter().collect(), new.iter().collect(), ty.item())?;
             }
             (value, ..) => *value = ty.write(new)?,
         }
         Ok(())
     }
 
+    /// Changes the items of a list. Those that are only moved keep their text.
     fn items<'v>(
         &self,
-        items: &mut [Commented<BsnValue>],
-        values: impl Iterator<Item = (&'v dyn PartialReflect, &'v dyn PartialReflect)>,
+        written: &mut Vec<Commented<BsnValue>>,
+        old: Vec<&'v dyn PartialReflect>,
+        new: Vec<&'v dyn PartialReflect>,
         ty: ValueType<'v>,
     ) -> Result<(), EditSceneError> {
-        for (item, (old, new)) in items.iter_mut().zip(values) {
-            if !is_same(old, new) {
-                let forced = None;
-                self.value(
-                    item,
-                    Change {
-                        old,
+        let is_resized = old.len() != new.len();
+        let mut texts = written.drain(..).map(Some).collect::<Vec<_>>();
+        let mut items = new
+            .iter()
+            .enumerate()
+            .map(|(index, new)| {
+                let is_kept = old.get(index).is_some_and(|old| match is_resized {
+                    true => old.reflect_partial_eq(*new) == Some(true),
+                    false => is_same(*old, *new),
+                });
+                texts.get_mut(index).filter(|_| is_kept)?.take()
+            })
+            .collect::<Vec<_>>();
+        for (item, new) in items.iter_mut().zip(&new) {
+            if item.is_none() {
+                let mut unused = texts.iter_mut().zip(&old);
+                *item = unused
+                    .find(|(text, old)| {
+                        text.is_some() && old.reflect_partial_eq(*new) == Some(true)
+                    })
+                    .and_then(|(text, _)| text.take());
+            }
+        }
+        for (index, (item, new)) in items.into_iter().zip(new).enumerate() {
+            let text = texts.get_mut(index).and_then(Option::take);
+            let item = match (item, text) {
+                (Some(kept), _) => kept,
+                (None, Some(mut text)) if !is_resized => {
+                    let change = Change {
+                        old: old[index],
                         new,
                         ty,
-                        forced,
-                    },
-                )?;
-            }
+                        forced: None,
+                    };
+                    self.value(&mut text, change)?;
+                    text
+                }
+                _ => ty.write(new)?.into(),
+            };
+            written.push(item);
         }
         Ok(())
     }
