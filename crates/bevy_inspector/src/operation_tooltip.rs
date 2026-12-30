@@ -10,6 +10,7 @@ use bevy_feathers::{
 };
 use bevy_operations::{
     keys::OperationKeymap,
+    operation::Operation,
     registry::Operations,
     ui::{OperationUnavailableReason, RunOperation},
 };
@@ -32,9 +33,13 @@ pub struct TooltipParts {
 
 impl TooltipParts {
     fn of_operation(world: &World, control: Entity, with_label: bool) -> Self {
-        let Some(run) = world.get::<RunOperation>(control) else {
-            return Self::default();
-        };
+        match world.get::<RunOperation>(control) {
+            Some(run) => Self::of_run(world, control, run, with_label),
+            None => Self::default(),
+        }
+    }
+
+    fn of_run(world: &World, control: Entity, run: &RunOperation, with_label: bool) -> Self {
         let info = world
             .get_resource::<Operations>()
             .and_then(|operations| operations.get(&run.id));
@@ -134,6 +139,15 @@ fn tooltip(
 pub fn operation_tooltip(side: PopoverSide) -> impl Scene {
     tooltip(side, true, |control, world| {
         TooltipParts::of_operation(world, control, true)
+    })
+}
+
+/// A tooltip like [`operation_tooltip`] for a control that does the same as the operation `O` without
+/// a [`RunOperation`].
+pub fn tooltip_of<O: Operation>(side: PopoverSide) -> impl Scene {
+    let run = RunOperation::new::<O>();
+    tooltip(side, true, move |control, world| {
+        TooltipParts::of_run(world, control, &run, true)
     })
 }
 

@@ -23,24 +23,27 @@ use bevy_ecs::{
     system::{Commands, Query, Res, ResMut},
     template::template,
 };
-use bevy_feathers::{
-    controls::{
-        ButtonVariant, FeathersButton, FeathersNumberInput, NumberInputPrecision, NumberInputStep,
-        SoftLimit,
-    },
-    display::caption,
-    rounded_corners::RoundedCorners,
+use bevy_feathers::controls::{
+    ButtonVariant, FeathersButtonGroup, FeathersIconButton, FeathersNumberInput,
+    NumberInputPrecision, NumberInputStep, SoftLimit,
 };
 use bevy_input::{keyboard::KeyCode, ButtonInput};
+use bevy_operations::operation::Operation;
 use bevy_reflect::{prelude::ReflectDefault, Reflect};
 use bevy_scene::{bsn, on, Scene};
 use bevy_time::{Time, TimeSystems, Virtual};
 use bevy_ui::{
-    px, AlignItems, Display, FlexDirection, FlexWrap, InteractionDisabled, Node, UiSystems,
+    px, AlignItems, Display, FlexDirection, FlexWrap, InteractionDisabled, Node, UiSystems, Val,
 };
-use bevy_ui_widgets::{Activate, DockSystems, NumericValue, ValueChange};
+use bevy_ui_widgets::{popover::PopoverSide, Activate, DockSystems, NumericValue, ValueChange};
 
-use crate::{entity_tree::InspectorUi, overlay::InspectorOverlay};
+use crate::{
+    entity_tree::InspectorUi,
+    icons::{self, panel_icon},
+    operation_tooltip::tooltip_of,
+    operations::{PauseTime, PlayTime, StepTime},
+    overlay::InspectorOverlay,
+};
 
 /// Marker for the root of [`time_controls`].
 #[derive(Component, Debug, Default, Clone, Copy, Reflect)]
@@ -115,11 +118,12 @@ pub(crate) struct TimeControlKeys {
     pub(crate) step: Option<KeyCode>,
 }
 
-/// A group of buttons that resume, pause and step virtual time, and an input for its speed.
+/// A group of buttons that resume, pause and step virtual time, and an input for its speed, all with
+/// the given `height`.
 ///
 /// The controls act on the [`Time<Virtual>`] of the app the inspector runs in, and need
 /// [`InspectorPlugin`](crate::InspectorPlugin).
-pub fn time_controls() -> impl Scene {
+pub fn time_controls(height: Val) -> impl Scene {
     bsn! {
         TimeControls
         InspectorUi
@@ -131,33 +135,18 @@ pub fn time_controls() -> impl Scene {
             row_gap: px(3),
         }
         Children [
-            Node {
-                flex_direction: FlexDirection::Row,
-                column_gap: px(1),
-            }
+            @FeathersButtonGroup
             Children [
-                @FeathersButton {
-                    @caption: bsn! { @caption("Play") },
-                    @variant: ButtonVariant::Primary,
-                    @corners: RoundedCorners::Left,
-                }
+                @time_button::<PlayTime>(icons::PLAY, height)
                 TimeControl::Play
-                on(time_control_activated)
+                ButtonVariant::Primary
                 --
-                @FeathersButton {
-                    @caption: bsn! { @caption("Pause") },
-                    @corners: RoundedCorners::None,
-                }
+                @time_button::<PauseTime>(icons::PAUSE, height)
                 TimeControl::Pause
-                on(time_control_activated)
                 --
-                @FeathersButton {
-                    @caption: bsn! { @caption("Step") },
-                    @corners: RoundedCorners::Right,
-                }
+                @time_button::<StepTime>(icons::TIME_STEP, height)
                 TimeControl::Step
                 InteractionDisabled
-                on(time_control_activated)
             ]
             --
             @FeathersNumberInput {
@@ -167,9 +156,26 @@ pub fn time_controls() -> impl Scene {
             NumberInputStep(0.25)
             NumberInputPrecision(2)
             template(|_| Ok(SoftLimit::f32(MIN_SPEED..=MAX_DRAG_SPEED)))
-            Node { width: px(104) }
+            Node {
+                width: px(104),
+                height: {height},
+            }
             on(speed_changed)
         ]
+    }
+}
+
+fn time_button<O: Operation>(svg: &'static str, height: Val) -> impl Scene {
+    bsn! {
+        @FeathersIconButton {
+            @caption: bsn! { @panel_icon(svg) },
+        }
+        Node {
+            width: px(24),
+            height: {height},
+        }
+        @tooltip_of::<O>(PopoverSide::Bottom)
+        on(time_control_activated)
     }
 }
 
@@ -398,7 +404,7 @@ mod tests {
             app.add_plugins(TimePlugin)
                 .insert_resource(TimeUpdateStrategy::ManualDuration(FRAME));
         }
-        app.world_mut().spawn_scene(time_controls()).unwrap();
+        app.world_mut().spawn_scene(time_controls(px(24))).unwrap();
         app.update();
         app
     }

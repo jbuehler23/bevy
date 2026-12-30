@@ -24,7 +24,7 @@ use bevy_operations::{
     registry::Operations,
 };
 use bevy_scene::prelude::*;
-use bevy_ui::InteractionDisabled;
+use bevy_ui::{px, InteractionDisabled, Node, UiRect, Val};
 
 /// One entry of an [`EditorMenu`]: an item that runs an operation, a separator, or a submenu.
 pub type EditorMenuEntry = OperationMenuEntry;
@@ -280,7 +280,7 @@ impl MenuSet for EditorMenus {
     fn special_menu(title: &str) -> Option<Box<dyn Scene>> {
         (title == Self::PANEL).then(|| -> Box<dyn Scene> {
             Box::new(bsn! {
-                @panel_menu(ButtonVariant::Plain, false, size::COMPACT_FONT)
+                @panel_menu(ButtonVariant::Plain, false, size::SMALL_FONT)
                 EditorPanelMenu
             })
         })
@@ -432,14 +432,27 @@ pub(crate) struct ScenePaneMenuBar {
     built: Vec<(BuiltMenu, Entity)>,
 }
 
+/// How the buttons in a [`MenuRow`] look.
+pub(crate) struct MenuLook {
+    variant: ButtonVariant,
+    height: Val,
+    padding: f32,
+}
+
 /// A row of menus built from a [`MenuSet`].
 pub(crate) trait MenuRow: Component<Mutability = Mutable> {
     type Menus: MenuSet;
+    const LOOK: MenuLook;
     fn built_mut(&mut self) -> &mut Vec<(BuiltMenu, Entity)>;
 }
 
 impl MenuRow for EditorMenuBar {
     type Menus = EditorMenus;
+    const LOOK: MenuLook = MenuLook {
+        variant: ButtonVariant::Plain,
+        height: size::ROW_HEIGHT,
+        padding: 8.0,
+    };
     fn built_mut(&mut self) -> &mut Vec<(BuiltMenu, Entity)> {
         &mut self.built
     }
@@ -447,6 +460,11 @@ impl MenuRow for EditorMenuBar {
 
 impl MenuRow for ScenePaneMenuBar {
     type Menus = ScenePaneMenus;
+    const LOOK: MenuLook = MenuLook {
+        variant: ButtonVariant::Normal,
+        height: size::ICON_BUTTON,
+        padding: 3.0,
+    };
     fn built_mut(&mut self) -> &mut Vec<(BuiltMenu, Entity)> {
         &mut self.built
     }
@@ -510,7 +528,9 @@ pub(crate) fn build_menu_row<R: MenuRow>(
                 Some(index) => stale.remove(index).1,
                 None => match R::Menus::special_menu(&menu.title) {
                     Some(scene) => commands.spawn_scene(scene).id(),
-                    None => commands.spawn_scene(editor_menu(menu.clone())).id(),
+                    None => commands
+                        .spawn_scene(editor_menu(menu.clone(), R::LOOK))
+                        .id(),
                 },
             };
             built.push((menu, entity));
@@ -531,7 +551,12 @@ pub(crate) fn build_menu_row<R: MenuRow>(
     }
 }
 
-fn editor_menu(menu: BuiltMenu) -> impl Scene {
+fn editor_menu(menu: BuiltMenu, look: MenuLook) -> impl Scene {
+    let MenuLook {
+        variant,
+        height,
+        padding,
+    } = look;
     let title = menu.title;
     let disabled = if menu.entries.is_empty() {
         Some(bsn! { InteractionDisabled })
@@ -541,15 +566,23 @@ fn editor_menu(menu: BuiltMenu) -> impl Scene {
     let entries = operation_menu_scenes(menu.entries);
     bsn! {
         @FeathersMenu
+        Node {
+            height: {height},
+            flex_shrink: 0.0,
+        }
         Children [
             @FeathersMenuButton {
                 @caption: bsn! { @caption(title) },
                 @arrow: false,
             }
             @{disabled}
-            ButtonVariant::Plain
+            variant
+            Node {
+                height: {height},
+                padding: {UiRect::horizontal(px(padding))},
+            }
             InheritableFont {
-                font_size: size::COMPACT_FONT,
+                font_size: size::SMALL_FONT,
             }
             --
             @FeathersMenuPopup

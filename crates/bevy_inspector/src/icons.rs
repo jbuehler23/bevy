@@ -1,11 +1,31 @@
 //! The asset paths of the icons the inspector embeds.
 //!
-//! Each is an SVG document, for use with [`icon`](bevy_feathers::display::icon) and
+//! Each is an SVG document, for use with [`panel_icon`] and
 //! [`SvgIcon`](bevy_feathers::display::SvgIcon). [`InspectorPlugin`](crate::InspectorPlugin) embeds
 //! them, so they load in any app that adds it.
 
 use bevy_app::App;
 use bevy_asset::embedded_asset;
+use bevy_feathers::display::icon;
+use bevy_picking::Pickable;
+use bevy_scene::prelude::*;
+use bevy_ui::{px, Node};
+
+/// The width and height the icons are drawn for, in logical pixels.
+pub const ICON_SIZE: f32 = 16.0;
+
+/// Shows one of the icons at [`ICON_SIZE`] in the color of the text.
+pub fn panel_icon(svg: &'static str) -> impl Scene {
+    bsn! {
+        @icon(svg)
+        Node {
+            width: px(ICON_SIZE),
+            height: px(ICON_SIZE),
+            flex_shrink: 0.0,
+        }
+        Pickable::IGNORE
+    }
+}
 
 macro_rules! icons {
     ($($(#[$doc:meta])* $name:ident = $file:literal;)*) => {

@@ -407,7 +407,7 @@ fn the_menu_bar_shows_the_standard_menus_with_the_panel_menu_and_the_presentatio
         .chain([brand]);
     for entity in title_fonts {
         let font = app.world().get::<InheritableFont>(entity).unwrap();
-        assert!(matches!(font.font_size, FontSize::Px(13.0)));
+        assert!(matches!(font.font_size, FontSize::Px(12.0)));
     }
     let bar = menu_bar(&mut app);
     let root = single::<With<InspectorOverlay>>(&mut app);

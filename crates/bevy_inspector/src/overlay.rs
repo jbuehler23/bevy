@@ -40,10 +40,10 @@ use bevy_ecs::{
 };
 use bevy_feathers::{
     constants::{icons, size},
-    controls::{ButtonVariant, FeathersButton, FeathersDock},
+    controls::{ButtonVariant, FeathersButton, FeathersButtonGroup, FeathersDock},
     dark_theme::create_dark_theme,
     display::{caption, icon},
-    rounded_corners::RoundedCorners,
+    font_styles::InheritableFont,
     theme::{InheritableThemeTextColor, ThemeBackgroundColor, ThemeBorderColor, UiTheme},
     tokens, FeathersPlugins,
 };
@@ -60,9 +60,10 @@ use bevy_operations::{
 };
 use bevy_picking::{cursor::EntityCursor, Pickable};
 use bevy_scene::prelude::*;
+use bevy_text::FontSize;
 use bevy_ui::{
     percent, px, AlignItems, BackgroundColor, BorderRadius, DefaultUiCamera, Display,
-    FlexDirection, FlexWrap, Node, PositionType, UiLayer, UiRect,
+    FlexDirection, FlexWrap, Node, PositionType, UiLayer, UiRect, Val,
 };
 use bevy_ui_widgets::{
     dock_self_update, Activate, Dialog, DialogDragHandle, DockEdge, DockError, DockLeaf, DockNode,
@@ -79,7 +80,8 @@ use crate::{
     palette,
     pane_header::{
         attach_center_bodies, attach_center_headers, attach_pane_headers, build_pane_menus,
-        sync_pane_header_slots, sync_pane_selector_checks, sync_pane_selector_icons,
+        sync_more_tabs, sync_pane_header_slots, sync_pane_selector_checks,
+        sync_pane_selector_icons,
     },
     panel_menu::{build_panel_menu, panel_menu, sync_panel_menu},
     resource_list::resource_list_body,
@@ -212,6 +214,7 @@ fn add_overlay_systems(app: &mut App) {
                 sync_pane_selector_checks,
                 sync_pane_selector_icons,
                 sync_pane_header_slots,
+                sync_more_tabs,
             )
                 .chain(),
         )
@@ -1166,29 +1169,36 @@ fn overlay_scene() -> impl Scene {
 }
 
 /// A pair of buttons that set the [`InspectorMode`] to Edit or Preview, with the button of the
-/// current mode selected.
-pub fn mode_toggle() -> impl Scene {
+/// current mode selected. They have the given `height` and `font_size`.
+pub fn mode_toggle(height: Val, font_size: FontSize) -> impl Scene {
     bsn! {
-        Node {
-            flex_direction: FlexDirection::Row,
-            align_items: AlignItems::Center,
-            column_gap: px(1),
-        }
+        @FeathersButtonGroup
         Children [
-            @FeathersButton {
-                @caption: bsn! { @caption("Edit") },
-                @corners: RoundedCorners::Left,
-            }
-            ModeToggle(InspectorMode::Edit)
-            on(on_mode_toggle)
+            @mode_button("Edit", InspectorMode::Edit, height, font_size.clone())
             --
-            @FeathersButton {
-                @caption: bsn! { @caption("Preview") },
-                @corners: RoundedCorners::Right,
-            }
-            ModeToggle(InspectorMode::Preview)
-            on(on_mode_toggle)
+            @mode_button("Preview", InspectorMode::Preview, height, font_size)
         ]
+    }
+}
+
+fn mode_button(
+    label: &'static str,
+    mode: InspectorMode,
+    height: Val,
+    font_size: FontSize,
+) -> impl Scene {
+    bsn! {
+        @FeathersButton {
+            @caption: bsn! { @caption(label) },
+        }
+        Node {
+            height: {height},
+        }
+        InheritableFont {
+            font_size: {font_size},
+        }
+        ModeToggle(mode)
+        on(on_mode_toggle)
     }
 }
 
@@ -1214,9 +1224,9 @@ fn toolbar() -> impl Scene {
         ThemeBorderColor(tokens::DIALOG_BORDER)
         InheritableThemeTextColor(tokens::DIALOG_TEXT)
         Children [
-            @mode_toggle()
+            @mode_toggle(size::ROW_HEIGHT, size::MEDIUM_FONT)
             --
-            @time_controls()
+            @time_controls(size::ROW_HEIGHT)
             --
             @presentation_menu()
             --

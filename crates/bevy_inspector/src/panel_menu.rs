@@ -25,6 +25,7 @@ use bevy_text::FontSize;
 use bevy_ui::{px, Checked, Display, Node, UiRect};
 
 use crate::{
+    icons::ICON_SIZE,
     operation_menu::operation_menu_scenes,
     operation_tooltip::menu_item_tooltip,
     operations::{ResetLayout, TogglePanel},
@@ -148,8 +149,6 @@ pub(crate) fn set_checked(commands: &mut Commands, item: Entity, checked: bool, 
     }
 }
 
-const MENU_ICON_SIZE: f32 = 14.0;
-
 /// The slot before the title of a menu entry, showing `icon`. Without `reserve` it takes no space,
 /// for menus where no entry has an icon.
 pub(crate) fn menu_icon(icon: Option<String>, reserve: bool) -> impl Scene {
@@ -167,8 +166,8 @@ pub(crate) fn menu_icon(icon: Option<String>, reserve: bool) -> impl Scene {
     bsn! {
         Node {
             display: {display},
-            width: px(MENU_ICON_SIZE),
-            height: px(MENU_ICON_SIZE),
+            width: px(ICON_SIZE),
+            height: px(ICON_SIZE),
             flex_shrink: 0.0,
             margin: UiRect::right(px(6)),
         }

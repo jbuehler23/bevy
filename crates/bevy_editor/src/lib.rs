@@ -94,21 +94,21 @@ use bevy_ecs::{
 use bevy_feathers::{
     constants::{fonts, size},
     containers::flex_spacer,
-    controls::{FeathersMenu, FeathersMenuButton, FeathersMenuPopup},
-    display::{caption, SvgIcon, ThemedIcon},
+    controls::{FeathersMenu, FeathersMenuIconButton, FeathersMenuPopup},
+    display::caption,
     font_styles::InheritableFont,
     theme::{InheritableThemeTextColor, ThemeBackgroundColor, ThemeBorderColor},
     tokens,
 };
 use bevy_inspector::{
-    icons,
+    icons::{self, panel_icon},
     operation_tooltip::{described_tooltip, TooltipParts},
     operations::{PauseTime, PlayTime, SetInspectorMode, StepTime, ToggleCommandPalette},
     overlay::{
         mode_toggle, presentation_dropdown, InspectorOverlay, InspectorOverlayPlugin,
         InspectorPresentation, InspectorPresentationAppExt, RegisteredPresentation,
     },
-    pane_header::{InspectorCenterHeader, PANE_ICON_SIZE, PANE_SELECTOR_HEIGHT},
+    pane_header::InspectorCenterHeader,
     time_controls::time_controls,
     InspectorMode,
 };
@@ -302,7 +302,7 @@ pub struct ScenePaneSelector;
 #[derive(Component, Clone, Copy, Debug, Default)]
 pub struct EditorLogo;
 
-const MENU_BAR_HEIGHT: f32 = 26.0;
+const MENU_BAR_HEIGHT: f32 = 32.0;
 const LOGO_DOCUMENT: &str = "embedded://bevy_editor/assets/bevy_bird.svg";
 
 fn embed_logo_document(app: &mut App) {
@@ -354,7 +354,7 @@ fn menu_bar() -> impl Scene {
             InheritableThemeTextColor(tokens::BUTTON_TEXT)
             InheritableFont {
                 font: FontSourceTemplate::Families(fonts::SANS),
-                font_size: size::COMPACT_FONT,
+                font_size: size::SMALL_FONT,
                 weight: FontWeight::BOLD,
             }
             Children [
@@ -387,7 +387,7 @@ fn menu_bar() -> impl Scene {
             Node {
                 flex_direction: FlexDirection::Row,
                 align_items: AlignItems::Center,
-                column_gap: px(8),
+                column_gap: px(6),
                 flex_shrink: 0.0,
             }
             Pickable::IGNORE
@@ -397,7 +397,7 @@ fn menu_bar() -> impl Scene {
 
 fn title_mode() -> impl Scene {
     bsn! {
-        @mode_toggle()
+        @mode_toggle(px(EditorTitleItems::CONTROL_HEIGHT), size::SMALL_FONT)
         Node {
             flex_shrink: 0.0,
         }
@@ -406,7 +406,7 @@ fn title_mode() -> impl Scene {
 
 fn title_presentation() -> impl Scene {
     bsn! {
-        @presentation_dropdown()
+        @presentation_dropdown(px(EditorTitleItems::CONTROL_HEIGHT), size::SMALL_FONT)
         Node {
             min_width: px(130),
             flex_shrink: 0.0,
@@ -419,7 +419,7 @@ fn title_presentation() -> impl Scene {
 
 fn title_time_controls() -> impl Scene {
     bsn! {
-        @time_controls()
+        @time_controls(px(EditorTitleItems::CONTROL_HEIGHT))
         Node {
             flex_shrink: 0.0,
         }
@@ -433,13 +433,13 @@ fn scene_pane_header() -> impl Scene {
             flex_grow: 1.0,
             flex_direction: FlexDirection::Row,
             align_items: AlignItems::Center,
-            column_gap: px(8),
+            column_gap: px(5),
             min_width: px(0),
         }
         InheritableThemeTextColor(tokens::PANE_HEADER_TEXT)
         InheritableFont {
             font: FontSourceTemplate::Families(fonts::SANS),
-            font_size: size::COMPACT_FONT,
+            font_size: size::SMALL_FONT,
             weight: FontWeight::NORMAL,
         }
         Children [
@@ -447,20 +447,12 @@ fn scene_pane_header() -> impl Scene {
             Node {
                 flex_grow: 1.0,
                 flex_basis: px(0),
-                height: px(PANE_SELECTOR_HEIGHT),
+                height: size::ICON_BUTTON,
             }
             Children [
-                @FeathersMenuButton {
+                @FeathersMenuIconButton {
                     @caption: bsn! {
-                        Node {
-                            width: px(PANE_ICON_SIZE),
-                            height: px(PANE_ICON_SIZE),
-                            flex_shrink: 0.0,
-                            margin: UiRect::right(px(2)),
-                        }
-                        SvgIcon { svg: icons::SCENE_VIEW }
-                        ThemedIcon
-                        Pickable::IGNORE
+                        @panel_icon(icons::SCENE_VIEW)
                     },
                 }
                 ScenePaneSelector
@@ -470,10 +462,6 @@ fn scene_pane_header() -> impl Scene {
                     reason: Some("The scene view is the only view".into()),
                     ..Default::default()
                 })
-                Node {
-                    height: px(PANE_SELECTOR_HEIGHT),
-                    padding: UiRect::horizontal(px(5)),
-                }
                 --
                 @FeathersMenuPopup
             ]
@@ -484,7 +472,7 @@ fn scene_pane_header() -> impl Scene {
                 overflow: Overflow::clip(),
                 flex_direction: FlexDirection::Row,
                 align_items: AlignItems::Center,
-                column_gap: px(2),
+                column_gap: px(5),
             }
             --
             ScenePaneToolSlot
@@ -492,11 +480,10 @@ fn scene_pane_header() -> impl Scene {
             Node {
                 flex_grow: 1.0,
                 flex_basis: px(0),
-                height: px(PANE_SELECTOR_HEIGHT),
                 flex_direction: FlexDirection::Row,
                 align_items: AlignItems::Center,
                 justify_content: JustifyContent::End,
-                column_gap: px(2),
+                column_gap: px(5),
             }
             Pickable::IGNORE
         ]

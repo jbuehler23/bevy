@@ -1,16 +1,22 @@
 //! The header row of each pane in the inspector overlay's dock.
 //!
 //! Every pane that holds tabs shows, in its tab strip, a [`PaneSelector`] before the tabs, then a
-//! [`PaneAddButton`], a [`PaneHeaderSlot`] with the header controls of the active panel, and a
-//! [`PaneGrip`] at the far end. The selector shows the icon of the active panel, lists the
-//! registered panels and makes the chosen one the active tab of the pane, moving it from another
-//! pane or opening it there. The add button lists the closed panels and opens the chosen one in the
-//! pane. Dragging the grip drags the active tab.
+//! [`PaneMoreTabs`] menu, a [`PaneAddButton`], a [`PaneHeaderSlot`] with the header controls of the
+//! active panel, and a [`PaneGrip`] at the far end. The selector shows the icon of the active panel,
+//! lists the registered panels and makes the chosen one the active tab of the pane, moving it from
+//! another pane or opening it there. The menu lists the tabs that have no room in a narrow pane. The
+//! add button lists the closed panels and opens the chosen one in the pane. Dragging the grip drags
+//! the active tab.
 //!
 //! A dock with an [`InspectorCenterHeader`] also shows a header row at the top of its center group
 //! while that group holds no tabs, and one with an [`InspectorCenterBody`] fills the rest of it.
 
-use alloc::{boxed::Box, string::String, sync::Arc, vec::Vec};
+use alloc::{
+    boxed::Box,
+    string::{String, ToString},
+    sync::Arc,
+    vec::Vec,
+};
 
 use bevy_asset::AssetServer;
 use bevy_ecs::{
@@ -26,8 +32,8 @@ use bevy_ecs::{
 use bevy_feathers::{
     constants::{fonts, icons, size},
     controls::{
-        ButtonVariant, FeathersMenu, FeathersMenuButton, FeathersMenuItem, FeathersMenuPopup,
-        FeathersTabListEndAdornment, FeathersTabListStartAdornment,
+        ButtonVariant, FeathersMenu, FeathersMenuIconButton, FeathersMenuItem, FeathersMenuPopup,
+        FeathersTabListEndAdornment, FeathersTabListStartAdornment, FeathersTabOverflow,
     },
     display::{caption, icon, SvgIcon, ThemedIcon},
     font_styles::InheritableFont,
@@ -43,8 +49,8 @@ use bevy_picking::{
 use bevy_scene::prelude::*;
 use bevy_text::{FontSourceTemplate, FontWeight};
 use bevy_ui::{
-    px, AlignItems, AlignSelf, Checked, Display, FlexDirection, InteractionDisabled,
-    JustifyContent, Node, Overflow, PositionType, UiRect,
+    px, widget::Text, AlignItems, AlignSelf, Checked, Display, FlexDirection, InteractionDisabled,
+    JustifyContent, Node, Overflow, PositionType, UiRect, Val,
 };
 use bevy_ui_widgets::{
     popover::PopoverSide, DockNodeBinding, DockTabBinding, DockTree, DragForwardedFrom,
@@ -53,6 +59,7 @@ use bevy_ui_widgets::{
 use bevy_window::SystemCursorIcon;
 
 use crate::{
+    icons::ICON_SIZE,
     operation_tooltip::{described_tooltip, menu_item_tooltip, TooltipParts},
     operations::OpenPanel,
     overlay::{center_group, InspectorPanel, InspectorPanels, OverlayDock},
@@ -88,6 +95,14 @@ impl PaneSelectorIcon {
     pub fn shown(&self) -> Option<&str> {
         self.shown.as_deref()
     }
+}
+
+/// The menu after a pane's tabs that lists those that have no room and shows how many there are. It is
+/// hidden while every tab is shown.
+#[derive(Component, Clone, Copy, Debug)]
+pub struct PaneMoreTabs {
+    /// The group entity of the pane.
+    pub group: Entity,
 }
 
 /// The menu button after a pane's tabs that lists the closed panels. It is disabled while every
@@ -177,8 +192,27 @@ pub(crate) struct PaneAddMenu {
 #[derive(Component, Clone, Default)]
 pub(crate) struct PaneAddItem;
 
-const HEADER_GAP: f32 = 2.0;
-const CENTER_HEADER_HEIGHT: f32 = 28.0;
+#[derive(Component, Clone)]
+pub(crate) struct PaneMoreTabsMenu {
+    group: Entity,
+    entries: Vec<PanelEntry>,
+}
+
+/// The number on the button of a [`PaneMoreTabs`].
+#[derive(Component, Clone, Copy)]
+pub(crate) struct PaneMoreTabsCount {
+    group: Entity,
+}
+
+const HEADER_GAP: f32 = 5.0;
+const HEADER_PADDING: UiRect = UiRect::new(Val::Px(6.0), Val::Px(8.0), Val::ZERO, Val::ZERO);
+const TAB_GAP: f32 = 6.0;
+const GRIP_WIDTH: f32 = 12.0;
+/// The width of the add button and the grip after the tabs.
+const AFTER_TABS: f32 = TAB_GAP + 18.0 + 2.0 * HEADER_GAP + GRIP_WIDTH;
+/// The width of the menu with the hidden tabs.
+const MORE_TABS_WIDTH: f32 = 28.0 + HEADER_GAP;
+const CENTER_HEADER_HEIGHT: f32 = 30.0;
 
 fn header_tooltip(label: &'static str, description: &'static str) -> impl Scene {
     described_tooltip(PopoverSide::Top, move |_, _| TooltipParts {
@@ -199,12 +233,6 @@ fn add_button_tooltip() -> impl Scene {
     })
 }
 
-/// The size of the icon on a pane selector, in logical pixels.
-pub const PANE_ICON_SIZE: f32 = 18.0;
-
-/// The height of a pane selector's button, in logical pixels.
-pub const PANE_SELECTOR_HEIGHT: f32 = 22.0;
-
 fn pane_header_start(group: Entity) -> impl Scene {
     let header = PaneHeader { group };
     let selector = PaneSelector { group };
@@ -221,18 +249,17 @@ fn pane_header_start(group: Entity) -> impl Scene {
             selector
             Node {
                 align_self: AlignSelf::Center,
-                height: px(PANE_SELECTOR_HEIGHT),
+                height: size::ICON_BUTTON,
             }
             Children [
-                @FeathersMenuButton {
+                @FeathersMenuIconButton {
                     @caption: bsn! {
                         icon
                         Node {
                             display: Display::None,
-                            width: px(PANE_ICON_SIZE),
-                            height: px(PANE_ICON_SIZE),
+                            width: px(ICON_SIZE),
+                            height: px(ICON_SIZE),
                             flex_shrink: 0.0,
-                            margin: UiRect::right(px(2)),
                         }
                         SvgIcon
                         ThemedIcon
@@ -240,10 +267,6 @@ fn pane_header_start(group: Entity) -> impl Scene {
                     },
                 }
                 @header_tooltip("Choose Panel", "Shows a panel in this pane")
-                Node {
-                    height: px(PANE_SELECTOR_HEIGHT),
-                    padding: UiRect::horizontal(px(5)),
-                }
                 --
                 @FeathersMenuPopup
                 menu
@@ -258,6 +281,12 @@ fn pane_header_end(group: Entity) -> impl Scene {
     let menu = PaneAddMenu {
         group,
         entries: None,
+    };
+    let more = PaneMoreTabs { group };
+    let more_count = PaneMoreTabsCount { group };
+    let more_menu = PaneMoreTabsMenu {
+        group,
+        entries: Vec::new(),
     };
     let slot = PaneHeaderSlot { group, built: None };
     let grip = PaneGrip {
@@ -276,26 +305,47 @@ fn pane_header_end(group: Entity) -> impl Scene {
         InheritableThemeTextColor(tokens::TAB_TEXT)
         InheritableFont {
             font: FontSourceTemplate::Families(fonts::SANS),
-            font_size: size::MEDIUM_FONT,
+            font_size: size::SMALL_FONT,
             weight: FontWeight::NORMAL,
         }
         Children [
             @FeathersMenu
+            more
+            Node {
+                display: Display::None,
+                align_self: AlignSelf::Center,
+                flex_shrink: 0.0,
+                height: size::ICON_BUTTON,
+            }
+            Children [
+                @FeathersMenuIconButton {
+                    @caption: bsn! { @caption("") more_count },
+                }
+                @header_tooltip("More Tabs", "Shows a tab that has no room here")
+                InheritableFont {
+                    font: FontSourceTemplate::Families(fonts::SANS),
+                    font_size: size::SMALL_FONT,
+                    weight: FontWeight::NORMAL,
+                }
+                --
+                @FeathersMenuPopup
+                more_menu
+            ]
+            --
+            @FeathersMenu
             Node {
                 align_self: AlignSelf::Center,
                 flex_shrink: 0.0,
+                height: size::ICON_BUTTON,
             }
             Children [
-                @FeathersMenuButton {
+                @FeathersMenuIconButton {
                     @caption: bsn! { @caption("+") },
                     @arrow: false,
                 }
                 add
                 @add_button_tooltip()
                 ButtonVariant::Plain
-                Node {
-                    padding: UiRect::horizontal(px(6)),
-                }
                 InheritableThemeTextColor(tokens::TAB_TEXT)
                 InheritableFont {
                     font: FontSourceTemplate::Families(fonts::SANS),
@@ -326,7 +376,7 @@ fn pane_header_end(group: Entity) -> impl Scene {
                 align_items: AlignItems::Center,
                 justify_content: JustifyContent::Center,
                 flex_shrink: 0.0,
-                width: px(16),
+                width: px(GRIP_WIDTH),
             }
             EntityCursor::System(SystemCursorIcon::Grab)
             InheritableThemeTextColor(tokens::TAB_TEXT)
@@ -380,7 +430,13 @@ pub(crate) fn attach_pane_headers(
                     commands
                         .entity(list)
                         .insert_children(0, &[start])
-                        .add_child(end);
+                        .add_child(end)
+                        .insert(FeathersTabOverflow::new(AFTER_TABS, MORE_TABS_WIDTH))
+                        .entry::<Node>()
+                        .and_modify(|mut node| {
+                            node.padding = HEADER_PADDING;
+                            node.column_gap = px(TAB_GAP);
+                        });
                 }
                 (false, false) => {
                     for part in built {
@@ -454,7 +510,7 @@ pub(crate) fn attach_center_headers(
                             justify_content: JustifyContent::Center,
                             flex_shrink: 0.0,
                             height: px(CENTER_HEADER_HEIGHT),
-                            padding: UiRect::horizontal(px(8)),
+                            padding: HEADER_PADDING,
                             column_gap: px(HEADER_GAP),
                         }
                         ThemeBackgroundColor(tokens::TAB_STRIP_BG)
@@ -556,6 +612,91 @@ pub(crate) fn attach_center_bodies(
     }
 }
 
+/// Lists the hidden tabs of each pane in its [`PaneMoreTabs`] menu, which is shown while there are any.
+pub(crate) fn sync_more_tabs(
+    panels: Res<InspectorPanels>,
+    docks: Query<&DockTree, With<OverlayDock>>,
+    groups: Query<&Children, With<DockNodeBinding>>,
+    lists: Query<&FeathersTabOverflow>,
+    tabs: Query<&DockTabBinding>,
+    mut menus: Query<(Entity, &mut PaneMoreTabsMenu)>,
+    mut nodes: Query<(&PaneMoreTabs, &mut Node)>,
+    mut counts: Query<(&PaneMoreTabsCount, &mut Text)>,
+    mut commands: Commands,
+) {
+    for (popup, mut menu) in &mut menus {
+        let group = menu.group;
+        let Some(overflow) = groups
+            .get(group)
+            .ok()
+            .and_then(|parts| parts.iter().find_map(|part| lists.get(*part).ok()))
+        else {
+            continue;
+        };
+        let entries: Vec<PanelEntry> = overflow
+            .hidden()
+            .iter()
+            .filter_map(|tab| {
+                let binding = tabs.get(*tab).ok()?;
+                let mut shown = docks.get(binding.dock).ok()?.tabs();
+                let (_, tab) = shown.find(|(_, tab)| tab.id == binding.tab)?;
+                let key = tab.panel.as_str();
+                let panel = panels.get(key)?;
+                let icon = panel.icon().map(String::from);
+                Some((key.into(), panel.title().into(), icon))
+            })
+            .collect();
+        if menu.entries == entries {
+            continue;
+        }
+        let reserve = any_icon(&entries);
+        let items: Vec<_> = entries
+            .iter()
+            .map(|entry| open_panel_item(entry, group, reserve))
+            .collect();
+        for (more, mut node) in &mut nodes {
+            if more.group == group {
+                node.display = match entries.is_empty() {
+                    true => Display::None,
+                    false => Display::Flex,
+                };
+            }
+        }
+        for (count, mut text) in &mut counts {
+            if count.group == group {
+                text.0 = entries.len().to_string();
+            }
+        }
+        menu.entries = entries;
+        commands
+            .entity(popup)
+            .despawn_related::<Children>()
+            .apply_scene(bsn! { Children [ {items} ] });
+    }
+}
+
+/// A menu item that shows the panel of `entry` in `group`.
+fn open_panel_item(
+    (key, title, icon): &PanelEntry,
+    group: Entity,
+    reserve: bool,
+) -> impl Scene + use<> {
+    let run = RunOperation::new::<OpenPanel>().with_args(OpenPanel::args_in_group(key, group));
+    let title = title.clone();
+    let icon = menu_icon(icon.clone(), reserve);
+    bsn! {
+        @FeathersMenuItem {
+            @caption: bsn_list! {
+                @{icon}
+                --
+                @caption(title)
+            },
+        }
+        run
+        @menu_item_tooltip()
+    }
+}
+
 fn active_panel<'a>(
     group: Entity,
     groups: &Query<&DockNodeBinding>,
@@ -625,23 +766,9 @@ pub(crate) fn build_pane_menus(
         let group = menu.group;
         let items: Vec<_> = closed
             .iter()
-            .map(|(key, title, icon)| {
-                let run = RunOperation::new::<OpenPanel>()
-                    .with_args(OpenPanel::args_in_group(key, group));
-                let title = title.clone();
-                let icon = menu_icon(icon.clone(), reserve);
-                bsn! {
-                    @FeathersMenuItem {
-                        @caption: bsn_list! {
-                            @{icon}
-                            --
-                            @caption(title)
-                        },
-                    }
-                    PaneAddItem
-                    run
-                    @menu_item_tooltip()
-                }
+            .map(|entry| {
+                let item = open_panel_item(entry, group, reserve);
+                bsn! { @{item} PaneAddItem }
             })
             .collect();
         menu.entries = Some(closed.clone());
@@ -817,10 +944,11 @@ mod tests {
         operations::ClosePanel,
         overlay::{tests::*, InspectorPanelAppExt, InspectorPanelPlacement},
     };
-    use alloc::{string::ToString, vec, vec::Vec};
+    use alloc::{vec, vec::Vec};
     use bevy_app::App;
     use bevy_ecs::entity::EntityHashMap;
     use bevy_ecs::{hierarchy::ChildOf, system::RunSystemOnce};
+    use bevy_feathers::controls::TabOverflowPlugin;
     use bevy_math::Vec2;
     use bevy_picking::{
         backend::HitData,
@@ -828,6 +956,7 @@ mod tests {
         hover::HoverMap,
         pointer::{Location, PointerButton, PointerId},
     };
+    use bevy_ui::ComputedNode;
     use bevy_ui_widgets::{DockEdge, DockEdit, DockNodeId, TabDragging};
 
     fn move_tab(app: &mut App, panel: &str, to_leaf: DockNodeId) {
@@ -1163,6 +1292,57 @@ mod tests {
         activate(&mut app, "app.plain");
         let (shown, _, display) = selector_icon(&mut app, left);
         assert_eq!((shown, display), (None, Display::None));
+    }
+
+    #[test]
+    fn tabs_without_room_are_in_a_menu_that_opens_them() {
+        let mut app = test_app();
+        app.add_plugins(TabOverflowPlugin);
+        press(&mut app);
+        let left = group_with(&mut app, ENTITIES);
+        let list = tab_list_of(&app, left);
+        let tabs = parts::<DockTabBinding>(&mut app, |tab| tab.dock);
+        let sized = |width: f32| ComputedNode {
+            size: Vec2::new(width, 30.0),
+            ..Default::default()
+        };
+        app.world_mut().entity_mut(list).insert(sized(150.0));
+        for (tab, _) in tabs {
+            app.world_mut().entity_mut(tab).insert(sized(60.0));
+        }
+        let menu = |app: &mut App| {
+            let world = app.world_mut();
+            let (_, node) = world
+                .query::<(&PaneMoreTabs, &Node)>()
+                .iter(world)
+                .find(|(more, _)| more.group == left)
+                .unwrap();
+            let shown = node.display == Display::Flex;
+            let (popup, menu) = world
+                .query::<(Entity, &PaneMoreTabsMenu)>()
+                .iter(world)
+                .find(|(_, menu)| menu.group == left)
+                .unwrap();
+            let keys = menu.entries.iter().map(|(key, ..)| key.to_string());
+            (shown, keys.collect::<Vec<_>>(), popup)
+        };
+        app.update();
+        app.update();
+        let (shown, keys, popup) = menu(&mut app);
+        assert_eq!((shown, keys), (true, vec![RESOURCES.to_string()]));
+
+        let item = app.world().get::<Children>(popup).unwrap()[0];
+        choose_item(&mut app, item);
+        app.update();
+        app.update();
+        assert_eq!(group_tabs(&mut app, ENTITIES).1, Some(RESOURCES.into()));
+        assert_eq!(menu(&mut app).1, [ENTITIES]);
+
+        app.world_mut().entity_mut(list).insert(sized(400.0));
+        app.update();
+        app.update();
+        let (shown, keys, _) = menu(&mut app);
+        assert_eq!((shown, keys), (false, vec![]));
     }
 
     #[derive(Component, Clone, Default)]

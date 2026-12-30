@@ -15,13 +15,15 @@ use bevy_ecs::{
 use bevy_feathers::{
     controls::{FeathersMenu, FeathersMenuButton, FeathersMenuPopup},
     display::caption,
+    font_styles::InheritableFont,
 };
 use bevy_log::warn;
 use bevy_operations::ui::RunOperation;
 use bevy_picking::Pickable;
 use bevy_reflect::{prelude::ReflectDefault, Reflect};
 use bevy_scene::prelude::*;
-use bevy_ui::{widget::Text, Checked, FlexDirection, Node, UiSystems};
+use bevy_text::FontSize;
+use bevy_ui::{widget::Text, Checked, FlexDirection, Node, UiSystems, Val};
 use bevy_ui_widgets::DockSystems;
 
 use super::OverlayDock;
@@ -324,15 +326,22 @@ pub(super) fn presentation_menu() -> impl Scene {
 
 /// A dropdown that shows the label of the current [`InspectorPresentation`] and lists them all.
 ///
-/// Each entry runs [`SetPresentation`].
-pub fn presentation_dropdown() -> impl Scene {
+/// Each entry runs [`SetPresentation`]. The button has the given `height` and `font_size`.
+pub fn presentation_dropdown(height: Val, font_size: FontSize) -> impl Scene {
     bsn! {
         @FeathersMenu
+        Node { height: {height} }
         Children [
             @FeathersMenuButton {
                 @caption: bsn! { @caption("") PresentationCaption },
             }
-            Node { flex_grow: 1.0 }
+            Node {
+                flex_grow: 1.0,
+                height: {height},
+            }
+            InheritableFont {
+                font_size: {font_size},
+            }
             --
             @FeathersMenuPopup
             PresentationMenu
