@@ -9,6 +9,7 @@ use core::fmt;
 
 use bevy_app::App;
 use bevy_ecs::{entity::Entity, resource::Resource, world::World};
+use bevy_inspector::icons;
 use bevy_scene::Scene;
 use bevy_scene_document::{value_text, BsnValue};
 use bevy_transform::components::Transform;
@@ -305,6 +306,7 @@ impl Default for FileTypes {
             .register(
                 Self::MODEL,
                 FileType::new("Model", ["glb", "gltf"])
+                    .with_icon(icons::MESH)
                     .with_picture(model_picture())
                     .placed_as(|path| {
                         let scene = value_text(&BsnValue::String(format!("{path}#Scene0")));
@@ -332,7 +334,8 @@ impl Default for FileTypes {
             )
             .register(
                 Self::AUDIO,
-                FileType::new("Audio", ["ogg", "oga", "wav", "mp3", "flac"]),
+                FileType::new("Audio", ["ogg", "oga", "wav", "mp3", "flac"])
+                    .with_icon(icons::AUDIO_SOURCE),
             )
             .register(Self::FONT, FileType::new("Font", ["ttf", "otf", "ttc"]))
             .register(

@@ -13,12 +13,16 @@ use bevy_feathers::{
     constants::{fonts, icons::CHEVRON_DOWN, icons::CHEVRON_RIGHT, size},
     containers::subpane_body,
     controls::{
-        ButtonVariant, FeathersMenu, FeathersMenuButton, FeathersMenuItemCheckbox,
+        ButtonVariant, FeathersMenu, FeathersMenuIconButton, FeathersMenuItemCheckbox,
         FeathersMenuPopup, FeathersPane, FeathersScrollbar, FeathersSplitPane,
         FeathersSplitPaneHandle, FeathersTextInput, FeathersTextInputContainer, FeathersToolButton,
     },
     display::{caption, icon, label_dim, SvgIcon, ThemedIcon},
-    theme::{SurfaceLevel, ThemeBackgroundColor, ThemeContext, ThemeTextColor, ThemedText},
+    font_styles::InheritableFont,
+    theme::{
+        SurfaceLevel, ThemeBackgroundColor, ThemeBorderColor, ThemeContext, ThemeTextColor,
+        ThemedText,
+    },
     tokens,
 };
 use bevy_input::{
@@ -36,36 +40,44 @@ use bevy_picking::{
 };
 use bevy_scene::prelude::*;
 use bevy_text::{
-    EditableText, FontSize, FontSource, FontWeight, Justify, LineBreak, Placeholder,
-    TextEditChange, TextFont, TextLayout,
+    EditableText, FontSize, FontSource, FontSourceTemplate, FontWeight, Justify, LineBreak,
+    Placeholder, TextEditChange, TextFont, TextLayout,
 };
 use bevy_ui::{
-    percent, px,
+    percent,
+    prelude::AccessibleLabel,
+    px,
     widget::{ImageNode, Text},
-    AlignItems, Checked, Display, FlexDirection, JustifyContent, Node, Overflow, PositionType,
-    ScrollPosition, UiRect,
+    AlignItems, BorderRadius, Checked, Display, FlexDirection, JustifyContent, Node, Overflow,
+    PositionType, ScrollPosition, UiRect,
 };
 use bevy_ui_widgets::{
-    popover::PopoverSide, split_pane_self_update, ControlOrientation, ScrollToVirtualItem,
+    popover::PopoverSide, split_pane_self_update, ControlOrientation, ScrollToVirtualItem, Tooltip,
     VirtualList, VirtualListItem, VirtualListView,
 };
 
 use super::{
     cannot_open,
     listing::{folder_of, name_of, PROJECT},
+    names::tile_name,
     picture::PictureNode,
     FileType, FileTypes, FilesScope, FilesView, OpenFile, ProjectFile, ProjectFiles,
     ProjectFilesPlugin, SetFilesScope, SetFilesView, ToggleFileType,
 };
 
-const ROW_HEIGHT: f32 = 24.0;
+const ROW_HEIGHT: f32 = 21.0;
+const ROW_GAP: f32 = 2.0;
 const TILE_WIDTH: f32 = 96.0;
 const TILE_HEIGHT: f32 = 108.0;
 const PREVIEW_HEIGHT: f32 = 64.0;
-const INDENT: f32 = 14.0;
+const TILE_PADDING: f32 = 4.0;
+const INDENT: f32 = 17.0;
+const ROW_PADDING: f32 = 3.0;
+const GUIDE_WIDTH: f32 = 3.0;
 /// How much is seen of the image of a file that cannot be used in a scene.
 const DIMMED: f32 = 0.4;
-const ARROW_SIZE: f32 = 14.0;
+const ARROW_SIZE: f32 = 15.0;
+const ALL_TYPES: &str = "All Types";
 const ONE_LINE: TextLayout = TextLayout::new(Justify::Left, LineBreak::NoWrap);
 
 /// The root of the panel.
@@ -89,9 +101,9 @@ pub(super) struct FilesNote;
 #[derive(Component, Clone, Debug, Default)]
 pub(super) struct TypeMenu(Vec<(String, String)>);
 
-/// The text on the button of the [`TypeMenu`].
+/// The button of the [`TypeMenu`].
 #[derive(Component, Clone, Debug, Default)]
-pub(super) struct TypeMenuCaption;
+pub(super) struct TypeMenuButton;
 
 /// An entry of the [`TypeMenu`], with the key of the type.
 #[derive(Component, Clone, Debug, Default)]
@@ -135,12 +147,18 @@ pub(super) struct ShownFolder {
     depth: usize,
     is_open: bool,
     has_folders: bool,
+    /// For each folder above, whether the open folder is directly in it.
+    guides: Vec<bool>,
 }
 
 #[cfg(test)]
 impl ShownFolder {
     pub(super) fn name_and_depth(&self) -> (String, usize) {
         (self.name.clone(), self.depth)
+    }
+
+    pub(super) fn guides(&self) -> &[bool] {
+        &self.guides
     }
 }
 
@@ -179,10 +197,11 @@ pub(super) fn files_panel() -> impl Scene {
             on(split_pane_self_update)
             Children [
                 @FeathersPane { @size: 1.0, @min_size: 120.0 }
+                @card()
                 Children [
                     #folders
                     FolderList
-                    @list(ROW_HEIGHT)
+                    @list(ROW_HEIGHT + ROW_GAP)
                     on(press_folder_key)
                     --
                     @FeathersScrollbar {
@@ -195,6 +214,7 @@ pub(super) fn files_panel() -> impl Scene {
                 @FeathersSplitPaneHandle
                 --
                 @FeathersPane { @size: 4.0, @min_size: 160.0 }
+                @card()
                 Children [
                     #files
                     FileList
@@ -219,6 +239,17 @@ pub(super) fn files_panel() -> impl Scene {
     }
 }
 
+fn card() -> impl Scene {
+    bsn! {
+        Node {
+            border: px(1),
+            border_radius: px(5),
+            padding: px(6),
+        }
+        ThemeBorderColor(tokens::CARD_BORDER)
+    }
+}
+
 fn list(item_height: f32) -> impl Scene {
     bsn! {
         VirtualList { item_height: item_height }
@@ -228,7 +259,6 @@ fn list(item_height: f32) -> impl Scene {
             flex_basis: px(0),
             min_height: px(0),
             flex_direction: FlexDirection::Column,
-            padding: UiRect::right(px(12)),
             overflow: Overflow::scroll_y(),
         }
     }
@@ -238,10 +268,10 @@ fn scrollbar_place() -> impl Scene {
     bsn! {
         Node {
             position_type: PositionType::Absolute,
-            right: px(2),
-            top: px(2),
-            bottom: px(2),
-            width: px(6),
+            right: px(1),
+            top: px(6),
+            bottom: px(6),
+            width: px(4),
         }
     }
 }
@@ -269,12 +299,13 @@ fn toolbar() -> impl Scene {
             @FeathersTextInputContainer
             Node {
                 flex_grow: 1.0,
-                padding: UiRect::left(px(8)),
+                padding: UiRect {
+                    left: px(8),
+                    right: px(4),
+                },
             }
             Propagate::<ThemeContext>(ThemeContext(SurfaceLevel::Base))
             Children [
-                @icon(icons::FILTER)
-                --
                 FilesSearch
                 @FeathersTextInput
                 TextFont {
@@ -282,16 +313,22 @@ fn toolbar() -> impl Scene {
                 }
                 template(|_| Ok(Placeholder::new("Search all folders...")))
                 on(change_search)
-            ]
-            --
-            @FeathersMenu
-            Children [
-                @FeathersMenuButton {
-                    @caption: bsn! { TypeMenuCaption @caption("All Types") }
-                }
                 --
-                TypeMenu
-                @FeathersMenuPopup
+                @FeathersMenu
+                Node {
+                    height: size::ICON_BUTTON,
+                }
+                Children [
+                    @FeathersMenuIconButton {
+                        @caption: bsn! { @icon(icons::FILTER) },
+                    }
+                    TypeMenuButton
+                    template(|_| Ok(AccessibleLabel::new(ALL_TYPES)))
+                    Tooltip
+                    --
+                    TypeMenu
+                    @FeathersMenuPopup
+                ]
             ]
             --
             @view_button("Grid", FilesView::Grid)
@@ -308,6 +345,11 @@ fn view_button(text: &'static str, view: FilesView) -> impl Scene {
         @FeathersToolButton {
             @caption: bsn! { @caption(text) },
         }
+        InheritableFont {
+            font: FontSourceTemplate::Families(fonts::SANS),
+            font_size: size::SMALL_FONT,
+            weight: FontWeight::NORMAL,
+        }
         button
         run
         @operation_tooltip(PopoverSide::Top)
@@ -320,6 +362,11 @@ fn scope_button(text: &'static str, scope: FilesScope) -> impl Scene {
     bsn! {
         @FeathersToolButton {
             @caption: bsn! { @caption(text) },
+        }
+        InheritableFont {
+            font: FontSourceTemplate::Families(fonts::SANS),
+            font_size: size::SMALL_FONT,
+            weight: FontWeight::NORMAL,
         }
         button
         run
@@ -356,6 +403,7 @@ pub(super) fn find_shown_files(
         shown.folders = folders
             .into_iter()
             .map(|(folder, depth)| ShownFolder {
+                guides: guides(&files, &folder.path, depth),
                 name: match folder.path.as_str() {
                     "" => name_of(&assets).to_owned(),
                     PROJECT => project.clone().unwrap_or_default(),
@@ -379,14 +427,14 @@ pub(super) fn find_shown_files(
     for mut list in &mut folder_lists {
         list.set_if_neq(VirtualList {
             count: shown.folders.len(),
-            item_height: ROW_HEIGHT,
+            item_height: ROW_HEIGHT + ROW_GAP,
             min_item_width: None,
         });
     }
     for (mut list, _) in &mut file_lists {
         let (item_height, min_item_width) = match files.view {
             FilesView::Grid => (TILE_HEIGHT, Some(TILE_WIDTH)),
-            FilesView::List => (ROW_HEIGHT, None),
+            FilesView::List => (ROW_HEIGHT + ROW_GAP, None),
         };
         list.set_if_neq(VirtualList {
             count: shown.files.len(),
@@ -394,6 +442,18 @@ pub(super) fn find_shown_files(
             min_item_width,
         });
     }
+}
+
+/// For each folder above `path`, from the top, whether the open folder is directly in it.
+fn guides(files: &ProjectFiles, path: &str, depth: usize) -> Vec<bool> {
+    let branch = files.above(&files.open_folder);
+    let above = core::iter::successors(files.above(path), |path| files.above(path));
+    let mut guides: Vec<bool> = above
+        .take(depth)
+        .map(|above| Some(above) == branch)
+        .collect();
+    guides.reverse();
+    guides
 }
 
 fn text(text: impl Into<String>, font_size: FontSize, layout: TextLayout) -> impl Bundle {
@@ -430,10 +490,12 @@ pub(super) fn fill_folder_rows(
                 FolderRow(folder.path.clone()),
                 Node {
                     width: percent(100),
-                    height: percent(100),
+                    height: px(ROW_HEIGHT),
                     align_items: AlignItems::Center,
-                    padding: UiRect::left(px(folder.depth as f32 * INDENT)),
+                    margin: UiRect::left(px(folder.depth as f32 * INDENT)),
+                    padding: px(ROW_PADDING).into(),
                     column_gap: px(4),
+                    border_radius: BorderRadius::all(px(4)),
                     overflow: Overflow::clip(),
                     ..Default::default()
                 },
@@ -466,7 +528,7 @@ pub(super) fn fill_folder_rows(
             arrow.insert(Pickable::IGNORE);
         }
         commands.spawn((
-            text(folder.name.clone(), size::MEDIUM_FONT, ONE_LINE),
+            text(folder.name.clone(), size::SMALL_FONT, ONE_LINE),
             ThemeTextColor(tokens::LISTROW_TEXT),
             ChildOf(row),
         ));
@@ -475,6 +537,24 @@ pub(super) fn fill_folder_rows(
             .despawn_children()
             .insert(folder.clone())
             .add_child(row);
+        for (depth, is_branch) in folder.guides.iter().enumerate() {
+            let center = depth as f32 * INDENT + ROW_PADDING + 0.5 * ARROW_SIZE;
+            commands.spawn((
+                Node {
+                    position_type: PositionType::Absolute,
+                    left: px(center - 0.5 * GUIDE_WIDTH),
+                    width: px(GUIDE_WIDTH),
+                    height: percent(100),
+                    ..Default::default()
+                },
+                ThemeBackgroundColor(match is_branch {
+                    true => tokens::TREE_GUIDE_SELECTED,
+                    false => tokens::TREE_GUIDE,
+                }),
+                Pickable::IGNORE,
+                ChildOf(entity),
+            ));
+        }
     }
 }
 
@@ -542,7 +622,8 @@ fn grid_tile(
     commands.entity(tile).insert(Node {
         width: percent(100),
         height: percent(100),
-        padding: px(4).into(),
+        padding: px(TILE_PADDING).into(),
+        border_radius: BorderRadius::all(px(5)),
         flex_direction: FlexDirection::Column,
         align_items: AlignItems::Center,
         row_gap: px(4),
@@ -577,7 +658,7 @@ fn grid_tile(
     }
     commands.spawn((
         text(
-            file.name(),
+            tile_name(file.name(), TILE_WIDTH - 2.0 * TILE_PADDING),
             size::SMALL_FONT,
             TextLayout::new(Justify::Center, LineBreak::WordOrCharacter),
         ),
@@ -597,9 +678,10 @@ fn list_row(
 ) {
     commands.entity(tile).insert(Node {
         width: percent(100),
-        height: percent(100),
+        height: px(ROW_HEIGHT),
         align_items: AlignItems::Center,
         column_gap: px(8),
+        border_radius: BorderRadius::all(px(4)),
         overflow: Overflow::clip(),
         ..Default::default()
     });
@@ -617,7 +699,7 @@ fn list_row(
         .id();
     symbol(commands, picture, file, ty, badge, LIST_SYMBOL, assets);
     commands.spawn((
-        text(file.name(), size::MEDIUM_FONT, ONE_LINE),
+        text(file.name(), size::SMALL_FONT, ONE_LINE),
         ThemeTextColor(tokens::LISTROW_TEXT),
         ChildOf(tile),
     ));
@@ -641,8 +723,8 @@ const GRID_SYMBOL: SymbolSize = SymbolSize {
     icon: 32.0,
 };
 const LIST_SYMBOL: SymbolSize = SymbolSize {
-    image: 20.0,
-    icon: 16.0,
+    image: 18.0,
+    icon: 15.0,
 };
 
 /// The image of a type, or else its icon or its badge.
@@ -670,18 +752,26 @@ fn symbol(
         return symbol.id();
     }
     let symbol = match ty.and_then(FileType::icon) {
-        Some(icon) => commands.spawn((
-            Node {
-                width: px(size.icon),
-                height: px(size.icon),
-                ..Default::default()
-            },
-            ImageNode::new(assets.load(icon.to_owned())),
-            ThemedIcon,
-            ThemedText,
-            Pickable::IGNORE,
-            ChildOf(parent),
-        )),
+        Some(icon) => {
+            let mut symbol = commands.spawn((
+                Node {
+                    width: px(size.icon),
+                    height: px(size.icon),
+                    ..Default::default()
+                },
+                ThemedIcon,
+                ThemedText,
+                Pickable::IGNORE,
+                ChildOf(parent),
+            ));
+            match icon.ends_with(".svg") {
+                true => symbol.insert(SvgIcon {
+                    svg: assets.load(icon.to_owned()),
+                }),
+                false => symbol.insert(ImageNode::new(assets.load(icon.to_owned()))),
+            };
+            symbol
+        }
         None => commands.spawn((
             text(badge, size::SMALL_FONT, ONE_LINE),
             ThemeTextColor(tokens::TEXT_DIM),
@@ -698,6 +788,7 @@ pub(super) fn color_rows(
     folders: Query<(Entity, &FolderRow, &Hovered, &ThemeBackgroundColor)>,
     mut commands: Commands,
 ) {
+    let folders_of = &folders;
     let tiles = tiles.iter().map(|(entity, tile, hovered, color)| {
         let is_selected = files.selected() == Some(tile.0.as_str());
         (entity, is_selected, hovered.0, color)
@@ -707,6 +798,7 @@ pub(super) fn color_rows(
     });
     for (entity, is_selected, is_hovered, color) in tiles.chain(folders) {
         let token = match (is_selected, is_hovered) {
+            (true, _) if folders_of.contains(entity) => tokens::TREE_ROW_BG_SELECTED,
             (true, _) => tokens::LISTROW_BG_SELECTED,
             (false, true) => tokens::LISTROW_BG_HOVER,
             _ => tokens::LISTROW_BG,
@@ -726,8 +818,15 @@ pub(super) fn sync_toolbar(
     mut switches: Query<&mut Node, With<ScopeSwitch>>,
     mut menus: Query<(Entity, &mut TypeMenu)>,
     items: Query<(Entity, &TypeMenuItem, Has<Checked>)>,
-    mut captions: Query<&mut Text, With<TypeMenuCaption>>,
-    mut notes: Query<&mut Text, (With<FilesNote>, Without<TypeMenuCaption>)>,
+    mut menu_buttons: Query<
+        (Entity, &AccessibleLabel, &mut ButtonVariant),
+        (
+            With<TypeMenuButton>,
+            Without<ViewButton>,
+            Without<ScopeButton>,
+        ),
+    >,
+    mut notes: Query<&mut Text, With<FilesNote>>,
     mut commands: Commands,
 ) {
     for (button, mut variant) in &mut buttons {
@@ -777,12 +876,19 @@ pub(super) fn sync_toolbar(
     }
     let mut chosen = listed().filter(|(key, _)| files.shown_types.contains(*key));
     let caption = match (chosen.next(), chosen.count()) {
-        (None, _) => "All Types".to_owned(),
+        (None, _) => ALL_TYPES.to_owned(),
         (Some((_, label)), 0) => label.to_owned(),
         (Some(_), others) => format!("{} Types", others + 1),
     };
-    for mut text in &mut captions {
-        text.set_if_neq(Text::new(caption.clone()));
+    for (entity, label, mut variant) in &mut menu_buttons {
+        variant.set_if_neq(match files.shown_types.is_empty() {
+            true => ButtonVariant::Plain,
+            false => ButtonVariant::Primary,
+        });
+        if label.0 != caption {
+            let label = AccessibleLabel::new(caption.clone());
+            commands.entity(entity).insert(label);
+        }
     }
     for mut text in &mut notes {
         text.set_if_neq(Text::new(note(&files, shown.files.len())));

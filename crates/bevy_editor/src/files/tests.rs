@@ -13,12 +13,16 @@ use std::{env, fs, path::PathBuf, process, thread};
 use bevy_app::{App, PreUpdate};
 use bevy_asset::{AssetApp, AssetPlugin};
 use bevy_ecs::prelude::*;
+use bevy_feathers::display::SvgIcon;
 use bevy_input::{
     keyboard::{Key, KeyCode, KeyboardInput},
     ButtonState,
 };
 use bevy_input_focus::FocusedInput;
-use bevy_inspector::entity_tree::{InspectorEntityRow, TreeReveal};
+use bevy_inspector::{
+    entity_tree::{InspectorEntityRow, TreeReveal},
+    icons,
+};
 use bevy_math::{Affine3A, Quat, Vec2, Vec3};
 use bevy_operations::run::OperationsWorldExt;
 use bevy_picking::{
@@ -32,7 +36,7 @@ use bevy_scene_document::{
 };
 use bevy_text::{EditableText, TextEdit};
 use bevy_transform::components::{GlobalTransform, Transform};
-use bevy_ui::{widget::ImageNode, ComputedNode, Node};
+use bevy_ui::{prelude::AccessibleLabel, widget::ImageNode, ComputedNode, Node};
 use bevy_ui_widgets::{VirtualList, VirtualListItem, VirtualListPlugin};
 use bevy_window::{PrimaryWindow, WindowRef};
 use bevy_world_serialization::{WorldAsset, WorldAssetRoot};
@@ -42,7 +46,7 @@ use super::{
     listing::name_of,
     panel::{
         FileList, FileTile, FilesNote, FilesPanel, FilesSearch, FilledTile, FolderRow, ScopeSwitch,
-        ShownFiles, ShownFolder,
+        ShownFiles, ShownFolder, TypeMenuButton,
     },
     *,
 };
@@ -1400,7 +1404,7 @@ fn a_type_can_have_a_fixed_image() {
         (path, node.height, image.color.alpha() < 1.0)
     };
     let bird = "embedded://bevy_editor/assets/bevy_bird.svg".to_string();
-    for (view, height) in [(FilesView::Grid, 64.0), (FilesView::List, 20.0)] {
+    for (view, height) in [(FilesView::Grid, 64.0), (FilesView::List, 18.0)] {
         show(&mut app, FilesScope::Assets);
         change_files(&mut app, |files| files.view = view);
         let height = bevy_ui::px(height);
@@ -1416,4 +1420,80 @@ fn a_type_can_have_a_fixed_image() {
         assert_eq!(image(&mut app, "/draft.bsn"), (bird.clone(), height, true));
         change_files(&mut app, |files| files.open_folder(""));
     }
+}
+
+#[test]
+fn a_type_can_have_an_icon() {
+    let folder = TestFolder::new(&["assets/wind.ogg", "assets/notes.md", "assets/a.rock"]);
+    let mut app = project_app(&folder, |app| {
+        app.register_file_type(
+            "rock",
+            FileType::new("Rock", ["rock"]).with_icon("rock.png"),
+        );
+    });
+    for view in [FilesView::Grid, FilesView::List] {
+        change_files(&mut app, |files| files.view = view);
+        let icon = |app: &mut App, path: &str| {
+            let tile = tile(app, path);
+            let world = app.world();
+            let mut parts = crate::tests::descendants(world, tile).into_iter();
+            parts.find_map(|part| {
+                let svg = world.get::<SvgIcon>(part).and_then(|icon| icon.svg.path());
+                let image = world.get::<ImageNode>(part);
+                let image = image.and_then(|image| image.image.path());
+                svg.or(image).map(ToString::to_string)
+            })
+        };
+        let sound = icons::AUDIO_SOURCE.to_string();
+        assert_eq!(icon(&mut app, "wind.ogg"), Some(sound));
+        assert_eq!(icon(&mut app, "a.rock"), Some("rock.png".to_string()));
+        assert_eq!(icon(&mut app, "notes.md"), None);
+    }
+}
+
+#[test]
+fn the_filter_button_is_named_after_the_chosen_types() {
+    let folder = TestFolder::new(&["assets/wind.ogg"]);
+    let mut app = project_app(&folder, |_| {});
+    let name = |app: &mut App| {
+        app.update();
+        let mut buttons = app
+            .world_mut()
+            .query_filtered::<&AccessibleLabel, With<TypeMenuButton>>();
+        buttons.single(app.world()).unwrap().0.to_string()
+    };
+    assert_eq!(name(&mut app), "All Types");
+    for (key, shown) in [(FileTypes::AUDIO, "Audio"), (FileTypes::IMAGE, "2 Types")] {
+        change_files(&mut app, |files| {
+            files.shown_types.insert(key.to_string());
+        });
+        assert_eq!(name(&mut app), shown);
+    }
+}
+
+#[test]
+fn the_guide_along_the_open_folder_is_marked() {
+    let folder = TestFolder::new(&["assets/a/b/x.md", "assets/a/c/x.md", "assets/d/x.md"]);
+    let mut app = project_app(&folder, |_| {});
+    change_files(&mut app, |files| {
+        files.expanded.extend(["".to_string(), "a".to_string()]);
+        files.open_folder("a/b");
+    });
+    app.update();
+    let guides = app
+        .world()
+        .resource::<ShownFiles>()
+        .folders
+        .iter()
+        .map(|folder| (folder.name_and_depth().0, folder.guides().to_vec()));
+    assert_eq!(
+        guides.collect::<Vec<_>>(),
+        [
+            ("assets".to_string(), vec![]),
+            ("a".to_string(), vec![false]),
+            ("b".to_string(), vec![false, true]),
+            ("c".to_string(), vec![false, true]),
+            ("d".to_string(), vec![false]),
+        ]
+    );
 }

@@ -5,6 +5,7 @@
 mod drag;
 mod includes;
 mod listing;
+mod names;
 mod panel;
 mod picture;
 mod place;

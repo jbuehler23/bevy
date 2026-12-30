@@ -11,6 +11,7 @@ use bevy_camera::{
     primitives::Aabb, visibility::RenderLayers, Camera, CameraProjection, RenderTarget,
 };
 use bevy_ecs::prelude::*;
+use bevy_feathers::display::SvgIcon;
 use bevy_image::Image;
 use bevy_inspector::entity_tree::InspectorUi;
 use bevy_light::{DirectionalLight, PointLight};
@@ -40,7 +41,7 @@ use crate::{
         FileType, FileTypeAppExt,
     },
     pipelines::WaitingPipelines,
-    tests::text_under,
+    tests::{descendants, text_under},
 };
 
 fn picture_of(color: [u8; 4]) -> RgbaImage {
@@ -495,7 +496,7 @@ fn a_picture_is_given_up_when_its_file_is_out_of_view() {
 }
 
 #[test]
-fn a_file_without_a_picture_keeps_its_badge_and_is_tried_once() {
+fn a_file_without_a_picture_keeps_its_symbol_and_is_tried_once() {
     let folder = TestFolder::new(&["broken.glb"]);
     folder.write("empty.box", "none");
     let calls = Calls::default();
@@ -505,11 +506,16 @@ fn a_file_without_a_picture_keeps_its_badge_and_is_tried_once() {
         app.update();
     }
     assert_eq!(calls.take(), 1);
-    for (path, badge) in [("empty.box", "BOX"), ("broken.glb", "GLB")] {
+    for path in ["empty.box", "broken.glb"] {
         assert!(!shows_picture(&mut app, path));
-        let tile = tile(&mut app, path);
-        assert!(text_under(app.world(), tile).contains(badge));
     }
+    let empty = tile(&mut app, "empty.box");
+    assert!(text_under(app.world(), empty).contains("BOX"));
+    let broken = tile(&mut app, "broken.glb");
+    let parts = descendants(app.world(), broken);
+    assert!(parts
+        .into_iter()
+        .any(|part| app.world().get::<SvgIcon>(part).is_some()));
 
     folder.write("empty.box", "full");
     wait_until(&mut app, |app| shows_picture(app, "empty.box"));
