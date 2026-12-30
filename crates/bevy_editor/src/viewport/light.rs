@@ -6,10 +6,10 @@ use bevy_math::Vec3;
 use bevy_scene_document::PreviewScene;
 use bevy_transform::components::Transform;
 
-use super::{EditorViewportCamera, GRID_LAYER};
+use super::EditorViewportCamera;
 
-/// The light an [`EditorViewportCamera`] carries while the open scene has none. Only the cameras of the
-/// viewports have its render layer.
+/// The light an [`EditorViewportCamera`] carries while the open scene has none. Only that camera has its
+/// render layer.
 #[derive(Component)]
 pub(crate) struct ViewportLight;
 
@@ -23,7 +23,7 @@ type AnyLight = Or<(
 pub(super) fn light_unlit_scene(
     scenes: Query<(), With<PreviewScene>>,
     lights: Query<(), (AnyLight, Without<ViewportLight>)>,
-    cameras: Query<Entity, With<EditorViewportCamera>>,
+    cameras: Query<(Entity, &EditorViewportCamera)>,
     carried: Query<(Entity, &ChildOf), With<ViewportLight>>,
     mut commands: Commands,
 ) {
@@ -33,8 +33,8 @@ pub(super) fn light_unlit_scene(
         }
         return;
     }
-    for camera in &cameras {
-        if carried.iter().any(|(_, parent)| parent.parent() == camera) {
+    for (entity, camera) in &cameras {
+        if carried.iter().any(|(_, parent)| parent.parent() == entity) {
             continue;
         }
         commands.spawn((
@@ -45,8 +45,8 @@ pub(super) fn light_unlit_scene(
                 ..Default::default()
             },
             Transform::from_xyz(-0.5, 1.0, 1.5).looking_at(Vec3::ZERO, Vec3::Y),
-            RenderLayers::layer(GRID_LAYER),
-            ChildOf(camera),
+            RenderLayers::none().with(camera.light_layer),
+            ChildOf(entity),
         ));
     }
 }

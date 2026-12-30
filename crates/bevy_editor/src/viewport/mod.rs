@@ -139,6 +139,8 @@ pub struct EditorViewportCamera {
     document: Option<Entity>,
     placed_like: Option<Entity>,
     pub(crate) moved: bool,
+    /// The render layer of the light that only this camera sees.
+    light_layer: usize,
 }
 
 /// The camera that draws the inspector's own UI while the app's cameras draw nothing.
@@ -187,8 +189,11 @@ pub(crate) fn keep_view(world: &mut World, document: Entity) {
     }
 }
 
-/// The render layer of the grid and of the light of the editor, on top of the layers of the app's camera.
+/// The render layer of the grid, on top of the layers of the app's camera.
 const GRID_LAYER: usize = 14;
+
+/// The first of the render layers for the lights that the cameras of the viewports carry.
+const LIGHT_LAYERS: usize = 64;
 
 /// The orders of the editor's cameras, after every camera of the app, so that images the app draws
 /// are up to date in the viewport. The handles of the gizmo take the order after the scene.
@@ -488,9 +493,11 @@ fn sync_viewports(
     };
 
     let mut with_camera = Vec::new();
+    let mut light_layers = Vec::new();
     for (entity, mut camera, transform, mut orbit, mut target, mut camera_layers) in &mut cameras {
         if viewports.contains(camera.viewport) && is_shown(camera.viewport) {
             with_camera.push(camera.viewport);
+            light_layers.push(camera.light_layer);
             let is_placed = camera
                 .placed_like
                 .is_some_and(|camera| app_cameras.cameras.contains(camera));
@@ -511,7 +518,7 @@ fn sync_viewports(
                 orbit.last_anchor_depth = -f64::from(depth);
                 camera.placed_like = app_camera;
             }
-            camera_layers.set_if_neq(layers.clone());
+            camera_layers.set_if_neq(layers.clone().with(camera.light_layer));
             let changed = matches!(
                 &*target,
                 RenderTarget::Image(image) if image.scale_factor != scale_factor
@@ -541,6 +548,9 @@ fn sync_viewports(
             continue;
         }
         let (view, moved) = view_of(&views, key);
+        let mut free = LIGHT_LAYERS..;
+        let light_layer = free.find(|layer| !light_layers.contains(layer)).unwrap();
+        light_layers.push(light_layer);
         let image: Handle<Image> = images.add(Image::new_target_texture(
             1,
             1,
@@ -555,6 +565,7 @@ fn sync_viewports(
                     document,
                     placed_like: app_camera,
                     moved,
+                    light_layer,
                 },
                 InspectorUi,
                 Camera3d::default(),
@@ -566,7 +577,7 @@ fn sync_viewports(
                     handle: image,
                     scale_factor,
                 }),
-                layers.clone(),
+                layers.clone().with(light_layer),
                 view,
             ))
             .id();

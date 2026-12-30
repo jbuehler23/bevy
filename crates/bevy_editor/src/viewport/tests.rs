@@ -2,7 +2,7 @@ use alloc::{string::ToString, vec::Vec};
 use core::time::Duration;
 
 use bevy_app::{App, PreUpdate};
-use bevy_asset::{AssetApp, Assets};
+use bevy_asset::{AssetApp, AssetPlugin, Assets};
 use bevy_camera::{
     primitives::Aabb, Camera, Camera2d, Camera3d, CameraProjection, Projection, RenderTarget,
     RenderTargetInfo,
@@ -26,6 +26,7 @@ use bevy_inspector::{
     pane_header::CenterBodyNode,
     InspectableEntity, InspectorMode, InspectorSelection, InspectorSource,
 };
+use bevy_light::DirectionalLight;
 use bevy_math::{UVec2, Vec2, Vec3};
 use bevy_mesh::{Mesh, Mesh3d};
 use bevy_operations::{keys::ActiveOperationContexts, run::OperationsWorldExt};
@@ -34,6 +35,7 @@ use bevy_picking::{
     pointer::{Location, PointerAction, PointerButton, PointerId, PointerInput},
     InteractionPlugin, PickingPlugin, PickingSystems,
 };
+use bevy_scene_document::open_scene;
 use bevy_shape::Cuboid;
 use bevy_transform::{
     components::{GlobalTransform, Transform},
@@ -44,7 +46,11 @@ use bevy_ui_widgets::DockEdge;
 use bevy_window::{PrimaryWindow, RequestRedraw, Window};
 
 use super::*;
-use crate::tests::{show_editor, single, test_app};
+use crate::{
+    activate_document,
+    tests::{show_editor, single, test_app_of},
+    EditorDocument, EditorScenePlugin,
+};
 
 const SIZE: UVec2 = UVec2::new(400, 300);
 pub(crate) const CENTER: Vec2 = Vec2::new(200.0, 150.0);
@@ -66,7 +72,11 @@ fn size_cameras(mut cameras: Query<(&mut Camera, &Projection), With<EditorViewpo
 }
 
 fn hidden_app(setup: impl FnOnce(&mut App)) -> App {
-    let mut app = test_app();
+    hidden_app_of(AssetPlugin::default(), setup)
+}
+
+fn hidden_app_of(assets: AssetPlugin, setup: impl FnOnce(&mut App)) -> App {
+    let mut app = test_app_of(assets, |_| {});
     app.add_plugins((
         TransformPlugin,
         PickingPlugin,
@@ -84,7 +94,11 @@ fn hidden_app(setup: impl FnOnce(&mut App)) -> App {
 }
 
 pub(crate) fn app_with(setup: impl FnOnce(&mut App)) -> App {
-    let mut app = hidden_app(setup);
+    app_of(AssetPlugin::default(), setup)
+}
+
+pub(crate) fn app_of(assets: AssetPlugin, setup: impl FnOnce(&mut App)) -> App {
+    let mut app = hidden_app_of(assets, setup);
     show_editor(&mut app);
     app.update();
     app
@@ -585,8 +599,9 @@ fn keys_choose_a_tool_and_hide_the_grid_only_while_the_viewport_is_shown() {
 }
 
 #[test]
-fn a_viewport_in_a_panel_has_a_camera_of_its_own() {
+fn a_viewport_in_a_panel_has_a_camera_and_a_light_of_its_own() {
     let mut app = app_with(|app| {
+        app.add_plugins(EditorScenePlugin);
         app.register_inspector_panel(
             "test.second",
             InspectorPanel::new(
@@ -596,7 +611,13 @@ fn a_viewport_in_a_panel_has_a_camera_of_its_own() {
             ),
         );
     });
-    app.update();
+    let world = app.world_mut();
+    let scene = open_scene(world, "#Room\n").unwrap();
+    world.entity_mut(scene).insert(EditorDocument::new("room"));
+    activate_document(world, scene);
+    for _ in 0..3 {
+        app.update();
+    }
     let world = app.world_mut();
     let mut keys: Vec<_> = world
         .query::<(&EditorViewportCamera, &RenderTarget)>()
@@ -607,6 +628,14 @@ fn a_viewport_in_a_panel_has_a_camera_of_its_own() {
     assert_eq!(keys.len(), 2);
     assert_eq!((&*keys[0].0, &*keys[1].0), ("scene", "second"));
     assert_ne!(keys[0].1, keys[1].1);
+    let world = app.world_mut();
+    let mut lights = world.query_filtered::<&RenderLayers, With<DirectionalLight>>();
+    let lights = lights.iter(world).cloned().collect::<Vec<_>>();
+    let mut cameras = world.query_filtered::<&RenderLayers, With<EditorViewportCamera>>();
+    for camera in cameras.iter(world) {
+        let seen = lights.iter().filter(|light| light.intersects(camera));
+        assert_eq!(seen.count(), 1);
+    }
     assert_eq!(count::<With<TransformGizmoCamera>>(&mut app), 1);
 
     present(&mut app, InspectorPresentation::Docked);

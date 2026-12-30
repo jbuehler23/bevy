@@ -76,11 +76,15 @@ pub(crate) fn test_app() -> App {
 }
 
 pub(crate) fn test_app_with(before_editor: impl FnOnce(&mut App)) -> App {
+    test_app_of(AssetPlugin::default(), before_editor)
+}
+
+pub(crate) fn test_app_of(assets: AssetPlugin, before_editor: impl FnOnce(&mut App)) -> App {
     let mut app = App::new();
     app.add_plugins((
         TaskPoolPlugin::default(),
         bevy_time::TimePlugin,
-        AssetPlugin::default(),
+        assets,
         bevy_scene::ScenePlugin,
         bevy_input::InputPlugin,
         bevy_text::TextPlugin,
