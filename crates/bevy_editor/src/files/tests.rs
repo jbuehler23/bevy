@@ -32,14 +32,18 @@ use bevy_scene_document::{
 };
 use bevy_text::{EditableText, TextEdit};
 use bevy_transform::components::{GlobalTransform, Transform};
-use bevy_ui::ComputedNode;
+use bevy_ui::{ComputedNode, Node};
 use bevy_ui_widgets::{VirtualList, VirtualListItem, VirtualListPlugin};
 use bevy_window::{PrimaryWindow, WindowRef};
 use bevy_world_serialization::{WorldAsset, WorldAssetRoot};
 
 use super::{
     drag::FileDrag,
-    panel::{FileList, FileTile, FilesNote, FilesPanel, FilesSearch, FolderRow, ShownFiles},
+    listing::name_of,
+    panel::{
+        FileList, FileTile, FilesNote, FilesPanel, FilesSearch, FilledTile, FolderRow, ScopeSwitch,
+        ShownFiles, ShownFolder,
+    },
     *,
 };
 use crate::{
@@ -108,27 +112,27 @@ fn size_lists(mut lists: Query<&mut ComputedNode, With<VirtualList>>) {
 const SCENE: &str = "#Room\nTransform\nVisibility::Inherited\n";
 
 pub(in crate::files) fn files_app(folder: &TestFolder, setup: impl FnOnce(&mut App)) -> App {
+    app_with(ProjectFilesPlugin::new(&folder.0), setup)
+}
+
+fn app_with(files: ProjectFilesPlugin, setup: impl FnOnce(&mut App)) -> App {
     let assets = AssetPlugin {
-        file_path: folder.0.to_str().unwrap().into(),
+        file_path: files.folder.to_str().unwrap().into(),
         ..Default::default()
     };
     let mut app = app_of(assets, |app| {
-        app.add_plugins((
-            EditorScenePlugin,
-            VirtualListPlugin,
-            ProjectFilesPlugin::new(&folder.0),
-        ))
-        .init_asset::<WorldAsset>()
-        .register_type::<Name>()
-        .register_type::<Children>()
-        .register_type::<Transform>()
-        .register_type::<Lamp>()
-        .register_type::<WorldAssetRoot>()
-        .init_resource::<Over>()
-        .add_systems(
-            PreUpdate,
-            (hit_what_is_over.in_set(PickingSystems::Backend), size_lists),
-        );
+        app.add_plugins((EditorScenePlugin, VirtualListPlugin, files))
+            .init_asset::<WorldAsset>()
+            .register_type::<Name>()
+            .register_type::<Children>()
+            .register_type::<Transform>()
+            .register_type::<Lamp>()
+            .register_type::<WorldAssetRoot>()
+            .init_resource::<Over>()
+            .add_systems(
+                PreUpdate,
+                (hit_what_is_over.in_set(PickingSystems::Backend), size_lists),
+            );
         app.world_mut().resource_mut::<FolderReader>().pause = Duration::ZERO;
         app.world_mut().spawn(PointerId::Mouse);
         setup(app);
@@ -165,6 +169,14 @@ pub(in crate::files) fn wait_until(app: &mut App, is_done: impl Fn(&mut App) -> 
 
 pub(in crate::files) fn change_files(app: &mut App, change: impl FnOnce(&mut ProjectFiles)) {
     change(&mut app.world_mut().resource_mut::<ProjectFiles>());
+    app.update();
+    app.update();
+}
+
+fn search(app: &mut App, text: &str) {
+    let search = single::<With<FilesSearch>>(app);
+    let mut input = app.world_mut().get_mut::<EditableText>(search).unwrap();
+    input.queue_edit(TextEdit::Insert(text.into()));
     app.update();
     app.update();
 }
@@ -825,11 +837,7 @@ fn the_panel_lists_searches_and_filters() {
     let mut rows = world.query::<&FolderRow>();
     assert_eq!(rows.iter(world).count(), 3);
 
-    let search = single::<With<FilesSearch>>(&mut app);
-    let mut input = app.world_mut().get_mut::<EditableText>(search).unwrap();
-    input.queue_edit(TextEdit::Insert("ROCK".into()));
-    app.update();
-    app.update();
+    search(&mut app, "ROCK");
     assert_eq!(
         shown_files(&app),
         ["models/Big Rock.glb", "models/small/rock.bsn"]
@@ -908,9 +916,9 @@ fn folders_that_link_to_each_other_are_not_read_without_end() {
             std::os::unix::fs::symlink(target, own_folder.join(format!("to{other}"))).unwrap();
         }
     }
-    let listing = Listing::read(&folder.0);
+    let listing = Listing::read(&folder.0, None, &[]);
     assert!(listing.is_cut_off);
-    assert!(listing.open_folders(|_| true).len() <= listing::MOST_FOLDERS);
+    assert!(listing.open_folders("", |_| true).len() <= listing::MOST_FOLDERS);
     assert!(listing.file("rock.glb").is_some());
 }
 
@@ -1034,4 +1042,290 @@ fn an_image_with_too_many_pixels_has_no_thumbnail() {
         image.try_into_dynamic().unwrap().save(&file).unwrap();
         assert_eq!(thumbnail::read_small(&file).is_some(), is_shown);
     }
+}
+
+fn project_app(folder: &TestFolder, setup: impl FnOnce(&mut App)) -> App {
+    let files = ProjectFilesPlugin::new(folder.0.join("assets"))
+        .with_project_folder(&folder.0, [folder.0.join("build")]);
+    app_with(files, setup)
+}
+
+fn show(app: &mut App, scope: FilesScope) {
+    app.world_mut()
+        .run_operation_with::<SetFilesScope>(SetFilesScope::args(scope))
+        .unwrap();
+    wait_until(app, |app| {
+        let has_project = app.world().resource::<ProjectFiles>().listing.has_project();
+        has_project == (scope == FilesScope::Project)
+    });
+}
+
+fn shown_folders(app: &App) -> Vec<(String, usize)> {
+    let shown = app.world().resource::<ShownFiles>();
+    shown
+        .folders
+        .iter()
+        .map(ShownFolder::name_and_depth)
+        .collect()
+}
+
+fn note(app: &mut App) -> String {
+    let note = single::<With<FilesNote>>(app);
+    crate::tests::text_under(app.world(), note)
+}
+
+const PROJECT_FILES: [&str; 13] = [
+    "Cargo.toml",
+    "room.bsn",
+    "src/main.rs",
+    "src/ui/menu.rs",
+    "docs/plan.md",
+    ".git/config",
+    "build/debug/a.rs",
+    "tools/build/CACHEDIR.TAG",
+    "tools/build/b.rs",
+    "assets/room.bsn",
+    "assets/rock.glb",
+    "assets/models/tree.glb",
+    "assets/models/tree.glb.meta",
+];
+
+#[test]
+fn the_whole_project_can_be_shown() {
+    let folder = TestFolder::new(&PROJECT_FILES);
+    let mut app = project_app(&folder, |_| {});
+    assert_eq!(shown_files(&app), ["rock.glb", "room.bsn"]);
+    assert_eq!(shown_folders(&app)[0], ("assets".into(), 0));
+    change_files(&mut app, |files| {
+        files.open_folder("models");
+        files.select(Some("models/tree.glb".into()));
+    });
+
+    show(&mut app, FilesScope::Project);
+    let name = name_of(folder.0.to_str().unwrap()).to_string();
+    let folders = [
+        (name.as_str(), 0),
+        ("assets", 1),
+        ("models", 2),
+        ("docs", 1),
+        ("src", 1),
+        ("tools", 1),
+    ];
+    let shown = shown_folders(&app);
+    let shown = shown.iter().map(|(name, depth)| (name.as_str(), *depth));
+    assert_eq!(shown.collect::<Vec<_>>(), folders);
+    assert_eq!(shown_files(&app), ["models/tree.glb"]);
+    assert_eq!(note(&mut app), "1 file, assets/models/tree.glb is selected");
+
+    change_files(&mut app, |files| files.open_folder("/"));
+    assert_eq!(shown_files(&app), ["/Cargo.toml", "/room.bsn"]);
+    change_files(&mut app, |files| files.open_folder("/src/ui"));
+    assert_eq!(shown_files(&app), ["/src/ui/menu.rs"]);
+    let menu = tile(&mut app, "/src/ui/menu.rs");
+    assert!(crate::tests::text_under(app.world(), menu).contains("RS"));
+    change_files(&mut app, |files| {
+        files.select(Some("/src/ui/menu.rs".into()));
+    });
+    assert_eq!(note(&mut app), "1 file, src/ui/menu.rs is selected");
+
+    show(&mut app, FilesScope::Assets);
+    let files = app.world().resource::<ProjectFiles>();
+    assert_eq!((files.open_folder.as_str(), files.selected()), ("", None));
+    assert_eq!(shown_files(&app), ["rock.glb", "room.bsn"]);
+    show(&mut app, FilesScope::Project);
+    let shown = shown_folders(&app);
+    assert!(shown.contains(&("ui".into(), 2)), "{shown:?}");
+}
+
+#[test]
+fn search_and_types_are_kept_when_the_whole_project_is_shown() {
+    let folder = TestFolder::new(&PROJECT_FILES);
+    let mut app = project_app(&folder, |_| {});
+    search(&mut app, "r");
+    change_files(&mut app, |files| {
+        files.shown_types.insert(FileTypes::SCENE.into());
+    });
+    assert_eq!(shown_files(&app), ["room.bsn"]);
+    show(&mut app, FilesScope::Project);
+    assert_eq!(shown_files(&app), ["/room.bsn", "room.bsn"]);
+    change_files(&mut app, |files| {
+        files.view = FilesView::List;
+        files.shown_types.clear();
+    });
+    let folders = |app: &mut App| {
+        let world = app.world_mut();
+        let mut filled = world.query::<&FilledTile>();
+        let filled = filled.iter(world);
+        filled.map(FilledTile::path_and_folder).collect::<Vec<_>>()
+    };
+    let shown = [
+        ("/src/ui/menu.rs", "src/ui"),
+        ("models/tree.glb", "assets/models"),
+    ];
+    let shown = shown.map(|(path, folder)| (path.to_string(), folder.to_string()));
+    let found = folders(&mut app);
+    for file in shown {
+        assert!(found.contains(&file), "{found:?}");
+    }
+}
+
+#[test]
+fn a_file_outside_the_asset_folder_is_refused_with_a_reason() {
+    let folder = TestFolder::new(&PROJECT_FILES);
+    folder.write("assets/room.bsn", "#Inside");
+    folder.write("room.bsn", "#Outside");
+    let mut app = project_app(&folder, |app| {
+        let open = |world: &mut World, path: &str| {
+            world.insert_resource(Opened(path.to_string()));
+        };
+        let mut types = app.world_mut().resource_mut::<FileTypes>();
+        types.update(FileTypes::SCENE, |ty| ty.on_open(open));
+    });
+    let scene = open(&mut app, SCENE, "hall.bsn");
+    let before = text(&app, scene);
+    show(&mut app, FilesScope::Project);
+    change_files(&mut app, |files| files.open_folder("/"));
+
+    let twice = |app: &mut App, path: &str| {
+        let tile = tile(app, path);
+        for action in [MOVE, PRESS, RELEASE, PRESS, RELEASE] {
+            mouse(app, tile, action);
+        }
+        app.update();
+    };
+    twice(&mut app, "/room.bsn");
+    let why = "room.bsn: Only files in the asset folder can be used in a scene";
+    assert_eq!(refusal(&app), Some(why));
+    assert_eq!(note(&mut app), why);
+    assert!(!app.world().contains_resource::<Opened>());
+
+    change_files(&mut app, |files| files.select(None));
+    start_drag(&mut app, "/room.bsn");
+    drag_over_viewport(&mut app, Vec2::new(150.0, 150.0));
+    assert_eq!(shown_model(&mut app), None);
+    let viewport = viewport(&mut app);
+    mouse(&mut app, viewport, RELEASE);
+    assert_eq!(refusal(&app), Some(why));
+    for args in [
+        PlaceFile::args("/room.bsn"),
+        PlaceFile::args("/src/main.rs"),
+    ] {
+        assert!(app
+            .world_mut()
+            .run_operation_with::<PlaceFile>(args)
+            .is_err());
+    }
+    assert_eq!(text(&app, scene), before);
+
+    change_files(&mut app, |files| files.open_folder(""));
+    twice(&mut app, "room.bsn");
+    assert_eq!(app.world().resource::<Opened>().0, "room.bsn");
+    assert_eq!(refusal(&app), None);
+}
+
+#[derive(Resource)]
+struct Opened(String);
+
+#[test]
+fn files_with_the_same_path_in_both_folders_are_told_apart() {
+    let folder = TestFolder::new(&["models/tree.glb", "assets/models/tree.glb"]);
+    let save = |path: &str, color: [u8; 4]| {
+        let image = image::RgbaImage::from_pixel(4, 4, image::Rgba(color));
+        image.save(folder.0.join(path)).unwrap();
+    };
+    save("models/a.png", [255, 0, 0, 255]);
+    save("assets/models/a.png", [0, 0, 255, 255]);
+    let mut app = project_app(&folder, |_| {});
+    show(&mut app, FilesScope::Project);
+    search(&mut app, "tree");
+    let trees = ["/models/tree.glb", "models/tree.glb"];
+    let mut shown = shown_files(&app);
+    shown.sort();
+    assert_eq!(shown, trees);
+    let with_picture = trees.map(|path| {
+        let tile = tile(&mut app, path);
+        let parts = crate::tests::descendants(app.world(), tile);
+        parts
+            .into_iter()
+            .any(|part| app.world().get::<PictureNode>(part).is_some())
+    });
+    assert_eq!(with_picture, [false, true]);
+    let selected = tile(&mut app, trees[0]);
+    mouse(&mut app, selected, MOVE);
+    mouse(&mut app, selected, PRESS);
+    mouse(&mut app, selected, RELEASE);
+    let files = app.world().resource::<ProjectFiles>();
+    assert_eq!(files.selected(), Some(trees[0]));
+
+    let files = app.world().resource::<ProjectFiles>();
+    let color = |path: &str| {
+        let image = thumbnail::read_small(&files.place(path)).unwrap();
+        image.data.unwrap()[0]
+    };
+    assert_eq!([color("/models/a.png"), color("models/a.png")], [255, 0]);
+    let assets = files.files().map(|file| file.path.as_str());
+    assert_eq!(assets.collect::<Vec<_>>(), ["models/a.png", trees[1]]);
+}
+
+#[test]
+fn there_is_no_switch_without_a_project_folder() {
+    let folder = TestFolder::new(&PROJECT_FILES);
+    let display = |app: &mut App| {
+        let switch = single::<With<ScopeSwitch>>(app);
+        app.world().get::<Node>(switch).unwrap().display
+    };
+    let mut app = files_app(&folder, |_| {});
+    assert_eq!(display(&mut app), bevy_ui::Display::None);
+    let args = SetFilesScope::args(FilesScope::Project);
+    let world = app.world_mut();
+    assert!(world.run_operation_with::<SetFilesScope>(args).is_err());
+    change_files(&mut app, |files| files.open_folder("/src"));
+    let files = app.world().resource::<ProjectFiles>();
+    assert_eq!(
+        (files.scope(), files.open_folder.as_str()),
+        (FilesScope::Assets, "")
+    );
+
+    let same = ProjectFilesPlugin::new(&folder.0).with_project_folder(&folder.0, []);
+    let mut app = app_with(same, |_| {});
+    assert_eq!(display(&mut app), bevy_ui::Display::None);
+    let mut app = project_app(&folder, |_| {});
+    assert_eq!(display(&mut app), bevy_ui::Display::Flex);
+}
+
+#[test]
+#[cfg(unix)]
+fn links_do_not_lead_out_of_the_project() {
+    use std::os::unix::fs::symlink;
+
+    let elsewhere = TestFolder::new(&["art/lamp.glb", "secret.md"]);
+    let folder = TestFolder::new(&["src/main.rs"]);
+    symlink(elsewhere.0.join("art"), folder.0.join("assets")).unwrap();
+    symlink(&elsewhere.0, folder.0.join("elsewhere")).unwrap();
+    symlink(folder.0.join("assets"), folder.0.join("src/art")).unwrap();
+    symlink(elsewhere.0.join("secret.md"), folder.0.join("linked.md")).unwrap();
+    let assets = folder.0.join("assets");
+    let project = ProjectFolder::new(&folder.0, &assets).unwrap();
+    let listing = Listing::read(&assets, Some(&project), &[]);
+    let files = listing.files("/").map(|file| file.path.as_str());
+    assert_eq!(
+        files.collect::<Vec<_>>(),
+        ["/linked.md", "lamp.glb", "/src/main.rs"]
+    );
+}
+
+#[test]
+fn an_asset_folder_deep_in_the_project_is_shown_where_it_is() {
+    let folder = TestFolder::new(&["game/data/assets/rock.glb", "game/Cargo.toml"]);
+    let assets = folder.0.join("game/data/assets");
+    let project = ProjectFolder::new(&folder.0, &assets).unwrap();
+    let listing = Listing::read(&assets, Some(&project), &[]);
+    let folders = listing.open_folders("/", |_| true);
+    let folders = folders
+        .iter()
+        .map(|(folder, depth)| (folder.path.as_str(), *depth));
+    assert_eq!(
+        folders.collect::<Vec<_>>(),
+        [("/", 0), ("/game", 1), ("/game/data", 2), ("", 3)]
+    );
 }

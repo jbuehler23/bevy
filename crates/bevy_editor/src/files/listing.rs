@@ -16,13 +16,19 @@ use bevy_platform::collections::HashMap;
 
 /// More files than this are not listed.
 const MOST_FILES: usize = 200_000;
+/// The file that marks a folder as a cache of a tool, such as the one cargo builds into.
+const CACHE_MARK: &str = "CACHEDIR.TAG";
 /// More folders than this are not read.
 pub(super) const MOST_FOLDERS: usize = 20_000;
 
-/// A file in the folder of [`ProjectFiles`](super::ProjectFiles).
+/// The path of the project folder. Paths of everything outside the asset folder start with it.
+pub(super) const PROJECT: &str = "/";
+
+/// A file of [`ProjectFiles`](super::ProjectFiles).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProjectFile {
-    /// The path in the folder, with `/` between its parts.
+    /// The path in the asset folder, with `/` between its parts. For a file outside of the asset folder
+    /// it is the path in the project folder with a `/` before it, which no asset has.
     pub path: String,
     /// When the file was changed last.
     pub modified: Option<SystemTime>,
@@ -36,6 +42,11 @@ impl ProjectFile {
             path,
             modified,
         }
+    }
+
+    /// The path in the asset folder. `None` for a file that is not in it.
+    pub fn asset_path(&self) -> Option<&str> {
+        is_asset(&self.path).then_some(self.path.as_str())
     }
 
     /// The name of the file with its extension.
@@ -56,9 +67,61 @@ pub(super) fn name_of(path: &str) -> &str {
     path.rsplit('/').next().unwrap_or(path)
 }
 
-/// The path of the folder that holds `path`. The outermost folder has an empty path.
+/// The path of the folder that holds `path`. The asset folder has an empty path.
 pub(super) fn folder_of(path: &str) -> &str {
-    path.rsplit_once('/').map_or("", |(folder, _)| folder)
+    match path.rsplit_once('/') {
+        Some(("", _)) => PROJECT,
+        Some((folder, _)) => folder,
+        None => "",
+    }
+}
+
+pub(super) fn is_asset(path: &str) -> bool {
+    !path.starts_with(PROJECT)
+}
+
+/// The path of `name` in the folder at `folder`.
+fn inside(folder: &str, name: &str) -> String {
+    match folder {
+        "" => name.to_owned(),
+        PROJECT => format!("{PROJECT}{name}"),
+        folder => format!("{folder}/{name}"),
+    }
+}
+
+/// The folder with everything of the project.
+#[derive(Clone, Debug)]
+pub(super) struct ProjectFolder {
+    pub folder: PathBuf,
+    pub name: String,
+    /// The path of the folder that holds the asset folder.
+    pub above_assets: String,
+}
+
+impl ProjectFolder {
+    /// `None` if `folder` is the asset folder itself. An asset folder that is somewhere else is shown as
+    /// if it was in `folder`.
+    pub fn new(folder: &Path, assets: &Path) -> Option<Self> {
+        let real = |path: &Path| fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
+        let within = match assets.strip_prefix(folder) {
+            Ok(within) => within.to_owned(),
+            Err(_) => {
+                let real = real(assets).strip_prefix(real(folder)).map(Path::to_owned);
+                real.unwrap_or_else(|_| "assets".into())
+            }
+        };
+        let mut above = PROJECT.to_owned();
+        for part in within.parent()? {
+            above = inside(&above, part.to_str()?);
+        }
+        let own = real(folder);
+        let name = own.file_name().unwrap_or(own.as_os_str());
+        Some(Self {
+            folder: folder.to_owned(),
+            name: name.to_string_lossy().into_owned(),
+            above_assets: above,
+        })
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -71,7 +134,8 @@ pub(super) struct ListedFolder {
     pub problem: Option<String>,
 }
 
-/// The folders and files below a folder, sorted by name.
+/// The asset folder and what is in it, and the rest of the project if that was read too. Everything is
+/// sorted by name.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct Listing {
     folders: HashMap<String, ListedFolder>,
@@ -88,10 +152,19 @@ impl Listing {
         files.find(|file| file.path == path)
     }
 
-    /// The folders with those in them behind each, as far as `is_open` says, and how deep they are.
-    pub fn open_folders(&self, is_open: impl Fn(&str) -> bool) -> Vec<(&ListedFolder, usize)> {
+    /// Whether more than the asset folder was read.
+    pub fn has_project(&self) -> bool {
+        self.folders.contains_key(PROJECT)
+    }
+
+    /// The folder at `root` and those in it behind each, as far as `is_open` says, and how deep they are.
+    pub fn open_folders<'a>(
+        &'a self,
+        root: &'a str,
+        is_open: impl Fn(&str) -> bool,
+    ) -> Vec<(&'a ListedFolder, usize)> {
         let mut found = Vec::new();
-        let mut waiting = Vec::from([("", 0)]);
+        let mut waiting = Vec::from([(root, 0)]);
         while let Some((path, depth)) = waiting.pop() {
             let Some(folder) = self.folder(path) else {
                 continue;
@@ -105,20 +178,54 @@ impl Listing {
         found
     }
 
-    /// The files of all folders, those of a folder before those of the folders in it.
-    pub fn files(&self) -> impl Iterator<Item = &ProjectFile> {
-        let folders = self.open_folders(|_| true).into_iter();
+    /// The files of all folders below `root`, those of a folder before those of the folders in it.
+    pub fn files<'a>(&'a self, root: &'a str) -> impl Iterator<Item = &'a ProjectFile> {
+        let folders = self.open_folders(root, |_| true).into_iter();
         folders.flat_map(|(folder, _)| &folder.files)
     }
 
-    /// Reads everything below `root`. Hidden files, `.meta` files and links that lead back to a folder
-    /// they are in are left out.
-    pub fn read(root: &Path) -> Self {
+    /// Reads everything below the folder `assets`, and then the rest of `project`. Hidden files, `.meta`
+    /// files, the folders in `skipped` and links that lead back to a folder they are in are left out.
+    /// Outside of `assets`, links to folders and the folders that a tool marked as its cache are too.
+    pub fn read(assets: &Path, project: Option<&ProjectFolder>, skipped: &[PathBuf]) -> Self {
+        let skipped = skipped
+            .iter()
+            .filter_map(|path| fs::canonicalize(path).ok());
+        let skipped = skipped.collect::<Vec<_>>();
         let mut listing = Self::default();
-        let (mut files, mut folders) = (0, 0);
-        let above = fs::canonicalize(root).into_iter().collect();
+        let mut count = Count::default();
+        listing.read_below("", assets, &skipped, &mut count, None);
+        if let Some(project) = project {
+            listing.read_below(PROJECT, &project.folder, &skipped, &mut count, Some(assets));
+            let asset_name = name_of(&assets.to_string_lossy()).to_owned();
+            if let Some(above) = listing.folders.get_mut(&project.above_assets) {
+                above.folders.push(String::new());
+                above.folders.sort_by(|a, b| {
+                    let [a, b] = [a, b].map(|path| match path.as_str() {
+                        "" => asset_name.as_str(),
+                        path => path,
+                    });
+                    by_name(a, b)
+                });
+            }
+        }
+        listing.is_cut_off = count.files > MOST_FILES || count.folders >= MOST_FOLDERS;
+        listing
+    }
+
+    /// `assets` is given for what is outside of it.
+    fn read_below(
+        &mut self,
+        root: &str,
+        folder: &Path,
+        skipped: &[PathBuf],
+        count: &mut Count,
+        assets: Option<&Path>,
+    ) {
+        let real_assets = assets.and_then(|assets| fs::canonicalize(assets).ok());
+        let above = fs::canonicalize(folder).into_iter().collect();
         let mut waiting: VecDeque<(String, PathBuf, Vec<PathBuf>)> =
-            VecDeque::from([(String::new(), root.to_owned(), above)]);
+            VecDeque::from([(root.to_owned(), folder.to_owned(), above)]);
         while let Some((path, folder, above)) = waiting.pop_front() {
             let mut listed = ListedFolder {
                 path: path.clone(),
@@ -127,27 +234,31 @@ impl Listing {
             match read_folder(&folder) {
                 Ok(entries) => {
                     for entry in entries {
-                        let inside = match path.as_str() {
-                            "" => entry.name.clone(),
-                            path => format!("{path}/{}", entry.name),
-                        };
+                        let inside = inside(&path, &entry.name);
                         if !entry.is_folder {
-                            files += 1;
-                            if files <= MOST_FILES {
+                            count.files += 1;
+                            if count.files <= MOST_FILES {
                                 listed.files.push(ProjectFile::new(inside, entry.modified));
                             }
                             continue;
                         }
                         let entry_folder = folder.join(&entry.name);
+                        let is_outside = assets.is_some();
+                        if is_outside && (entry.is_link || entry_folder.join(CACHE_MARK).exists()) {
+                            continue;
+                        }
                         let mut above = above.clone();
                         if let Ok(real) = real_folder(&entry_folder, above.last(), &entry) {
-                            if above.contains(&real) {
+                            if above.contains(&real)
+                                || skipped.contains(&real)
+                                || real_assets.as_ref() == Some(&real)
+                            {
                                 continue;
                             }
                             above.push(real);
                         }
-                        folders += 1;
-                        if folders < MOST_FOLDERS {
+                        count.folders += 1;
+                        if count.folders < MOST_FOLDERS {
                             listed.folders.push(inside.clone());
                             waiting.push_back((inside, entry_folder, above));
                         }
@@ -157,11 +268,16 @@ impl Listing {
             }
             listed.folders.sort_by(|a, b| by_name(a, b));
             listed.files.sort_by(|a, b| by_name(&a.path, &b.path));
-            listing.folders.insert(path, listed);
+            self.folders.insert(path, listed);
         }
-        listing.is_cut_off = files > MOST_FILES || folders >= MOST_FOLDERS;
-        listing
     }
+}
+
+/// How many files and folders were found.
+#[derive(Default)]
+struct Count {
+    files: usize,
+    folders: usize,
 }
 
 struct Entry {

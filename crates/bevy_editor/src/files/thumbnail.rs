@@ -25,7 +25,7 @@ const MOST_READ: usize = 2;
 #[derive(Component, Clone, Debug, Default)]
 #[require(ThumbnailState)]
 pub struct ImageThumbnail {
-    /// The path of the image in the folder of [`ProjectFiles`].
+    /// The [path](super::ProjectFile::path) of the image.
     pub path: String,
 }
 
@@ -97,7 +97,7 @@ pub(super) fn read_thumbnails(
         }
         if matches!(*state, ThumbnailState::Waiting) {
             let read = reads.0.clone();
-            let file = files.folder().join(&thumbnail.path);
+            let file = files.place(&thumbnail.path);
             let task = AsyncComputeTaskPool::get().spawn(async move {
                 let image = read_small(&file);
                 drop(read);

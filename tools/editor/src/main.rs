@@ -123,6 +123,10 @@ fn project_assets(project: &Project) -> AssetPlugin {
 
 fn editor(project: Project) -> App {
     let files = ProjectFilesPlugin::new(project.assets())
+        .with_project_folder(
+            &project.folder,
+            [project.target.clone(), project.folder.join("node_modules")],
+        )
         .with_picture_folder(project.editor_files().join("pictures"));
     let scripts = ScriptsPlugin::new(&project);
     let mut app = App::new();

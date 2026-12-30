@@ -23,8 +23,9 @@ use bevy_scene_document::{
 use bevy_transform::components::{GlobalTransform, Transform};
 
 use super::{
-    includes::include_problem, listing::name_of, target_path, FileDrop, FileTypes, ProjectFiles,
-    NO_FILE, PATH,
+    includes::include_problem,
+    listing::{is_asset, name_of},
+    target_path, FileDrop, FileTypes, ProjectFiles, NO_FILE, OUTSIDE, PATH,
 };
 use crate::{
     cancel_with, keep_view,
@@ -140,6 +141,9 @@ fn cannot_place(world: &World, args: &OperationArgs) -> Option<String> {
 }
 
 fn type_problem(world: &World, path: &str, scene: Option<Entity>) -> Option<String> {
+    if !is_asset(path) {
+        return Some(OUTSIDE.to_owned());
+    }
     if scene.is_none() && !world.contains_resource::<StartScene>() {
         return Some(NO_OPEN_SCENE.to_owned());
     }

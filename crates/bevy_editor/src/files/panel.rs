@@ -41,7 +41,7 @@ use bevy_text::{
 use bevy_ui::{
     percent, px,
     widget::{ImageNode, Text},
-    AlignItems, Checked, FlexDirection, JustifyContent, Node, Overflow, PositionType,
+    AlignItems, Checked, Display, FlexDirection, JustifyContent, Node, Overflow, PositionType,
     ScrollPosition, UiRect,
 };
 use bevy_ui_widgets::{
@@ -51,10 +51,10 @@ use bevy_ui_widgets::{
 
 use super::{
     cannot_open,
-    listing::{folder_of, name_of},
+    listing::{folder_of, name_of, PROJECT},
     picture::PictureNode,
-    FileType, FileTypes, FilesView, OpenFile, ProjectFile, ProjectFiles, ProjectFilesPlugin,
-    SetFilesView, ToggleFileType,
+    FileType, FileTypes, FilesScope, FilesView, OpenFile, ProjectFile, ProjectFiles,
+    ProjectFilesPlugin, SetFilesScope, SetFilesView, ToggleFileType,
 };
 
 const SEARCH_ICON: &str = "embedded://bevy_inspector/assets/icons/filter.svg";
@@ -98,6 +98,13 @@ pub(super) struct TypeMenuItem(String);
 #[derive(Component, Clone, Copy, Debug, Default)]
 pub(super) struct ViewButton(FilesView);
 
+#[derive(Component, Clone, Copy, Debug, Default)]
+pub(super) struct ScopeButton(FilesScope);
+
+/// The buttons that switch between the asset folder and the project.
+#[derive(Component, Clone, Copy, Debug, Default)]
+pub(super) struct ScopeSwitch;
+
 /// The path of the file that a tile or a row stands for.
 #[derive(Component, Clone, Debug)]
 pub(super) struct FileTile(pub String);
@@ -115,7 +122,8 @@ pub(super) struct FolderArrow(String);
 pub(super) struct FilledTile {
     file: ProjectFile,
     view: FilesView,
-    with_folder: bool,
+    /// The folder of the file as it is shown behind the name.
+    folder: Option<String>,
 }
 
 #[derive(Component, Clone, Debug, PartialEq, Eq)]
@@ -127,12 +135,27 @@ pub(super) struct ShownFolder {
     has_folders: bool,
 }
 
+#[cfg(test)]
+impl ShownFolder {
+    pub(super) fn name_and_depth(&self) -> (String, usize) {
+        (self.name.clone(), self.depth)
+    }
+}
+
+#[cfg(test)]
+impl FilledTile {
+    pub(super) fn path_and_folder(&self) -> (String, String) {
+        let folder = self.folder.clone();
+        (self.file.path.clone(), folder.unwrap_or_default())
+    }
+}
+
 /// The rows of the panel.
 #[derive(Resource, Debug, Default)]
 pub(super) struct ShownFiles {
     pub folders: Vec<ShownFolder>,
     pub files: Vec<ProjectFile>,
-    place: (String, String),
+    place: (FilesScope, String, String),
 }
 
 pub(super) fn files_panel() -> impl Scene {
@@ -230,6 +253,17 @@ fn toolbar() -> impl Scene {
             column_gap: px(4),
         }
         Children [
+            ScopeSwitch
+            Node {
+                display: Display::None,
+                column_gap: px(4),
+            }
+            Children [
+                @scope_button("Assets", FilesScope::Assets)
+                --
+                @scope_button("Project", FilesScope::Project)
+            ]
+            --
             @FeathersTextInputContainer
             Node {
                 flex_grow: 1.0,
@@ -278,6 +312,19 @@ fn view_button(text: &'static str, view: FilesView) -> impl Scene {
     }
 }
 
+fn scope_button(text: &'static str, scope: FilesScope) -> impl Scene {
+    let button = ScopeButton(scope);
+    let run = RunOperation::new::<SetFilesScope>().with_args(SetFilesScope::args(scope));
+    bsn! {
+        @FeathersToolButton {
+            @caption: bsn! { @caption(text) },
+        }
+        button
+        run
+        @operation_tooltip(PopoverSide::Top)
+    }
+}
+
 fn change_search(
     change: On<TextEditChange>,
     inputs: Query<&EditableText, With<FilesSearch>>,
@@ -299,16 +346,18 @@ pub(super) fn find_shown_files(
     mut file_lists: Query<(Mut<VirtualList>, &mut ScrollPosition), With<FileList>>,
 ) {
     if files.is_changed() || types.is_changed() || shown.is_added() {
-        let root = name_of(&files.folder().to_string_lossy()).to_owned();
+        let assets = files.folder().to_string_lossy();
+        let project = files.project.as_ref().map(|project| project.name.clone());
         let folders = files
             .listing
-            .open_folders(|path| files.expanded.contains(path));
+            .open_folders(files.root(), |path| files.expanded.contains(path));
         shown.folders = folders
             .into_iter()
             .map(|(folder, depth)| ShownFolder {
-                name: match name_of(&folder.path) {
-                    "" => root.clone(),
-                    name => name.to_owned(),
+                name: match folder.path.as_str() {
+                    "" => name_of(&assets).to_owned(),
+                    PROJECT => project.clone().unwrap_or_default(),
+                    path => name_of(path).to_owned(),
                 },
                 path: folder.path.clone(),
                 depth,
@@ -317,7 +366,7 @@ pub(super) fn find_shown_files(
             })
             .collect();
         shown.files = files.shown(&types);
-        let place = (files.open_folder.clone(), files.search.clone());
+        let place = (files.scope, files.open_folder.clone(), files.search.clone());
         if shown.place != place {
             shown.place = place;
             for (_, mut scroll) in &mut file_lists {
@@ -448,7 +497,7 @@ pub(super) fn fill_tiles(
         let wanted = FilledTile {
             file: file.clone(),
             view: files.view,
-            with_folder,
+            folder: with_folder.then(|| files.shown_path(folder_of(&file.path))),
         };
         if filled == Some(&wanted) && !types.is_changed() {
             continue;
@@ -468,7 +517,7 @@ pub(super) fn fill_tiles(
         match wanted.view {
             FilesView::Grid => grid_tile(&mut commands, tile, file, ty, badge, &assets),
             FilesView::List => {
-                let folder = with_folder.then(|| folder_of(&file.path));
+                let folder = wanted.folder.as_deref();
                 list_row(&mut commands, tile, file, ty, badge, folder, &assets);
             }
         }
@@ -519,7 +568,7 @@ fn grid_tile(
             .queue_spawn_related_scenes::<Children>(Vec::from([preview]));
     } else {
         let symbol = symbol(commands, picture, ty, badge, 32.0, assets);
-        if ty.is_some_and(|ty| ty.picture().is_some()) {
+        if ty.is_some_and(|ty| ty.picture().is_some()) && file.asset_path().is_some() {
             let node = PictureNode::new(&file.path, symbol);
             commands.entity(picture).insert(node);
         }
@@ -641,6 +690,8 @@ pub(super) fn sync_toolbar(
     types: Res<FileTypes>,
     shown: Res<ShownFiles>,
     mut buttons: Query<(&ViewButton, &mut ButtonVariant)>,
+    mut scope_buttons: Query<(&ScopeButton, &mut ButtonVariant), Without<ViewButton>>,
+    mut switches: Query<&mut Node, With<ScopeSwitch>>,
     mut menus: Query<(Entity, &mut TypeMenu)>,
     items: Query<(Entity, &TypeMenuItem, Has<Checked>)>,
     mut captions: Query<&mut Text, With<TypeMenuCaption>>,
@@ -649,6 +700,18 @@ pub(super) fn sync_toolbar(
 ) {
     for (button, mut variant) in &mut buttons {
         variant.set_if_neq(ButtonVariant::selected(button.0 == files.view));
+    }
+    for (button, mut variant) in &mut scope_buttons {
+        variant.set_if_neq(ButtonVariant::selected(button.0 == files.scope));
+    }
+    let display = match files.project {
+        Some(_) => Display::Flex,
+        None => Display::None,
+    };
+    for mut switch in &mut switches {
+        if switch.display != display {
+            switch.display = display;
+        }
     }
     let listed = || types.iter().map(|(key, ty)| (key, ty.label()));
     for (entity, mut menu) in &mut menus {
@@ -724,7 +787,10 @@ fn note(files: &ProjectFiles, count: usize) -> String {
         false => "",
     };
     match files.selected() {
-        Some(selected) => format!("{count}, {selected} is selected{more}"),
+        Some(selected) => {
+            let selected = files.shown_path(selected);
+            format!("{count}, {selected} is selected{more}")
+        }
         None => format!("{count}{more}"),
     }
 }
@@ -897,9 +963,10 @@ fn press_folder_key(
             files.expand(&folder.path, false);
             None
         }
-        (KeyCode::ArrowLeft, Some(folder)) if !folder.path.is_empty() => {
-            let above = folder_of(&folder.path);
-            shown.folders.iter().position(|other| other.path == above)
+        (KeyCode::ArrowLeft, Some(folder)) if files.above(&folder.path).is_some() => {
+            let above = files.above(&folder.path);
+            let mut folders = shown.folders.iter();
+            folders.position(|other| Some(other.path.as_str()) == above)
         }
         _ => match moved(pressed, current, shown.folders.len(), view) {
             Some(index) => Some(index),

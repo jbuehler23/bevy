@@ -47,10 +47,11 @@ use crate::{
     cancel_with, pipelines::count_pipelines, EditorMenuAppExt, EditorMenuEntry, EditorSceneAppExt,
     ScenePaneMenus,
 };
-use listing::{folder_of, Listing};
+use listing::{folder_of, is_asset, Listing, ProjectFolder, PROJECT};
 use picture::{make_pictures, show_pictures, PictureNode, Pictures, StageLight};
 
 const NO_FILE: &str = "No file is selected";
+const OUTSIDE: &str = "Only files in the asset folder can be used in a scene";
 /// The time between two looks at the folder.
 const PAUSE: Duration = Duration::from_secs(1);
 
@@ -72,8 +73,12 @@ const PAUSE: Duration = Duration::from_secs(1);
 /// [`EditorScenePlugin`](crate::EditorScenePlugin), so `DefaultPlugins` does not add it.
 #[derive(Clone, Debug)]
 pub struct ProjectFilesPlugin {
-    /// The folder to show.
+    /// The folder with the assets.
     pub folder: PathBuf,
+    /// The folder of the whole project. With it the panel can show all files, see [`SetFilesScope`].
+    pub project_folder: Option<PathBuf>,
+    /// Folders that are not read, such as the one the project is built into.
+    pub skipped_folders: Vec<PathBuf>,
     /// The folder where the pictures of files are kept between runs, or `None` to make them again.
     pub picture_folder: Option<PathBuf>,
 }
@@ -89,8 +94,21 @@ impl ProjectFilesPlugin {
     pub fn new(folder: impl Into<PathBuf>) -> Self {
         Self {
             folder: folder.into(),
+            project_folder: None,
+            skipped_folders: Vec::new(),
             picture_folder: None,
         }
+    }
+
+    /// Lets the panel show all files in `folder`, without those in the folders `skipped`.
+    pub fn with_project_folder(
+        mut self,
+        folder: impl Into<PathBuf>,
+        skipped: impl IntoIterator<Item = PathBuf>,
+    ) -> Self {
+        self.project_folder = Some(folder.into());
+        self.skipped_folders = skipped.into_iter().collect();
+        self
     }
 
     /// Keeps the pictures of files in `folder` between runs.
@@ -111,7 +129,7 @@ impl Plugin for ProjectFilesPlugin {
                 panel::files_panel,
             ),
         )
-        .insert_resource(ProjectFiles::new(self.folder.clone()))
+        .insert_resource(ProjectFiles::new(self))
         .init_resource::<FileTypes>()
         .init_resource::<FolderReader>()
         .init_resource::<panel::ShownFiles>()
@@ -121,6 +139,7 @@ impl Plugin for ProjectFilesPlugin {
         .register_operation::<PlaceFile>()
         .add_scene_edit_operation::<PlaceFile>()
         .register_operation::<SetFilesView>()
+        .register_operation::<SetFilesScope>()
         .register_operation::<ToggleFileType>()
         .add_context_menu_entry(Self::CONTEXT_MENU, EditorMenuEntry::operation::<OpenFile>())
         .add_context_menu_entry(
@@ -188,10 +207,25 @@ pub enum FilesView {
     List,
 }
 
+/// Which files the Project Files panel shows.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Reflect)]
+pub enum FilesScope {
+    /// Those in the asset folder.
+    #[default]
+    Assets,
+    /// All files of the project.
+    Project,
+}
+
 /// The files of the Project Files panel, and what it shows of them.
+///
+/// Files are known by their [`ProjectFile::path`], and folders by a path of the same kind.
 #[derive(Resource, Debug)]
 pub struct ProjectFiles {
     folder: PathBuf,
+    project: Option<ProjectFolder>,
+    skipped: Vec<PathBuf>,
+    scope: FilesScope,
     listing: Arc<Listing>,
     open_folder: String,
     expanded: HashSet<String>,
@@ -203,9 +237,13 @@ pub struct ProjectFiles {
 }
 
 impl ProjectFiles {
-    fn new(folder: PathBuf) -> Self {
+    fn new(plugin: &ProjectFilesPlugin) -> Self {
+        let project = plugin.project_folder.as_ref();
         Self {
-            folder,
+            folder: plugin.folder.clone(),
+            project: project.and_then(|project| ProjectFolder::new(project, &plugin.folder)),
+            skipped: plugin.skipped_folders.clone(),
+            scope: FilesScope::default(),
             listing: Arc::default(),
             open_folder: String::new(),
             expanded: HashSet::from_iter([String::new()]),
@@ -217,23 +255,96 @@ impl ProjectFiles {
         }
     }
 
-    /// The folder with the files.
+    /// The folder with the assets.
     pub fn folder(&self) -> &Path {
         &self.folder
     }
 
-    /// All files, as they were found when the folder was read last.
+    /// Where the file at `path` is on the disk.
+    fn place(&self, path: &str) -> PathBuf {
+        match (path.strip_prefix(PROJECT), &self.project) {
+            (Some(path), Some(project)) => project.folder.join(path),
+            _ => self.folder.join(path),
+        }
+    }
+
+    /// The files in the asset folder, as they were found when it was read last.
     pub fn files(&self) -> impl Iterator<Item = &ProjectFile> {
-        self.listing.files()
+        self.listing.files("")
+    }
+
+    /// Whether the panel shows the asset folder or the whole project.
+    pub fn scope(&self) -> FilesScope {
+        self.scope
+    }
+
+    /// The folder that everything shown is in.
+    fn root(&self) -> &'static str {
+        match self.scope {
+            FilesScope::Assets => "",
+            FilesScope::Project => PROJECT,
+        }
+    }
+
+    /// The path of the folder that holds the folder at `path`, if that is shown too.
+    fn above<'a>(&'a self, path: &'a str) -> Option<&'a str> {
+        match (path, &self.project) {
+            _ if path == self.root() => None,
+            ("", Some(project)) => Some(&project.above_assets),
+            _ => Some(folder_of(path)),
+        }
+    }
+
+    /// Does nothing without a project folder.
+    fn set_scope(&mut self, scope: FilesScope) {
+        if self.scope == scope || self.project.is_none() {
+            return;
+        }
+        self.scope = scope;
+        if scope == FilesScope::Assets {
+            self.selected.take_if(|path| !is_asset(path));
+            if !is_asset(&self.open_folder) {
+                self.open_folder.clear();
+            }
+        }
+        self.refusal = None;
+        self.expand_above_open();
+    }
+
+    fn expand_above_open(&mut self) {
+        let mut folder = self.open_folder.clone();
+        while let Some(above) = self.above(&folder).map(ToOwned::to_owned) {
+            self.expanded.insert(above.clone());
+            folder = above;
+        }
+    }
+
+    /// How the path of a file or a folder is written in the panel.
+    fn shown_path(&self, path: &str) -> String {
+        if let Some(path) = path.strip_prefix(PROJECT) {
+            return path.to_owned();
+        }
+        let project = self.project.as_ref();
+        let Some(project) = project.filter(|_| self.scope == FilesScope::Project) else {
+            return path.to_owned();
+        };
+        let above = project.above_assets.trim_start_matches(PROJECT);
+        let assets = self.folder.to_string_lossy();
+        let parts = [above, listing::name_of(&assets), path].into_iter();
+        parts
+            .filter(|part| !part.is_empty())
+            .collect::<Vec<_>>()
+            .join("/")
     }
 
     /// Reads the folder now.
     #[cfg(feature = "remote")]
     pub(crate) fn read_files(&self) -> Vec<ProjectFile> {
-        Listing::read(&self.folder).files().cloned().collect()
+        let listing = Listing::read(&self.folder, None, &self.skipped);
+        listing.files("").cloned().collect()
     }
 
-    /// The path of the selected file in the folder.
+    /// The [path](ProjectFile::path) of the selected file.
     pub fn selected(&self) -> Option<&str> {
         self.selected.as_deref()
     }
@@ -249,14 +360,18 @@ impl ProjectFiles {
         self.view
     }
 
-    /// Shows the files of a folder in the panel. The folder that everything is in has an empty path.
+    /// Shows the files of a folder in the panel. The asset folder has an empty path. For a folder outside
+    /// of it, whose path starts with a `/`, the panel shows the whole project.
     pub fn open_folder(&mut self, path: impl Into<String>) {
-        self.open_folder = path.into();
-        let mut above = self.open_folder.as_str();
-        while !above.is_empty() {
-            above = folder_of(above);
-            self.expanded.insert(above.to_owned());
+        let path = path.into();
+        if !is_asset(&path) {
+            if self.project.is_none() {
+                return;
+            }
+            self.set_scope(FilesScope::Project);
         }
+        self.open_folder = path;
+        self.expand_above_open();
     }
 
     /// Shows why nothing was done with the file at `path`, until something else is done.
@@ -270,11 +385,14 @@ impl ProjectFiles {
     }
 
     fn update(&mut self, listing: Listing) {
-        while listing.folder(&self.open_folder).is_none() && !self.open_folder.is_empty() {
-            self.open_folder = folder_of(&self.open_folder).to_owned();
+        while listing.folder(&self.open_folder).is_none()
+            && let Some(above) = self.above(&self.open_folder).map(ToOwned::to_owned)
+        {
+            self.open_folder = above;
         }
+        let has_project = listing.has_project();
         self.expanded
-            .retain(|folder| listing.folder(folder).is_some());
+            .retain(|folder| listing.folder(folder).is_some() || !has_project && !is_asset(folder));
         self.selected.take_if(|path| listing.file(path).is_none());
         self.listing = Arc::new(listing);
     }
@@ -284,6 +402,8 @@ impl ProjectFiles {
 #[derive(Resource)]
 struct FolderReader {
     task: Option<Task<Option<Listing>>>,
+    /// What the task reads, or what was read last.
+    scope: FilesScope,
     started: Instant,
     next: Option<Instant>,
     pause: Duration,
@@ -293,6 +413,7 @@ impl Default for FolderReader {
     fn default() -> Self {
         Self {
             task: None,
+            scope: FilesScope::default(),
             started: Instant::now(),
             next: None,
             pause: PAUSE,
@@ -307,17 +428,25 @@ fn read_folder(mut reader: ResMut<FolderReader>, mut files: ResMut<ProjectFiles>
             return;
         };
         reader.task = None;
+        if reader.scope != files.scope {
+            reader.next = None;
+            return;
+        }
         let took = now - reader.started;
         reader.next = Some(now + reader.pause.max(took * 10));
         if let Some(listing) = listing {
             files.update(listing);
         }
-    } else if reader.next.is_none_or(|next| now >= next) {
+    } else if reader.scope != files.scope || reader.next.is_none_or(|next| now >= next) {
         let folder = files.folder.clone();
+        let project = files.project.clone();
+        let project = project.filter(|_| files.scope == FilesScope::Project);
+        let skipped = files.skipped.clone();
         let known = files.listing.clone();
         reader.started = now;
+        reader.scope = files.scope;
         reader.task = Some(IoTaskPool::get().spawn(async move {
-            let listing = Listing::read(&folder);
+            let listing = Listing::read(&folder, project.as_ref(), &skipped);
             (listing != *known).then_some(listing)
         }));
     }
@@ -397,6 +526,9 @@ fn cannot_open(world: &World, args: &OperationArgs) -> Option<String> {
     };
     let ty = world.resource::<FileTypes>().of(&path);
     match ty {
+        Some((_, ty)) if !is_asset(&path) && (ty.opener().is_some() || ty.is_placeable()) => {
+            Some(OUTSIDE.to_owned())
+        }
         Some((_, ty)) if ty.opener().is_some() => None,
         Some((_, ty)) if ty.is_placeable() => {
             place::placing_problem(world, &path, crate::scene::active_scene(world))
@@ -429,6 +561,50 @@ impl Operation for SetFilesView {
                 OperationOutcome::Finished
             },
         )
+    }
+}
+
+/// Shows the asset folder or the whole project in the Project Files panel.
+pub struct SetFilesScope;
+
+impl SetFilesScope {
+    /// The arguments that set `scope`.
+    pub fn args(scope: FilesScope) -> OperationArgs {
+        OperationArgs::new().with("scope", scope)
+    }
+}
+
+impl Operation for SetFilesScope {
+    const ID: &'static str = "files.scope.set";
+    const LABEL: &'static str = "Set Files Scope";
+    const DESCRIPTION: &'static str = "Shows the asset folder or all files of the project";
+    const PARAMETERS: &'static [OperationParam] = &[OperationParam::new::<FilesScope>(
+        "scope",
+        "What the panel shows",
+    )];
+
+    fn system() -> OperationSystem {
+        OperationSystem::new(
+            |InRef(args): InRef<OperationArgs>, mut files: ResMut<ProjectFiles>| {
+                files.set_scope(*args.required::<FilesScope>("scope"));
+                OperationOutcome::Finished
+            },
+        )
+    }
+
+    fn run_if() -> Option<AvailabilitySystem> {
+        Some(AvailabilitySystem::new(
+            |_: InRef<OperationArgs>, files: Res<ProjectFiles>| files.project.is_some(),
+        ))
+    }
+
+    fn unavailable_reason() -> Option<ReasonSystem> {
+        Some(ReasonSystem::new(
+            |_: InRef<OperationArgs>, files: Res<ProjectFiles>| {
+                let problem = "The panel knows only the asset folder";
+                files.project.is_none().then(|| problem.to_owned())
+            },
+        ))
     }
 }
 
@@ -478,7 +654,7 @@ impl ProjectFiles {
             let files = folder.into_iter().flat_map(|folder| &folder.files);
             return files.filter(is_type_shown).cloned().collect();
         }
-        let files = self.listing.files();
+        let files = self.listing.files(self.root());
         files
             .filter(|file| file.matches(&search))
             .filter(is_type_shown)

@@ -98,7 +98,8 @@ impl FileType {
     }
 
     /// Shows the scene `preview` returns in place of the icon and the badge in the grid. It is only
-    /// spawned while the file can be seen.
+    /// spawned while the file can be seen. The file can be outside the asset folder, see
+    /// [`ProjectFile::asset_path`].
     pub fn with_preview<S: Scene>(
         mut self,
         preview: impl Fn(&ProjectFile) -> S + Send + Sync + 'static,
@@ -110,7 +111,8 @@ impl FileType {
     }
 
     /// Shows a picture of the file in place of the icon and the badge in the grid, if there is no
-    /// [`with_preview`](Self::with_preview). It is made while the file can be seen, and kept.
+    /// [`with_preview`](Self::with_preview) and the file is an asset. It is made while the file can be
+    /// seen, and kept.
     pub fn with_picture(mut self, picture: FilePicture) -> Self {
         self.picture = Some(picture);
         self
