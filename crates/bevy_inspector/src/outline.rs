@@ -30,6 +30,11 @@ use crate::{
 #[derive(Clone, Default, Reflect, GizmoConfigGroup)]
 struct InspectorOutline;
 
+/// The render layers of the boxes around the selected entities. `None` stands for the layers of the
+/// entities, so that every camera that shows them draws the boxes.
+#[derive(Resource, Clone, Debug, Default, PartialEq)]
+pub struct InspectorOutlineLayers(pub Option<RenderLayers>);
+
 struct Outline {
     aabb: Aabb3d,
     transform: GlobalTransform,
@@ -49,6 +54,7 @@ pub(crate) fn add_outline(app: &mut App) {
         return;
     }
     app.init_resource::<DescendantBounds>()
+        .init_resource::<InspectorOutlineLayers>()
         .insert_gizmo_config(
             InspectorOutline,
             GizmoConfig {
@@ -143,10 +149,12 @@ fn world_aabb(aabb: &Aabb, transform: &GlobalTransform) -> Aabb3d {
 
 fn set_outline_layers(
     In(outlines): In<Vec<Outline>>,
+    chosen: Res<InspectorOutlineLayers>,
     mut store: ResMut<GizmoConfigStore>,
 ) -> Vec<Outline> {
     let layers = outlines.iter().map(|outline| outline.layers.clone());
-    if let Some(layers) = layers.reduce(|union, layers| union.union(&layers)) {
+    let layers = layers.reduce(|union, layers| union.union(&layers));
+    if let Some(layers) = layers.map(|layers| chosen.0.clone().unwrap_or(layers)) {
         let (config, _) = store.config_mut::<InspectorOutline>();
         if config.render_layers != layers {
             config.render_layers = layers;
@@ -379,6 +387,12 @@ mod tests {
         let config = store.config::<InspectorOutline>().0;
         assert_eq!(config.depth_bias, -1.0);
         assert_eq!(config.render_layers, RenderLayers::layer(2));
+        let chosen = InspectorOutlineLayers(Some(RenderLayers::layer(7)));
+        app.insert_resource(chosen);
+        app.update();
+        let store = app.world().resource::<GizmoConfigStore>();
+        let config = store.config::<InspectorOutline>().0;
+        assert_eq!(config.render_layers, RenderLayers::layer(7));
         assert_eq!(
             store
                 .config::<bevy_gizmos::config::DefaultGizmoConfigGroup>()

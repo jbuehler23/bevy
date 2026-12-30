@@ -108,6 +108,7 @@ use crate::entity_tree::{
 pub use crate::keyboard::{
     inspector_captures_keyboard, InspectorKeyboard, InspectorKeyboardSystems,
 };
+pub use crate::outline::InspectorOutlineLayers;
 use crate::overlay::{InspectorOverlay, InspectorPanels};
 pub use crate::palette::open_palette_with;
 use crate::picking::pick_for_inspector;
