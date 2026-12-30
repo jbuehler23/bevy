@@ -13,12 +13,12 @@ use bevy_ecs::{
 };
 use bevy_feathers::controls::{HardLimit, NumberInputShift};
 use bevy_math::{BVec3, DVec3};
-use bevy_reflect::TypeRegistry;
+use bevy_reflect::{PartialReflect, TypeRegistry};
 use bevy_ui_widgets::NumericValue;
 
 use super::{
-    edit::same_value, rotation::shown_angle, ComponentDetails, ComponentKey, DetailsIndex,
-    DetailsShownItems, FieldEdit, FieldEntry, FieldMark, FieldValue, OtherAngles,
+    edit::same_value, items::has_same_items, rotation::shown_angle, ComponentDetails, ComponentKey,
+    DetailsIndex, DetailsShownItems, FieldEdit, FieldEntry, FieldMark, FieldValue, OtherAngles,
 };
 use crate::{
     InspectableEntity, InspectorAlsoSelected, InspectorDetails, InspectorSelection, InspectorSource,
@@ -231,6 +231,67 @@ fn rows_of(
         true => rows,
         false => rows.into_iter().map(FieldEntry::into_read_only).collect(),
     })
+}
+
+/// Whether the lists at `path` of a component of `entity` and of each of `others` have different items,
+/// as far as they are known.
+pub(super) fn lists_differ(
+    world: &World,
+    component: &str,
+    path: &str,
+    entity: Entity,
+    others: &[Entity],
+) -> bool {
+    others.iter().any(|other| {
+        match (
+            described_items(world, entity, component, path),
+            described_items(world, *other, component, path),
+        ) {
+            (Some(rows), Some(other)) => {
+                let is_same = |(row, other): (&&FieldEntry, &&FieldEntry)| {
+                    row.path == other.path && FieldMixed::of(&row.value, &other.value).is_same()
+                };
+                rows.len() != other.len() || !rows.iter().zip(&other).all(is_same)
+            }
+            (None, None) => {
+                let value = component_value(world, entity, component);
+                let values = value.zip(component_value(world, *other, component));
+                values.is_some_and(|(value, other)| !has_same_items(value, other, path))
+            }
+            _ => true,
+        }
+    })
+}
+
+/// The rows of the list at `path` and its items, if `entity` has [`InspectorDetails`].
+fn described_items<'w>(
+    world: &'w World,
+    entity: Entity,
+    component: &str,
+    path: &str,
+) -> Option<Vec<&'w FieldEntry>> {
+    let details = world.get::<InspectorDetails>(entity)?;
+    let groups = details.0.iter();
+    let rows = groups
+        .filter(|group| &*group.key.0 == component)
+        .flat_map(|group| &group.fields)
+        .filter(|row| {
+            let below = row.path.strip_prefix(path);
+            below.is_some_and(|below| below.is_empty() || below.starts_with('['))
+        });
+    Some(rows.collect())
+}
+
+fn component_value<'w>(
+    world: &'w World,
+    entity: Entity,
+    component: &str,
+) -> Option<&'w dyn PartialReflect> {
+    let registry = world.get_resource::<AppTypeRegistry>()?.read();
+    let registration = registry.get_with_type_path(component)?;
+    let reflect = registration.data::<ReflectComponent>()?;
+    let value = reflect.reflect(world.get_entity(entity).ok()?)?;
+    Some(value.as_partial_reflect())
 }
 
 /// The value that the field at `path` of `entity` has in the local world.

@@ -4,11 +4,13 @@ use crate::details_panel::{
     rotation::angles_of,
     rows::{color_to_hex, MixedNote},
     types::FieldType,
-    EmptyState, FieldMark, FieldMixed, InspectorAngle, ItemChange, ItemEdit, ItemKey,
+    EmptyState, FieldMark, FieldMixed, InspectorAngle, ItemChange, ItemEdit, ItemKey, MoveItem,
+    RemoveItem,
 };
 use crate::InspectorAlsoSelected;
 use bevy_feathers::controls::{NumberInputMixed, NumberInputShift};
 use bevy_math::{BVec3, DVec3, Quat, Vec3};
+use bevy_operations::{args::OperationArgs, operation::Operation, run::OperationsWorldExt};
 use bevy_text::Placeholder;
 
 #[derive(Component, Reflect, Debug, Default, Clone, PartialEq)]
@@ -420,12 +422,12 @@ fn a_checkbox_that_differs_has_a_note_until_it_is_clicked() {
 }
 
 #[test]
-fn a_list_change_is_made_on_each_entity_that_has_the_item() {
+fn an_item_is_added_to_lists_that_differ_and_removed_from_equal_ones() {
     let (mut app, entities) = placed_app([vec![1], vec![1, 2]].map(|list| Placed {
         list,
         ..Default::default()
     }));
-    let mut change = |change: ItemChange| {
+    let change = |app: &mut App, change: ItemChange| {
         app.world_mut().trigger(ItemEdit {
             entity: entities[1],
             source: InspectorSource::Local,
@@ -435,14 +437,14 @@ fn a_list_change_is_made_on_each_entity_that_has_the_item() {
             others: vec![entities[0]],
         });
         app.world_mut().flush();
-        let placed = all(&app, &entities).into_iter();
+        let placed = all(app, &entities).into_iter();
         placed.map(|placed| placed.list).collect::<Vec<_>>()
     };
-    assert_eq!(change(ItemChange::Add), [vec![1, 0], vec![1, 2, 0]]);
-    assert_eq!(
-        change(ItemChange::Remove(ItemKey::Index(2))),
-        [vec![1, 0], vec![1, 2]]
-    );
+    let lists = change(&mut app, ItemChange::Add);
+    assert_eq!(lists, [vec![1, 0], vec![1, 2, 0]]);
+    app.world_mut().get_mut::<Placed>(entities[0]).unwrap().list = vec![1, 2, 0];
+    let lists = change(&mut app, ItemChange::Remove(ItemKey::Index(0)));
+    assert_eq!(lists, [[2, 0], [2, 0]]);
 }
 
 #[test]
@@ -504,4 +506,53 @@ fn a_drag_that_snaps_to_the_next_step_changes_the_value() {
     };
     drag_by(&mut app, input, shift, 1.5_f32, true);
     assert_eq!(all(&app, &entities)[1].at.x, 1.5);
+}
+
+#[test]
+fn an_item_is_not_moved_or_removed_while_the_lists_differ() {
+    let args = |item: &str| {
+        OperationArgs::new()
+            .with("component", Placed::type_path().to_string())
+            .with("path", "list".to_string())
+            .with("item", item.to_string())
+    };
+    let lists = [vec![1, 2], vec![7, 1]];
+    let (mut app, entities) = placed_app(lists.clone().map(|list| Placed {
+        list,
+        ..Default::default()
+    }));
+    let reason = |app: &mut App, id: &str, args| {
+        let world = app.world_mut();
+        world.operation_unavailable_reason(id, args).unwrap()
+    };
+    let differ = Some("The selected entities have different items in this list".to_string());
+    let down = args("0").with("by", 1_i64);
+    assert_eq!(reason(&mut app, RemoveItem::ID, args("1")), differ);
+    assert_eq!(reason(&mut app, MoveItem::ID, down.clone()), differ);
+    for change in [
+        ItemChange::Remove(ItemKey::Index(1)),
+        ItemChange::Move { from: 0, to: 1 },
+    ] {
+        app.world_mut().trigger(ItemEdit {
+            entity: entities[1],
+            source: InspectorSource::Local,
+            component: Placed::type_path().into(),
+            path: "list".into(),
+            change,
+            others: vec![entities[0]],
+        });
+        app.update();
+        let found = all(&app, &entities).into_iter().map(|placed| placed.list);
+        assert_eq!(found.collect::<Vec<_>>(), lists);
+    }
+
+    app.world_mut().get_mut::<Placed>(entities[0]).unwrap().list = vec![7, 1];
+    settle(&mut app);
+    assert_eq!(reason(&mut app, RemoveItem::ID, args("1")), None);
+    let world = app.world_mut();
+    world.run_operation_with::<MoveItem>(down).unwrap();
+    app.update();
+    for placed in all(&app, &entities) {
+        assert_eq!(placed.list, [1, 7]);
+    }
 }

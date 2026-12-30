@@ -62,6 +62,7 @@ use super::{
     edit::{change_component, field_annotations, type_at},
     menu::dots_button,
     rows::{set_text, spawn_child_scene, spawn_text_input},
+    several::lists_differ,
     shown::shown_at,
     sync::refresh_details_panel,
     types::FieldType,
@@ -107,6 +108,20 @@ pub struct FieldItem {
     pub len: usize,
 }
 
+impl FieldItem {
+    /// Why the item cannot be changed on all selected entities at once.
+    fn problem(&self, world: &World, args: &OperationArgs) -> Option<String> {
+        let ItemKey::Index(_) = self.key else {
+            return None;
+        };
+        let component = args.get::<String>("component")?;
+        let index = world.get_resource::<DetailsIndex>()?;
+        let entity = index.selection.as_ref()?.entity;
+        lists_differ(world, component, &self.list, entity, &index.others)
+            .then(|| LISTS_DIFFER.to_string())
+    }
+}
+
 /// Identifies an item of a list, map or set.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ItemKey {
@@ -146,7 +161,8 @@ pub enum ItemChange {
 /// A request to change the items of a list, map or set in a component of an inspected entity.
 ///
 /// It is applied like a [`FieldEdit`](super::FieldEdit), and not for an entity with
-/// [`InspectorDetails`].
+/// [`InspectorDetails`]. An item with an index is not removed or moved while the entities have different
+/// items in the list, see [`has_same_items`].
 #[derive(EntityEvent, Debug, Clone)]
 pub struct ItemEdit {
     /// The inspected entity holding the component.
@@ -232,6 +248,28 @@ fn new_key(value: &dyn PartialReflect, text: &str) -> Result<Box<dyn PartialRefl
     match holds_key(value, &*key) {
         true => Err(format!("`{text}` is there already")),
         false => Ok(key),
+    }
+}
+
+/// Whether the lists, maps or sets at `path` of two values have the same items.
+pub fn has_same_items(left: &dyn PartialReflect, right: &dyn PartialReflect, path: &str) -> bool {
+    let items = |value| match path {
+        "" => Some(value),
+        path => path.reflect_element(value).ok(),
+    };
+    match (items(left), items(right)) {
+        (Some(left), Some(right)) => {
+            left.reflect_partial_eq(right) == Some(true)
+                || format!("{left:?}") == format!("{right:?}")
+        }
+        (left, right) => left.is_none() && right.is_none(),
+    }
+}
+
+impl ItemChange {
+    /// Whether it is about an item at an index, which can be another one in the list of another entity.
+    pub fn has_index(&self) -> bool {
+        matches!(self, Self::Remove(ItemKey::Index(_)) | Self::Move { .. })
     }
 }
 
@@ -348,6 +386,18 @@ pub(crate) fn apply_item_edit(edit: On<ItemEdit>, mut commands: Commands) {
         return;
     }
     commands.queue(move |world: &mut World| {
+        if edit.change.has_index()
+            && lists_differ(
+                world,
+                &edit.component,
+                &edit.path,
+                edit.entity,
+                &edit.others,
+            )
+        {
+            warn!("`{}` was not changed: {LISTS_DIFFER}", edit.component);
+            return;
+        }
         for &entity in core::iter::once(&edit.entity).chain(&edit.others) {
             if world.get::<InspectorDetails>(entity).is_some() {
                 continue;
@@ -429,11 +479,8 @@ const ITEM: OperationParam = OperationParam::new::<String>(
     "The index in a list, the key in a map or the item of a set",
 );
 
-fn no_item() -> ReasonSystem {
-    ReasonSystem::new(|_: InRef<OperationArgs>| {
-        Some("The details panel does not show this item".to_string())
-    })
-}
+const NO_ITEM: &str = "The details panel does not show this item";
+const LISTS_DIFFER: &str = "The selected entities have different items in this list";
 
 /// Adds an item to a list, map or set of the entity the details panel shows.
 pub struct AddItem;
@@ -497,6 +544,15 @@ impl Operation for AddItem {
 /// Removes an item from a list, map or set of the entity the details panel shows.
 pub struct RemoveItem;
 
+impl RemoveItem {
+    fn problem(world: &World, args: &OperationArgs) -> Option<String> {
+        match item_in(world, args) {
+            Some(item) => item.problem(world, args),
+            None => Some(NO_ITEM.into()),
+        }
+    }
+}
+
 impl Operation for RemoveItem {
     const ID: &'static str = "inspector.item.remove";
     const LABEL: &'static str = "Remove";
@@ -520,12 +576,14 @@ impl Operation for RemoveItem {
 
     fn run_if() -> Option<AvailabilitySystem> {
         Some(AvailabilitySystem::new(
-            |InRef(args): InRef<OperationArgs>, world: &World| item_in(world, args).is_some(),
+            |InRef(args): InRef<OperationArgs>, world: &World| Self::problem(world, args).is_none(),
         ))
     }
 
     fn unavailable_reason() -> Option<ReasonSystem> {
-        Some(no_item())
+        Some(ReasonSystem::new(
+            |InRef(args): InRef<OperationArgs>, world: &World| Self::problem(world, args),
+        ))
     }
 }
 
@@ -533,14 +591,21 @@ impl Operation for RemoveItem {
 pub struct MoveItem;
 
 impl MoveItem {
-    fn change(world: &World, args: &OperationArgs) -> Option<(String, ItemChange)> {
-        let item = item_in(world, args)?;
+    fn change(world: &World, args: &OperationArgs) -> Result<(String, ItemChange), String> {
+        let item = item_in(world, args).ok_or(NO_ITEM)?;
         let ItemKey::Index(from) = item.key else {
-            return None;
+            return Err("Only the items of a list have an order".into());
         };
-        let to = i64::try_from(from).ok()? + args.get::<i64>("by")?;
-        let to = usize::try_from(to).ok().filter(|to| *to < item.len)?;
-        Some((item.list, ItemChange::Move { from, to }))
+        if let Some(problem) = item.problem(world, args) {
+            return Err(problem);
+        }
+        let to = args
+            .get::<i64>("by")
+            .and_then(|by| i64::try_from(from).ok()?.checked_add(*by))
+            .and_then(|to| usize::try_from(to).ok())
+            .filter(|to| *to < item.len)
+            .ok_or("The item is at the end of its list")?;
+        Ok((item.list, ItemChange::Move { from, to }))
     }
 }
 
@@ -557,7 +622,7 @@ impl Operation for MoveItem {
 
     fn system() -> OperationSystem {
         OperationSystem::new(|InRef(args): InRef<OperationArgs>, world: &mut World| {
-            let Some((list, change)) = Self::change(world, args) else {
+            let Ok((list, change)) = Self::change(world, args) else {
                 return OperationOutcome::Canceled;
             };
             let component = args.required::<String>("component");
@@ -567,20 +632,13 @@ impl Operation for MoveItem {
 
     fn run_if() -> Option<AvailabilitySystem> {
         Some(AvailabilitySystem::new(
-            |InRef(args): InRef<OperationArgs>, world: &World| Self::change(world, args).is_some(),
+            |InRef(args): InRef<OperationArgs>, world: &World| Self::change(world, args).is_ok(),
         ))
     }
 
     fn unavailable_reason() -> Option<ReasonSystem> {
         Some(ReasonSystem::new(
-            |InRef(args): InRef<OperationArgs>, world: &World| {
-                let reason = match item_in(world, args).map(|item| item.key) {
-                    Some(ItemKey::Index(_)) => "The item is at the end of its list",
-                    Some(ItemKey::Key(_)) => "Only the items of a list have an order",
-                    None => "The details panel does not show this item",
-                };
-                Some(reason.to_string())
-            },
+            |InRef(args): InRef<OperationArgs>, world: &World| Self::change(world, args).err(),
         ))
     }
 }

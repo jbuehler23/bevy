@@ -28,9 +28,9 @@ pub use filter::{
     inspector_details_filter_changed, DetailsFilter, DetailsFilterInput, DetailsFilterState,
 };
 pub use items::{
-    change_described_items, change_items, default_item, AddItem, FieldItem, FieldItems,
-    InspectorAddItemButton, InspectorItemMenuButton, InspectorNewKey, ItemChange, ItemEdit,
-    ItemKey, MoveItem, RemoveItem, ITEM_CONTEXT_MENU,
+    change_described_items, change_items, default_item, has_same_items, AddItem, FieldItem,
+    FieldItems, InspectorAddItemButton, InspectorItemMenuButton, InspectorNewKey, ItemChange,
+    ItemEdit, ItemKey, MoveItem, RemoveItem, ITEM_CONTEXT_MENU,
 };
 pub use menu::{CopyTypePath, InspectorDetailsMenuButton};
 pub use sync::sync_details_panel;
