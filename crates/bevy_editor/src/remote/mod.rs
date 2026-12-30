@@ -63,6 +63,11 @@ pub const MAX_CONNECTIONS: usize = 64;
 /// | `editor.types` | `search`, `type`, `limit` |
 /// | `editor.problems` | |
 /// | `editor.picture` | `position`, `target`, `size`, `handles`, `grid`, `outlines`, `markers`, `wait` |
+/// | `editor.window.picture` | `wait` |
+///
+/// `editor.picture` shows the scene in the active tab and `editor.window.picture` the whole window of
+/// the editor with its panels and open menus. Both answer with a PNG in base64 and its size, whether it
+/// is `complete`, and the files that are `still_loading` or `failed`.
 ///
 /// An entity is the id that the methods return, such as `"12v0"`, which stays the same while its scene
 /// is open, or its path of names, such as `"/Room/Lamp"`. `"/"` is the root of the scene.
@@ -105,6 +110,7 @@ impl Plugin for EditorRemotePlugin {
             .add_editor_method("editor.types", read::types)
             .add_editor_method("editor.problems", read::problems)
             .add_deferred_editor_method("editor.picture", picture::start_picture)
+            .add_deferred_editor_method("editor.window.picture", picture::start_window_picture)
             .add_editor_problems(read::scene_problems)
             .refuse_remote_operation(
                 ToggleCommandPalette::ID,

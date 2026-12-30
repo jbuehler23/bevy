@@ -11,7 +11,8 @@ use std::{io::Cursor, time::Instant};
 use base64::{prelude::BASE64_STANDARD, Engine};
 use bevy_app::{App, Last};
 use bevy_asset::{
-    AssetServer, Assets, LoadState, RecursiveDependencyLoadState, ReflectHandle, UntypedAssetId,
+    AssetServer, Assets, Handle, LoadState, RecursiveDependencyLoadState, ReflectHandle,
+    UntypedAssetId,
 };
 use bevy_camera::{visibility::RenderLayers, Camera, Camera3d, ClearColorConfig, RenderTarget};
 use bevy_dev_tools::infinite_grid::{InfiniteGrid, InfiniteGridSettings};
@@ -35,6 +36,7 @@ use bevy_render::{
 use bevy_scene_document::{included_scenes, preview_of};
 use bevy_tasks::AsyncComputeTaskPool;
 use bevy_transform::components::Transform;
+use bevy_window::PrimaryWindow;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
@@ -98,15 +100,34 @@ impl Default for PictureParams {
     }
 }
 
-/// The camera of a picture that is being taken.
+#[derive(Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct WindowPictureParams {
+    /// The most seconds to wait for what is loading.
+    wait: f32,
+}
+
+impl Default for WindowPictureParams {
+    fn default() -> Self {
+        Self { wait: DEFAULT_WAIT }
+    }
+}
+
+/// What a picture shows.
+enum Subject {
+    /// The image a camera draws the scene to, which was in the active tab when the picture was asked
+    /// for.
+    Scene(Option<Entity>, Handle<Image>),
+    /// The main window with all that is in it.
+    Window(Entity),
+}
+
+/// A picture that is being taken. That of a scene is on its camera.
 #[derive(Component)]
 pub(super) struct Picture {
     responder: Option<BrpResponder>,
-    /// The scene in the active tab when the picture was asked for.
-    scene: Option<Entity>,
+    subject: Subject,
     slot: usize,
-    size: UVec2,
-    image: bevy_asset::Handle<Image>,
     until: Instant,
     frames: u32,
     settled: u32,
@@ -114,6 +135,22 @@ pub(super) struct Picture {
     /// The grid and the camera for the handles.
     parts: Vec<Entity>,
     capture: Option<(Entity, Instant)>,
+}
+
+impl Picture {
+    fn new(responder: BrpResponder, subject: Subject, slot: usize, wait: f32) -> Self {
+        Self {
+            responder: Some(responder),
+            subject,
+            slot,
+            until: Instant::now() + Duration::from_secs_f32(wait),
+            frames: 0,
+            settled: 0,
+            missing: Missing::default(),
+            parts: Vec::new(),
+            capture: None,
+        }
+    }
 }
 
 /// The files that are not in a picture.
@@ -144,16 +181,7 @@ fn spawn_picture(
 ) -> Result<(), (BrpResponder, BrpError)> {
     let checked = read_params(params).and_then(|params: PictureParams| {
         check_params(&params)?;
-        let mut taken = world.query::<&Picture>();
-        let taken = taken.iter(world).map(|picture| picture.slot);
-        let taken = taken.collect::<Vec<_>>();
-        let slot = (0..MOST_PICTURES).find(|slot| !taken.contains(slot));
-        if !world.contains_resource::<WaitingPipelines>() {
-            return Err(unavailable(
-                "This program has no renderer to take a picture",
-            ));
-        }
-        let slot = slot.ok_or_else(|| unavailable("Too many pictures are being taken already"))?;
+        let slot = free_slot(world)?;
         let view = scene_view(world);
         let transform = place(&params, view.transform)?;
         Ok((params, slot, view, transform))
@@ -217,20 +245,12 @@ fn spawn_picture(
     if params.outlines {
         layers = layers.with(OUTLINE_LAYER);
     }
+    let subject = Subject::Scene(scene, image);
     let mut camera = world.spawn((
         Name::new("Picture Camera"),
         Picture {
-            responder: Some(responder),
-            scene,
-            slot,
-            size: params.size,
-            image,
-            until: Instant::now() + Duration::from_secs_f32(params.wait),
-            frames: 0,
-            settled: 0,
-            missing: Missing::default(),
             parts,
-            capture: None,
+            ..Picture::new(responder, subject, slot, params.wait)
         },
         InspectorUi,
         Camera3d::default(),
@@ -250,6 +270,44 @@ fn spawn_picture(
     Ok(())
 }
 
+pub(super) fn start_window_picture(
+    In((params, responder)): In<(Option<Value>, BrpResponder)>,
+    world: &mut World,
+) {
+    let checked = read_params(params).and_then(|params: WindowPictureParams| {
+        check_wait(params.wait)?;
+        let slot = free_slot(world)?;
+        let mut windows = world.query_filtered::<Entity, With<PrimaryWindow>>();
+        let window = windows.single(world);
+        let window = window.map_err(|_| unavailable("The editor has no window"))?;
+        Ok((params, slot, window))
+    });
+    match checked {
+        Ok((params, slot, window)) => {
+            world.spawn((
+                Name::new("Window Picture"),
+                Picture::new(responder, Subject::Window(window), slot, params.wait),
+                InspectorUi,
+            ));
+        }
+        Err(error) => responder.respond(Err(error)),
+    }
+}
+
+/// A number that no other picture that is being taken has.
+fn free_slot(world: &mut World) -> BrpResult<usize> {
+    if !world.contains_resource::<WaitingPipelines>() {
+        return Err(unavailable(
+            "This program has no renderer to take a picture",
+        ));
+    }
+    let mut taken = world.query::<&Picture>();
+    let taken = taken.iter(world).map(|picture| picture.slot);
+    let taken = taken.collect::<Vec<_>>();
+    let slot = (0..MOST_PICTURES).find(|slot| !taken.contains(slot));
+    slot.ok_or_else(|| unavailable("Too many pictures are being taken already"))
+}
+
 fn check_params(params: &PictureParams) -> BrpResult<()> {
     let sides = 1..=LARGEST_SIDE;
     if !sides.contains(&params.size.x) || !sides.contains(&params.size.y) {
@@ -257,7 +315,11 @@ fn check_params(params: &PictureParams) -> BrpResult<()> {
             "`size` has to be a width and a height from 1 to {LARGEST_SIDE}"
         )));
     }
-    if !(0.0..=LONGEST_WAIT).contains(&params.wait) {
+    check_wait(params.wait)
+}
+
+fn check_wait(wait: f32) -> BrpResult<()> {
+    if !(0.0..=LONGEST_WAIT).contains(&wait) {
         return Err(invalid_params(format!(
             "`wait` has to be from 0 to {LONGEST_WAIT} seconds"
         )));
@@ -311,7 +373,7 @@ fn take_pictures(world: &mut World) {
             }
             continue;
         }
-        if picture.scene != scene {
+        if matches!(picture.subject, Subject::Scene(shown, _) if shown != scene) {
             let error =
                 "The scene was closed or another tab was selected before the picture was taken";
             answer(world, entity, Err(unavailable(error)));
@@ -325,9 +387,12 @@ fn take_pictures(world: &mut World) {
             continue;
         }
         picture.missing = missing.clone();
-        let image = picture.image.clone();
+        let screenshot = match &picture.subject {
+            Subject::Scene(_, image) => Screenshot::image(image.clone()),
+            Subject::Window(window) => Screenshot::window(*window),
+        };
         let capture = world
-            .spawn((Screenshot::image(image), InspectorUi))
+            .spawn((screenshot, InspectorUi))
             .observe(
                 move |captured: On<ScreenshotCaptured>, mut commands: Commands| {
                     let image = captured.image.clone();
@@ -345,7 +410,7 @@ fn send_picture(world: &mut World, entity: Entity, image: Image) {
         return;
     };
     let Missing { loading, failed } = core::mem::take(&mut picture.missing);
-    let size = picture.size;
+    let size = image.size();
     let is_complete = picture.settled >= SETTLED_FRAMES && failed.is_empty();
     let responder = picture.responder.take();
     remove_picture(world, entity);

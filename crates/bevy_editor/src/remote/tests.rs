@@ -21,7 +21,7 @@ use std::{
 use base64::{prelude::BASE64_STANDARD, Engine};
 use bevy_app::{App, AppExit, Update};
 use bevy_asset::{io::Reader, AssetApp, AssetLoader, AssetPlugin, LoadContext, RenderAssetUsages};
-use bevy_camera::visibility::RenderLayers;
+use bevy_camera::{visibility::RenderLayers, RenderTarget};
 use bevy_dev_tools::infinite_grid::InfiniteGrid;
 use bevy_ecs::{message::Messages, prelude::*};
 use bevy_gizmos::transform_gizmo::TransformGizmoAxis;
@@ -40,6 +40,7 @@ use bevy_scene_document::{open_scene, scene_text, SceneHistory};
 use bevy_text::EditableText;
 use bevy_transform::components::Transform;
 use bevy_ui_widgets::ModalDialog;
+use bevy_window::{PrimaryWindow, WindowRef};
 use bevy_world_serialization::{WorldAsset, WorldAssetRoot};
 use serde_json::{json, Value};
 
@@ -855,6 +856,48 @@ fn a_picture_waits_for_what_is_loading() {
     assert_eq!(world.query::<&Screenshot>().iter(world).count(), 0);
     assert_eq!(*world.get::<Transform>(camera).unwrap(), place);
     assert_eq!(editor.text(), placed);
+}
+
+#[test]
+fn a_picture_of_the_window_shows_the_main_window() {
+    let mut editor = drawn_editor();
+    let problem = message(editor.call("editor.window.picture", json!({ "size": [4, 2] })));
+    assert!(problem.contains("size"), "{problem}");
+    let problem = message(editor.call("editor.window.picture", json!({ "wait": 1000 })));
+    assert!(problem.contains("`wait`"), "{problem}");
+
+    let world = editor.app.world_mut();
+    let mut windows = world.query_filtered::<Entity, With<PrimaryWindow>>();
+    let window = windows.single(world).unwrap();
+    #[derive(Resource, Default)]
+    struct Drawn(Vec<Option<Entity>>);
+    world.init_resource::<Drawn>();
+    world.add_observer(
+        |added: On<Add<Screenshot>>, shots: Query<&Screenshot>, mut drawn: ResMut<Drawn>| {
+            let target = &shots.get(added.entity).unwrap().0;
+            drawn.0.push(match target {
+                RenderTarget::Window(WindowRef::Entity(window)) => Some(*window),
+                _ => None,
+            });
+        },
+    );
+    let picture = editor.call("editor.window.picture", json!({})).unwrap();
+    assert_eq!(editor.app.world().resource::<Drawn>().0, [Some(window)]);
+    assert_eq!(
+        (&picture["width"], &picture["height"]),
+        (&json!(4), &json!(2))
+    );
+    assert_eq!(picture["complete"], true);
+    assert!(picture["png"].is_string());
+    assert_eq!(pictures(&mut editor), 0);
+
+    editor
+        .app
+        .world_mut()
+        .entity_mut(window)
+        .remove::<PrimaryWindow>();
+    let problem = message(editor.call("editor.window.picture", json!({})));
+    assert!(problem.contains("no window"), "{problem}");
 }
 
 #[test]
