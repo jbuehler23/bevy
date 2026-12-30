@@ -24,7 +24,7 @@ use bevy_feathers::{
 };
 use bevy_inspector::{
     details_panel::{InspectorDetailsToolbar, COMPONENT_CONTEXT_MENU},
-    icons, open_palette_with, InspectorSelection,
+    icons, open_palette_with, InspectorSelection, PaletteChoices,
 };
 use bevy_operations::{
     menu::OperationContextMenuAppExt, palette::PaletteEntry, prelude::*, ui::RunOperation,
@@ -302,7 +302,7 @@ impl Operation for AddComponent {
                 let components = addable_components(world, entity).into_iter();
                 let entries = components.map(|component| component.entry(entity));
                 let entries = entries.collect();
-                open_palette_with(world, "Search components...", entries);
+                open_palette_with(world, PaletteChoices::new("Search components...", entries));
                 return OperationOutcome::Finished;
             };
             let name = component_name(world, key);

@@ -12,7 +12,8 @@
 //! and gives it to that entity when it closes. The palette also closes when the inspector is
 //! hidden.
 
-use alloc::{borrow::Cow, format, string::String, vec::Vec};
+use alloc::{format, string::String, sync::Arc, vec::Vec};
+use core::fmt;
 
 use bevy_app::{App, PostUpdate, Propagate, Update};
 use bevy_camera::visibility::Visibility;
@@ -25,7 +26,7 @@ use bevy_ecs::{
     hierarchy::{ChildOf, Children},
     name::Name,
     observer::On,
-    query::{Changed, Has, With},
+    query::{Added, Changed, Has, With},
     schedule::IntoScheduleConfigs,
     system::{Commands, InRef, Query, ResMut},
     template::template,
@@ -34,7 +35,10 @@ use bevy_ecs::{
 use bevy_feathers::{
     controls::{FeathersListRow, FeathersListView, FeathersTextInput, FeathersTextInputContainer},
     display::caption,
-    theme::{SurfaceLevel, ThemeBackgroundColor, ThemeBorderColor, ThemeContext, ThemeTextColor},
+    theme::{
+        SurfaceLevel, ThemeBackgroundColor, ThemeBorderColor, ThemeContext, ThemeTextColor,
+        ThemedText,
+    },
     tokens,
 };
 use bevy_fuzzy::FuzzyPattern;
@@ -48,13 +52,13 @@ use bevy_operations::{
     registry::Operations,
     run::{OperationsCommandsExt, OperationsWorldExt},
 };
-use bevy_picking::events::PointerPress;
+use bevy_picking::{events::PointerPress, Pickable};
 use bevy_scene::prelude::*;
 use bevy_text::{EditableText, EditableTextSystems, LineBreak, Placeholder, TextLayout};
 use bevy_ui::{
-    percent, px, vh, widget::Text, AlignItems, BorderRadius, BoxShadow, FlexDirection,
-    GlobalZIndex, InteractionDisabled, Node, Overflow, PositionType, ScrollIntoView,
-    ScrollIntoViewContainer, Selected, UiLayer, UiRect, UiSystems,
+    percent, px, vh, widget::Text, AlignItems, BorderRadius, BoxShadow, Display, FlexDirection,
+    GlobalZIndex, InteractionDisabled, JustifyContent, Node, Overflow, PositionType,
+    ScrollIntoView, ScrollIntoViewContainer, Selected, UiLayer, UiRect, UiSystems,
 };
 use bevy_ui_widgets::{popover::PopoverSide, ReselectListRow, ScrollArea, ValueChange};
 use bevy_window::Window;
@@ -71,24 +75,80 @@ use crate::{
 /// Above the overlay's dock and toolbar, which floating panels raise as they come to the front.
 const PALETTE_Z: i32 = 10_000;
 
+/// The most rows of the list. The rest is only counted.
+const MOST_ROWS: usize = 100;
+
+type FillPicture = Arc<dyn Fn(&mut World, Entity, &PaletteEntry) + Send + Sync>;
+type TypedEntry = Arc<dyn Fn(&str) -> Option<PaletteEntry> + Send + Sync>;
+
+/// What [`open_palette_with`] lets the user choose from.
+#[derive(Clone)]
+pub struct PaletteChoices {
+    placeholder: String,
+    entries: Vec<PaletteEntry>,
+    picture: Option<FillPicture>,
+    typed: Option<TypedEntry>,
+}
+
+impl PaletteChoices {
+    /// A list of `entries`. `placeholder` is the text in the empty search box.
+    pub fn new(placeholder: impl Into<String>, entries: Vec<PaletteEntry>) -> Self {
+        Self {
+            placeholder: placeholder.into(),
+            entries,
+            picture: None,
+            typed: None,
+        }
+    }
+
+    /// Shows a picture at the start of each row. `fill` gets the node for it and the entry.
+    pub fn with_pictures(
+        mut self,
+        fill: impl Fn(&mut World, Entity, &PaletteEntry) + Send + Sync + 'static,
+    ) -> Self {
+        self.picture = Some(Arc::new(fill));
+        self
+    }
+
+    /// Adds the entry that `entry` makes of the text in the search box at the end of the list.
+    pub fn with_typed(
+        mut self,
+        entry: impl Fn(&str) -> Option<PaletteEntry> + Send + Sync + 'static,
+    ) -> Self {
+        self.typed = Some(Arc::new(entry));
+        self
+    }
+}
+
+impl fmt::Debug for PaletteChoices {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PaletteChoices")
+            .field("placeholder", &self.placeholder)
+            .field("entries", &self.entries)
+            .finish_non_exhaustive()
+    }
+}
+
 /// The root of an open command palette, which covers the window and closes the palette when
 /// pressed.
 #[derive(Component)]
 pub(crate) struct CommandPalette {
     restore_focus: Option<Entity>,
     items: Vec<PaletteItem>,
+    picture: Option<FillPicture>,
+    typed: Option<TypedEntry>,
+    typed_item: Option<PaletteItem>,
     query: String,
     shown: Vec<usize>,
+    /// How many entries match besides those that are shown.
+    more: usize,
     highlight: Option<usize>,
     submit: bool,
 }
 
 struct PaletteItem {
-    label: String,
+    entry: PaletteEntry,
     description: String,
-    tooltip: Option<String>,
-    operation: Cow<'static, str>,
-    args: OperationArgs,
     available: bool,
     reason: Option<String>,
 }
@@ -97,9 +157,18 @@ struct PaletteItem {
 #[derive(Component, Clone, Default)]
 pub(crate) struct PaletteInput;
 
-/// The list of the command palette, with the indices of the items its rows show.
+/// The list of the command palette, with the indices of the items its rows show and the entry made of
+/// the text in the search box.
 #[derive(Component, Clone, Default)]
-pub(crate) struct PaletteList(Vec<usize>);
+pub(crate) struct PaletteList(Vec<usize>, Option<PaletteEntry>);
+
+/// The line below the list that counts the entries without a row.
+#[derive(Component, Clone, Default)]
+pub(crate) struct PaletteNote;
+
+/// The node for the picture of a row, by its position in the list.
+#[derive(Component, Clone, Copy, Default)]
+struct PalettePicture(usize);
 
 /// A row of the command palette, by its position in the list.
 #[derive(Component, Clone, Copy, Default)]
@@ -116,12 +185,27 @@ impl CommandPalette {
     fn filter(&mut self) {
         let pattern = FuzzyPattern::new(&self.query);
         let (available, unavailable): (Vec<usize>, Vec<usize>) = pattern
-            .rank(&self.items, |item| item.label.as_str())
+            .rank(&self.items, |item| item.entry.label.as_str())
             .into_iter()
             .map(|ranked| ranked.index)
             .partition(|&index| self.items[index].available);
         self.shown = available;
         self.shown.extend(unavailable);
+        self.more = self.shown.len().saturating_sub(MOST_ROWS);
+        self.shown.truncate(MOST_ROWS);
+        let typed = self.typed.as_ref();
+        self.typed_item = typed
+            .and_then(|typed| typed(self.query.trim()))
+            .filter(|entry| self.items.iter().all(|item| item.entry.args != entry.args))
+            .map(|entry| PaletteItem {
+                description: entry.description.clone().unwrap_or_default(),
+                entry,
+                available: true,
+                reason: None,
+            });
+        if self.typed_item.is_some() {
+            self.shown.push(self.items.len());
+        }
         self.highlight = (!self.shown.is_empty()).then_some(0);
     }
 
@@ -133,11 +217,13 @@ impl CommandPalette {
         self.highlight = Some((highlight as isize + delta).rem_euclid(len) as usize);
     }
 
+    fn item(&self, row: usize) -> Option<&PaletteItem> {
+        let index = *self.shown.get(row)?;
+        self.items.get(index).or(self.typed_item.as_ref())
+    }
+
     fn available_row(&self, row: usize) -> Option<&PaletteItem> {
-        self.shown
-            .get(row)
-            .map(|&index| &self.items[index])
-            .filter(|item| item.available)
+        self.item(row).filter(|item| item.available)
     }
 }
 
@@ -159,6 +245,7 @@ pub(crate) fn build(app: &mut App) {
             close_hidden_palette,
             keep_palette_focus.ambiguous_with_all(),
             sync_palette_rows,
+            fill_pictures,
         )
             .chain(),
     )
@@ -225,39 +312,36 @@ pub(crate) fn toggle_palette(_: InRef<OperationArgs>, world: &mut World) -> Oper
         None => {
             let mut entries = OperationPalette::list(world);
             entries.retain(|entry| entry.operation != ToggleCommandPalette::ID);
-            show_palette(world, "Search operations...", entries);
+            show_palette(world, PaletteChoices::new("Search operations...", entries));
         }
     }
     OperationOutcome::Finished
 }
 
-/// Opens the command palette with `entries` in place of the operations, to choose one of them.
-/// `placeholder` is the text in the empty search box.
-pub fn open_palette_with(world: &mut World, placeholder: &'static str, entries: Vec<PaletteEntry>) {
+/// Opens the command palette with `choices` in place of the operations, to choose one of them.
+pub fn open_palette_with(world: &mut World, choices: PaletteChoices) {
     let mut palettes = world.query::<(Entity, &CommandPalette)>();
     let open = palettes.iter(world).next();
     if let Some((root, restore_focus)) = open.map(|(root, open)| (root, open.restore_focus)) {
         close_palette(world, root, restore_focus);
     }
-    show_palette(world, placeholder, entries);
+    show_palette(world, choices);
 }
 
-fn show_palette(world: &mut World, placeholder: &'static str, entries: Vec<PaletteEntry>) {
+fn show_palette(world: &mut World, choices: PaletteChoices) {
     let mut items: Vec<PaletteItem> = {
         let operations = world.resource::<Operations>();
-        entries
+        choices
+            .entries
             .into_iter()
             .map(|entry| PaletteItem {
-                description: entry.description.unwrap_or_else(|| {
+                description: entry.description.clone().unwrap_or_else(|| {
                     operations
                         .get(&entry.operation)
                         .map(|info| info.description().into())
                         .unwrap_or_default()
                 }),
-                tooltip: entry.tooltip,
-                label: entry.label,
-                operation: entry.operation,
-                args: entry.args,
+                entry,
                 available: false,
                 reason: None,
             })
@@ -265,11 +349,11 @@ fn show_palette(world: &mut World, placeholder: &'static str, entries: Vec<Palet
     };
     for item in &mut items {
         item.available = world
-            .is_operation_available_with(&item.operation, item.args.clone())
+            .is_operation_available_with(&item.entry.operation, item.entry.args.clone())
             .unwrap_or(false);
         if !item.available {
             item.reason = world
-                .operation_unavailable_reason(&item.operation, item.args.clone())
+                .operation_unavailable_reason(&item.entry.operation, item.entry.args.clone())
                 .ok()
                 .flatten();
         }
@@ -277,13 +361,17 @@ fn show_palette(world: &mut World, placeholder: &'static str, entries: Vec<Palet
     let mut palette = CommandPalette {
         restore_focus: world.get_resource::<InputFocus>().and_then(InputFocus::get),
         items,
+        picture: choices.picture,
+        typed: choices.typed,
+        typed_item: None,
         query: String::new(),
         shown: Vec::new(),
+        more: 0,
         highlight: None,
         submit: false,
     };
     palette.filter();
-    match world.spawn_scene(palette_scene(placeholder)) {
+    match world.spawn_scene(palette_scene(choices.placeholder)) {
         Ok(mut root) => {
             root.insert(palette);
         }
@@ -313,10 +401,10 @@ fn run_row(commands: &mut Commands, root: Entity, palette: &CommandPalette, row:
         return;
     };
     queue_close(commands, root, palette.restore_focus);
-    commands.run_operation_by_id_with(item.operation.clone(), item.args.clone());
+    commands.run_operation_by_id_with(item.entry.operation.clone(), item.entry.args.clone());
 }
 
-fn palette_scene(placeholder: &'static str) -> impl Scene {
+fn palette_scene(placeholder: String) -> impl Scene {
     bsn! {
         Name::new("Command Palette")
         InspectorUi
@@ -365,7 +453,7 @@ fn palette_scene(placeholder: &'static str) -> impl Scene {
                     PaletteInput
                     @FeathersTextInput
                     AutoFocus
-                    template(move |_| Ok(Placeholder::new(placeholder)))
+                    template(move |_| Ok(Placeholder::new(placeholder.clone())))
                     on(palette_keys)
                 ]
                 --
@@ -376,25 +464,53 @@ fn palette_scene(placeholder: &'static str) -> impl Scene {
                 }
                 on(run_clicked_row)
                 on(run_reselected_row)
+                --
+                PaletteNote
+                Text("")
+                ThemeTextColor(tokens::TEXT_DIM)
+                Node {
+                    display: Display::None,
+                    padding: UiRect::horizontal(px(8)),
+                }
             ]
         ]
     }
 }
 
-fn palette_row(row: usize, item: &PaletteItem, highlighted: bool) -> impl Scene {
-    let label = item.label.clone();
+fn palette_row(
+    row: usize,
+    item: &PaletteItem,
+    highlighted: bool,
+    with_picture: bool,
+) -> impl Scene {
+    let label = item.entry.label.clone();
     let (description, color) = match &item.reason {
         Some(reason) if !item.available => (reason.clone(), tokens::TEXT_ACCENT),
         _ => (item.description.clone(), tokens::TEXT_DIM),
     };
-    let shortcut = OperationShortcut::new(item.operation.clone(), item.args.clone());
+    let shortcut = OperationShortcut::new(item.entry.operation.clone(), item.entry.args.clone());
     let disabled = (!item.available).then_some(bsn! { InteractionDisabled });
     let selected = highlighted.then_some(bsn! { Selected });
-    let tooltip = item.tooltip.clone().map(|text| {
+    let tooltip = item.entry.tooltip.clone().map(|text| {
         described_tooltip(PopoverSide::Right, move |_, _| TooltipParts {
             description: Some(text.clone()),
             ..Default::default()
         })
+    });
+    let picture = with_picture.then(|| {
+        bsn_list! {
+            PalettePicture(row)
+            ThemedText
+            Node {
+                width: px(28),
+                height: px(20),
+                flex_shrink: 0.0,
+                align_items: AlignItems::Center,
+                justify_content: JustifyContent::Center,
+                overflow: Overflow::clip(),
+            }
+            Pickable::IGNORE
+        }
     });
     bsn! {
         @FeathersListRow
@@ -406,6 +522,8 @@ fn palette_row(row: usize, item: &PaletteItem, highlighted: bool) -> impl Scene 
         @{selected}
         @{tooltip}
         Children [
+            {picture}
+            --
             @caption(label)
             Node {
                 flex_shrink: 0.0,
@@ -507,6 +625,7 @@ fn sync_palette_rows(
     mut lists: Query<(&mut PaletteList, &Children)>,
     scroll_areas: Query<(), With<ScrollArea>>,
     rows: Query<(Entity, &PaletteRow, Has<Selected>)>,
+    mut notes: Query<(&mut Node, &mut Text), With<PaletteNote>>,
     mut commands: Commands,
 ) {
     let (Ok(palette), Ok((mut list, children))) = (palettes.single(), lists.single_mut()) else {
@@ -515,7 +634,8 @@ fn sync_palette_rows(
     if !(palette.is_changed() || list.is_added()) {
         return;
     }
-    if list.0 != palette.shown {
+    let typed = palette.typed_item.as_ref().map(|item| &item.entry);
+    if list.0 != palette.shown || list.1.as_ref() != typed {
         let Some(inner) = children
             .iter()
             .copied()
@@ -524,18 +644,26 @@ fn sync_palette_rows(
             return;
         };
         list.0.clone_from(&palette.shown);
-        let scenes: Vec<_> = palette
-            .shown
-            .iter()
-            .enumerate()
-            .map(|(row, &index)| {
-                palette_row(row, &palette.items[index], palette.highlight == Some(row))
+        list.1 = typed.cloned();
+        let with_pictures = palette.picture.is_some();
+        let scenes: Vec<_> = (0..palette.shown.len())
+            .filter_map(|row| {
+                let is_highlighted = palette.highlight == Some(row);
+                let item = palette.item(row)?;
+                Some(palette_row(row, item, is_highlighted, with_pictures))
             })
             .collect();
         commands
             .entity(inner)
             .despawn_related::<Children>()
             .apply_scene(bsn! { Children [ {scenes} ] });
+        for (mut node, mut text) in &mut notes {
+            node.display = match palette.more {
+                0 => Display::None,
+                _ => Display::Flex,
+            };
+            text.0 = format!("{} more", palette.more);
+        }
         return;
     }
     for (entity, row, selected) in &rows {
@@ -548,6 +676,29 @@ fn sync_palette_rows(
             });
         } else if !highlighted && selected {
             commands.entity(entity).remove::<Selected>();
+        }
+    }
+}
+
+fn fill_pictures(
+    pictures: Query<(Entity, &PalettePicture), Added<PalettePicture>>,
+    palettes: Query<&CommandPalette>,
+    mut commands: Commands,
+) {
+    let Ok(palette) = palettes.single() else {
+        return;
+    };
+    let Some(fill) = &palette.picture else {
+        return;
+    };
+    for (node, picture) in &pictures {
+        if let Some(item) = palette.item(picture.0) {
+            let (fill, entry) = (fill.clone(), item.entry.clone());
+            commands.queue(move |world: &mut World| {
+                if world.get_entity(node).is_ok() {
+                    fill(world, node, &entry);
+                }
+            });
         }
     }
 }
@@ -618,7 +769,11 @@ fn close_on_press_outside(
 
 #[cfg(test)]
 mod tests {
-    use alloc::{string::ToString, vec::Vec};
+    use alloc::{
+        format,
+        string::{String, ToString},
+        vec::Vec,
+    };
 
     use bevy_app::App;
     use bevy_ecs::{observer::On, prelude::*};
@@ -645,7 +800,7 @@ mod tests {
     };
     use bevy_text::EditableText;
     use bevy_time::{Time, Virtual};
-    use bevy_ui::{widget::Text, InteractionDisabled, Node, Selected};
+    use bevy_ui::{widget::Text, Display, InteractionDisabled, Node, Selected};
     use bevy_window::{PrimaryWindow, Window, WindowRef};
 
     use bevy_feathers::{
@@ -656,7 +811,7 @@ mod tests {
 
     use bevy_scene::{bsn, WorldSceneExt};
 
-    use super::open_palette_with;
+    use super::{open_palette_with, PaletteChoices, PaletteNote, MOST_ROWS};
     use super::{CommandPalette, PaletteInput, PaletteRow};
     use crate::{
         operations::{ClosePanel, SetPresentation, StepTime, ToggleInspector},
@@ -840,13 +995,78 @@ mod tests {
             let entry = PaletteEntry::new(label, id);
             entry.with_description("A fruit")
         });
-        open_palette_with(app.world_mut(), "Search fruits...", entries.into());
+        open_palette_with(
+            app.world_mut(),
+            PaletteChoices::new("Search fruits...", entries.into()),
+        );
         app.update();
         assert!(palette(&mut app).is_some());
         assert_eq!(labels(&mut app), ["Pear", "Apple"]);
         let mut texts = app.world_mut().query::<&Text>();
         let is_shown = texts.iter(app.world()).any(|text| text.0 == "A fruit");
         assert!(is_shown);
+    }
+
+    #[test]
+    fn typed_text_becomes_the_last_entry_and_rows_show_their_picture() {
+        #[derive(Component)]
+        struct Picture(String);
+
+        let mut app = shown_app();
+        let id = ToggleInspector::ID;
+        let fruit = move |name: &str| {
+            let args = OperationArgs::new().with("name", name.to_string());
+            PaletteEntry::new(name, id).with_args(args)
+        };
+        let choices = PaletteChoices::new("Search fruits...", ["Pear", "Apple"].map(fruit).into())
+            .with_pictures(|world, node, entry| {
+                let picture = Picture(entry.label.clone());
+                world.entity_mut(node).insert(picture);
+            })
+            .with_typed(move |text| (!text.is_empty()).then(|| fruit(text)));
+        open_palette_with(app.world_mut(), choices);
+        app.update();
+        let pictures = |app: &mut App| {
+            let mut pictures = app.world_mut().query::<&Picture>();
+            let pictures = pictures.iter(app.world());
+            pictures
+                .map(|picture| picture.0.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(pictures(&mut app), ["Pear", "Apple"]);
+
+        for (text, expected) in [
+            ("App", &["Apple", "App"][..]),
+            ("Apple", &["Apple"]),
+            ("Plum", &["Plum"]),
+            ("Plums", &["Plums"]),
+        ] {
+            type_query(&mut app, text);
+            app.update();
+            assert_eq!(pictures(&mut app), expected, "{text}");
+        }
+    }
+
+    #[test]
+    fn a_long_list_counts_what_it_does_not_show() {
+        let mut app = shown_app();
+        let entry = |index: usize| PaletteEntry::new(format!("Fruit {index}"), ToggleInspector::ID);
+        let entries = (0..MOST_ROWS + 7).map(entry).collect();
+        open_palette_with(app.world_mut(), PaletteChoices::new("Search...", entries));
+        app.update();
+        assert_eq!(rows(&mut app).len(), MOST_ROWS);
+        let note = |app: &mut App| {
+            let mut notes = app
+                .world_mut()
+                .query_filtered::<(&Text, &Node), With<PaletteNote>>();
+            let (text, node) = notes.single(app.world()).unwrap();
+            (text.0.clone(), node.display)
+        };
+        assert_eq!(note(&mut app), ("7 more".into(), Display::Flex));
+        type_query(&mut app, "Fruit 106");
+        app.update();
+        assert_eq!(labels(&mut app), ["Fruit 106"]);
+        assert_eq!(note(&mut app).1, Display::None);
     }
 
     #[test]
@@ -857,7 +1077,10 @@ mod tests {
             PaletteEntry::new("Pear", id).with_tooltip("Grows on trees"),
             PaletteEntry::new("Apple", id),
         ];
-        open_palette_with(app.world_mut(), "Search fruits...", entries.into());
+        open_palette_with(
+            app.world_mut(),
+            PaletteChoices::new("Search fruits...", entries.into()),
+        );
         app.update();
         let world = app.world_mut();
         let mut rows = world.query::<(&PaletteRow, Option<&FeathersTooltipContent>)>();
