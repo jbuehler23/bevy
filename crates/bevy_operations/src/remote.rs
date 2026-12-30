@@ -242,15 +242,23 @@ pub fn read_args(
                 "The parameter `{name}` of `{id}` is wrong: {problem}"
             ))
         };
-        let value: Box<dyn PartialReflect> = if param.type_info().is::<OpaqueJson>() {
-            Box::new(OpaqueJson(Some(json.clone())))
-        } else if param.type_info().is::<Entity>() {
+        let entity = |json: &Value| {
             let entity = json.as_str().and_then(|text| text.parse::<Entity>().ok());
-            Box::new(entity.ok_or_else(|| {
+            entity.ok_or_else(|| {
                 wrong(format!(
                     "Expected the id of an entity such as \"12v0\", not {json}"
                 ))
-            })?)
+            })
+        };
+        let value: Box<dyn PartialReflect> = if param.type_info().is::<OpaqueJson>() {
+            Box::new(OpaqueJson(Some(json.clone())))
+        } else if param.type_info().is::<Entity>() {
+            Box::new(entity(json)?)
+        } else if param.type_info().is::<Vec<Entity>>() {
+            let entities = json
+                .as_array()
+                .ok_or_else(|| wrong(format!("Expected a list of entities, not {json}")))?;
+            Box::new(entities.iter().map(entity).collect::<BrpResult<Vec<_>>>()?)
         } else {
             JsonReader::new(&registry)
                 .read(param.type_info().type_id(), json)
@@ -435,6 +443,43 @@ mod tests {
             json!({ "operation": "test.place", "parameters": { "at": { "x": 3 }, "below": null } }),
         );
         assert_eq!(answer.unwrap(), json!({ "value": [3.0, false, null] }));
+    }
+
+    struct Count;
+
+    impl Operation for Count {
+        const ID: &'static str = "test.count";
+        const LABEL: &'static str = "Count";
+        const PARAMETERS: &'static [OperationParam] = &[OperationParam::new::<Vec<Entity>>(
+            "entities",
+            "What to count",
+        )];
+
+        fn system() -> OperationSystem {
+            OperationSystem::new(
+                |InRef(args): InRef<OperationArgs>, mut reply: ResMut<OperationReply>| {
+                    reply.set_value(args.required::<Vec<Entity>>("entities").len());
+                    OperationOutcome::Finished
+                },
+            )
+        }
+    }
+
+    #[test]
+    fn a_list_of_entities_is_given_as_their_ids() {
+        let mut app = app();
+        app.register_operation::<Count>();
+        let mut count = |entities: Value| {
+            let parameters = json!({ "entities": entities });
+            let params = json!({ "operation": "test.count", "parameters": parameters });
+            run(&mut app, params).map(|mut answer| answer["value"].take())
+        };
+        assert_eq!(count(json!([])).unwrap(), 0);
+        assert_eq!(count(json!(["7v1", "8v0"])).unwrap(), 2);
+        for wrong in [json!("7v1"), json!(["7v1", 8]), json!([["7v1"]])] {
+            let error = count(wrong).unwrap_err();
+            assert_eq!(error.code, error_codes::INVALID_PARAMS, "{error:?}");
+        }
     }
 
     #[test]
