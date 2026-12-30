@@ -908,6 +908,7 @@ fn a_picture_names_the_models_that_do_not_exist() {
         failed.keys().any(|path| path.contains("models/gone.glb")),
         "{failed:?}"
     );
+    assert_eq!(picture["complete"], false);
     assert_eq!(picture["still_loading"], json!([]));
 }
 
@@ -1012,6 +1013,71 @@ fn a_server_of_the_app_does_not_answer_for_the_editor() {
     for method in ["editor.status", "operations.list"] {
         let problem = message(editor.call(method, json!({})));
         assert!(problem.contains(method), "{problem}");
+    }
+}
+
+fn pictures(editor: &mut Editor) -> usize {
+    let world = editor.app.world_mut();
+    let mut pictures = world.query_filtered::<(), Or<(With<Picture>, With<Screenshot>)>>();
+    let count = pictures.iter(world).count();
+    let mut grids = world.query_filtered::<&Name, With<InfiniteGrid>>();
+    let grids = grids
+        .iter(world)
+        .filter(|name| name.as_str() == "Picture Grid");
+    count + grids.count()
+}
+
+fn wait_for_picture(editor: &mut Editor) {
+    let started = Instant::now();
+    while pictures(editor) == 0 {
+        assert!(started.elapsed() < Duration::from_secs(20));
+        editor.app.update();
+    }
+}
+
+#[test]
+fn a_picture_for_a_client_that_hung_up_is_not_taken() {
+    let mut editor = drawn_editor();
+    let waiting = editor.app.world().resource::<WaitingPipelines>().clone();
+    waiting.0.store(1, Ordering::Relaxed);
+    let body = json!({ "jsonrpc": "2.0", "id": 1, "method": "editor.picture",
+        "params": { "wait": 60, "grid": true } })
+    .to_string();
+    let address = editor.address().url.replace("http://", "");
+    let mut stream = TcpStream::connect(address).unwrap();
+    let length = body.len();
+    let headers = editor.headers();
+    let request = format!("POST / HTTP/1.1\r\nContent-Length: {length}\r\n{headers}\r\n{body}");
+    stream.write_all(request.as_bytes()).unwrap();
+    wait_for_picture(&mut editor);
+    drop(stream);
+    let started = Instant::now();
+    while pictures(&mut editor) > 0 {
+        assert!(started.elapsed() < Duration::from_secs(5));
+        editor.app.update();
+        thread::sleep(Duration::from_millis(1));
+    }
+}
+
+#[test]
+fn a_picture_of_a_scene_that_is_no_longer_shown_is_an_error() {
+    let mut editor = drawn_editor();
+    let hall = open(&mut editor.app, "#Hall\n", "hall.bsn");
+    let waiting = editor.app.world().resource::<WaitingPipelines>().clone();
+    waiting.0.store(1, Ordering::Relaxed);
+    for (operation, document) in [("document.show", editor.room), ("document.close", hall)] {
+        let client = editor.start("editor.picture", json!({ "wait": 20, "grid": true }));
+        wait_for_picture(&mut editor);
+        editor
+            .run(operation, json!({ "document": document }))
+            .unwrap();
+        editor.app.update();
+        waiting.0.store(0, Ordering::Relaxed);
+        let answer = editor.finish_call(client);
+        waiting.0.store(1, Ordering::Relaxed);
+        assert!(message(answer).contains("scene"));
+        assert_eq!(pictures(&mut editor), 0);
+        activate_document(editor.app.world_mut(), hall);
     }
 }
 

@@ -108,6 +108,8 @@ pub(super) struct WaitingPipelines(pub(super) Arc<AtomicUsize>);
 #[derive(Component)]
 pub(super) struct Picture {
     responder: Option<BrpResponder>,
+    /// The scene in the active tab when the picture was asked for.
+    scene: Option<Entity>,
     slot: usize,
     size: UVec2,
     image: bevy_asset::Handle<Image>,
@@ -178,6 +180,7 @@ fn spawn_picture(
         Err(error) => return Err((responder, error)),
     };
 
+    let scene = active_scene(world);
     let format = TextureFormat::Bgra8UnormSrgb;
     let image = Image::new_target_texture(params.size.x, params.size.y, format, None);
     let image = world.resource_mut::<Assets<Image>>().add(image);
@@ -235,6 +238,7 @@ fn spawn_picture(
         Name::new("Picture Camera"),
         Picture {
             responder: Some(responder),
+            scene,
             slot,
             size: params.size,
             image,
@@ -299,6 +303,7 @@ fn take_pictures(world: &mut World) {
     let mut pictures = world.query_filtered::<Entity, With<Picture>>();
     let pictures = pictures.iter(world).collect::<Vec<_>>();
     let missing = find_missing(world);
+    let scene = active_scene(world);
     let waiting = world.get_resource::<WaitingPipelines>();
     let waiting = waiting.map_or(0, |waiting| waiting.0.load(Ordering::Relaxed));
     let now = Instant::now();
@@ -318,6 +323,12 @@ fn take_pictures(world: &mut World) {
                     "The renderer returned no picture. Is the window hidden or the screen off?";
                 answer(world, entity, Err(unavailable(error)));
             }
+            continue;
+        }
+        if picture.scene != scene {
+            let error =
+                "The scene was closed or another tab was selected before the picture was taken";
+            answer(world, entity, Err(unavailable(error)));
             continue;
         }
         let is_settled = missing.loading.is_empty() && waiting == 0;
@@ -349,7 +360,7 @@ fn send_picture(world: &mut World, entity: Entity, image: Image) {
     };
     let Missing { loading, failed } = core::mem::take(&mut picture.missing);
     let size = picture.size;
-    let is_complete = picture.settled >= SETTLED_FRAMES;
+    let is_complete = picture.settled >= SETTLED_FRAMES && failed.is_empty();
     let responder = picture.responder.take();
     remove_picture(world, entity);
     let Some(responder) = responder else {
