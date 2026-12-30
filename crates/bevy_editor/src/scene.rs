@@ -31,8 +31,8 @@ use bevy_input::{
 use bevy_input_focus::{FocusLost, FocusedInput, InputFocus};
 use bevy_inspector::{
     details_panel::{
-        sync_details_panel, DetailsPanelSync, FieldEdit, FieldMarkEdit, FieldValue, InspectorField,
-        ItemChange, ItemEdit,
+        sync_details_panel, DetailsPanelSync, DetailsShownItems, FieldEdit, FieldMarkEdit,
+        FieldValue, InspectorField, ItemChange, ItemEdit,
     },
     entity_tree::{sync_entity_tree, EntityTreeSync, VisibilityEdit},
     icons, ComponentIcon, ComponentIconsAppExt, InspectorComponents, InspectorDetails,
@@ -43,9 +43,9 @@ use bevy_operations::operation::Operation;
 use bevy_reflect::TypePath;
 use bevy_scene_document::{
     add_scene_component, component_of, edit_component, edit_scene, end_scene_gesture,
-    rename_scene_entity, reset_scene_field, scene_root, start_scene_field, PreviewOf, PreviewScene,
-    SceneComponent, SceneDocument, SceneDocumentPlugin, SceneEdit, SceneNode, ScenePreviews,
-    SceneProblems, SceneSelection, SceneTypes,
+    rename_scene_entity, reset_scene_field, restore_scene_gesture, scene_root, start_scene_field,
+    PreviewOf, PreviewScene, SceneComponent, SceneDocument, SceneDocumentPlugin, SceneEdit,
+    SceneNode, ScenePreviews, SceneProblems, SceneSelection, SceneTypes,
 };
 use bevy_text::EditableTextSystems;
 use bevy_time::{Real, Time};
@@ -352,6 +352,7 @@ type SceneChanged = Or<(
 fn show_scene_details(
     world: &World,
     types: Option<Res<SceneTypes>>,
+    shown: Option<Res<DetailsShownItems>>,
     changed: Query<Entity, SceneChanged>,
     details: Query<Entity, With<InspectorDetails>>,
     nodes: Query<(), With<SceneNode>>,
@@ -369,7 +370,7 @@ fn show_scene_details(
     let is_read = sync.is_none_or(|sync| sync.is_due(delta));
     outdated.extend(&changed);
     outdated.retain(|entity| selected.contains(entity));
-    if types_changed {
+    if types_changed || shown.is_some_and(|shown| shown.is_changed()) {
         outdated.extend(&selected);
     }
     for &entity in &selected {
@@ -397,6 +398,13 @@ fn edit_field(edit: On<FieldEdit>, nodes: Query<(), With<SceneNode>>, mut comman
         let entities = edited_entities(world, edit.entity, others, &edit.component);
         let label = field_label(world, &edit, &entities);
         let gesture = format!("{}.{}", edit.component, edit.path);
+        if edit.is_at_start {
+            restore_scene_gesture(world, edit.entity, &gesture);
+            if edit.is_final {
+                end_gesture(world);
+            }
+            return;
+        }
         let step = SceneEdit::new(label).in_gesture(edit.entity, gesture);
         let result = edit_scene(world, edit.entity, step, |world| {
             let entities = entities.into_iter().collect::<EntityHashSet>();

@@ -1432,10 +1432,15 @@ pub(crate) mod tests {
             ],
         );
         let names = |entity| -> Vec<String> {
-            crate::details_panel::inspect_components(mirrored(&world), Some(entity), false)
-                .into_iter()
-                .map(|component| component.name)
-                .collect()
+            crate::details_panel::inspect_components(
+                mirrored(&world),
+                Some(entity),
+                false,
+                &crate::details_panel::DetailsShownItems::default(),
+            )
+            .into_iter()
+            .map(|component| component.name)
+            .collect()
         };
         assert_eq!(
             names(InspectableEntity::new(parent, InspectorSource::Local)),

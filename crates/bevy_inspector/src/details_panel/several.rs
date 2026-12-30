@@ -1,19 +1,24 @@
 //! Showing and editing the fields of several selected entities at once.
 
-use alloc::{borrow::Cow, string::ToString, vec::Vec};
+use alloc::{borrow::Cow, format, string::ToString, vec::Vec};
 
 use bevy_ecs::{
-    component::{ComponentId, ComponentInfo},
+    component::{Component, ComponentId, ComponentInfo},
     entity::Entity,
+    lifecycle::Remove,
+    observer::On,
     reflect::{AppTypeRegistry, ReflectComponent},
+    system::Commands,
     world::World,
 };
+use bevy_feathers::controls::{HardLimit, NumberInputShift};
 use bevy_math::{BVec3, DVec3};
 use bevy_reflect::TypeRegistry;
+use bevy_ui_widgets::NumericValue;
 
 use super::{
-    edit::same_value, rotation::shown_angle, walk::field_entries, ComponentDetails, ComponentKey,
-    DetailsIndex, FieldEntry, FieldMark, FieldValue, OtherAngles,
+    edit::same_value, rotation::shown_angle, ComponentDetails, ComponentKey, DetailsIndex,
+    DetailsShownItems, FieldEdit, FieldEntry, FieldMark, FieldValue, OtherAngles,
 };
 use crate::{
     InspectableEntity, InspectorAlsoSelected, InspectorDetails, InspectorSelection, InspectorSource,
@@ -150,6 +155,7 @@ pub(super) fn compare_with(
     world: &World,
     others: &[Entity],
     local: bool,
+    shown: &DetailsShownItems,
     components: &mut Vec<ComponentDetails>,
 ) -> OtherAngles {
     let mut angles = OtherAngles::default();
@@ -172,7 +178,16 @@ pub(super) fn compare_with(
                 }
                 None => component
                     .id
-                    .and_then(|id| rows_of(world, &registry, other, id, local))
+                    .and_then(|id| {
+                        rows_of(
+                            world,
+                            &registry,
+                            other,
+                            (&component.key.0, id),
+                            local,
+                            shown,
+                        )
+                    })
                     .map(Cow::Owned),
             };
             let Some(rows) = rows else {
@@ -191,13 +206,14 @@ pub(super) fn compare_with(
     angles
 }
 
-/// The rows of the component `id` of `entity`, or `None` if it does not have the component.
+/// The rows of the component `id` with the key `key` of `entity`, or `None` if it does not have the component.
 fn rows_of(
     world: &World,
     registry: &TypeRegistry,
     entity: Entity,
-    id: ComponentId,
+    (key, id): (&str, ComponentId),
     local: bool,
+    shown: &DetailsShownItems,
 ) -> Option<Vec<FieldEntry>> {
     let entity = world.get_entity(entity).ok()?;
     if !entity.contains_id(id) {
@@ -208,13 +224,144 @@ fn rows_of(
         .and_then(ComponentInfo::type_id)
         .and_then(|ty| registry.get_type_data::<ReflectComponent>(ty));
     let value = reflect.and_then(|reflect| reflect.reflect(entity));
-    let rows = value.map(|value| field_entries(value.as_partial_reflect(), registry));
+    let rows = value.map(|value| shown.field_entries(key, value.as_partial_reflect(), registry));
     let rows = rows.unwrap_or_default();
     let is_editable = local && info.is_some_and(ComponentInfo::mutable);
     Some(match is_editable {
         true => rows,
         false => rows.into_iter().map(FieldEntry::into_read_only).collect(),
     })
+}
+
+/// The value that the field at `path` of `entity` has in the local world.
+fn value_of(world: &World, entity: Entity, component: &str, path: &str) -> Option<FieldValue> {
+    let find = |rows: &[FieldEntry]| {
+        let row = rows.iter().find(|row| row.path == path)?;
+        Some(row.value.clone())
+    };
+    if let Some(details) = world.get::<InspectorDetails>(entity) {
+        let mut groups = details.0.iter().filter(|group| &*group.key.0 == component);
+        return groups.find_map(|group| find(&group.fields));
+    }
+    let registry = world.get_resource::<AppTypeRegistry>()?.read();
+    let ty = registry.get_with_type_path(component)?.type_id();
+    let id = world.components().get_id(ty)?;
+    let shown = world.resource::<DetailsShownItems>();
+    find(&rows_of(
+        world,
+        &registry,
+        entity,
+        (component, id),
+        true,
+        shown,
+    )?)
+}
+
+/// The values from before the number input this is on was dragged.
+#[derive(Component, Clone)]
+pub(super) struct ValuesBefore {
+    own: FieldValue,
+    others: Vec<(Entity, FieldValue)>,
+}
+
+pub(super) fn forget_values_before(shift: On<Remove<NumberInputShift>>, mut commands: Commands) {
+    commands.entity(shift.entity).try_remove::<ValuesBefore>();
+}
+
+/// Moves the value of each other entity in `edit` by the `shift` of the number input `widget`. The entity
+/// of the edit had the value `own` before the last change.
+pub(super) fn shift_values(
+    world: &mut World,
+    widget: Entity,
+    axis: Option<usize>,
+    shift: NumberInputShift,
+    own: FieldValue,
+    edit: &mut FieldEdit,
+) {
+    let before = world.get::<ValuesBefore>(widget).cloned();
+    let before = before.unwrap_or_else(|| {
+        let index = world.resource::<DetailsIndex>();
+        let key = (
+            ComponentKey::from(edit.component.as_str()),
+            edit.path.clone(),
+        );
+        let others = match (&own, index.angles.get(&key)) {
+            (FieldValue::Rotation(_), angles) => {
+                let angles = angles.into_iter().flatten();
+                angles
+                    .map(|(entity, angles)| (*entity, FieldValue::Rotation(*angles)))
+                    .collect()
+            }
+            _ => {
+                let others = index.others.iter();
+                others
+                    .filter_map(|entity| {
+                        let value = value_of(world, *entity, &edit.component, &edit.path)?;
+                        Some((*entity, value))
+                    })
+                    .collect()
+            }
+        };
+        let before = ValuesBefore { own, others };
+        if let Ok(mut widget) = world.get_entity_mut(widget) {
+            widget.insert(before.clone());
+        }
+        before
+    });
+
+    edit.is_at_start = shift.by == 0.0;
+    if edit.is_at_start {
+        edit.value = before.own;
+        edit.others = before.others;
+    } else {
+        let limit = world.get::<HardLimit>(widget);
+        let others = before.others.into_iter();
+        edit.others = others
+            .filter_map(|(entity, value)| {
+                let value = match (value, axis) {
+                    (FieldValue::Rotation(mut angles), Some(axis)) => {
+                        angles[axis] = shown_angle(angles[axis] + shift.by);
+                        FieldValue::Rotation(angles)
+                    }
+                    (value, _) if value == before.own => edit.value.clone(),
+                    (FieldValue::Number(number), _) => {
+                        let number = shifted(number, shift.by);
+                        FieldValue::Number(limit.map_or(number, |limit| limit.0.clamp(number)))
+                    }
+                    _ => return None,
+                };
+                Some((entity, value))
+            })
+            .collect();
+    }
+
+    let key = (
+        ComponentKey::from(edit.component.as_str()),
+        edit.path.clone(),
+    );
+    let mut index = world.resource_mut::<DetailsIndex>();
+    let angles = index.angles.get_mut(&key).into_iter().flatten();
+    for ((_, known), (_, value)) in angles.zip(&edit.others) {
+        if let FieldValue::Rotation(angles) = value {
+            *known = *angles;
+        }
+    }
+}
+
+/// Adds `by` to `value`, in the digits that are shown for a number.
+fn shifted(value: NumericValue, by: f64) -> NumericValue {
+    match value {
+        NumericValue::I32(value) => NumericValue::I32(value.saturating_add(by as i32)),
+        NumericValue::I64(value) => NumericValue::I64(value.saturating_add(by as i64)),
+        NumericValue::F32(shown) => {
+            let shown = shown.to_string().parse().unwrap_or(f64::from(shown));
+            NumericValue::F32((shown + by) as f32)
+        }
+        NumericValue::F64(value) => {
+            let sum = value + by;
+            NumericValue::F64(format!("{sum:.13e}").parse().unwrap_or(sum))
+        }
+    }
 }
 
 impl DetailsIndex {

@@ -10,7 +10,7 @@ use bevy_input::keyboard::Key;
 use bevy_input_focus::{FocusCause, InputFocus};
 use bevy_inspector::row_drag::{EntityRowDropped, EntityRowPlace};
 use bevy_light::{DirectionalLight, PointLight, RectLight, SpotLight};
-use bevy_math::{Quat, Vec2};
+use bevy_math::{DVec3, Quat, Vec2};
 use bevy_operations::{
     args::OperationArgs,
     operation::{Operation, OperationOutcome},
@@ -289,6 +289,56 @@ fn a_drag_of_several_that_is_cut_off_is_one_step_with_all_of_them() {
     app.world_mut().despawn(a);
     release_handles(&mut app);
     assert!(text(&app, room).contains("x: 7.0"));
+}
+
+#[test]
+fn a_dragged_number_moves_each_entity_in_one_step_and_back_to_where_it_was() {
+    let (mut app, room) = room_app();
+    let [a, b, turned] = named(&app, room, ["A", "B", "Turned"]);
+    select_all(&mut app, &[a, b, turned]);
+    let drag = |app: &mut App, path: &str, values: [FieldValue; 3], is_at_start, is_final| {
+        let [own, first, second] = values;
+        app.world_mut().trigger(FieldEdit {
+            entity: turned,
+            source: InspectorSource::Local,
+            component: Transform::type_path().into(),
+            path: path.into(),
+            value: own,
+            others: vec![(a, first), (b, second)],
+            is_at_start,
+            is_final,
+        });
+        app.update();
+    };
+    let x = |values: [f32; 3]| values.map(|x| FieldValue::Number(NumericValue::F32(x)));
+    drag(&mut app, "translation.x", x([1.0, 1.0, 3.0]), false, false);
+    drag(&mut app, "translation.x", x([0.0, 0.0, 2.0]), true, false);
+    assert_eq!(text(&app, room), ROOM);
+    drag(&mut app, "translation.x", x([2.0, 2.0, 4.0]), false, false);
+    drag(&mut app, "translation.x", x([3.0, 3.0, 5.0]), false, true);
+    assert_eq!(steps(&app, room).len(), 1);
+    let moved = [a, b, turned].map(|entity| {
+        let preview = preview_of(app.world(), entity).unwrap();
+        app.world().get::<Transform>(preview).unwrap().translation.x
+    });
+    assert_eq!(moved, [3.0, 5.0, 3.0]);
+    undo(&mut app);
+    assert_eq!(text(&app, room), ROOM);
+
+    let turn = |y: [f64; 3]| y.map(|y| FieldValue::Rotation(DVec3::new(0.0, y, 0.0)));
+    drag(
+        &mut app,
+        "rotation",
+        turn([100.0, 10.0, 10.0]),
+        false,
+        false,
+    );
+    assert_ne!(text(&app, room), ROOM);
+    drag(&mut app, "rotation", turn([90.0, 0.0, 0.0]), true, true);
+    assert_eq!(text(&app, room), ROOM);
+    assert!(steps(&app, room).is_empty());
+    let history = app.world().get::<SceneHistory>(room).unwrap();
+    assert!(!history.is_unsaved());
 }
 
 #[test]

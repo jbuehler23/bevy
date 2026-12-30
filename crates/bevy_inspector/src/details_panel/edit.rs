@@ -1,10 +1,11 @@
 //! Field edits from the details panel widgets, and writing them into the inspected entity.
 
-use core::any::Any;
+use core::{any::Any, mem};
 
 use alloc::{
     borrow::Cow,
     string::{String, ToString},
+    vec::Vec,
 };
 
 use bevy_asset::{AssetPath, AssetServer};
@@ -22,7 +23,7 @@ use bevy_ecs::{
     system::{Commands, Query, ResMut},
     world::World,
 };
-use bevy_feathers::controls::OptionIndex;
+use bevy_feathers::controls::{NumberInputShift, OptionIndex};
 use bevy_input::{
     keyboard::{KeyCode, KeyboardInput},
     ButtonState,
@@ -46,6 +47,8 @@ use super::{
     asset::{asset_of, write_asset},
     rotation::{angles_of, same_angles, shown_angle, write_angles},
     rows::{color_to_hex, replace_text, show_value},
+    several::shift_values,
+    shown::Shown,
     sync::refresh_details_panel,
     ticks::record_inspector_write,
     types::FieldType,
@@ -69,14 +72,16 @@ pub(super) fn emit_field_edit(
     index: &mut DetailsIndex,
     commands: &mut Commands,
 ) {
-    emit_edit(widget, is_final, None, value, fields, index, commands);
+    emit_edit(widget, is_final, None, None, value, fields, index, commands);
 }
 
-/// Like [`emit_field_edit`], for only the angle around `axis` of a rotation.
+/// Like [`emit_field_edit`], for only the angle around `axis` of a rotation. With a `shift`, the value of
+/// each entity is moved by it.
 fn emit_edit(
     widget: Entity,
     is_final: bool,
     axis: Option<usize>,
+    shift: Option<NumberInputShift>,
     value: impl FnOnce(&FieldWidget) -> Option<FieldValue>,
     fields: &Query<&InspectorField>,
     index: &mut DetailsIndex,
@@ -98,23 +103,35 @@ fn emit_edit(
         return;
     };
 
-    stored.value = value.clone();
-    stored.mixed = match axis {
-        Some(axis) => stored.mixed.without_angle(axis),
-        None => FieldMixed::No,
-    };
+    let before = mem::replace(&mut stored.value, value.clone());
+    if shift.is_none() {
+        stored.mixed = match axis {
+            Some(axis) => stored.mixed.without_angle(axis),
+            None => FieldMixed::No,
+        };
+    }
     let displayed = stored.clone();
     commands.queue(move |world: &mut World| show_value(world, &displayed));
-    let others = index.values_for_others(&field.component, &field.path, &value, axis);
-    commands.trigger(FieldEdit {
+    let mut edit = FieldEdit {
         entity: selection.entity,
         source: selection.source,
         component: field.component.0.to_string(),
         path: field.path.clone(),
         value,
-        others,
+        others: Vec::new(),
+        is_at_start: false,
         is_final,
-    });
+    };
+    match shift {
+        Some(shift) => commands.queue(move |world: &mut World| {
+            shift_values(world, widget, axis, shift, before, &mut edit);
+            world.trigger(edit);
+        }),
+        None => {
+            edit.others = index.values_for_others(&field.component, &field.path, &edit.value, axis);
+            commands.trigger(edit);
+        }
+    }
 }
 
 /// Observer that turns a details panel checkbox change into a [`FieldEdit`].
@@ -142,6 +159,7 @@ macro_rules! number_changed_observer {
             change: On<ValueChange<$number>>,
             fields: Query<&InspectorField>,
             angles: Query<&InspectorAngle>,
+            shifts: Query<&NumberInputShift>,
             mut index: ResMut<DetailsIndex>,
             mut commands: Commands,
         ) {
@@ -151,6 +169,7 @@ macro_rules! number_changed_observer {
                 change.source,
                 change.is_final,
                 axis,
+                shifts.get(change.source).ok().copied(),
                 |current| match (&current.value, axis) {
                     (FieldValue::Rotation(angles), Some(axis)) => {
                         Some(FieldValue::Rotation(with_angle(*angles, axis, value)))
@@ -654,7 +673,7 @@ pub(super) fn field_annotations(
     path: &str,
     ty: FieldType<'_>,
 ) -> FieldAnnotations {
-    let Some(entry) = walk_entries(target, ty, Some(path)).pop() else {
+    let Some(entry) = walk_entries(target, ty, Shown::To(path)).pop() else {
         return FieldAnnotations::default();
     };
     if entry.path == path {

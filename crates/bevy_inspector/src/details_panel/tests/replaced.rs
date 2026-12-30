@@ -22,7 +22,8 @@ fn an_entity_can_replace_its_details() {
     }]);
     let entity = app.world_mut().spawn((details, Subject::default())).id();
     let selection = Some(InspectableEntity::new(entity, InspectorSource::Local));
-    let components = inspect_components(app.world(), selection, true);
+    let components =
+        inspect_components(app.world(), selection, true, &DetailsShownItems::default());
     assert_eq!(components.len(), 1);
     assert_eq!(components[0].fields, fields);
 

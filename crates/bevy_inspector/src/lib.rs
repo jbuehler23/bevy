@@ -97,10 +97,10 @@ use bevy_ui_widgets::{AlsoSelectedTreeItems, DockSystems, SelectedTreeItem};
 use crate::column_split::ColumnSplitPlugin;
 pub use crate::component_icons::{ComponentIcon, ComponentIcons, ComponentIconsAppExt};
 use crate::details_panel::{
-    apply_field_edit, apply_item_edit, record_tick_time, show_selection_count, store_column_splits,
-    sync_details_filter_input, sync_details_panel, DetailsCollapsed, DetailsColumnSplits,
-    DetailsFilter, DetailsFilterState, DetailsIndex, DetailsPanelSync, InspectorDetailsBody,
-    InspectorHiddenComponents, TickLog,
+    apply_field_edit, apply_item_edit, record_tick_time, scroll_to_shown_item,
+    show_selection_count, store_column_splits, sync_details_filter_input, sync_details_panel,
+    DetailsCollapsed, DetailsColumnSplits, DetailsFilter, DetailsFilterState, DetailsIndex,
+    DetailsPanelSync, DetailsShownItems, InspectorDetailsBody, InspectorHiddenComponents, TickLog,
 };
 use crate::entity_tree::{
     reveal_in_tree, sync_entity_tree, sync_entity_tree_filter_input, update_tree_guides,
@@ -568,6 +568,7 @@ impl Plugin for InspectorPlugin {
             .init_resource::<DetailsFilter>()
             .init_resource::<DetailsFilterState>()
             .init_resource::<DetailsPanelSync>()
+            .init_resource::<DetailsShownItems>()
             .init_resource::<InspectorHiddenComponents>()
             .init_resource::<TickLog>()
             .init_resource::<InspectorSettings>()
@@ -616,7 +617,9 @@ impl Plugin for InspectorPlugin {
                         details_panel_visible.pipe(sync_when_shown::<InspectorDetailsBody>),
                         show_selection_count,
                         store_column_splits,
-                        sync_details_panel.run_if(details_panel_visible),
+                        (sync_details_panel, scroll_to_shown_item)
+                            .chain()
+                            .run_if(details_panel_visible),
                     )
                         .chain(),
                 )

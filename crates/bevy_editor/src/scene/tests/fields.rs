@@ -208,6 +208,7 @@ fn a_drag_of_a_described_field_is_one_step() {
             path: "width".into(),
             value: number(value),
             others: Vec::new(),
+            is_at_start: false,
             is_final,
         });
         settle(&mut app);
@@ -322,6 +323,7 @@ fn a_rotation_is_turned_in_degrees_and_written_as_a_quaternion() {
                 path: path.into(),
                 value: FieldValue::Rotation(DVec3::new(0.0, angle, 0.0)),
                 others: Vec::new(),
+                is_at_start: false,
                 is_final,
             });
             settle(&mut app);

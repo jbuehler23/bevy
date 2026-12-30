@@ -1258,9 +1258,14 @@ fn a_hidden_component_is_left_out() {
     let entity = app.world_mut().spawn((Subject::default(), ToolMarker)).id();
     let selection = InspectableEntity::new(entity, InspectorSource::Local);
     let marker = |app: &App| {
-        inspect_components(app.world(), Some(selection.clone()), true)
-            .iter()
-            .any(|component| component.name == "ToolMarker")
+        inspect_components(
+            app.world(),
+            Some(selection.clone()),
+            true,
+            &DetailsShownItems::default(),
+        )
+        .iter()
+        .any(|component| component.name == "ToolMarker")
     };
     assert!(marker(&app));
     app.world_mut()

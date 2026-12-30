@@ -169,3 +169,29 @@ fn the_operations_of_the_panel_change_the_scene() {
         "#Way\nPath { points: [Spot { x: 0.0, y: 0.0 }, Spot { y: 2.0 }] }\n"
     );
 }
+
+#[test]
+fn an_item_added_to_a_long_list_of_a_scene_gets_rows() {
+    for is_own in [true, false] {
+        let (mut app, way) = path_app(is_own);
+        for _ in 0..20 {
+            change(&mut app, way, "points", ItemChange::Add);
+        }
+        let has_row = |app: &App, path: &str| {
+            let details = app.world().get::<InspectorDetails>(way).unwrap();
+            let mut fields = details.0.iter().flat_map(|group| &group.fields);
+            fields.any(|field| field.path == path)
+        };
+        assert!(has_row(&app, "points[15].x"));
+        assert!(!has_row(&app, "points[16].x"));
+        let args = OperationArgs::new()
+            .with("component", Path::type_path().to_string())
+            .with("path", "points".to_string());
+        let world = app.world_mut();
+        world.run_operation_with::<AddItem>(args).unwrap();
+        fields::settle(&mut app);
+        assert!(has_row(&app, "points[0].x"));
+        assert!(has_row(&app, "points[22].x"));
+        assert_eq!(row(&app, way, "points").items.unwrap().len, 23);
+    }
+}

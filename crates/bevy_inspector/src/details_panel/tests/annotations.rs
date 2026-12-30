@@ -1,4 +1,5 @@
 use super::*;
+use crate::details_panel::shown::Shown;
 use crate::details_panel::{types::FieldType, walk::walk_entries};
 use bevy_annotations::Precision;
 use bevy_feathers::controls::NumberInputPrecision;
@@ -190,6 +191,7 @@ fn honors_component_annotations() {
         app.world(),
         Some(InspectableEntity::new(entity, InspectorSource::Local)),
         true,
+        &DetailsShownItems::default(),
     )
     .into_iter()
     .map(|component| component.name)
@@ -231,7 +233,8 @@ fn honors_type_annotations_on_fields() {
     assert!(inspect_components(
         app.world(),
         Some(InspectableEntity::new(entity, InspectorSource::Local)),
-        true
+        true,
+        &DetailsShownItems::default()
     )
     .iter()
     .any(|component| component.name == "Movement Settings"));
@@ -276,7 +279,11 @@ fn resolves_edit_annotations_like_the_panel() {
     let value = annotated();
     let registry = TypeRegistry::new();
     for full in field_entries(&value, &registry) {
-        let targeted = walk_entries(&value, FieldType::Reflected(&registry), Some(&full.path));
+        let targeted = walk_entries(
+            &value,
+            FieldType::Reflected(&registry),
+            Shown::To(&full.path),
+        );
         let found = entry(&targeted, &full.path);
         assert_eq!(found.annotations, full.annotations, "{}", full.path);
         assert!(targeted.len() < 10, "{}: {targeted:?}", full.path);

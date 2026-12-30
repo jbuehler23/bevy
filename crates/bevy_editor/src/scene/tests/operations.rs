@@ -110,6 +110,7 @@ fn type_number(app: &mut App, entity: Entity, value: f32, is_final: bool) {
         path: "power".into(),
         value: number(value),
         others: Vec::new(),
+        is_at_start: false,
         is_final,
     });
     app.world_mut().flush();

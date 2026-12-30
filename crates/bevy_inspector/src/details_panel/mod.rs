@@ -11,6 +11,7 @@ mod menu;
 mod rotation;
 mod rows;
 mod several;
+mod shown;
 mod sync;
 mod tick_log;
 mod ticks;
@@ -39,6 +40,8 @@ pub use walk::{described_field_entries, field_entries};
 pub use edit::{write_described_field, write_field};
 pub use marks::{FieldMark, FieldMarkEdit, InspectorFieldMark};
 pub use several::{compare_fields, FieldMixed};
+pub(crate) use shown::scroll_to_shown_item;
+pub use shown::{DetailsShownItems, InspectorShowItemsButton, ShownItems};
 
 pub(crate) use edit::apply_field_edit;
 pub(crate) use items::apply_item_edit;
@@ -103,11 +106,6 @@ use crate::{
 /// This bounds how many widgets one selection spawns: without a limit, deeply nested values
 /// would build thousands of rows on every rebuild.
 const MAX_DEPTH: usize = 4;
-/// The number of items rendered for a list, array, map or set.
-///
-/// This bounds how many widgets one selection spawns: without a limit, a large collection such
-/// as a mesh's vertex data would build thousands of rows on every rebuild.
-const MAX_ITEMS: usize = 16;
 /// The horizontal indent of a field row per nesting level, in logical pixels.
 const INDENT: f32 = 12.0;
 /// The corner radius of a component card and of the blocks inside it, in logical pixels.
@@ -307,7 +305,8 @@ impl FieldValue {
 /// supported. An edit that cannot be applied logs a warning and leaves the component unchanged.
 ///
 /// While several entities are selected, one edit is for all of them. An entity without the field is
-/// left as it is.
+/// left as it is. Typing or choosing a value sets it on all of them. Dragging a number, or a click on one
+/// of its step buttons, moves the number of each by the same amount.
 #[derive(EntityEvent, Debug, Clone)]
 pub struct FieldEdit {
     /// The inspected entity holding the component.
@@ -321,9 +320,11 @@ pub struct FieldEdit {
     pub path: String,
     /// The value to write into the field.
     pub value: FieldValue,
-    /// The other entities to write the field of, and the value for each. It is the same as `value`,
-    /// except that an edit of one angle of a rotation leaves the other angles of each entity.
+    /// The other entities to write the field of, and the value for each. An edit of one angle of a
+    /// rotation leaves the other angles of each entity.
     pub others: Vec<(Entity, FieldValue)>,
+    /// Whether a drag is back where it started, so that all values are those from before it.
+    pub is_at_start: bool,
     /// Whether this ends the interaction, see [`ValueChange::is_final`](bevy_ui_widgets::ValueChange).
     /// Typing into a text field never does.
     pub is_final: bool,
@@ -374,6 +375,8 @@ pub struct FieldEntry {
     pub mark: FieldMark,
     /// What can be added to the field, for a list, map or set that can be edited.
     pub items: Option<FieldItems>,
+    /// The items that have rows, for a list, map or set that is too long to show all of them.
+    pub shown: Option<ShownItems>,
     /// The list, map or set the field can be removed from.
     pub item: Option<FieldItem>,
 }
@@ -395,6 +398,7 @@ impl FieldEntry {
             unit_enum: false,
             mark: FieldMark::None,
             items: None,
+            shown: None,
             item: None,
         }
     }
@@ -478,6 +482,7 @@ struct RowLayout {
     unit_enum: bool,
     mark: RowMark,
     items: Option<FieldItems>,
+    shown: Option<ShownItems>,
     item: Option<FieldItem>,
 }
 
@@ -511,6 +516,7 @@ impl RowLayout {
             unit_enum: entry.unit_enum,
             mark: entry.mark.into(),
             items: entry.items.clone(),
+            shown: entry.shown.clone(),
             item: entry.item.clone(),
         }
     }
@@ -535,7 +541,12 @@ impl RowLayout {
             (Some(shown), Some(new)) => shown.has_layout_of(new),
             (shown, new) => shown.is_none() && new.is_none(),
         };
+        let show_buttons = |shown: &Option<ShownItems>| {
+            let shown = shown.as_ref();
+            shown.map(|shown| (shown.range.start > 0, shown.range.end < shown.len))
+        };
         has_items
+            && show_buttons(&self.shown) == show_buttons(&entry.shown)
             && match (&self.item, &entry.item) {
                 (Some(shown), Some(new)) => shown.list == new.list && shown.key == new.key,
                 (shown, new) => shown.is_none() && new.is_none(),

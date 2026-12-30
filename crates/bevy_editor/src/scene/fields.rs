@@ -20,8 +20,8 @@ use bevy_ecs::{
 };
 use bevy_inspector::{
     details_panel::{
-        change_described_items, change_items, default_item, described_field_entries, field_entries,
-        write_described_field, write_field, ComponentKey, FieldEntry, FieldMark, FieldValue,
+        change_described_items, change_items, default_item, field_entries, write_described_field,
+        write_field, ComponentKey, DetailsShownItems, FieldEntry, FieldMark, FieldValue,
         ItemChange,
     },
     DetailsGroup,
@@ -37,6 +37,8 @@ use bevy_scene_document::{
 pub(crate) fn details_groups(world: &World, entity: Entity) -> Vec<DetailsGroup> {
     let registry = world.resource::<AppTypeRegistry>().read();
     let types = world.get_resource::<SceneTypes>();
+    let shown = world.get_resource::<DetailsShownItems>().cloned();
+    let shown = shown.unwrap_or_default();
     let text_group = |entry: usize, name: String, fields: Vec<FieldEntry>| DetailsGroup {
         key: format!("#entry {entry}").as_str().into(),
         name,
@@ -62,7 +64,7 @@ pub(crate) fn details_groups(world: &World, entity: Entity) -> Vec<DetailsGroup>
                 ScenePart::Component(part) => {
                     let table = registry.get(part.component)?.type_info().type_path_table();
                     let value = part.value().as_partial_reflect();
-                    let fields = field_entries(value, &registry);
+                    let fields = shown.field_entries(table.path(), value, &registry);
                     let component = SceneComponent::Own(part.component);
                     DetailsGroup {
                         key: table.path().into(),
@@ -72,7 +74,8 @@ pub(crate) fn details_groups(world: &World, entity: Entity) -> Vec<DetailsGroup>
                 }
                 ScenePart::Described(part) => {
                     let ty = types?.get(&part.type_path)?;
-                    let fields = described_field_entries(part.value(), ty);
+                    let key = part.type_path.as_str();
+                    let fields = shown.described_field_entries(key, part.value(), ty);
                     let component = SceneComponent::Described(part.type_path.clone());
                     let value = part.value();
                     let mut rows = problem_rows(world, entity, &part.entries);

@@ -1,7 +1,6 @@
 //! Spawning and updating the field rows and widgets of a component group.
 
 use alloc::{
-    format,
     string::{String, ToString},
     vec::Vec,
 };
@@ -61,6 +60,8 @@ use super::{
     items::{spawn_item_buttons, spawn_new_key},
     marks::{spawn_mark, MarkWidget},
     rotation::shown_angle,
+    several::forget_values_before,
+    shown::{item_rows, spawn_show_items},
     ticks::{UNWRITTEN_BAR, WRITE_BAR_WIDTH},
     walk::join,
     ComponentDetails, ComponentKey, DetailsIndex, FieldAnnotations, FieldEntry, FieldMark,
@@ -82,7 +83,15 @@ pub(super) fn spawn_fields(
     depth: usize,
 ) {
     let mut index = 0;
-    while index < entries.len() {
+    let mut continued: Vec<(usize, &FieldEntry)> = Vec::new();
+    loop {
+        while let Some((_, list)) = continued.pop_if(|(end, _)| *end <= index) {
+            let padding = row_padding(list.depth.saturating_sub(depth) + 1);
+            spawn_show_items(world, container, component, list, false, padding);
+        }
+        if index >= entries.len() {
+            break;
+        }
         let entry = &entries[index];
         let end = index + 1 + descendants_of(entry, &entries[index + 1..]);
         let indent = entry.depth.saturating_sub(depth);
@@ -102,7 +111,18 @@ pub(super) fn spawn_fields(
             }
         } else {
             spawn_field_row(world, container, component, entry, indent);
-            spawn_new_key(world, container, component, entry, row_padding(indent + 1));
+            let padding = row_padding(indent + 1);
+            spawn_new_key(world, container, component, entry, padding);
+            if let Some(shown) = &entry.shown {
+                if shown.range.start > 0 {
+                    spawn_show_items(world, container, component, entry, true, padding);
+                }
+                if shown.range.end < shown.len {
+                    let following = entries[index + 1..].iter().map(|row| row.path.as_str());
+                    let rows = item_rows(&entry.path, following);
+                    continued.push((index + 1 + rows, entry));
+                }
+            }
             index += 1;
             continue;
         }
@@ -634,6 +654,7 @@ fn spawn_number_input(
             on(inspector_field_f64_changed)
             on(inspector_field_i32_changed)
             on(inspector_field_i64_changed)
+            on(forget_values_before)
             Node {
                 flex_grow: 1.0,
                 flex_basis: px(0),
@@ -997,7 +1018,7 @@ pub(super) fn show_value(world: &mut World, widget: &FieldWidget) {
         FieldValue::Label(text) => {
             let text = match is_same || text.is_empty() {
                 true => text.clone(),
-                false => format!("{text} (mixed)"),
+                false => "Mixed".to_string(),
             };
             set_text(world, widget.entity, text);
         }

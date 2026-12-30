@@ -62,9 +62,10 @@ use super::{
     edit::{change_component, field_annotations, type_at},
     menu::dots_button,
     rows::{set_text, spawn_child_scene, spawn_text_input},
+    shown::shown_at,
     sync::refresh_details_panel,
     types::FieldType,
-    ComponentDetails, ComponentKey, DetailsIndex, FieldEntry,
+    ComponentDetails, ComponentKey, DetailsIndex, DetailsShownItems, FieldEntry,
 };
 use crate::{
     entity_tree::InspectorUi,
@@ -366,6 +367,16 @@ pub(crate) fn apply_item_edit(edit: On<ItemEdit>, mut commands: Commands) {
 
 /// Sends an [`ItemEdit`] for the entity the details panel shows.
 fn send_item_edit(world: &mut World, component: &str, path: &str, change: ItemChange) -> bool {
+    let key = match &change {
+        ItemChange::Add => Some(None),
+        ItemChange::AddKey(key) => Some(Some(key.clone())),
+        _ => None,
+    };
+    if let (Some(key), Some(items)) = (key, items_at(world, component, path)) {
+        let now = shown_at(world, component, path);
+        let mut shown = world.resource_mut::<DetailsShownItems>();
+        shown.show_added(component, path, now, items.len, key);
+    }
     let index = world.resource::<DetailsIndex>();
     let others = index.others.clone();
     let Some(selection) = index.selection.clone() else {

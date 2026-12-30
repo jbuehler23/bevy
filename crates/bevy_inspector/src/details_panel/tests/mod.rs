@@ -202,6 +202,7 @@ fn edit_component<C: TypePath>(app: &mut App, entity: Entity, path: &str, value:
         path: path.to_string(),
         value,
         others: Vec::new(),
+        is_at_start: false,
         is_final: true,
     });
     app.world_mut().flush();

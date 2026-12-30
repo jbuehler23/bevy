@@ -348,7 +348,8 @@ fn component_groups_follow_the_section_in_their_usual_order() {
     );
 
     let selection = app.world().resource::<InspectorSelection>().0.clone();
-    let components = inspect_components(app.world(), selection, true);
+    let components =
+        inspect_components(app.world(), selection, true, &DetailsShownItems::default());
     assert_eq!(components.len(), 3);
     assert!(components
         .iter()

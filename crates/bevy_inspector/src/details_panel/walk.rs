@@ -24,15 +24,16 @@ use super::{
     items::items_of,
     rotation::{angles_of, shown_angle},
     rows::color_to_hex,
+    shown::Shown,
     types::FieldType,
-    FieldEntry, FieldItem, FieldMark, FieldMixed, FieldValue, ItemKey, MAX_DEPTH, MAX_ITEMS,
+    FieldEntry, FieldItem, FieldMark, FieldMixed, FieldValue, ItemKey, ShownItems, MAX_DEPTH,
 };
 
 /// Flattens a reflected component value into the rows the details panel renders.
 ///
 /// `registry` decides which enum variants can be built from defaults and so offered for switching.
 pub fn field_entries(value: &dyn PartialReflect, registry: &TypeRegistry) -> Vec<FieldEntry> {
-    walk_entries(value, FieldType::Reflected(registry), None)
+    walk_entries(value, FieldType::Reflected(registry), Shown::FIRST)
 }
 
 /// Flattens a value like [`field_entries`]. Its type `schema` is only described, so the value is made
@@ -41,15 +42,14 @@ pub fn described_field_entries(
     value: &dyn PartialReflect,
     schema: TypeSchema<'_>,
 ) -> Vec<FieldEntry> {
-    walk_entries(value, FieldType::Described(Some(schema)), None)
+    walk_entries(value, FieldType::Described(Some(schema)), Shown::FIRST)
 }
 
-/// Flattens `value` into rows like [`field_entries`], skipping the rows that are not on the way
-/// to the `target` path, if any.
+/// Flattens the parts of `value` that are `shown` into rows like [`field_entries`].
 pub(super) fn walk_entries(
     value: &dyn PartialReflect,
     ty: FieldType<'_>,
-    target: Option<&str>,
+    shown: Shown<'_>,
 ) -> Vec<FieldEntry> {
     let concrete = value
         .try_as_reflect()
@@ -69,7 +69,7 @@ pub(super) fn walk_entries(
         .map(PartialReflect::as_partial_reflect)
         .unwrap_or(value);
     let mut walk = Walk {
-        target,
+        shown,
         entries: Vec::new(),
     };
     if let Some(name) = value.try_downcast_ref::<Name>() {
@@ -128,6 +128,7 @@ pub(super) fn walk_entries(
             &FieldAnnotations::default(),
         );
     } else if let Some(summary) = summary(value) {
+        let shown = walk.shown_items(value, &path);
         if !summary.is_empty() {
             walk.push(
                 path.clone(),
@@ -136,6 +137,7 @@ pub(super) fn walk_entries(
                 FieldValue::Label(summary),
                 &annotations,
             );
+            walk.limit_items(shown);
             walk.offer_items(value, ty);
         }
         walk.children(
@@ -161,7 +163,7 @@ pub(super) fn walk_entries(
 
 /// The state of a walk over a reflected value.
 struct Walk<'a> {
-    target: Option<&'a str>,
+    shown: Shown<'a>,
     entries: Vec<FieldEntry>,
 }
 
@@ -185,6 +187,7 @@ impl Walk<'_> {
             unit_enum: false,
             mark: FieldMark::None,
             items: None,
+            shown: None,
             item: None,
         });
     }
@@ -210,6 +213,7 @@ impl Walk<'_> {
             unit_enum,
             mark: FieldMark::None,
             items: None,
+            shown: None,
             item: None,
         });
     }
@@ -241,6 +245,7 @@ impl Walk<'_> {
             unit_enum: false,
             mark: FieldMark::None,
             items: None,
+            shown: None,
             item: None,
         });
     }
@@ -251,6 +256,42 @@ impl Walk<'_> {
         } else {
             entry
         });
+    }
+
+    /// The items of `value` at `path` that get rows, if it is a list, array, map or set.
+    fn shown_items(&self, value: &dyn PartialReflect, path: &str) -> Option<ShownItems> {
+        let none = |_: &str| None;
+        let is =
+            |key: &dyn PartialReflect, text: &str| key_text(key).is_some_and(|key| key == text);
+        let (range, len) = match value.reflect_ref() {
+            ReflectRef::List(value) => (self.shown.items(path, value.len(), none), value.len()),
+            ReflectRef::Array(value) => (self.shown.items(path, value.len(), none), value.len()),
+            ReflectRef::Map(value) => {
+                let position = |text: &str| value.iter().position(|(key, _)| is(key, text));
+                (self.shown.items(path, value.len(), position), value.len())
+            }
+            ReflectRef::Set(value) => {
+                let position = |text: &str| value.iter().position(|item| is(item, text));
+                (self.shown.items(path, value.len(), position), value.len())
+            }
+            _ => return None,
+        };
+        Some(ShownItems { range, len })
+    }
+
+    /// Notes in the last row which items are shown, if some are not.
+    fn limit_items(&mut self, shown: Option<ShownItems>) {
+        let shown = shown.filter(|shown| shown.range.len() < shown.len);
+        if let (Some(entry), Some(shown)) = (self.entries.last_mut(), shown) {
+            if let FieldValue::Label(text) = &mut entry.value {
+                let ShownItems { range, len } = &shown;
+                *text = match range.start {
+                    0 => format!("{len} items, the first {} are shown", range.end),
+                    start => format!("{len} items, {start} to {} are shown", range.end - 1),
+                };
+            }
+            entry.shown = Some(shown);
+        }
     }
 
     /// Lets items be added to `value`, which has the last row.
@@ -285,7 +326,7 @@ impl Walk<'_> {
         annotations: FieldAnnotations,
         inherited: FieldAnnotations,
     ) {
-        let on_target = self.target.is_none_or(|target| {
+        let on_target = self.shown.target().is_none_or(|target| {
             target
                 .strip_prefix(path.as_str())
                 .is_some_and(|rest| rest.is_empty() || rest.starts_with(['.', '[']))
@@ -355,7 +396,9 @@ impl Walk<'_> {
         };
 
         let summary = FieldValue::Label(summary);
+        let shown = self.shown_items(value, &path);
         self.push(path.clone(), label, depth, summary, &annotations);
+        self.limit_items(shown);
         self.offer_items(value, ty);
         self.children(
             value,
@@ -397,6 +440,8 @@ impl Walk<'_> {
             read_only.clone()
         };
         let whole = value;
+        let shown = self.shown_items(value, prefix);
+        let shown = shown.map(|shown| shown.range).unwrap_or_default();
         match value.reflect_ref() {
             ReflectRef::Struct(value) => {
                 for index in 0..value.field_len() {
@@ -429,7 +474,7 @@ impl Walk<'_> {
                 }
             }
             ReflectRef::List(value) => {
-                for (index, item) in value.iter().take(MAX_ITEMS).enumerate() {
+                for (index, item) in value.iter().enumerate().take(shown.end).skip(shown.start) {
                     let row = self.entries.len();
                     let path = format!("{prefix}[{index}]");
                     let annotations = constraints.clone();
@@ -448,7 +493,7 @@ impl Walk<'_> {
                 }
             }
             ReflectRef::Array(value) => {
-                for (index, item) in value.iter().take(MAX_ITEMS).enumerate() {
+                for (index, item) in value.iter().enumerate().take(shown.end).skip(shown.start) {
                     let path = format!("{prefix}[{index}]");
                     let annotations = constraints.clone();
                     let inherited = read_only.clone();
@@ -464,7 +509,9 @@ impl Walk<'_> {
                 }
             }
             ReflectRef::Map(value) => {
-                for (index, (key, item)) in value.iter().take(MAX_ITEMS).enumerate() {
+                for (index, (key, item)) in
+                    value.iter().enumerate().take(shown.end).skip(shown.start)
+                {
                     let row = self.entries.len();
                     let path = entry_path(prefix, key, index);
                     let inherited = FieldAnnotations {
@@ -486,7 +533,7 @@ impl Walk<'_> {
                 }
             }
             ReflectRef::Set(value) => {
-                for (index, item) in value.iter().take(MAX_ITEMS).enumerate() {
+                for (index, item) in value.iter().enumerate().take(shown.end).skip(shown.start) {
                     let row = self.entries.len();
                     let path = entry_path(prefix, item, index);
                     let annotations = constraints.clone();
@@ -584,10 +631,7 @@ fn flatten_newtypes<'v, 't>(
 
 /// The caption shown on the row of a container value, or `None` if the value has no fields.
 fn summary(value: &dyn PartialReflect) -> Option<String> {
-    let items = |len: usize| match len > MAX_ITEMS {
-        true => format!("{len} items, the first {MAX_ITEMS} are shown"),
-        false => format!("{len} items"),
-    };
+    let items = |len: usize| format!("{len} items");
     Some(match value.reflect_ref() {
         ReflectRef::Struct(_) | ReflectRef::TupleStruct(_) | ReflectRef::Tuple(_) => String::new(),
         ReflectRef::List(value) => items(value.len()),

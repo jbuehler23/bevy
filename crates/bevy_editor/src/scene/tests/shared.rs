@@ -142,6 +142,7 @@ fn an_entity_without_the_component_is_left_alone() {
         component: Lamp::type_path().into(),
         path: "power".into(),
         value: FieldValue::Number(NumericValue::F32(9.0)),
+        is_at_start: false,
         others: [left, dark]
             .map(|entity| (entity, FieldValue::Number(NumericValue::F32(9.0))))
             .into(),

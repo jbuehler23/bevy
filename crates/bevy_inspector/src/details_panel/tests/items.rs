@@ -1,8 +1,8 @@
 use super::*;
 use crate::details_panel::{
     change_described_items, change_items, described_field_entries, AddItem, InspectorAddItemButton,
-    InspectorItemMenuButton, InspectorNewKey, ItemChange, ItemKey, MoveItem, RemoveItem,
-    ITEM_CONTEXT_MENU,
+    InspectorItemMenuButton, InspectorNewKey, InspectorShowItemsButton, ItemChange, ItemKey,
+    MoveItem, RemoveItem, ITEM_CONTEXT_MENU,
 };
 use alloc::boxed::Box;
 use bevy_ecs::component::Components;
@@ -15,7 +15,7 @@ use bevy_operations::{
 };
 use bevy_reflect::PartialReflect;
 use bevy_remote::schemas::{dynamic::default_dynamic, index::SchemaRegistry, SchemaTypesMetadata};
-use bevy_ui::InteractionDisabled;
+use bevy_ui::{ComputedNode, InteractionDisabled, ScrollIntoView};
 
 #[derive(Reflect, Debug, Default, Clone, PartialEq)]
 #[reflect(Default)]
@@ -294,6 +294,114 @@ fn the_number_of_items_stays_current_when_not_all_are_shown() {
         .world_mut()
         .run_operation_with::<MoveItem>(down)
         .is_err());
+}
+
+fn show_button(app: &mut App, path: &str, before: bool) -> Option<Entity> {
+    let mut buttons = app
+        .world_mut()
+        .query::<(Entity, &InspectorShowItemsButton)>();
+    let mut buttons = buttons.iter(app.world());
+    let found = buttons.find(|(_, button)| button.path == path && button.before == before);
+    found.map(|(button, _)| button)
+}
+
+fn press_show(app: &mut App, path: &str, before: bool) {
+    let entity = show_button(app, path, before).unwrap();
+    app.world_mut().trigger(Activate { entity });
+    app.update();
+}
+
+/// The indices of the items that have a row.
+fn shown_numbers(app: &App, path: &str) -> Vec<usize> {
+    let has_row = |index: &usize| widget_at(app, &format!("{path}[{index}]")).is_some();
+    (0..300).filter(has_row).collect()
+}
+
+#[test]
+fn buttons_show_the_next_items_of_a_long_list_and_leave_out_the_first() {
+    let (mut app, entity) = bag_app(Bag {
+        numbers: (0..100).collect(),
+        ..Default::default()
+    });
+    assert_eq!(shown_numbers(&app, "numbers"), Vec::from_iter(0..16));
+    assert!(show_button(&mut app, "numbers", true).is_none());
+    assert!(show_button(&mut app, "parts", false).is_none());
+    for end in [32, 48, 64] {
+        press_show(&mut app, "numbers", false);
+        assert_eq!(shown_numbers(&app, "numbers"), Vec::from_iter(0..end));
+    }
+    press_show(&mut app, "numbers", false);
+    assert_eq!(shown_numbers(&app, "numbers"), Vec::from_iter(16..80));
+    press_show(&mut app, "numbers", false);
+    press_show(&mut app, "numbers", false);
+    assert_eq!(shown_numbers(&app, "numbers"), Vec::from_iter(36..100));
+    assert!(show_button(&mut app, "numbers", false).is_none());
+    let row = widget_at(&app, "numbers").unwrap();
+    let text = app.world().get::<Text>(row).unwrap();
+    assert_eq!(text.0, "100 items, 36 to 99 are shown");
+
+    let last = widget_at(&app, "numbers[99]").unwrap();
+    trigger_change(&mut app, last, 7_i64);
+    app.update();
+    let numbers = &app.world().get::<Bag>(entity).unwrap().numbers;
+    assert_eq!(numbers[99], 7);
+
+    press_show(&mut app, "numbers", true);
+    assert_eq!(shown_numbers(&app, "numbers"), Vec::from_iter(20..84));
+
+    let other = app.world_mut().spawn(bag()).id();
+    app.world_mut().resource_mut::<InspectorSelection>().0 =
+        Some(InspectableEntity::new(other, InspectorSource::Local));
+    app.update();
+    app.world_mut().resource_mut::<InspectorSelection>().0 =
+        Some(InspectableEntity::new(entity, InspectorSource::Local));
+    app.update();
+    assert_eq!(shown_numbers(&app, "numbers"), Vec::from_iter(0..16));
+}
+
+#[test]
+fn an_added_item_gets_a_row_that_is_scrolled_to() {
+    #[derive(Resource, Default)]
+    struct Scrolled(Vec<Entity>);
+
+    let prices = (0..40).map(|index| (format!("price {index}"), index));
+    let (mut app, _) = bag_app(Bag {
+        numbers: (0..16).collect(),
+        parts: vec![Part::default(); 200],
+        prices: prices.collect(),
+        ..Default::default()
+    });
+    app.init_resource::<Scrolled>().add_observer(
+        |scroll: On<ScrollIntoView>, mut scrolled: ResMut<Scrolled>| {
+            scrolled.0.push(scroll.entity);
+        },
+    );
+    let mut add = |path: &str, item: &str, args: OperationArgs| {
+        assert!(app.world_mut().run_operation_with::<AddItem>(args).is_ok());
+        app.update();
+        let widget = widget_at(&app, &format!("{path}[{item}]"));
+        let widget = widget.expect("the item has a row");
+        assert!(app.world().resource::<Scrolled>().0.is_empty());
+        let mut sized = app.world_mut().query::<&mut ComputedNode>();
+        for mut node in sized.iter_mut(app.world_mut()) {
+            node.size = bevy_math::Vec2::ONE;
+        }
+        app.update();
+        let scrolled = core::mem::take(&mut app.world_mut().resource_mut::<Scrolled>().0);
+        let [row] = scrolled[..] else {
+            panic!("{scrolled:?}");
+        };
+        let parents = [Some(widget), app.world().get(widget).map(ChildOf::parent)];
+        assert!(parents.contains(&Some(row)), "{path}");
+        shown_numbers(&app, path)
+    };
+    assert_eq!(add("numbers", "16", args("numbers")), Vec::from_iter(0..17));
+    assert_eq!(add("parts", "200", args("parts")), Vec::from_iter(137..201));
+    add(
+        "prices",
+        "\"new\"",
+        args("prices").with("key", "new".to_string()),
+    );
 }
 
 #[test]

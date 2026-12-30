@@ -57,10 +57,9 @@ use super::{
     rows::{descendant_with, show_value, spawn_child_scene, spawn_fields, toggle_on_header_click},
     several::{compare_with, others},
     ticks::{changed_paths, rows_of, show_ticks, spawn_ticks_row, written_by_app, WRITE_BAR_WIDTH},
-    walk::field_entries,
     CollapseState, ComponentDetails, ComponentKey, DetailsCollapsed, DetailsColumnSplits,
-    DetailsIndex, DetailsPanelSync, EmptyState, FieldEntry, FieldValue, GroupWidget,
-    InspectorDetailsBody, InspectorDetailsComponent, InspectorDetailsFields,
+    DetailsIndex, DetailsPanelSync, DetailsShownItems, EmptyState, FieldEntry, FieldValue,
+    GroupWidget, InspectorDetailsBody, InspectorDetailsComponent, InspectorDetailsFields,
     InspectorHiddenComponents, RowLayout, CARD_PADDING, CARD_RADIUS, COMPONENT_CONTEXT_MENU,
 };
 use crate::{
@@ -122,10 +121,15 @@ pub fn sync_details_panel(world: &mut World) {
     };
     let local = inspector_source == InspectorSource::Local;
 
+    let mut shown = world.resource_mut::<DetailsShownItems>();
+    if selection_changed && !shown.is_empty() {
+        shown.clear();
+    }
+    let shown = shown.clone();
     let inspected = crate::world_to_inspect(world, &inspector_source);
-    let mut components = inspect_components(inspected, selection.clone(), local);
+    let mut components = inspect_components(inspected, selection.clone(), local, &shown);
     let had_components = !components.is_empty();
-    let angles = compare_with(inspected, &others, local, &mut components);
+    let angles = compare_with(inspected, &others, local, &shown, &mut components);
     let mut empty = match had_components && components.is_empty() {
         true => Some(EmptyState::NothingShared),
         false => empty_state(inspected, maybe_selected, &components),
@@ -230,6 +234,7 @@ pub(crate) fn inspect_components(
     world: &World,
     selection: Option<InspectableEntity>,
     local: bool,
+    shown: &DetailsShownItems,
 ) -> Vec<ComponentDetails> {
     let Some(selection) = selection else {
         return Vec::new();
@@ -261,10 +266,11 @@ pub(crate) fn inspect_components(
         .unwrap_or_default()
         .iter()
         .map(|component| {
+            let key = ComponentKey::of(world, component.component_id);
             let mut fields = component
                 .reflected_value
                 .as_deref()
-                .map(|value| field_entries(value, &registry))
+                .map(|value| shown.field_entries(&key.0, value, &registry))
                 .unwrap_or_default();
             let mutable = world
                 .components()
@@ -287,7 +293,7 @@ pub(crate) fn inspect_components(
             .display_name;
             ComponentDetails {
                 id: Some(component.component_id),
-                key: ComponentKey::of(world, component.component_id),
+                key,
                 name: display_name
                     .map(Cow::into_owned)
                     .unwrap_or_else(|| crate::component_short_name(world, component.component_id)),
@@ -635,7 +641,8 @@ fn update_in_place(world: &mut World, component: &ComponentDetails) -> Option<Ve
         .get_mut(&component.key)
     {
         for (row, entry) in group.layout.iter_mut().zip(&component.fields) {
-            if row.items != entry.items || row.item != entry.item {
+            if row.items != entry.items || row.item != entry.item || row.shown != entry.shown {
+                row.shown.clone_from(&entry.shown);
                 row.items.clone_from(&entry.items);
                 row.item.clone_from(&entry.item);
             }

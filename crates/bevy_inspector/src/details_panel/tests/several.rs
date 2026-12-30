@@ -7,7 +7,7 @@ use crate::details_panel::{
     EmptyState, FieldMark, FieldMixed, InspectorAngle, ItemChange, ItemEdit, ItemKey,
 };
 use crate::InspectorAlsoSelected;
-use bevy_feathers::controls::NumberInputMixed;
+use bevy_feathers::controls::{NumberInputMixed, NumberInputShift};
 use bevy_math::{BVec3, DVec3, Quat, Vec3};
 use bevy_text::Placeholder;
 
@@ -21,6 +21,8 @@ struct Placed {
     mode: Mode,
     list: Vec<u32>,
     color: Color,
+    small: u8,
+    whole: i64,
 }
 
 #[derive(Component, Reflect, Debug, Default)]
@@ -153,6 +155,117 @@ fn one_angle_changes_on_all_entities_and_the_others_stay() {
     assert_eq!(mixed(&mut app), [false, false, false]);
 }
 
+/// Changes a number input as a drag does that moved it `by` from the value `from`.
+fn drag<T: Clone + Send + Sync + 'static>(
+    app: &mut App,
+    input: Entity,
+    (from, by): (NumericValue, f64),
+    value: T,
+    is_final: bool,
+) {
+    let shift = NumberInputShift { from, by };
+    app.world_mut().entity_mut(input).insert(shift);
+    app.world_mut().trigger(ValueChange {
+        source: input,
+        value,
+        is_final,
+    });
+    app.world_mut().flush();
+    if is_final {
+        app.world_mut()
+            .entity_mut(input)
+            .remove::<NumberInputShift>();
+    }
+    settle(app);
+}
+
+#[test]
+fn a_drag_moves_the_number_of_each_entity() {
+    let (mut app, entities) = placed_app([1.0, 2.5, 3.0].map(|x| Placed {
+        at: Vec3::new(x, x, 0.0),
+        ..Default::default()
+    }));
+    let at = |app: &App| {
+        let placed = all(app, &entities).into_iter();
+        placed.map(|placed| placed.at.x).collect::<Vec<_>>()
+    };
+    let from = NumericValue::F32(3.0);
+    let input = field_widget(&mut app, "at.x");
+    drag(&mut app, input, (from, 0.1), 3.1_f32, false);
+    drag(&mut app, input, (from, 0.25), 3.25_f32, false);
+    assert_eq!(at(&app), [1.25, 2.75, 3.25]);
+    assert!(is_mixed(&mut app, "at.x"));
+    drag(&mut app, input, (from, 0.0), 3.0_f32, false);
+    assert_eq!(at(&app), [1.0, 2.5, 3.0]);
+    drag(&mut app, input, (from, -1.0), 2.0_f32, true);
+    assert_eq!(at(&app), [0.0, 1.5, 2.0]);
+
+    let from = NumericValue::F32(2.0);
+    drag(&mut app, input, (from, 0.5), 2.5_f32, true);
+    assert_eq!(at(&app), [0.5, 2.0, 2.5]);
+    for placed in all(&app, &entities) {
+        assert_ne!(placed.at.y, placed.at.x);
+        assert_eq!(placed.at.z, 0.0);
+    }
+
+    trigger_change(&mut app, input, 9.0_f32);
+    settle(&mut app);
+    assert_eq!(at(&app), [9.0; 3]);
+}
+
+#[test]
+fn a_drag_turns_each_entity_around_one_axis() {
+    let turns = [10.0, 300.0, 20.0].map(|y| degrees(5.0, y, 0.0));
+    let (mut app, entities) = placed_app(turns.map(|turn| Placed {
+        turn,
+        ..Default::default()
+    }));
+    let shown = |app: &App| {
+        let placed = all(app, &entities).into_iter();
+        placed.map(|placed| angles(placed.turn)).collect::<Vec<_>>()
+    };
+    let from = NumericValue::F64(20.0);
+    let input = angle_input(&mut app, 1);
+    drag(&mut app, input, (from, 5.0), 25.0_f64, false);
+    drag(&mut app, input, (from, 30.0), 50.0_f64, false);
+    assert_eq!(
+        shown(&app),
+        [[5.0, 40.0, 0.0], [5.0, -30.0, 0.0], [5.0, 50.0, 0.0]]
+    );
+    drag(&mut app, input, (from, 0.0), 20.0_f64, true);
+    for (placed, turn) in all(&app, &entities).into_iter().zip(turns) {
+        assert!(placed.turn.abs_diff_eq(turn, 1e-6));
+    }
+}
+
+#[test]
+fn a_drag_stops_at_the_limit_of_each_entity() {
+    let (mut app, entities) =
+        placed_app([(250, 0), (3, 0), (100, 9)].map(|(small, whole)| Placed {
+            small,
+            whole,
+            ..Default::default()
+        }));
+    let small = |app: &App| {
+        let placed = all(app, &entities).into_iter();
+        placed.map(|placed| placed.small).collect::<Vec<_>>()
+    };
+    let from = NumericValue::I32(100);
+    let input = field_widget(&mut app, "small");
+    drag(&mut app, input, (from, 20.0), 120_i32, false);
+    assert_eq!(small(&app), [255, 23, 120]);
+    drag(&mut app, input, (from, -20.0), 80_i32, false);
+    assert_eq!(small(&app), [230, 0, 80]);
+    drag(&mut app, input, (from, 0.0), 100_i32, true);
+    assert_eq!(small(&app), [250, 3, 100]);
+
+    let from = NumericValue::I64(9);
+    let input = field_widget(&mut app, "whole");
+    drag(&mut app, input, (from, 2.0), 11_i64, true);
+    let whole = all(&app, &entities).into_iter().map(|placed| placed.whole);
+    assert_eq!(whole.collect::<Vec<_>>(), [2, 2, 11]);
+}
+
 #[test]
 fn only_components_that_all_entities_have_are_shown() {
     let (mut app, entities) = placed_app([Placed::default(), Placed::default()]);
@@ -202,6 +315,28 @@ fn different_texts_show_a_hint_and_change_only_when_typed_into() {
     settle(&mut app);
     assert_eq!(names(&app), ["right", "right"]);
     assert!(app.world().get::<Placeholder>(input).is_none());
+}
+
+#[test]
+fn a_read_only_value_that_differs_says_mixed() {
+    let (mut app, entities) = placed_app([Placed::default(), Placed::default()]);
+    app.register_type::<Name>();
+    let name = |app: &mut App, names: [&'static str; 2]| {
+        for (entity, name) in entities.iter().zip(names) {
+            app.world_mut().entity_mut(*entity).insert(Name::new(name));
+        }
+        settle(app);
+        let row = app
+            .world()
+            .resource::<DetailsIndex>()
+            .widget(Name::type_path(), "")
+            .unwrap();
+        assert!(app.world().get::<InspectorField>(row).is_none());
+        app.world().get::<Text>(row).unwrap().0.clone()
+    };
+    assert_eq!(name(&mut app, ["Hedge", "Wall"]), "Mixed");
+    assert_eq!(name(&mut app, ["Hedge", "Hedge"]), "Hedge");
+    assert_eq!(name(&mut app, ["Hedge", "Gate"]), "Mixed");
 }
 
 #[test]

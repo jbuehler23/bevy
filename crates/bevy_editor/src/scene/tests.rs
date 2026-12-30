@@ -102,6 +102,7 @@ fn edit(app: &mut App, entity: Entity, component: &str, path: &str, value: Field
         path: path.into(),
         value,
         others: Vec::new(),
+        is_at_start: false,
         is_final: true,
     });
     app.world_mut().flush();
