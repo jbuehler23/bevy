@@ -19,7 +19,7 @@ use bevy_ecs::{
 };
 use bevy_input::{
     keyboard::{KeyCode, KeyboardInput},
-    ButtonState,
+    ButtonInput, ButtonState,
 };
 use bevy_input_focus::{
     tab_navigation::TabIndex, FocusCause, FocusedInput, InputFocus, InputFocusSystems,
@@ -38,6 +38,9 @@ pub enum TreeSelectionMode {
     /// At most one row is selected.
     #[default]
     Single,
+    /// Ctrl click toggles a row, and Shift click or Shift with the arrow keys selects a range of
+    /// visible rows. Both send a [`TreeSelectionExtend`].
+    Multiple,
 }
 
 /// Headless tree-view behavior and policy.
@@ -62,7 +65,12 @@ pub enum TreeSelectionMode {
 /// expansion in the [`Expanded`] marker; both only change when [`tree_view_self_update`] and
 /// [`tree_view_expand_self_update`] are added.
 #[derive(Component, Debug, Default, Clone, PartialEq, Reflect)]
-#[require(AccessibilityNode(accesskit::Node::new(Role::Tree)), SelectedTreeItem)]
+#[require(
+    AccessibilityNode(accesskit::Node::new(Role::Tree)),
+    SelectedTreeItem,
+    AlsoSelectedTreeItems,
+    SelectionAnchor
+)]
 #[reflect(Component, Default, Clone, PartialEq)]
 pub struct TreeView {
     /// How many rows may be selected at once.
@@ -77,9 +85,19 @@ pub struct TreeView {
 #[reflect(Component, Default, PartialEq)]
 pub struct SelectedTreeItem(#[template(built_in)] pub Option<Entity>);
 
+/// The rows of a [`TreeView`] that are selected besides its [`SelectedTreeItem`], which is the row
+/// that was chosen last. Used with [`TreeSelectionMode::Multiple`].
+#[derive(Component, Debug, Default, Clone, PartialEq, Eq, Reflect)]
+#[reflect(Component, Default, Clone, PartialEq)]
+pub struct AlsoSelectedTreeItems(pub Vec<Entity>);
+
+/// The row a range starts at.
+#[derive(Component, Debug, Default, Clone, Copy)]
+struct SelectionAnchor(Option<Entity>);
+
 /// A headless tree row. Rows are focusable through a roving [`TabIndex`], and derive [`Selected`]
-/// from the containing tree's valid [`SelectedTreeItem`] value and [`Expandable`] from
-/// `expandable`. A row is expanded while it holds the [`Expanded`] marker.
+/// from the containing tree's valid [`SelectedTreeItem`] and [`AlsoSelectedTreeItems`], and
+/// [`Expandable`] from `expandable`. A row is expanded while it holds the [`Expanded`] marker.
 ///
 /// To make a row clickable, place its visible line (label, icon, [`TreeItemToggle`], etc.) inside a
 /// descendant entity (typically a direct child) marked with [`TreeItemHeader`], rather than placing
@@ -156,6 +174,28 @@ pub struct TreeItemExpandChange {
     pub expanded: bool,
 }
 
+/// Sent by a [`TreeView`] with [`TreeSelectionMode::Multiple`] when the user adds rows to the
+/// selection or takes them out of it. A click without Ctrl or Shift sends a [`ValueChange`].
+#[derive(Clone, Debug, PartialEq, EntityEvent, Reflect)]
+#[reflect(Event)]
+pub struct TreeSelectionExtend {
+    /// The tree that produced this event.
+    #[event_target]
+    pub tree: Entity,
+    /// What is asked for.
+    pub change: TreeSelectionChange,
+}
+
+/// How a [`TreeSelectionExtend`] changes the selection.
+#[derive(Clone, Debug, PartialEq, Reflect)]
+#[reflect(Clone, PartialEq)]
+pub enum TreeSelectionChange {
+    /// Selects the row in addition to the others, or takes it out of the selection.
+    Toggle(Entity),
+    /// Selects these rows and no others. The last one is the row the user acted on.
+    Range(Vec<Entity>),
+}
+
 /// Plugin that registers tree-view observers and derived state.
 pub struct TreePlugin;
 
@@ -186,10 +226,37 @@ pub fn tree_view_self_update(
     mut commands: Commands,
 ) {
     if trees.contains(change.source) {
-        commands
-            .entity(change.source)
-            .insert(SelectedTreeItem(change.value));
+        commands.entity(change.source).insert((
+            SelectedTreeItem(change.value),
+            AlsoSelectedTreeItems::default(),
+        ));
     }
+}
+
+/// Observer that applies each [`TreeSelectionExtend`] to [`SelectedTreeItem`] and
+/// [`AlsoSelectedTreeItems`].
+pub fn tree_view_extend_self_update(
+    extend: On<TreeSelectionExtend>,
+    mut trees: Query<(&mut SelectedTreeItem, &mut AlsoSelectedTreeItems), With<TreeView>>,
+) {
+    let Ok((mut selected, mut also)) = trees.get_mut(extend.tree) else {
+        return;
+    };
+    let mut rows = match &extend.change {
+        TreeSelectionChange::Range(rows) => rows.clone(),
+        TreeSelectionChange::Toggle(row) => {
+            let mut rows = also.0.clone();
+            rows.extend(selected.0);
+            let count = rows.len();
+            rows.retain(|selected| selected != row);
+            if rows.len() == count {
+                rows.push(*row);
+            }
+            rows
+        }
+    };
+    selected.0 = rows.pop();
+    also.0 = rows;
 }
 
 /// Observer that applies expansion requests by adding or removing [`Expanded`].
@@ -307,11 +374,19 @@ fn parent_row(
         .and_then(|(.., disabled)| if disabled { None } else { Some(parent) })
 }
 
-fn owning_tree(
-    row: Entity,
-    parents: &Query<&ChildOf>,
-    trees: &Query<(&TreeView, &SelectedTreeItem, Has<InteractionDisabled>)>,
-) -> Option<Entity> {
+type TreeQuery<'w, 's> = Query<
+    'w,
+    's,
+    (
+        &'static TreeView,
+        &'static SelectedTreeItem,
+        &'static AlsoSelectedTreeItems,
+        &'static SelectionAnchor,
+        Has<InteractionDisabled>,
+    ),
+>;
+
+fn owning_tree(row: Entity, parents: &Query<&ChildOf>, trees: &TreeQuery) -> Option<Entity> {
     parents
         .iter_ancestors(row)
         .find(|ancestor| trees.contains(*ancestor))
@@ -336,14 +411,70 @@ fn owning_trees(
         .collect()
 }
 
+/// How the held keys change what a chosen row does to the selection.
+#[derive(Clone, Copy, PartialEq)]
+enum Extend {
+    No,
+    Toggle,
+    Range,
+}
+
+impl Extend {
+    fn of(view: &TreeView, keys: Option<&ButtonInput<KeyCode>>) -> Self {
+        let Some(keys) = keys.filter(|_| view.selection == TreeSelectionMode::Multiple) else {
+            return Self::No;
+        };
+        if keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]) {
+            return Self::Range;
+        }
+        let toggle = if cfg!(target_os = "macos") {
+            [KeyCode::SuperLeft, KeyCode::SuperRight]
+        } else {
+            [KeyCode::ControlLeft, KeyCode::ControlRight]
+        };
+        match keys.any_pressed(toggle) {
+            true => Self::Toggle,
+            false => Self::No,
+        }
+    }
+}
+
 fn request_selection(
-    view: &TreeView,
-    selection: &SelectedTreeItem,
     tree: Entity,
+    trees: &TreeQuery,
     item: Entity,
+    extend: Extend,
     commands: &mut Commands,
 ) {
-    if view.selection == TreeSelectionMode::Single && selection.0 != Some(item) {
+    let Ok((view, selection, also, anchor, _)) = trees.get(tree) else {
+        return;
+    };
+    if view.selection == TreeSelectionMode::None {
+        return;
+    }
+    if extend == Extend::Range {
+        let place = |row: Entity| view.visible_rows.iter().position(|visible| *visible == row);
+        let is_selected = |row: &Entity| selection.0 == Some(*row) || also.0.contains(row);
+        let start = anchor.0.filter(is_selected).or(selection.0);
+        let start = start.and_then(place).or_else(|| place(item));
+        if let (Some(start), Some(end)) = (start, place(item)) {
+            let mut rows = view.visible_rows[start.min(end)..=start.max(end)].to_vec();
+            if end < start {
+                rows.reverse();
+            }
+            commands
+                .entity(tree)
+                .insert(SelectionAnchor(rows.first().copied()));
+            let change = TreeSelectionChange::Range(rows);
+            commands.trigger(TreeSelectionExtend { tree, change });
+        }
+        return;
+    }
+    commands.entity(tree).insert(SelectionAnchor(Some(item)));
+    if extend == Extend::Toggle {
+        let change = TreeSelectionChange::Toggle(item);
+        commands.trigger(TreeSelectionExtend { tree, change });
+    } else if selection.0 != Some(item) || view.selection == TreeSelectionMode::Multiple {
         commands.trigger(ValueChange::<Option<Entity>> {
             source: tree,
             value: Some(item),
@@ -354,7 +485,8 @@ fn request_selection(
 
 fn tree_view_on_click(
     mut click: On<PointerClick>,
-    trees: Query<(&TreeView, &SelectedTreeItem, Has<InteractionDisabled>)>,
+    trees: TreeQuery,
+    keys: Option<Res<ButtonInput<KeyCode>>>,
     rows: RowQuery,
     headers: Query<(), With<TreeItemHeader>>,
     toggles: Query<(), With<TreeItemToggle>>,
@@ -378,7 +510,7 @@ fn tree_view_on_click(
     let Some(tree) = owning_tree(row, &parents, &trees) else {
         return;
     };
-    let Ok((view, selection, tree_disabled)) = trees.get(tree) else {
+    let Ok((view, .., tree_disabled)) = trees.get(tree) else {
         return;
     };
     let Ok((item, expanded, row_disabled)) = rows.get(row) else {
@@ -389,7 +521,8 @@ fn tree_view_on_click(
     }
 
     click.propagate(false);
-    let double_click = click.count.is_multiple_of(2) && item.expandable;
+    let extend = Extend::of(view, keys.as_deref());
+    let double_click = click.count.is_multiple_of(2) && item.expandable && extend == Extend::No;
     if toggle || double_click {
         if item.expandable {
             commands.trigger(TreeItemExpandChange {
@@ -400,13 +533,16 @@ fn tree_view_on_click(
         }
         return;
     }
-    request_selection(view, selection, tree, row, &mut commands);
-    commands.trigger(TreeItemActivate { tree, item: row });
+    request_selection(tree, &trees, row, extend, &mut commands);
+    if extend == Extend::No {
+        commands.trigger(TreeItemActivate { tree, item: row });
+    }
 }
 
 fn tree_item_on_key_input(
     mut input: On<FocusedInput<KeyboardInput>>,
-    trees: Query<(&TreeView, &SelectedTreeItem, Has<InteractionDisabled>)>,
+    trees: TreeQuery,
+    keys: Option<Res<ButtonInput<KeyCode>>>,
     rows: RowQuery,
     containers: ContainerQuery,
     children: Query<&Children>,
@@ -422,7 +558,7 @@ fn tree_item_on_key_input(
     let Some(tree) = owning_tree(row, &parents, &trees) else {
         return;
     };
-    let Ok((view, selection, tree_disabled)) = trees.get(tree) else {
+    let Ok((view, .., tree_disabled)) = trees.get(tree) else {
         return;
     };
     if tree_disabled || row_disabled {
@@ -454,11 +590,14 @@ fn tree_item_on_key_input(
         _ => return,
     };
     input.propagate(false);
+    let extend = Extend::of(view, keys.as_deref());
 
     match navigation {
         Navigation::Activate => {
-            request_selection(view, selection, tree, row, &mut commands);
-            commands.trigger(TreeItemActivate { tree, item: row });
+            request_selection(tree, &trees, row, extend, &mut commands);
+            if extend == Extend::No {
+                commands.trigger(TreeItemActivate { tree, item: row });
+            }
             return;
         }
         Navigation::In if item.expandable && !expanded => {
@@ -506,7 +645,12 @@ fn tree_item_on_key_input(
         focus.set(next, FocusCause::Navigated);
     }
     focus_visible.0 = true;
-    request_selection(view, selection, tree, next, &mut commands);
+    let extend = match navigation {
+        Navigation::In | Navigation::Out => Extend::No,
+        _ if extend == Extend::Range => Extend::Range,
+        _ => Extend::No,
+    };
+    request_selection(tree, &trees, next, extend, &mut commands);
 }
 
 /// Derives [`TreeItem::level`] from the nesting of rows and [`TreeItemChildren`] containers.
@@ -624,13 +768,14 @@ fn update_visible_rows(
 }
 
 /// Derives [`Selected`], [`Expandable`] and the roving [`TabIndex`] from each tree's validated
-/// [`SelectedTreeItem`], row `expandable` and the current focus, in `PostUpdate`, only when
+/// selection, row `expandable` and the current focus, in `PostUpdate`, only when
 /// relevant state changed.
 fn update_tree_view_derived_state(
     trees: Query<(
         Entity,
         &TreeView,
         &SelectedTreeItem,
+        &AlsoSelectedTreeItems,
         Has<InteractionDisabled>,
     )>,
     children: Query<&Children>,
@@ -641,7 +786,11 @@ fn update_tree_view_derived_state(
         (),
         (
             With<TreeView>,
-            Or<(Changed<SelectedTreeItem>, Changed<Children>)>,
+            Or<(
+                Changed<SelectedTreeItem>,
+                Changed<AlsoSelectedTreeItems>,
+                Changed<Children>,
+            )>,
         ),
     >,
     changed_rows: Query<
@@ -676,7 +825,7 @@ fn update_tree_view_derived_state(
         return;
     }
 
-    for (tree, view, selection, tree_disabled) in trees.iter() {
+    for (tree, view, selection, also, tree_disabled) in trees.iter() {
         let tree_rows = children
             .iter_descendants(tree)
             .filter(|descendant| rows.contains(*descendant))
@@ -684,6 +833,7 @@ fn update_tree_view_derived_state(
         let enabled = |entity: &Entity| {
             tree_rows.contains(entity) && rows.get(*entity).is_ok_and(|(.., disabled)| !disabled)
         };
+        let also_selected = also.0.iter().copied().collect::<EntityHashSet>();
         let visible_set = view.visible_rows.iter().copied().collect::<EntityHashSet>();
 
         let current_focus = focus.as_deref().and_then(InputFocus::get);
@@ -720,7 +870,8 @@ fn update_tree_view_derived_state(
                     .remove::<Expandable>();
             }
 
-            let should_select = selected == Some(row);
+            let should_select =
+                selected == Some(row) || (also_selected.contains(&row) && enabled(&row));
             if should_select && !is_selected {
                 commands.entity(row).insert(Selected);
             } else if !should_select && is_selected {
@@ -1658,5 +1809,121 @@ mod tests {
         press_key(&mut app, KeyCode::ArrowDown, window);
 
         assert_eq!(app.world().resource::<InputFocus>().get(), Some(child_b));
+    }
+
+    fn set_key(app: &mut App, key_code: KeyCode, window: Entity, state: ButtonState) {
+        app.world_mut().write_message(KeyboardInput {
+            key_code,
+            logical_key: Key::Unidentified(bevy_input::keyboard::NativeKey::Unidentified),
+            state,
+            text: None,
+            repeat: false,
+            window,
+            timestamp: Duration::default(),
+        });
+        app.update();
+    }
+
+    fn selected_rows(app: &App, fixture: &Fixture) -> Vec<Entity> {
+        let rows = &app
+            .world()
+            .get::<TreeView>(fixture.tree)
+            .unwrap()
+            .visible_rows;
+        let rows = rows.iter().copied();
+        rows.filter(|row| app.world().entity(*row).contains::<Selected>())
+            .collect()
+    }
+
+    fn multiple(app: &mut App, window: Entity) -> Fixture {
+        let fixture = spawn_tree(app, window, true);
+        let mut tree = app.world_mut().entity_mut(fixture.tree);
+        tree.get_mut::<TreeView>().unwrap().selection = TreeSelectionMode::Multiple;
+        tree.observe(tree_view_self_update)
+            .observe(tree_view_extend_self_update);
+        fixture
+    }
+
+    #[test]
+    fn ctrl_click_toggles_a_row_and_a_plain_click_selects_only_one() {
+        let (mut app, window) = tree_app();
+        let fixture = multiple(&mut app, window);
+        let headers =
+            [fixture.first, fixture.child_b, fixture.last].map(|row| header_of(&app, row));
+        click(&mut app, headers[0], window);
+        set_key(&mut app, KeyCode::ControlLeft, window, ButtonState::Pressed);
+        click(&mut app, headers[1], window);
+        click(&mut app, headers[2], window);
+        assert_eq!(
+            selected_rows(&app, &fixture),
+            [fixture.first, fixture.child_b, fixture.last]
+        );
+        let primary = |app: &App| app.world().get::<SelectedTreeItem>(fixture.tree).unwrap().0;
+        assert_eq!(primary(&app), Some(fixture.last));
+        assert_eq!(app.world().resource::<Activations>().0.len(), 1);
+
+        click(&mut app, headers[2], window);
+        assert_eq!(primary(&app), Some(fixture.child_b));
+        assert_eq!(
+            selected_rows(&app, &fixture),
+            [fixture.first, fixture.child_b]
+        );
+        set_key(
+            &mut app,
+            KeyCode::ControlLeft,
+            window,
+            ButtonState::Released,
+        );
+        click(&mut app, headers[1], window);
+        assert_eq!(selected_rows(&app, &fixture), [fixture.child_b]);
+    }
+
+    #[test]
+    fn shift_selects_the_range_from_the_row_chosen_before() {
+        let (mut app, window) = tree_app();
+        let fixture = multiple(&mut app, window);
+        let headers =
+            [fixture.first, fixture.child_a, fixture.last].map(|row| header_of(&app, row));
+        click(&mut app, headers[1], window);
+        set_key(&mut app, KeyCode::ShiftLeft, window, ButtonState::Pressed);
+        click(&mut app, headers[2], window);
+        assert_eq!(
+            selected_rows(&app, &fixture),
+            [fixture.child_a, fixture.child_b, fixture.last]
+        );
+        click(&mut app, headers[0], window);
+        assert_eq!(
+            selected_rows(&app, &fixture),
+            [fixture.first, fixture.parent, fixture.child_a]
+        );
+        focus(&mut app, fixture.first);
+        press_key(&mut app, KeyCode::ArrowDown, window);
+        assert_eq!(
+            selected_rows(&app, &fixture),
+            [fixture.parent, fixture.child_a]
+        );
+        press_key(&mut app, KeyCode::End, window);
+        assert_eq!(
+            selected_rows(&app, &fixture),
+            [fixture.child_a, fixture.child_b, fixture.last]
+        );
+    }
+
+    #[test]
+    fn a_tree_with_one_selected_row_ignores_ctrl_and_shift() {
+        let (mut app, window) = tree_app();
+        let fixture = spawn_tree(&mut app, window, true);
+        app.world_mut()
+            .entity_mut(fixture.tree)
+            .observe(tree_view_self_update)
+            .observe(tree_view_extend_self_update);
+        let headers = [fixture.first, fixture.last].map(|row| header_of(&app, row));
+        click(&mut app, headers[0], window);
+        for key in [KeyCode::ControlLeft, KeyCode::ShiftLeft] {
+            set_key(&mut app, key, window, ButtonState::Pressed);
+            click(&mut app, headers[1], window);
+            assert_eq!(selected_rows(&app, &fixture), [fixture.last]);
+            click(&mut app, headers[0], window);
+        }
     }
 }
