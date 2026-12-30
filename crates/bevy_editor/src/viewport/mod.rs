@@ -118,7 +118,8 @@ use tools::{add_tools, sync_tool_buttons, ToolChoice};
 ///
 /// The camera moves with a [`PanOrbitCamera`] and the buttons in [`EditorViewportControls`]. A
 /// click selects an entity for the inspector and a click on nothing clears the selection. A drag
-/// that starts on nothing selects everything in a box. With Ctrl or Shift both add to the selection.
+/// selects everything in a box, but what it starts on only if most of it is in the box, so that it can
+/// start on the ground. With Ctrl or Shift both add to the selection.
 ///
 /// The handles of [`TransformGizmoPlugin`](bevy_gizmos::transform_gizmo::TransformGizmoPlugin) move
 /// all selected entities, see [`EditorHandles`] and [`EditorSnapping`]. The pointer over a viewport is hidden from the app's `ButtonInput<MouseButton>` and accumulated mouse motion and

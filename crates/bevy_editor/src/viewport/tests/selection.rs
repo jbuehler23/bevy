@@ -1,6 +1,7 @@
-use bevy_camera::{Camera, CameraProjection};
+use bevy_camera::{Camera, CameraProjection, OrthographicProjection, Viewport};
 use bevy_math::Rect;
 use bevy_transform::components::GlobalTransform;
+use bevy_ui::percent;
 
 use super::*;
 use crate::viewport::box_select::BoxNode;
@@ -180,16 +181,12 @@ fn what_is_near_the_camera_is_cut_off_before_it_is_compared() {
         aspect_ratio: SIZE.x as f32 / SIZE.y as f32,
         ..Default::default()
     };
-    let is_in = |min: Vec3, max: Vec3, area: Rect| {
-        bounds::is_in_area(
-            bounds::corners(&Aabb::from_min_max(min, max), &GlobalTransform::IDENTITY),
-            projection.get_clip_from_view(),
-            Some(projection.near),
-            SIZE.as_vec2(),
-            area,
-        )
-    };
     let all = Rect::from_corners(Vec2::ZERO, SIZE.as_vec2());
+    let is_in = |min: Vec3, max: Vec3, area: Rect| {
+        let corners = bounds::corners(&Aabb::from_min_max(min, max), &GlobalTransform::IDENTITY);
+        bounds::Silhouette::new(corners, projection.get_clip_from_view(), all)
+            .is_some_and(|seen| seen.touches(area))
+    };
     let left = Rect::from_corners(Vec2::ZERO, Vec2::new(190.0, 300.0));
     assert!(is_in(Vec3::splat(-10.0), Vec3::splat(10.0), all));
     assert!(is_in(
@@ -214,13 +211,10 @@ fn what_is_near_the_camera_is_cut_off_before_it_is_compared() {
         bevy_math::Quat::from_rotation_z(core::f32::consts::FRAC_PI_4),
     ));
     let box_of = Aabb::from_min_max(Vec3::splat(-3.0), Vec3::splat(3.0));
-    assert!(!bounds::is_in_area(
-        bounds::corners(&box_of, &turned),
-        projection.get_clip_from_view(),
-        Some(projection.near),
-        SIZE.as_vec2(),
-        corner,
-    ));
+    let corners = bounds::corners(&box_of, &turned);
+    let seen = bounds::Silhouette::new(corners, projection.get_clip_from_view(), all).unwrap();
+    assert!(seen.rect().contains(corner.center()));
+    assert!(!seen.touches(corner));
 }
 
 #[test]
@@ -295,4 +289,148 @@ fn the_view_frames_the_whole_selection_or_the_whole_scene() {
     let camera = viewport_camera(&mut app);
     let at = app.world().get::<Transform>(camera).unwrap().translation;
     assert!((at.x + 3.0).abs() < 1e-3);
+}
+
+fn assert_selected(app: &App, mut entities: Vec<Entity>) {
+    let mut selected = all_selected(app);
+    selected.sort_unstable();
+    entities.sort_unstable();
+    assert_eq!(selected, entities);
+}
+
+fn plate(app: &mut App, size: Vec3, at: Vec3) -> Entity {
+    let plate = cube(app, at);
+    app.world_mut().get_mut::<Transform>(plate).unwrap().scale = size;
+    app.update();
+    plate
+}
+
+#[test]
+fn a_box_that_starts_on_the_ground_selects_what_is_on_it() {
+    let mut app = viewport_app();
+    let ground = plate(&mut app, Vec3::new(50.0, 1.0, 50.0), Vec3::Y * -2.0);
+    let left = cube(&mut app, Vec3::new(-1.5, 0.0, 0.0));
+    let right = cube(&mut app, Vec3::new(1.5, 0.0, 0.0));
+    let on_ground = Vec2::new(10.0, 290.0);
+    click(&mut app, on_ground);
+    assert_eq!(all_selected(&app), [ground]);
+    drag_box(&mut app, on_ground, Vec2::new(390.0, 10.0));
+    assert_selected(&app, vec![left, right]);
+    click(&mut app, on_ground);
+    assert_eq!(all_selected(&app), [ground]);
+    drag_box(&mut app, on_ground, Vec2::new(190.0, 280.0));
+    assert_eq!(all_selected(&app), []);
+}
+
+#[test]
+fn what_a_box_starts_on_is_selected_if_most_of_it_is_in_the_box() {
+    let mut app = viewport_app();
+    let left = cube(&mut app, Vec3::new(-1.0, 0.0, 0.0));
+    let right = cube(&mut app, Vec3::new(1.0, 0.0, 0.0));
+    let (from, to) = (
+        screen(&mut app, Vec3::new(-1.4, 0.4, 0.5)),
+        screen(&mut app, Vec3::new(1.0, -0.4, 0.5)),
+    );
+    drag_box(&mut app, from, to);
+    assert_selected(&app, vec![left, right]);
+    let from = screen(&mut app, Vec3::new(-0.6, 0.4, 0.5));
+    drag_box(&mut app, from, to);
+    assert_eq!(all_selected(&app), [right]);
+}
+
+#[test]
+fn a_press_on_an_entity_that_moves_a_little_is_a_click() {
+    let mut app = viewport_app();
+    let subject = cube(&mut app, Vec3::ZERO);
+    let other = cube(&mut app, Vec3::new(1.5, 0.0, 0.0));
+    for moved in [3.0, 30.0] {
+        select(&mut app, other);
+        point(&mut app, CENTER, MOVE);
+        press(&mut app, CENTER, PointerButton::Primary);
+        point(&mut app, CENTER + Vec2::Y * moved, MOVE);
+        release(&mut app, CENTER + Vec2::Y * moved, PointerButton::Primary);
+        app.update();
+        match moved > 4.0 {
+            true => assert_eq!(all_selected(&app), []),
+            false => assert_eq!(all_selected(&app), [subject]),
+        }
+    }
+}
+
+#[test]
+fn a_box_is_drawn_where_the_pointer_is_at_any_scale_of_the_ui() {
+    let mut app = viewport_app();
+    let from = Vec2::new(100.0, 30.0);
+    point(&mut app, from, MOVE);
+    press(&mut app, from, PointerButton::Primary);
+    point(&mut app, Vec2::new(300.0, 180.0), MOVE);
+    let node = single::<With<BoxNode>>(&mut app);
+    let node = app.world().get::<Node>(node).unwrap();
+    assert_eq!((node.left, node.top), (percent(25), percent(10)));
+    assert_eq!((node.width, node.height), (percent(50), percent(50)));
+}
+
+#[test]
+fn a_box_selects_through_a_camera_that_fills_only_a_part_of_the_image() {
+    let mut app = viewport_app();
+    let left = cube(&mut app, Vec3::new(-1.0, 0.0, 0.0));
+    let right = cube(&mut app, Vec3::new(1.0, 0.0, 0.0));
+    let camera = viewport_camera(&mut app);
+    app.world_mut().get_mut::<Camera>(camera).unwrap().viewport = Some(Viewport {
+        physical_position: UVec2::new(200, 150),
+        physical_size: UVec2::new(200, 150),
+        ..Default::default()
+    });
+    app.update();
+    drag_box(&mut app, Vec2::new(202.0, 152.0), Vec2::new(290.0, 298.0));
+    assert_eq!(all_selected(&app), [left]);
+    drag_box(&mut app, Vec2::new(202.0, 152.0), Vec2::new(398.0, 298.0));
+    assert_selected(&app, vec![left, right]);
+    drag_box(&mut app, Vec2::new(10.0, 10.0), Vec2::new(150.0, 100.0));
+    assert_selected(&app, vec![left, right]);
+}
+
+#[test]
+fn a_box_selects_through_an_orthographic_camera() {
+    let mut app = viewport_app();
+    let left = cube(&mut app, Vec3::new(-1.0, 0.0, 0.0));
+    let right = cube(&mut app, Vec3::new(1.0, 0.0, 0.0));
+    let camera = viewport_camera(&mut app);
+    let projection = OrthographicProjection {
+        scale: 0.02,
+        ..OrthographicProjection::default_3d()
+    };
+    let projection = Projection::Orthographic(projection);
+    app.world_mut().entity_mut(camera).insert(projection);
+    app.update();
+    app.update();
+    let (corner, middle) = (Vec2::new(2.0, 2.0), Vec2::new(200.0, 298.0));
+    drag_box(&mut app, corner, middle);
+    assert_eq!(all_selected(&app), [left]);
+    drag_box(&mut app, middle, Vec2::new(398.0, 2.0));
+    assert_eq!(all_selected(&app), [right]);
+}
+
+#[test]
+fn what_an_orthographic_camera_does_not_draw_has_no_silhouette() {
+    let projection = OrthographicProjection {
+        area: Rect::from_center_size(Vec2::ZERO, Vec2::new(8.0, 6.0)),
+        ..OrthographicProjection::default_3d()
+    };
+    let screen = Rect::from_corners(Vec2::ZERO, SIZE.as_vec2());
+    let seen_at = |z: f32| {
+        let around = Aabb::from_min_max(Vec3::splat(-1.0), Vec3::splat(1.0));
+        let at = GlobalTransform::from_xyz(0.0, 0.0, z);
+        let corners = bounds::corners(&around, &at);
+        bounds::Silhouette::new(corners, projection.get_clip_from_view(), screen)
+            .map(|seen| seen.rect())
+    };
+    let expected = Rect::from_corners(Vec2::new(150.0, 100.0), Vec2::new(250.0, 200.0));
+    for z in [-5.0, 0.0, -1000.0] {
+        let seen = seen_at(z).unwrap();
+        assert!(seen.min.abs_diff_eq(expected.min, 1e-3), "{seen:?}");
+        assert!(seen.max.abs_diff_eq(expected.max, 1e-3), "{seen:?}");
+    }
+    assert_eq!(seen_at(9.0), None);
+    assert_eq!(seen_at(-1002.0), None);
 }

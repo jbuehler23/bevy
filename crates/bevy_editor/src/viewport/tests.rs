@@ -4,8 +4,7 @@ use core::time::Duration;
 use bevy_app::{App, PreUpdate};
 use bevy_asset::{AssetApp, AssetPlugin, Assets};
 use bevy_camera::{
-    primitives::Aabb, Camera, Camera2d, Camera3d, CameraProjection, Projection, RenderTarget,
-    RenderTargetInfo,
+    primitives::Aabb, Camera, Camera2d, Camera3d, Projection, RenderTarget, RenderTargetInfo,
 };
 use bevy_ecs::{name::Name, prelude::*, query::QueryFilter, schedule::ScheduleLabel};
 use bevy_feathers::controls::ButtonVariant;
@@ -61,12 +60,9 @@ const MOVE: PointerAction = PointerAction::Move { delta: Vec2::ZERO };
 
 fn size_cameras(mut cameras: Query<(&mut Camera, &Projection), With<EditorViewportCamera>>) {
     for (mut camera, projection) in &mut cameras {
-        let Projection::Perspective(perspective) = projection else {
-            continue;
-        };
-        let mut perspective = perspective.clone();
-        perspective.aspect_ratio = SIZE.x as f32 / SIZE.y as f32;
-        camera.computed.clip_from_view = perspective.get_clip_from_view();
+        let mut projection = projection.clone();
+        projection.update(SIZE.x as f32, SIZE.y as f32);
+        camera.computed.clip_from_view = projection.get_clip_from_view();
         camera.computed.target_info = Some(RenderTargetInfo {
             physical_size: SIZE,
             scale_factor: 1.0,

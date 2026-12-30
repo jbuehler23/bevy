@@ -4,9 +4,6 @@ use bevy_camera::primitives::Aabb;
 use bevy_math::{Mat4, Rect, Vec2, Vec3, Vec4};
 use bevy_transform::components::GlobalTransform;
 
-/// How far a camera without a near plane sees up close.
-const NEAREST: f32 = 1e-3;
-
 /// The corners of `aabb` in the world. Two of them share an edge if one bit of their index differs.
 pub(super) fn corners(aabb: &Aabb, transform: &GlobalTransform) -> [Vec3; 8] {
     core::array::from_fn(|corner| {
@@ -16,57 +13,80 @@ pub(super) fn corners(aabb: &Aabb, transform: &GlobalTransform) -> [Vec3; 8] {
     })
 }
 
-/// Whether the box with these `corners` touches the rectangle `area` on a screen of the given `size`.
-pub(super) fn is_in_area(
-    corners: [Vec3; 8],
-    clip_from_world: Mat4,
-    near: Option<f32>,
-    size: Vec2,
-    area: Rect,
-) -> bool {
-    let near = near.unwrap_or(NEAREST);
-    let corners = corners.map(|corner| clip_from_world * corner.extend(1.0));
-    let mut points = [Vec2::ZERO; 20];
-    let mut count = 0;
-    let mut add = |point: Vec4| {
-        let on_screen = Vec2::new(point.x, -point.y) / point.w * 0.5 + 0.5;
-        points[count] = on_screen * size;
-        count += 1;
-    };
-    for (index, corner) in corners.iter().enumerate() {
-        if corner.w >= near {
-            add(*corner);
+/// A box as a camera sees it. What is in front of its near plane is cut off.
+pub(super) struct Silhouette {
+    points: [Vec2; 20],
+    count: usize,
+}
+
+impl Silhouette {
+    /// The box with these `corners` in the part of the screen the camera draws to, or `None` if it is
+    /// not between the near and the far plane.
+    pub(super) fn new(corners: [Vec3; 8], clip_from_world: Mat4, screen: Rect) -> Option<Self> {
+        let corners = corners.map(|corner| clip_from_world * corner.extend(1.0));
+        if corners.iter().all(|corner| corner.z < 0.0) {
+            return None;
         }
-        for other in [1, 2, 4].map(|bit| index | bit) {
-            let other = corners[other];
-            if (corner.w < near) != (other.w < near) {
-                add(corner.lerp(other, (near - corner.w) / (other.w - corner.w)));
+        let mut seen = Self {
+            points: [Vec2::ZERO; 20],
+            count: 0,
+        };
+        let mut add = |point: Vec4| {
+            let on_screen = Vec2::new(point.x, -point.y) / point.w * 0.5 + 0.5;
+            seen.points[seen.count] = screen.min + on_screen * screen.size();
+            seen.count += 1;
+        };
+        let depth = |corner: Vec4| corner.w - corner.z;
+        for (index, corner) in corners.iter().enumerate() {
+            if depth(*corner) >= 0.0 {
+                add(*corner);
+            }
+            for other in [1, 2, 4].map(|bit| index | bit) {
+                let other = corners[other];
+                let (from, to) = (depth(*corner), depth(other));
+                if (from < 0.0) != (to < 0.0) {
+                    add(corner.lerp(other, from / (from - to)));
+                }
             }
         }
+        let points = seen.points();
+        (!points.is_empty() && points.iter().all(|point| point.is_finite())).then_some(seen)
     }
-    let points = &points[..count];
-    if points.is_empty() || !points.iter().all(|point| point.is_finite()) {
-        return false;
+
+    fn points(&self) -> &[Vec2] {
+        &self.points[..self.count]
     }
-    let area_corners = [
-        area.min,
-        Vec2::new(area.max.x, area.min.y),
-        area.max,
-        Vec2::new(area.min.x, area.max.y),
-    ];
-    let is_apart = |axis: Vec2| {
-        let (min, max) = extent(points, axis);
-        let (area_min, area_max) = extent(&area_corners, axis);
-        max < area_min || min > area_max
-    };
-    if is_apart(Vec2::X) || is_apart(Vec2::Y) {
-        return false;
+
+    /// Whether it touches the rectangle `area`.
+    pub(super) fn touches(&self, area: Rect) -> bool {
+        let points = self.points();
+        let area_corners = [
+            area.min,
+            Vec2::new(area.max.x, area.min.y),
+            area.max,
+            Vec2::new(area.min.x, area.max.y),
+        ];
+        let is_apart = |axis: Vec2| {
+            let (min, max) = extent(points, axis);
+            let (area_min, area_max) = extent(&area_corners, axis);
+            max < area_min || min > area_max
+        };
+        if is_apart(Vec2::X) || is_apart(Vec2::Y) {
+            return false;
+        }
+        !points.iter().enumerate().any(|(index, from)| {
+            points[index + 1..]
+                .iter()
+                .any(|to| is_apart((*to - *from).perp().normalize_or_zero()))
+        })
     }
-    !points.iter().enumerate().any(|(index, from)| {
-        points[index + 1..]
-            .iter()
-            .any(|to| is_apart((*to - *from).perp().normalize_or_zero()))
-    })
+
+    /// The smallest rectangle around it.
+    pub(super) fn rect(&self) -> Rect {
+        let (left, right) = extent(self.points(), Vec2::X);
+        let (top, bottom) = extent(self.points(), Vec2::Y);
+        Rect::new(left, top, right, bottom)
+    }
 }
 
 fn extent(points: &[Vec2], axis: Vec2) -> (f32, f32) {

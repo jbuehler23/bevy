@@ -5,7 +5,7 @@ use alloc::vec::Vec;
 use bevy_camera::{
     primitives::Aabb,
     visibility::{InheritedVisibility, RenderLayers},
-    Camera, Projection,
+    Camera,
 };
 use bevy_ecs::{
     component::Component,
@@ -34,16 +34,16 @@ use bevy_picking::{
     Pickable,
 };
 use bevy_transform::components::GlobalTransform;
-use bevy_ui::{px, Node, PositionType, UiRect};
+use bevy_ui::{percent, px, Node, PositionType, UiRect};
 
 use super::{
-    bounds::{corners, is_in_area},
+    bounds::{corners, Silhouette},
     camera::CameraDrag,
     snapping::HeldModifiers,
     EditorViewport, EditorViewportCamera,
 };
 
-/// How far the pointer moves before a press on empty space becomes a box, in logical pixels.
+/// How far the pointer moves before a press becomes a box and is no click, in logical pixels.
 const DRAG_DISTANCE: f32 = 4.0;
 
 /// The box that is drawn now.
@@ -57,6 +57,8 @@ pub(super) struct BoxNode;
 struct SelectionBox {
     camera: Entity,
     pointer: PointerId,
+    /// What the pointer was on when the box was started.
+    on: Option<Entity>,
     from: Vec2,
     to: Vec2,
     adds: bool,
@@ -79,7 +81,6 @@ type ViewportCamera = (
     &'static EditorViewportCamera,
     &'static Camera,
     &'static GlobalTransform,
-    &'static Projection,
     &'static RenderLayers,
     Has<CameraDrag>,
 );
@@ -106,32 +107,46 @@ pub(super) struct Drawn<'w, 's> {
 
 impl Drawn<'_, '_> {
     /// The entities with something in `area`, in the order of the entity tree.
+    ///
+    /// The box can start on the ground or on a wall behind other things, so the entity `on` is only one of
+    /// them if most of it is in `area`.
     fn in_area(
         &self,
         camera: &Camera,
         transform: &GlobalTransform,
-        projection: &Projection,
         layers: &RenderLayers,
         area: Rect,
+        on: Option<Entity>,
     ) -> Vec<Entity> {
-        let Some(size) = camera.logical_viewport_size() else {
+        let Some(screen) = camera.logical_viewport_rect() else {
             return Vec::new();
         };
         let clip_from_world = camera.clip_from_view() * transform.affine().inverse();
-        let near = match projection {
-            Projection::Perspective(perspective) => Some(perspective.near),
-            _ => None,
-        };
-        let entities = self
-            .entities
-            .iter()
-            .filter(|(entity, _, _, visibility)| visibility.get() && self.is_seen(*entity, layers))
-            .filter(|(_, aabb, at, _)| {
-                is_in_area(corners(aabb, at), clip_from_world, near, size, area)
-            })
-            .map(|(entity, ..)| self.stand_ins.in_inspector(entity))
-            .collect();
-        self.in_tree_order(entities)
+        let on = on.map(|entity| self.stand_ins.in_inspector(entity));
+        let mut around_on = Rect::EMPTY;
+        let mut found = EntityHashSet::default();
+        for (entity, aabb, at, visibility) in &self.entities {
+            if !visibility.get() || !self.is_seen(entity, layers) {
+                continue;
+            }
+            let Some(seen) = Silhouette::new(corners(aabb, at), clip_from_world, screen) else {
+                continue;
+            };
+            let entity = self.stand_ins.in_inspector(entity);
+            if Some(entity) == on {
+                around_on = around_on.union(seen.rect());
+            } else if seen.touches(area) {
+                found.insert(entity);
+            }
+        }
+        let size = |rect: Rect| rect.width() * rect.height();
+        if let Some(on) = on
+            && !around_on.is_empty()
+            && size(around_on.intersect(area)) * 2.0 > size(around_on)
+        {
+            found.insert(on);
+        }
+        self.in_tree_order(found)
     }
 
     fn is_seen(&self, entity: Entity, layers: &RenderLayers) -> bool {
@@ -218,19 +233,21 @@ pub(super) fn draw_selection_box(
             .as_mut()
             .filter(|open| open.pointer == input.pointer_id)
         {
-            let Ok((_, viewport, camera, transform, projection, layers, _)) =
-                cameras.get(open.camera)
+            let Ok((_, viewport, camera, transform, layers, _)) = cameras.get(open.camera) else {
+                continue;
+            };
+            let (Some(screen), Some(image)) =
+                (camera.logical_viewport_rect(), camera.logical_target_size())
             else {
                 continue;
             };
-            let size = camera.logical_viewport_size().unwrap_or(Vec2::MAX);
-            open.to = at.clamp(Vec2::ZERO, size);
+            open.to = at.clamp(screen.min, screen.max);
             let area = Rect::from_corners(open.from, open.to);
             match input.action {
                 PointerAction::Move { .. } => {
                     if let Some(node) = open.node {
                         if let Ok(mut node) = nodes.get_mut(node) {
-                            place_box(&mut node, area);
+                            place_box(&mut node, area, image);
                         }
                     } else if open.from.distance(at) > DRAG_DISTANCE {
                         let mut node = Node {
@@ -238,7 +255,7 @@ pub(super) fn draw_selection_box(
                             border: UiRect::all(px(1)),
                             ..Default::default()
                         };
-                        place_box(&mut node, area);
+                        place_box(&mut node, area, image);
                         let node = commands.spawn((
                             BoxNode,
                             node,
@@ -251,9 +268,9 @@ pub(super) fn draw_selection_box(
                     }
                 }
                 PointerAction::Release(PointerButton::Primary) => {
-                    let adds = adds || open.adds;
+                    let (adds, on) = (adds || open.adds, open.on);
                     if shown.close(&mut commands) {
-                        let entities = drawn.in_area(camera, transform, projection, layers, area);
+                        let entities = drawn.in_area(camera, transform, layers, area, on);
                         selected.select(entities, adds);
                     }
                 }
@@ -276,24 +293,30 @@ pub(super) fn draw_selection_box(
                     .get(camera.viewport)
                     .is_ok_and(|(pointer, _, blocked)| *pointer == input.pointer_id && !blocked)
         });
-        let Some((entity, _, camera, transform, _, layers, _)) = pressed else {
+        let Some((entity, _, camera, transform, layers, _)) = pressed else {
             continue;
         };
+        if !camera
+            .logical_viewport_rect()
+            .is_some_and(|screen| screen.contains(at))
+        {
+            continue;
+        }
         let Ok(ray) = camera.viewport_to_world(transform, at) else {
             continue;
         };
         let is_seen = |entity: Entity| drawn.is_seen(entity, layers);
         let settings = MeshRayCastSettings::default().with_filter(&is_seen);
-        if ray_cast.cast_ray(ray, &settings).is_empty() {
-            shown.0 = Some(SelectionBox {
-                camera: entity,
-                pointer: input.pointer_id,
-                from: at,
-                to: at,
-                adds,
-                node: None,
-            });
-        }
+        let hit = ray_cast.cast_ray(ray, &settings).first();
+        shown.0 = Some(SelectionBox {
+            camera: entity,
+            pointer: input.pointer_id,
+            on: hit.map(|(entity, _)| *entity),
+            from: at,
+            to: at,
+            adds,
+            node: None,
+        });
     }
 
     let is_lost = shown.0.as_ref().is_some_and(|open| {
@@ -311,9 +334,11 @@ pub(super) fn draw_selection_box(
     }
 }
 
-fn place_box(node: &mut Node, area: Rect) {
-    node.left = px(area.min.x);
-    node.top = px(area.min.y);
-    node.width = px(area.width());
-    node.height = px(area.height());
+/// Places the box in the viewport, which shows an image of the given `size`.
+fn place_box(node: &mut Node, area: Rect, size: Vec2) {
+    let [min, extent] = [area.min, area.size()].map(|part| part / size * 100.0);
+    node.left = percent(min.x);
+    node.top = percent(min.y);
+    node.width = percent(extent.x);
+    node.height = percent(extent.y);
 }
