@@ -1265,3 +1265,30 @@ fn a_hidden_component_is_left_out() {
         .hide::<ToolMarker>();
     assert!(!marker(&app));
 }
+
+#[test]
+fn a_line_says_how_many_entities_are_selected() {
+    let mut app = test_app();
+    app.world_mut()
+        .spawn((SelectionCountNote, Text::default(), Node::default()));
+    let mut shown = |count: usize| {
+        let entities = (0..count).map(|_| {
+            let entity = app.world_mut().spawn_empty().id();
+            InspectableEntity::new(entity, InspectorSource::Local)
+        });
+        let entities = entities.collect::<Vec<_>>();
+        let mut selection = InspectorSelection::default();
+        let mut also_selected = InspectorAlsoSelected::default();
+        also_selected.select(&mut selection, entities);
+        app.insert_resource(selection)
+            .insert_resource(also_selected);
+        app.update();
+        let world = app.world_mut();
+        let mut notes = world.query_filtered::<(&Text, &Node), With<SelectionCountNote>>();
+        let (text, node) = notes.single(world).unwrap();
+        (node.display == Display::Flex).then(|| text.0.clone())
+    };
+    assert_eq!(shown(1), None);
+    assert!(shown(3).unwrap().starts_with("3 entities selected"));
+    assert_eq!(shown(0), None);
+}

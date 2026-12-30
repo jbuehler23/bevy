@@ -12,7 +12,7 @@ use bevy_ecs::{
     resource::Resource,
     system::{Commands, In, Local, Query, Res, ResMut, SystemParam},
 };
-use bevy_input::{mouse::MouseButton, touch::Touches, ButtonInput};
+use bevy_input::{keyboard::KeyCode, mouse::MouseButton, touch::Touches, ButtonInput};
 use bevy_math::Vec2;
 use bevy_picking::{
     backend::{ray::RayMap, PointerHits},
@@ -34,8 +34,8 @@ use crate::{
     entity_tree::{InspectorUi, TreeReveal},
     overlay::{InspectorPanels, OverlayDock},
     world_tabs::{InspectorPage, InspectorPageBody, InspectorPageTab},
-    InspectableEntity, InspectorMode, InspectorSelection, InspectorSource, InspectorSources,
-    StandIns,
+    InspectableEntity, InspectorAlsoSelected, InspectorMode, InspectorSelection, InspectorSource,
+    InspectorSources, StandIns,
 };
 
 #[derive(SystemParam)]
@@ -239,6 +239,41 @@ impl EntitiesPage<'_, '_> {
 }
 
 #[derive(SystemParam)]
+pub(crate) struct Picked<'w, 's> {
+    keys: Option<Res<'w, ButtonInput<KeyCode>>>,
+    selection: ResMut<'w, InspectorSelection>,
+    also_selected: ResMut<'w, InspectorAlsoSelected>,
+    reveal: ResMut<'w, TreeReveal>,
+    stand_ins: StandIns<'w, 's>,
+}
+
+impl Picked<'_, '_> {
+    fn extends(&self) -> bool {
+        self.keys
+            .as_ref()
+            .is_some_and(|keys| keys.any_pressed(EXTEND_KEYS))
+    }
+
+    fn pick(&mut self, entity: Entity) {
+        let entity = self.stand_ins.in_inspector(entity);
+        let picked = InspectableEntity::new(entity, InspectorSource::Local);
+        if self.extends() {
+            self.also_selected.toggle(&mut self.selection, picked);
+        } else {
+            self.also_selected.select(&mut self.selection, [picked]);
+        }
+        self.reveal.0 = self.selection.0.as_ref().map(|selected| selected.entity);
+    }
+
+    fn pick_nothing(&mut self) {
+        if !self.extends() {
+            self.selection.set_if_neq(InspectorSelection(None));
+            self.reveal.0 = None;
+        }
+    }
+}
+
+#[derive(SystemParam)]
 pub(crate) struct PickTargets<'w, 's> {
     ui_nodes: InspectorUiNodes<'w, 's>,
     windows: Query<'w, 's, (), With<Window>>,
@@ -257,6 +292,16 @@ const CLICK_DISTANCE: f32 = 4.0;
 
 /// The same for a finger, which is less steady.
 const TAP_DISTANCE: f32 = 12.0;
+
+/// The keys that let a click add to the selection or take away from it.
+const EXTEND_KEYS: [KeyCode; 6] = [
+    KeyCode::ControlLeft,
+    KeyCode::ControlRight,
+    KeyCode::ShiftLeft,
+    KeyCode::ShiftRight,
+    KeyCode::SuperLeft,
+    KeyCode::SuperRight,
+];
 
 #[derive(SystemParam)]
 pub(crate) struct Presses<'w, 's> {
@@ -426,9 +471,7 @@ pub(crate) fn pick_for_inspector(
     mut presses: Presses,
     targets: PickTargets,
     mut meshes: MeshFallback,
-    mut selection: ResMut<InspectorSelection>,
-    mut reveal: ResMut<TreeReveal>,
-    stand_ins: StandIns,
+    mut picked: Picked,
     mut entities_page: EntitiesPage,
     mut commands: Commands,
 ) {
@@ -552,15 +595,10 @@ pub(crate) fn pick_for_inspector(
                 }
                 match pressed {
                     Pick::Entity(entity) => {
-                        let entity = stand_ins.in_inspector(entity);
-                        selection.0 = Some(InspectableEntity::new(entity, InspectorSource::Local));
-                        reveal.0 = Some(entity);
+                        picked.pick(entity);
                         entities_page.show();
                     }
-                    Pick::Nothing => {
-                        selection.set_if_neq(InspectorSelection(None));
-                        reveal.0 = None;
-                    }
+                    Pick::Nothing => picked.pick_nothing(),
                     Pick::Blocked => {}
                 }
             }
@@ -708,6 +746,43 @@ mod tests {
     fn set_mode(app: &mut App, mode: InspectorMode) {
         *app.world_mut().resource_mut::<InspectorMode>() = mode;
         app.update();
+    }
+
+    #[test]
+    fn a_click_with_ctrl_or_shift_toggles_an_entity() {
+        let mut app = test_app();
+        spawn_panel(&mut app);
+        app.init_resource::<ButtonInput<KeyCode>>();
+        app.world_mut()
+            .resource_mut::<crate::InspectorKeyboard>()
+            .hide_keys = false;
+        let [first, second] = [(); 2].map(|()| app.world_mut().spawn_empty().id());
+        let all = |app: &App| {
+            let world = app.world();
+            let also = world.resource::<InspectorAlsoSelected>();
+            let selected = also.all(world.resource::<InspectorSelection>());
+            selected.map(|selected| selected.entity).collect::<Vec<_>>()
+        };
+        let hold = |app: &mut App, key| {
+            let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+            keys.reset_all();
+            if let Some(key) = key {
+                keys.press(key);
+            }
+        };
+        click(&mut app, &[(first, 1.0)]);
+        hold(&mut app, Some(KeyCode::ControlLeft));
+        click(&mut app, &[(second, 1.0)]);
+        assert_eq!(all(&app), [first, second]);
+        hold(&mut app, Some(KeyCode::ShiftLeft));
+        click(&mut app, &[]);
+        assert_eq!(all(&app), [first, second]);
+        click(&mut app, &[(second, 1.0)]);
+        assert_eq!(all(&app), [first]);
+        click(&mut app, &[(second, 1.0)]);
+        hold(&mut app, None);
+        click(&mut app, &[(second, 1.0)]);
+        assert_eq!(all(&app), [second]);
     }
 
     #[test]

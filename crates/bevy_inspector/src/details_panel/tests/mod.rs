@@ -561,7 +561,7 @@ fn settle(app: &mut App) {
 #[derive(Resource, Default)]
 struct GroupsAtStack(bool);
 
-fn record_groups(index: bevy_ecs::system::Res<DetailsIndex>, mut seen: ResMut<GroupsAtStack>) {
+fn record_groups(index: Res<DetailsIndex>, mut seen: ResMut<GroupsAtStack>) {
     seen.0 = index.group(Subject::type_path()).is_some();
 }
 

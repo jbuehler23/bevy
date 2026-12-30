@@ -13,7 +13,7 @@ use bevy_dev_tools::inspection::label_resolution::{
     resolve_label, ComponentLabelData, LabelDefinitionPriority, LabelResolutionRegistry,
 };
 use bevy_ecs::{
-    change_detection::{DetectChanges, Ref},
+    change_detection::{DetectChanges, DetectChangesMut, Ref},
     component::{Component, ComponentId, ComponentInfo},
     entity::Entity,
     event::EntityEvent,
@@ -57,14 +57,15 @@ use bevy_ui::{
     PositionType, ScrollIntoView, Selected, UiRect, Val,
 };
 use bevy_ui_widgets::{
-    tree_view_expand_self_update, SelectedTreeItem, TreeItem, TreeItemChildren,
-    TreeItemExpandChange, ValueChange,
+    tree_view_expand_self_update, AlsoSelectedTreeItems, SelectedTreeItem, TreeItem,
+    TreeItemChildren, TreeItemExpandChange, TreeSelectionChange, TreeSelectionExtend,
+    TreeSelectionMode, TreeView, ValueChange,
 };
 use bevy_utils::DebugName;
 
 use crate::{
-    InspectableEntity, InspectorSelection, InspectorSource, InspectorSources, InspectorTreeRoots,
-    PanelSync,
+    InspectableEntity, InspectorAlsoSelected, InspectorSelection, InspectorSource,
+    InspectorSources, InspectorTreeRoots, PanelSync,
 };
 
 /// The name of the context menu on the rows of the local world. The operations in it get the entity of
@@ -284,7 +285,11 @@ pub fn entity_tree_body() -> impl Scene {
                 flex_grow: 1.0,
                 min_height: px(0),
             }
+            TreeView {
+                selection: TreeSelectionMode::Multiple,
+            }
             on(inspector_tree_self_update)
+            on(inspector_tree_extended)
             on(tree_view_expand_self_update)
             on(inspector_tree_selected)
             on(inspector_tree_expanded)
@@ -321,6 +326,7 @@ pub fn inspector_tree_selected(
     rows: Query<&InspectorEntityRow>,
     headers: Query<(), With<InspectorHeaderRow>>,
     mut selection: ResMut<InspectorSelection>,
+    mut also_selected: ResMut<InspectorAlsoSelected>,
 ) {
     if !trees.contains(change.source) {
         return;
@@ -329,10 +335,39 @@ pub fn inspector_tree_selected(
         return;
     }
 
-    selection.0 = change
+    let selected = change
         .value
         .and_then(|row| rows.get(row).ok())
         .map(|row| InspectableEntity::new(row.inspected, row.source));
+    also_selected.select(&mut selection, selected);
+}
+
+/// Observer that applies the tree's requests for several rows to [`InspectorSelection`] and
+/// [`InspectorAlsoSelected`]. Header rows are left out.
+pub fn inspector_tree_extended(
+    extend: On<TreeSelectionExtend>,
+    trees: Query<(), With<InspectorTreeView>>,
+    rows: Query<&InspectorEntityRow>,
+    mut selection: ResMut<InspectorSelection>,
+    mut also_selected: ResMut<InspectorAlsoSelected>,
+) {
+    if !trees.contains(extend.tree) {
+        return;
+    }
+    let entity = |row: &Entity| {
+        let row = rows.get(*row).ok()?;
+        Some(InspectableEntity::new(row.inspected, row.source))
+    };
+    match &extend.change {
+        TreeSelectionChange::Toggle(row) => {
+            if let Some(entity) = entity(row) {
+                also_selected.toggle(&mut selection, entity);
+            }
+        }
+        TreeSelectionChange::Range(rows) => {
+            also_selected.select(&mut selection, rows.iter().filter_map(entity));
+        }
+    }
 }
 
 /// Observer that starts keeping a row's child rows in sync the first time it is expanded.
@@ -1447,7 +1482,8 @@ fn rebuild_index(world: &mut World) {
     index.row_to_inspectable = row_to_inspectable;
 }
 
-/// Points the tree views' [`SelectedTreeItem`] at the row of the [`InspectorSelection`].
+/// Points the tree views' [`SelectedTreeItem`] at the row of the [`InspectorSelection`], and their
+/// [`AlsoSelectedTreeItems`] at the rows of the [`InspectorAlsoSelected`].
 ///
 /// Rows are despawned whenever their entity is filtered out or misses the filter, so the tree's
 /// [`SelectedTreeItem`] is cleared then and set again once the row is back.
@@ -1457,11 +1493,15 @@ fn restore_selection(world: &mut World) {
     let selection = world
         .get_resource::<InspectorSelection>()
         .and_then(|selection| selection.0.clone());
-    let row = selection.as_ref().and_then(|selected| {
-        world
-            .resource::<TreeRowIndex>()
-            .row(selected.entity, selected.source)
-    });
+    let index = world.resource::<TreeRowIndex>();
+    let row = |selected: &InspectableEntity| index.row(selected.entity, selected.source);
+    let also_rows = world
+        .get_resource::<InspectorAlsoSelected>()
+        .zip(world.get_resource::<InspectorSelection>())
+        .map(|(also, selection)| also.besides(selection).iter().filter_map(row).collect())
+        .unwrap_or_default();
+    let also_rows = AlsoSelectedTreeItems(also_rows);
+    let row = selection.as_ref().and_then(row);
     let trees: Vec<Entity> = world
         .query_filtered::<Entity, With<InspectorTreeView>>()
         .iter(world)
@@ -1478,6 +1518,9 @@ fn restore_selection(world: &mut World) {
             && selected.0 != row
         {
             selected.0 = row;
+        }
+        if let Some(mut also) = world.get_mut::<AlsoSelectedTreeItems>(tree) {
+            also.set_if_neq(also_rows.clone());
         }
     }
 }
@@ -1610,6 +1653,7 @@ pub fn update_tree_guides(
             Added<InspectorTreeGuide>,
             Added<Selected>,
             Changed<SelectedTreeItem>,
+            Changed<AlsoSelectedTreeItems>,
             (With<FeathersTreeItemChildren>, Changed<Children>),
             Changed<TreeItem>,
         )>,
@@ -2232,16 +2276,13 @@ mod tests {
         let panel = app.world_mut().spawn(InspectorUi).id();
         let tree = app
             .world_mut()
-            .spawn((
-                InspectorTreeView,
-                bevy_ui_widgets::TreeView::default(),
-                ChildOf(panel),
-            ))
+            .spawn((InspectorTreeView, TreeView::default(), ChildOf(panel)))
             .id();
         app.world_mut().spawn((TreeItemChildren, ChildOf(tree)));
         app.world_mut()
             .entity_mut(tree)
             .observe(inspector_tree_selected)
+            .observe(inspector_tree_extended)
             .observe(inspector_tree_expanded);
         (panel, tree)
     }
@@ -2910,11 +2951,7 @@ mod tests {
         let panel = app.world_mut().spawn(InspectorUi).id();
         let tree = app
             .world_mut()
-            .spawn((
-                InspectorTreeView,
-                bevy_ui_widgets::TreeView::default(),
-                ChildOf(panel),
-            ))
+            .spawn((InspectorTreeView, TreeView::default(), ChildOf(panel)))
             .id();
         app.world_mut().spawn((TreeItemChildren, ChildOf(tree)));
         (app, tree)
@@ -3128,6 +3165,43 @@ mod tests {
         assert!(eye_of(&app, shown).is_some_and(|eye| !eye.hidden && eye.inspected == shown));
         assert!(eye_of(&app, hidden).is_some_and(|eye| eye.hidden));
         assert!(eye_of(&app, plain).is_none());
+    }
+
+    #[test]
+    fn several_rows_are_selected_and_come_back_after_filtering() {
+        let mut app = test_app();
+        app.init_resource::<InspectorAlsoSelected>();
+        let [first, second, third] =
+            ["First", "Second", "Third"].map(|name| app.world_mut().spawn(Name::new(name)).id());
+        let (_, tree) = spawn_tree(&mut app);
+        sync(&mut app);
+        select(&mut app, tree, first);
+        let extend = |app: &mut App, change| {
+            app.world_mut()
+                .trigger(TreeSelectionExtend { tree, change });
+            app.world_mut().flush();
+            sync(app);
+        };
+        let toggled = TreeSelectionChange::Toggle(row_of(&app, third));
+        extend(&mut app, toggled);
+        let also_rows = |app: &App| {
+            let also = app.world().get::<AlsoSelectedTreeItems>(tree).unwrap();
+            also.0.clone()
+        };
+        assert_eq!(selected_row(&app, tree), Some(row_of(&app, third)));
+        assert_eq!(also_rows(&app), [row_of(&app, first)]);
+
+        let header = local_header(&header_rows(app.world(), tree)).unwrap();
+        let rows = [header, row_of(&app, first), row_of(&app, second)];
+        extend(&mut app, TreeSelectionChange::Range(rows.into()));
+        assert_eq!(selected_row(&app, tree), Some(row_of(&app, second)));
+        assert_eq!(also_rows(&app), [row_of(&app, first)]);
+
+        set_filter(&mut app, "Second");
+        assert!(also_rows(&app).is_empty());
+        set_filter(&mut app, "");
+        sync(&mut app);
+        assert_eq!(also_rows(&app), [row_of(&app, first)]);
     }
 
     #[test]

@@ -22,7 +22,8 @@
 //! [`Touches`](bevy_input::touch::Touches), so the app's systems from `Update` on do not see it.
 //! Hits come from the app's own picking backends. Meshes
 //! can be clicked without `MeshPickingPlugin`, and when it is added its settings and filters apply
-//! instead. In Edit mode the selected entity is also outlined with a gizmo box. In Edit mode on the
+//! instead. Ctrl or Shift click adds an entity to the selection or takes it out. In Edit mode the
+//! selected entities are also outlined with gizmo boxes. In Edit mode on the
 //! local world, and while an inspector text input has focus, the app's systems from `Update` on
 //! see no keys, see [`InspectorKeyboard`].
 //! [`InspectorMode::Preview`] leaves the pointer to the app and draws no outline.
@@ -55,6 +56,7 @@ pub mod query_list;
 pub mod remote;
 pub mod resource_list;
 pub mod row_drag;
+mod selection;
 pub mod settings;
 mod stand_in;
 pub mod time_controls;
@@ -68,6 +70,7 @@ use bevy_asset::embedded_asset;
 use bevy_camera::visibility::{Visibility, VisibilitySystems};
 use bevy_dev_tools::inspection::label_resolution::LabelResolutionPlugin;
 use bevy_ecs::{
+    change_detection::DetectChangesMut,
     component::{Component, ComponentId, ComponentInfo},
     entity::Entity,
     hierarchy::ChildOf,
@@ -89,13 +92,13 @@ use bevy_reflect::{prelude::ReflectDefault, Reflect};
 use bevy_text::EditableTextSystems;
 use bevy_time::{Real, Time, TimeSystems, Timer, TimerMode};
 use bevy_ui::{Display as NodeDisplay, Node, UiSystems};
-use bevy_ui_widgets::{DockSystems, SelectedTreeItem};
+use bevy_ui_widgets::{AlsoSelectedTreeItems, DockSystems, SelectedTreeItem};
 
 use crate::column_split::ColumnSplitPlugin;
 use crate::details_panel::{
-    apply_field_edit, record_tick_time, store_column_splits, sync_details_panel, DetailsCollapsed,
-    DetailsColumnSplits, DetailsIndex, DetailsPanelSync, InspectorDetailsBody,
-    InspectorHiddenComponents, TickLog,
+    apply_field_edit, record_tick_time, show_selection_count, store_column_splits,
+    sync_details_panel, DetailsCollapsed, DetailsColumnSplits, DetailsIndex, DetailsPanelSync,
+    InspectorDetailsBody, InspectorHiddenComponents, TickLog,
 };
 use crate::entity_tree::{
     reveal_in_tree, sync_entity_tree, sync_entity_tree_filter_input, update_tree_guides,
@@ -113,6 +116,7 @@ use crate::resource_list::{
     sync_resource_filter_input, sync_resource_list, InspectorResourceList, InspectorResourceRow,
     ResourceListFilter, ResourceListSync,
 };
+pub use crate::selection::InspectorAlsoSelected;
 use crate::settings::{
     record_settings, restore_settings, track_resource_selection, InspectorSettings,
     PendingResourceSelection, RecordSettings,
@@ -242,7 +246,8 @@ impl InspectableEntity {
     }
 }
 
-/// The entity currently being inspected, as an id in the inspected world.
+/// The entity currently being inspected, as an id in the inspected world. See
+/// [`InspectorAlsoSelected`] for the others when several are selected.
 #[derive(Resource, Debug, Default, Clone, PartialEq, Eq, Reflect)]
 #[reflect(Resource, Debug, Default, Clone, PartialEq)]
 pub struct InspectorSelection(pub Option<InspectableEntity>);
@@ -431,17 +436,29 @@ pub fn details_panel_visible(
 
 fn show_selection_in_lists(
     selection: Res<InspectorSelection>,
+    also_selected: Res<InspectorAlsoSelected>,
     index: Res<TreeRowIndex>,
     mut lists: Query<
-        (Entity, &mut SelectedTreeItem, Has<InspectorResourceList>),
+        (
+            Entity,
+            &mut SelectedTreeItem,
+            Option<&mut AlsoSelectedTreeItems>,
+            Has<InspectorResourceList>,
+        ),
         Or<(With<InspectorTreeView>, With<InspectorResourceList>)>,
     >,
     resource_rows: Query<(Entity, &InspectorResourceRow)>,
     header_rows: Query<(), With<InspectorHeaderRow>>,
     parents: Query<&ChildOf>,
 ) {
+    let also_selected = also_selected.besides(&selection);
     let selection = selection.0.as_ref();
-    for (list, mut selected, is_resource_list) in &mut lists {
+    for (list, mut selected, also, is_resource_list) in &mut lists {
+        if let Some(mut also) = also.filter(|_| !is_resource_list) {
+            let rows = also_selected.iter();
+            let rows = rows.filter_map(|entity| index.row(entity.entity, entity.source));
+            also.set_if_neq(AlsoSelectedTreeItems(rows.collect()));
+        }
         let row = if is_resource_list {
             selection
                 .filter(|selection| selection.source == InspectorSource::Local)
@@ -536,6 +553,7 @@ impl Plugin for InspectorPlugin {
         app.init_resource::<InspectorSources>()
             .init_resource::<InspectorPanels>()
             .init_resource::<InspectorSelection>()
+            .init_resource::<InspectorAlsoSelected>()
             .init_resource::<InspectorMode>()
             .init_resource::<TreeRowIndex>()
             .init_resource::<EntityTreeSync>()
@@ -584,13 +602,16 @@ impl Plugin for InspectorPlugin {
                         sync_resource_list.run_if(resource_list_visible),
                     )
                         .chain(),
+                    selection::forget_also_selected,
                     show_selection_in_lists.run_if(
                         resource_changed::<InspectorSelection>
+                            .or_eager(resource_changed::<InspectorAlsoSelected>)
                             .or_eager(any_match_filter::<Added<InspectorResourceRow>>)
                             .or_eager(any_match_filter::<Added<InspectorEntityRow>>),
                     ),
                     (
                         details_panel_visible.pipe(sync_when_shown::<InspectorDetailsBody>),
+                        show_selection_count,
                         store_column_splits,
                         sync_details_panel.run_if(details_panel_visible),
                     )

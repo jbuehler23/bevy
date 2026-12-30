@@ -4,6 +4,7 @@ use bevy_camera::{
     visibility::{RenderLayers, VisibilitySystems},
 };
 use bevy_ecs::{
+    entity::Entity,
     hierarchy::Children,
     query::{Changed, Or, With},
     resource::Resource,
@@ -16,11 +17,15 @@ use bevy_gizmos::{
     gizmos::Gizmos,
     AppGizmoBuilder, GizmoPlugin,
 };
+use bevy_platform::collections::HashMap;
 use bevy_reflect::Reflect;
 use bevy_shape::{Aabb3d, BoundingVolume};
 use bevy_transform::{components::GlobalTransform, TransformSystems};
 
-use crate::{inspector_shown, InspectorMode, InspectorSelection, InspectorSource, StandIns};
+use crate::{
+    inspector_shown, InspectorAlsoSelected, InspectorMode, InspectorSelection, InspectorSource,
+    StandIns,
+};
 
 #[derive(Clone, Default, Reflect, GizmoConfigGroup)]
 struct InspectorOutline;
@@ -31,13 +36,9 @@ struct Outline {
     layers: RenderLayers,
 }
 
-/// The descendants' bounds of the last selection, so the walk only happens when it can change.
+/// The bounds of what is below the selected entities, so the walk only happens when they can change.
 #[derive(Resource, Default)]
-struct DescendantBounds {
-    selection: Option<bevy_ecs::entity::Entity>,
-    /// The union of the descendants' world bounds when it was last computed.
-    world: Option<(Aabb3d, RenderLayers)>,
-}
+struct DescendantBounds(HashMap<Entity, Option<(Aabb3d, RenderLayers)>>);
 
 pub(crate) fn add_outline(app: &mut App) {
     let registered = app
@@ -71,71 +72,64 @@ fn selection_outline(
     In(visible): In<bool>,
     mode: Res<InspectorMode>,
     selection: Res<InspectorSelection>,
+    also_selected: Res<InspectorAlsoSelected>,
     stand_ins: StandIns,
     bounds: Query<(&Aabb, &GlobalTransform, Option<&RenderLayers>)>,
     children: Query<&Children>,
     mut cache: ResMut<DescendantBounds>,
     moved: Query<(), (With<Aabb>, Or<(Changed<Aabb>, Changed<GlobalTransform>)>)>,
     restructured: Query<(), Changed<Children>>,
-) -> Option<Outline> {
+) -> Vec<Outline> {
     if !visible || *mode != InspectorMode::Edit {
-        cache.selection = None;
-        return None;
+        cache.0.clear();
+        return Vec::new();
     }
-    let Some(selected) = selection
-        .0
-        .as_ref()
+    // A union only changes when a bound or the shape of a subtree changes, so a scene where
+    // nothing moves costs nothing beyond these queries.
+    if !moved.is_empty() || !restructured.is_empty() {
+        cache.0.clear();
+    }
+    let selected: Vec<Entity> = also_selected
+        .all(&selection)
         .filter(|selection| selection.source == InspectorSource::Local)
         .map(|selection| stand_ins.in_app(selection.entity))
-    else {
-        cache.selection = None;
-        return None;
-    };
-    if let Ok((aabb, transform, layers)) = bounds.get(selected) {
-        cache.selection = None;
-        return Some(Outline {
-            aabb: Aabb3d::new(aabb.center, aabb.half_extents),
-            transform: *transform,
-            layers: layers.cloned().unwrap_or_default(),
-        });
+        .collect();
+    if cache.0.len() > selected.len() {
+        cache.0.retain(|entity, _| selected.contains(entity));
     }
-    // The union only changes when the selection, a bound of the subtree or its shape changes, so
-    // a scene where none of those move costs nothing beyond these queries.
-    let stale = cache.selection != Some(selected)
-        || cache.world.is_none()
-        || !moved.is_empty()
-        || !restructured.is_empty();
-    if stale {
-        let union = children
-            .iter_descendants(selected)
-            .filter_map(|descendant| bounds.get(descendant).ok())
-            .map(|(aabb, transform, layers)| {
-                (
-                    world_aabb(aabb, transform),
-                    layers.cloned().unwrap_or_default(),
-                )
-            })
-            .reduce(|(union, union_layers), (aabb, layers)| {
-                (union.merge(&aabb), union_layers.union(&layers))
+    let mut outlines = Vec::with_capacity(selected.len());
+    for entity in selected {
+        if let Ok((aabb, transform, layers)) = bounds.get(entity) {
+            outlines.push(Outline {
+                aabb: Aabb3d::new(aabb.center, aabb.half_extents),
+                transform: *transform,
+                layers: layers.cloned().unwrap_or_default(),
             });
-        let Some((union, layers)) = union else {
-            cache.selection = None;
-            cache.world = None;
-            return None;
-        };
-        cache.selection = Some(selected);
-        cache.world = Some((union, layers.clone()));
-        return Some(Outline {
-            aabb: union,
-            transform: GlobalTransform::IDENTITY,
-            layers,
+            continue;
+        }
+        let union = cache.0.entry(entity).or_insert_with(|| {
+            children
+                .iter_descendants(entity)
+                .filter_map(|descendant| bounds.get(descendant).ok())
+                .map(|(aabb, transform, layers)| {
+                    (
+                        world_aabb(aabb, transform),
+                        layers.cloned().unwrap_or_default(),
+                    )
+                })
+                .reduce(|(union, union_layers), (aabb, layers)| {
+                    (union.merge(&aabb), union_layers.union(&layers))
+                })
         });
+        if let Some((aabb, layers)) = union.clone() {
+            outlines.push(Outline {
+                aabb,
+                transform: GlobalTransform::IDENTITY,
+                layers,
+            });
+        }
     }
-    cache.world.clone().map(|(aabb, layers)| Outline {
-        aabb,
-        transform: GlobalTransform::IDENTITY,
-        layers,
-    })
+    outlines
 }
 
 fn world_aabb(aabb: &Aabb, transform: &GlobalTransform) -> Aabb3d {
@@ -148,19 +142,21 @@ fn world_aabb(aabb: &Aabb, transform: &GlobalTransform) -> Aabb3d {
 }
 
 fn set_outline_layers(
-    In(outline): In<Option<Outline>>,
+    In(outlines): In<Vec<Outline>>,
     mut store: ResMut<GizmoConfigStore>,
-) -> Option<Outline> {
-    let outline = outline?;
-    let (config, _) = store.config_mut::<InspectorOutline>();
-    if config.render_layers != outline.layers {
-        config.render_layers = outline.layers.clone();
+) -> Vec<Outline> {
+    let layers = outlines.iter().map(|outline| outline.layers.clone());
+    if let Some(layers) = layers.reduce(|union, layers| union.union(&layers)) {
+        let (config, _) = store.config_mut::<InspectorOutline>();
+        if config.render_layers != layers {
+            config.render_layers = layers;
+        }
     }
-    Some(outline)
+    outlines
 }
 
-fn draw_outline(In(outline): In<Option<Outline>>, mut gizmos: Gizmos<InspectorOutline>) {
-    if let Some(outline) = outline {
+fn draw_outline(In(outlines): In<Vec<Outline>>, mut gizmos: Gizmos<InspectorOutline>) {
+    for outline in outlines {
         gizmos.aabb_3d(outline.aabb, outline.transform, palette::ACCENT);
     }
 }
@@ -168,7 +164,7 @@ fn draw_outline(In(outline): In<Option<Outline>>, mut gizmos: Gizmos<InspectorOu
 #[cfg(test)]
 mod tests {
     use bevy_asset::AssetApp;
-    use bevy_ecs::{entity::Entity, hierarchy::ChildOf, system::RunSystemOnce, world::World};
+    use bevy_ecs::{hierarchy::ChildOf, system::RunSystemOnce, world::World};
     use core::f32::consts::FRAC_PI_2;
 
     use bevy_asset::Assets;
@@ -183,6 +179,7 @@ mod tests {
     fn world(visible: bool) -> World {
         let mut world = World::new();
         world.init_resource::<InspectorSelection>();
+        world.init_resource::<InspectorAlsoSelected>();
         world.init_resource::<InspectorSources>();
         world.init_resource::<InspectorMode>();
         world.init_resource::<DescendantBounds>();
@@ -207,6 +204,7 @@ mod tests {
         world
             .run_system_once(inspector_shown.pipe(selection_outline))
             .unwrap()
+            .pop()
     }
 
     #[test]
@@ -218,6 +216,27 @@ mod tests {
         assert_eq!(outline.aabb.max, Vec3::splat(0.5).into());
         assert_eq!(outline.transform.translation(), Vec3::new(1.0, 2.0, 3.0));
         assert_eq!(outline.layers, RenderLayers::default());
+    }
+
+    #[test]
+    fn every_selected_entity_is_outlined() {
+        let mut world = world(true);
+        let selected = [1.0, 2.0, 3.0].map(|x| {
+            let entity = unit_box(&mut world, Vec3::X * x);
+            InspectableEntity::new(entity, InspectorSource::Local)
+        });
+        let mut selection = InspectorSelection::default();
+        let mut also_selected = InspectorAlsoSelected::default();
+        also_selected.select(&mut selection, selected);
+        world.insert_resource(selection);
+        world.insert_resource(also_selected);
+        let outlines = world
+            .run_system_once(inspector_shown.pipe(selection_outline))
+            .unwrap();
+        let places = outlines
+            .iter()
+            .map(|outline| outline.transform.translation().x);
+        assert_eq!(places.collect::<Vec<_>>(), [1.0, 2.0, 3.0]);
     }
 
     #[test]
@@ -316,7 +335,7 @@ mod tests {
         assert!(world
             .run_system_once(inspector_shown.pipe(selection_outline))
             .unwrap()
-            .is_none());
+            .is_empty());
     }
 
     fn plugin_app(gizmos: bool) -> App {

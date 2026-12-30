@@ -38,16 +38,16 @@ use alloc::{
 
 use bevy_color::Color;
 use bevy_ecs::{
-    change_detection::{ComponentTicks, Tick},
+    change_detection::{ComponentTicks, DetectChanges, DetectChangesMut, Tick},
     component::{Component, ComponentId, ComponentInfo},
     entity::Entity,
     event::EntityEvent,
     hierarchy::Children,
     observer::On,
-    query::Changed,
+    query::{Added, Changed, With},
     reflect::{AppTypeRegistry, ReflectComponent, ReflectResource},
     resource::Resource,
-    system::{Query, ResMut},
+    system::{Query, Res, ResMut},
     world::World,
 };
 use bevy_feathers::{
@@ -63,14 +63,16 @@ use bevy_platform::{
 use bevy_reflect::{prelude::ReflectDefault, Reflect};
 use bevy_scene::{bsn, Scene};
 use bevy_ui::{
-    percent, px, AlignItems, Display, FlexDirection, Node, Overflow, PositionType, UiRect,
+    percent, px, widget::Text, AlignItems, Display, FlexDirection, Node, Overflow, PositionType,
+    UiRect,
 };
 use bevy_ui_widgets::{ControlOrientation, NumericRange, NumericValue, ScrollArea, ValueChange};
 use bevy_utils::prelude::DebugName;
 
 use self::{marks::MarkWidget, walk::read_only};
 use crate::{
-    column_split::ColumnSplit, entity_tree::InspectorUi, InspectableEntity, InspectorSource,
+    column_split::ColumnSplit, entity_tree::InspectorUi, InspectableEntity, InspectorAlsoSelected,
+    InspectorSelection, InspectorSource,
 };
 
 /// The deepest nesting level whose fields are rendered.
@@ -622,6 +624,14 @@ pub fn details_body() -> impl Scene {
         }
         ScrollbarGutter(px(14))
         Children [
+            SelectionCountNote
+            @caption("")
+            Node {
+                display: Display::None,
+                flex_shrink: 0.0,
+                margin: UiRect::bottom(px(6)),
+            }
+            --
             #inner
             InspectorDetailsBody
             ThemedText
@@ -653,6 +663,37 @@ pub fn details_body() -> impl Scene {
                 flex_shrink: 0.0,
             }
         ]
+    }
+}
+
+/// The line that says how many entities are selected while there are several.
+#[derive(Component, Debug, Default, Clone, Copy)]
+pub(crate) struct SelectionCountNote;
+
+pub(crate) fn show_selection_count(
+    selection: Res<InspectorSelection>,
+    also_selected: Res<InspectorAlsoSelected>,
+    mut notes: Query<(&mut Text, &mut Node), With<SelectionCountNote>>,
+    added: Query<(), Added<SelectionCountNote>>,
+) {
+    if !selection.is_changed() && !also_selected.is_changed() && added.is_empty() {
+        return;
+    }
+    let count = also_selected.all(&selection).count();
+    let display = if count > 1 {
+        Display::Flex
+    } else {
+        Display::None
+    };
+    for (mut text, mut node) in &mut notes {
+        if count > 1 {
+            text.set_if_neq(Text(format!(
+                "{count} entities selected. These are the components of the last one."
+            )));
+        }
+        if node.display != display {
+            node.display = display;
+        }
     }
 }
 
