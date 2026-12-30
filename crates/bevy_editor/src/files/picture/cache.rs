@@ -4,9 +4,9 @@ use core::{
     time::Duration,
 };
 use std::{
-    fs,
+    fs::{self, File},
     hash::DefaultHasher,
-    io::{self, Cursor},
+    io::{self, Cursor, Read},
     path::{Path, PathBuf},
     process,
     time::{SystemTime, UNIX_EPOCH},
@@ -20,6 +20,8 @@ use super::shrink::SIZE;
 const LOOK: u32 = 1;
 /// The most files that are kept on the disk.
 pub(super) const MOST_FILES: usize = 10_000;
+/// A file with more bytes is not one of a picture.
+const LONGEST: u64 = SIZE.x as u64 * SIZE.y as u64 * 8;
 /// The bytes behind the picture in a file.
 const MARK: usize = size_of::<u64>();
 
@@ -40,14 +42,14 @@ pub(super) fn look_up(file: &Path, used: &[PathBuf], version: u32) -> Option<Sou
     fs::metadata(file).ok()?;
     let mut hasher = DefaultHasher::new();
     (LOOK, version).hash(&mut hasher);
-    let (mut bytes, mut last) = (0, UNIX_EPOCH);
+    let (mut bytes, mut last) = (0_u64, UNIX_EPOCH);
     for file in [file].into_iter().chain(used.iter().map(PathBuf::as_path)) {
         file.hash(&mut hasher);
         let metadata = fs::metadata(file).ok();
         let modified = metadata.as_ref().and_then(|file| file.modified().ok());
         let length = metadata.map(|file| file.len());
         (length, modified).hash(&mut hasher);
-        bytes += length.unwrap_or_default();
+        bytes = length.unwrap_or_default().saturating_add(bytes);
         last = last.max(modified.unwrap_or(UNIX_EPOCH));
     }
     Some(Sources {
@@ -67,7 +69,9 @@ fn place(folder: &Path, path: &str) -> PathBuf {
 }
 
 pub(super) fn read(folder: &Path, path: &str, stamp: Stamp) -> Option<RgbaImage> {
-    let bytes = fs::read(place(folder, path)).ok()?;
+    let file = File::open(place(folder, path)).ok()?;
+    let mut bytes = Vec::new();
+    file.take(LONGEST).read_to_end(&mut bytes).ok()?;
     let (png, mark) = bytes.split_last_chunk::<MARK>()?;
     if *mark != stamp.to_le_bytes() {
         return None;
@@ -99,6 +103,15 @@ pub(super) fn write(
     })
 }
 
+/// Whether the name of `file` is one that [`write`] gives.
+fn is_own(file: &Path) -> bool {
+    let name = file.file_name().and_then(|name| name.to_str());
+    let digits = name.and_then(|name| name.split_once('.'));
+    digits.is_some_and(|(digits, _)| {
+        digits.len() == 16 && digits.bytes().all(|digit| digit.is_ascii_hexdigit())
+    })
+}
+
 /// Removes the pictures that were written first until there are at most `most`, and what an editor that
 /// was stopped left behind.
 pub(super) fn tidy(folder: &Path, most: usize) {
@@ -109,6 +122,9 @@ pub(super) fn tidy(folder: &Path, most: usize) {
     let mut pictures = Vec::new();
     for entry in entries.flatten() {
         let file = entry.path();
+        if !is_own(&file) {
+            continue;
+        }
         let written = entry.metadata().and_then(|file| file.modified());
         let written = written.unwrap_or(UNIX_EPOCH);
         match file.extension().and_then(|extension| extension.to_str()) {

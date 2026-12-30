@@ -120,9 +120,19 @@ fn the_oldest_pictures_are_removed() {
             set_modified(&first.next().unwrap().path(), old);
         }
     }
-    folder.write("left.part", "");
-    set_modified(&folder.0.join("left.part"), old);
-    folder.write("now.part", "");
+    let [left, now] = [1, 2].map(|id| format!("0123456789abcdef.{id}.part"));
+    folder.write(&left, "");
+    set_modified(&folder.0.join(&left), old);
+    folder.write(&now, "");
+    for other in [
+        "photo.png",
+        "0123456789abcdefg.png",
+        "0123456789abcdeg.png",
+        "other.part",
+    ] {
+        folder.write(other, "");
+        set_modified(&folder.0.join(other), old);
+    }
     tidy(&folder.0, 4);
     let is_kept = |count| read(&folder.0, &format!("{count}.glb"), 1).is_some();
     assert_eq!(
