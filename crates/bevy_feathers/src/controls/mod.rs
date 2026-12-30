@@ -19,6 +19,7 @@ mod scrollbar;
 mod select;
 mod slider;
 mod split_pane;
+mod tab_overflow;
 mod tabs;
 mod text_input;
 mod toggle_switch;
@@ -46,6 +47,7 @@ pub use scrollbar::*;
 pub use select::*;
 pub use slider::*;
 pub use split_pane::*;
+pub use tab_overflow::*;
 pub use tabs::*;
 pub use text_input::*;
 pub use toggle_switch::*;
@@ -84,6 +86,7 @@ impl PluginGroup for ControlsPlugin {
             .add(SliderPlugin)
             .add(SplitPanePlugin)
             .add(FeathersTabsPlugin)
+            .add(TabOverflowPlugin)
             .add(TextInputPlugin)
             .add(ToggleSwitchPlugin)
             .add(FeathersTooltipPlugin)
