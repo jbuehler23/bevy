@@ -7,6 +7,7 @@ use alloc::{
     vec::Vec,
 };
 
+use bevy_app::Propagate;
 use bevy_asset::AssetServer;
 use bevy_ecs::{
     component::ComponentInfo,
@@ -18,6 +19,7 @@ use bevy_feathers::{
     constants::{fonts, size},
     controls::FeathersButton,
     display::{caption, icon},
+    font_styles::InheritableFont,
     theme::{SurfaceLevel, ThemeContext, ThemedText},
 };
 use bevy_inspector::{
@@ -42,7 +44,7 @@ use bevy_scene_document::{
     add_scene_component, has_scene_component, remove_scene_component, replace_described_field,
     scene_parts, set_scene_field, SceneComponent, SceneNode, ScenePart, SceneTypes,
 };
-use bevy_text::{FontSourceTemplate, FontWeight, TextFont};
+use bevy_text::{FontSourceTemplate, FontWeight};
 use bevy_ui::{px, AlignItems, Display, Node, UiRect};
 use serde_json::{Map, Value};
 
@@ -85,22 +87,22 @@ fn add_button(toolbar: On<Add<InspectorDetailsToolbar>>, mut commands: Commands)
                     @icon(icons::DETAILS_PANEL)
                     --
                     @caption("Add Component")
-                    TextFont {
-                        font: FontSourceTemplate::Families(fonts::SANS),
-                        font_size: size::SMALL_FONT,
-                        weight: FontWeight::MEDIUM,
-                    }
                 ]
             },
         }
         AddComponentButton
+        InheritableFont {
+            font: FontSourceTemplate::Families(fonts::SANS),
+            font_size: size::SMALL_FONT,
+            weight: FontWeight::MEDIUM,
+        }
         Node {
             display: Display::None,
             height: px(26),
             margin: UiRect::bottom(px(6)),
             flex_shrink: 0.0,
         }
-        ThemeContext(SurfaceLevel::Base)
+        Propagate::<ThemeContext>(ThemeContext(SurfaceLevel::Base))
         template(|_| Ok(RunOperation::new::<AddComponent>()))
     };
     commands
