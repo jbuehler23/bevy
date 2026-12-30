@@ -3,6 +3,7 @@
 //! See [`ProjectFilesPlugin`].
 
 mod drag;
+mod fields;
 mod includes;
 mod listing;
 mod names;
@@ -17,6 +18,7 @@ mod types;
 #[cfg(test)]
 pub(crate) mod tests;
 
+pub use fields::SetAsset;
 pub use listing::ProjectFile;
 pub use picture::{model_picture, FilePicture, PictureProgress, PictureStage};
 pub(crate) use place::place_ahead;
@@ -70,6 +72,9 @@ const PAUSE: Duration = Duration::from_secs(1);
 ///
 /// The folder is read in the background, again and again while the panel is shown. Files are never
 /// changed.
+///
+/// The fields of the details panel that point to an asset show its file, and a click opens a list of the
+/// files that fit, see [`SetAsset`]. A file of the panel can be dropped on them.
 ///
 /// Whether the panel shows tiles or rows and how much of the project it shows is saved between runs
 /// with the `bevy_settings` feature and `SettingsPlugin`.
@@ -149,6 +154,9 @@ impl Plugin for ProjectFilesPlugin {
         .register_operation::<OpenFile>()
         .register_operation::<PlaceFile>()
         .add_scene_edit_operation::<PlaceFile>()
+        .insert_resource(fields::widget())
+        .register_operation::<SetAsset>()
+        .add_scene_edit_operation::<SetAsset>()
         .register_operation::<SetFilesView>()
         .register_operation::<SetFilesScope>()
         .register_operation::<ToggleFileType>()
@@ -187,22 +195,32 @@ impl Plugin for ProjectFilesPlugin {
                 drag::move_shown
                     .run_if(resource_exists::<drag::FileDrag>)
                     .before(TransformSystems::Propagate),
+                panel::find_shown_files
+                    .run_if(any_with_component::<panel::FilesPanel>)
+                    .before(VirtualListSystems),
                 (
-                    panel::find_shown_files.before(VirtualListSystems),
                     (
                         panel::fill_folder_rows,
                         panel::fill_tiles,
                         panel::color_rows,
                         panel::sync_toolbar,
+                    )
+                        .chain()
+                        .run_if(any_with_component::<panel::FilesPanel>),
+                    (
                         thumbnail::show_badges,
                         thumbnail::read_thumbnails,
                         show_pictures,
                     )
                         .chain()
-                        .after(VirtualListSystems)
-                        .before(UiSystems::Prepare),
+                        .run_if(
+                            any_with_component::<panel::FilesPanel>
+                                .or_else(any_with_component::<fields::FileSymbol>),
+                        ),
                 )
-                    .run_if(any_with_component::<panel::FilesPanel>),
+                    .chain()
+                    .after(VirtualListSystems)
+                    .before(UiSystems::Prepare),
             ),
         );
         #[cfg(feature = "bevy_settings")]
@@ -356,7 +374,6 @@ impl ProjectFiles {
     }
 
     /// Reads the folder now.
-    #[cfg(feature = "remote")]
     pub(crate) fn read_files(&self) -> Vec<ProjectFile> {
         let listing = Listing::read(&self.folder, None, &self.skipped);
         listing.files("").cloned().collect()

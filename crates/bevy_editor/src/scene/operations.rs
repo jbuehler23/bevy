@@ -170,7 +170,7 @@ fn whole_selection() -> OperationArgs {
     OperationArgs::new().with(WITH_SELECTION, true)
 }
 
-pub(super) fn selected(selection: &InspectorSelection) -> Option<Entity> {
+pub(crate) fn selected(selection: &InspectorSelection) -> Option<Entity> {
     let selection = selection.0.as_ref()?;
     (selection.source == InspectorSource::Local).then_some(selection.entity)
 }
@@ -191,7 +191,7 @@ pub(crate) fn selected_entities(world: &World) -> impl Iterator<Item = Entity> +
 }
 
 /// The entity in the argument `entity`, or else the selected one, if it is in an open scene.
-pub(super) fn target(world: &World, args: &OperationArgs) -> Option<Entity> {
+pub(crate) fn target(world: &World, args: &OperationArgs) -> Option<Entity> {
     let entity = args.get::<Entity>("entity").copied();
     let entity = entity.or_else(|| selected_in(world))?;
     scene_root(world, entity).map(|_| entity)
@@ -254,7 +254,7 @@ pub(crate) fn select_entities(world: &mut World, entities: impl IntoIterator<Ite
     }
 }
 
-pub(super) fn label_of(world: &World, entity: Entity) -> String {
+pub(crate) fn label_of(world: &World, entity: Entity) -> String {
     let node = world.get::<SceneNode>(entity);
     node.map(SceneNode::label).unwrap_or_default()
 }
@@ -269,7 +269,7 @@ pub(super) fn label_of_all(world: &World, entities: &[Entity]) -> String {
 
 /// Makes `change` one step and selects the entities it returns, unless there is one that is the
 /// primary one already. If it fails, the caller of the operation gets the reason.
-pub(super) fn edit<S: IntoIterator<Item = Entity>>(
+pub(crate) fn edit<S: IntoIterator<Item = Entity>>(
     world: &mut World,
     entity: Entity,
     label: String,
@@ -335,13 +335,13 @@ pub(crate) fn reply_with(
     outcome
 }
 
-pub(super) fn with_target() -> AvailabilitySystem {
+pub(crate) fn with_target() -> AvailabilitySystem {
     AvailabilitySystem::new(|InRef(args): InRef<OperationArgs>, world: &World| {
         target(world, args).is_some()
     })
 }
 
-pub(super) fn no_target() -> ReasonSystem {
+pub(crate) fn no_target() -> ReasonSystem {
     ReasonSystem::new(|_: InRef<OperationArgs>, world: &World| {
         let reason = active_scene(world).map_or(NO_OPEN_SCENE, |_| NO_ENTITY);
         Some(reason.to_string())
@@ -378,7 +378,7 @@ fn no_scene() -> ReasonSystem {
     ReasonSystem::new(|_: InRef<OperationArgs>| Some(NO_OPEN_SCENE.to_string()))
 }
 
-pub(super) const ENTITY: OperationParam = OperationParam::new::<Entity>(
+pub(crate) const ENTITY: OperationParam = OperationParam::new::<Entity>(
     "entity",
     "The entity of the scene. The selected one if it is left out",
 )

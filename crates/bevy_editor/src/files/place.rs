@@ -4,9 +4,7 @@ use alloc::{
     string::{String, ToString},
 };
 use core::any::TypeId;
-use std::path::Component as PathPart;
 
-use bevy_asset::AssetPath;
 use bevy_bsn::types::{BsnEntry, BsnScene};
 use bevy_camera::{visibility::RenderLayers, Camera};
 use bevy_camera_controller::pan_orbit_camera::prelude::PanOrbitCamera;
@@ -23,6 +21,7 @@ use bevy_scene_document::{
 use bevy_transform::components::{GlobalTransform, Transform};
 
 use super::{
+    fields::plain_problem,
     includes::include_problem,
     listing::{is_asset, name_of},
     target_path, FileDrop, FileTypes, ProjectFiles, NO_FILE, OUTSIDE, PATH,
@@ -151,12 +150,7 @@ fn type_problem(world: &World, path: &str, scene: Option<Entity>) -> Option<Stri
     if !types.of(path).is_some_and(|(_, ty)| ty.is_placeable()) {
         return Some("A file of this type cannot be placed in a scene".to_owned());
     }
-    let is_plain = AssetPath::try_parse(path).is_ok_and(|parsed| {
-        let mut parts = parsed.path().components();
-        parsed.path().to_str() == Some(path)
-            && parts.all(|part| matches!(part, PathPart::Normal(_)))
-    });
-    (!is_plain).then(|| format!("{path} is not a path that a scene can have"))
+    plain_problem(path)
 }
 
 /// Why the file at `path` cannot be placed in `scene`, or in a new scene if that is `None`.

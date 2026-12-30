@@ -59,6 +59,8 @@ use crate::{
     UndoSceneEdit,
 };
 
+mod fields;
+
 /// A folder that is removed when the test ends.
 pub(crate) struct TestFolder(pub(crate) PathBuf);
 

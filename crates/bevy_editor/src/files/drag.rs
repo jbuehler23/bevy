@@ -33,6 +33,7 @@ use bevy_ui::{px, widget::Text, Display, FlexDirection, GlobalZIndex, Node, UiRe
 use bevy_ui_widgets::DragProxy;
 
 use super::{
+    fields::{drop_file, drop_problem, field_of, mark_field},
     listing::name_of,
     panel::FileTile,
     place::{
@@ -57,6 +58,8 @@ pub(super) struct FileDrag {
     /// The scene that [`problem`](Self::problem) is about.
     scene: Option<Entity>,
     problem: Option<String>,
+    /// Why the file does not fit the field it is over.
+    field_problem: Option<String>,
     target: Target,
     shown: Option<Shown>,
     marker: Option<Entity>,
@@ -70,6 +73,8 @@ enum Target {
     Point(Vec3),
     /// The entity of a row of the entity tree.
     Row { row: Entity, entity: Entity },
+    /// The node of a field that points to an asset.
+    Field(Entity),
 }
 
 /// The model under the pointer. It is a scene of its own, whose preview is moved below that of the
@@ -126,6 +131,7 @@ pub(super) fn start_drag(
             label,
             scene,
             problem,
+            field_problem: None,
             target: Target::None,
             shown: None,
             marker: None,
@@ -210,6 +216,13 @@ pub(super) fn follow_drag(world: &mut World) {
             problem = None;
             None
         }
+        Target::Field(node) => {
+            problem = drag
+                .field_problem
+                .take()
+                .or_else(|| drop_file(world, node, &path).err());
+            None
+        }
         _ if problem.is_some() => None,
         Target::Point(point) => {
             scene_or_new(world).map(|scene| args.with("parent", scene).with("point", point))
@@ -258,6 +271,9 @@ impl FileDrag {
         let hits = hits.and_then(|map| map.get(&self.pointer));
         let hits = hits.into_iter().flat_map(|hits| hits.keys().copied());
         for hit in hits.collect::<Vec<_>>() {
+            if let Some(field) = field_of(world, hit) {
+                return Target::Field(field);
+            }
             if let Some(camera) = camera_of(world, hit) {
                 let location = world.get::<PointerLocation>(hit);
                 let position = location.and_then(|location| location.location.as_ref());
@@ -290,11 +306,15 @@ impl FileDrag {
     }
 
     fn set_target(&mut self, world: &mut World, target: Target) {
-        let is_same_row = matches!(target, Target::Row { .. }) && self.target == target;
-        self.target = target;
-        if !is_same_row {
+        let is_marked = matches!(target, Target::Row { .. } | Target::Field(_));
+        if !is_marked || self.target != target {
             self.unmark(world);
         }
+        self.target = target;
+        self.field_problem = match target {
+            Target::Field(node) => drop_problem(world, node, &self.path),
+            _ => None,
+        };
         match target {
             Target::Point(_) if self.problem.is_none() => self.show(world),
             _ => self.hide(world),
@@ -305,8 +325,18 @@ impl FileDrag {
         {
             self.marker = mark_row(world, row, EntityRowPlace::Inside);
         }
+        if let Target::Field(node) = target
+            && self.field_problem.is_none()
+            && self.marker.is_none()
+        {
+            self.marker = Some(mark_field(world, node));
+        }
 
-        let problem = self.problem.as_deref().filter(|_| target != Target::None);
+        let problem = match target {
+            Target::None => None,
+            Target::Field(_) => self.field_problem.as_deref(),
+            _ => self.problem.as_deref(),
+        };
         let label = world.get::<Children>(self.label);
         let mut lines = label.into_iter().flatten().copied();
         let line = lines.find(|line| world.get::<DragProblem>(*line).is_some());

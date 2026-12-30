@@ -247,6 +247,9 @@ fn a_handle_shows_its_asset_path() {
     let details = app.world().get::<InspectorDetails>(room).unwrap();
     assert_eq!(
         details.0[0].fields[0].value,
-        FieldValue::Label("room.glb#Mesh0".into())
+        FieldValue::Asset {
+            asset_type: Mesh::type_path().into(),
+            path: Some("room.glb#Mesh0".into()),
+        }
     );
 }

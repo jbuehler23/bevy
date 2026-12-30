@@ -53,7 +53,6 @@ use crate::{
 };
 pub(crate) use drag::write_dragged_transforms;
 use drag::{finish_drag, WrittenDrag};
-use operations::label_of;
 
 /// Shows and edits the open scenes of [`bevy_scene_document`] in the panels of the inspector.
 ///
@@ -88,8 +87,10 @@ pub use operations::{
 
 #[cfg(feature = "remote")]
 pub(crate) use components::addable_components;
+pub(crate) use fields::{component_of_key, details_groups, write};
 pub(crate) use operations::{
-    reply_with, select_entities, selected_entities, try_edit, NO_OPEN_SCENE,
+    edit, label_of, no_target, reply_with, select_entities, selected, selected_entities, target,
+    try_edit, with_target, ENTITY, NO_OPEN_SCENE,
 };
 
 /// The ids of the operations that change nothing but the open scene and the selection, so that several
@@ -361,7 +362,7 @@ fn show_scene_details(
     {
         commands
             .entity(entity)
-            .insert(InspectorDetails(fields::details_groups(world, entity)));
+            .insert(InspectorDetails(details_groups(world, entity)));
     }
     for entity in details.iter().filter(|entity| Some(*entity) != selected) {
         commands.entity(entity).remove::<InspectorDetails>();
@@ -407,7 +408,7 @@ fn change_field_mark(
         );
         end_gesture(world);
         let result = edit_scene(world, edit.entity, SceneEdit::new(label), |world| {
-            let component = fields::component_of_key(world, &edit.component)?;
+            let component = component_of_key(world, &edit.component)?;
             let changed = match edit.set {
                 true => start_scene_field(world, edit.entity, &component, &edit.path),
                 false => reset_scene_field(world, edit.entity, &component, &edit.path),
@@ -432,8 +433,8 @@ fn field_label(world: &World, edit: &FieldEdit) -> String {
 }
 
 /// The short name of the component that `key` is the type path or the short name of.
-fn component_name(world: &World, key: &str) -> String {
-    let component = fields::component_of_key(world, key);
+pub(crate) fn component_name(world: &World, key: &str) -> String {
+    let component = component_of_key(world, key);
     let path = component
         .ok()
         .and_then(|component| type_path_of(world, &component));
@@ -497,8 +498,8 @@ fn write_edit(world: &mut World, edit: &FieldEdit) -> Result<(), String> {
         };
         return rename_scene_entity(world, edit.entity, name).map_err(|error| error.to_string());
     }
-    let component = fields::component_of_key(world, &edit.component)?;
-    let written = fields::write(world, edit.entity, &component, &edit.path, &edit.value)?;
+    let component = component_of_key(world, &edit.component)?;
+    let written = write(world, edit.entity, &component, &edit.path, &edit.value)?;
     written
         .then_some(())
         .ok_or_else(|| format!("the value does not fit `{}`", edit.path))

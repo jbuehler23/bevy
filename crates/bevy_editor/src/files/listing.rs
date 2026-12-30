@@ -36,7 +36,7 @@ pub struct ProjectFile {
 }
 
 impl ProjectFile {
-    fn new(path: String, modified: Option<SystemTime>) -> Self {
+    pub(super) fn new(path: String, modified: Option<SystemTime>) -> Self {
         Self {
             lowercase_name: name_of(&path).to_lowercase(),
             path,

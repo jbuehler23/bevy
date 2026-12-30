@@ -78,7 +78,7 @@ const GUIDE_WIDTH: f32 = 3.0;
 const DIMMED: f32 = 0.4;
 const ARROW_SIZE: f32 = 15.0;
 const ALL_TYPES: &str = "All Types";
-const ONE_LINE: TextLayout = TextLayout::new(Justify::Left, LineBreak::NoWrap);
+pub(super) const ONE_LINE: TextLayout = TextLayout::new(Justify::Left, LineBreak::NoWrap);
 
 /// The root of the panel.
 #[derive(Component, Clone, Debug, Default)]
@@ -456,7 +456,11 @@ fn guides(files: &ProjectFiles, path: &str, depth: usize) -> Vec<bool> {
     guides
 }
 
-fn text(text: impl Into<String>, font_size: FontSize, layout: TextLayout) -> impl Bundle {
+pub(super) fn text(
+    text: impl Into<String>,
+    font_size: FontSize,
+    layout: TextLayout,
+) -> impl Bundle {
     (
         Text::new(text),
         TextFont {
@@ -713,7 +717,7 @@ fn list_row(
 }
 
 /// The heights of images and icons.
-struct SymbolSize {
+pub(super) struct SymbolSize {
     image: f32,
     icon: f32,
 }
@@ -722,13 +726,13 @@ const GRID_SYMBOL: SymbolSize = SymbolSize {
     image: PREVIEW_HEIGHT,
     icon: 32.0,
 };
-const LIST_SYMBOL: SymbolSize = SymbolSize {
+pub(super) const LIST_SYMBOL: SymbolSize = SymbolSize {
     image: 18.0,
     icon: 15.0,
 };
 
 /// The image of a type, or else its icon or its badge.
-fn symbol(
+pub(super) fn symbol(
     commands: &mut Commands,
     parent: Entity,
     file: &ProjectFile,

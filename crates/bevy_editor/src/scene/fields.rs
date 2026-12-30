@@ -11,6 +11,7 @@ use alloc::{
     vec::Vec,
 };
 
+use bevy_asset::AssetServer;
 use bevy_ecs::{
     entity::Entity,
     name::Name,
@@ -24,15 +25,15 @@ use bevy_inspector::{
     },
     DetailsGroup,
 };
-use bevy_reflect::{PartialReflect, ReflectPath, TypePath, TypeRegistration, TypeRegistry};
+use bevy_reflect::{PartialReflect, ReflectPath, TypePath, TypeRegistration};
 use bevy_remote::schemas::dynamic::OpaqueJson;
 use bevy_scene_document::{
-    is_field_written, scene_parts, set_scene_field, unwritable_field_reason, value_to_bsn,
-    BsnValue, SceneComponent, SceneNode, ScenePart, SceneProblems, SceneTypes,
+    is_field_written, scene_parts, set_scene_field, unwritable_field_reason, SceneComponent,
+    SceneNode, ScenePart, SceneProblems, SceneTypes,
 };
 
 /// The groups of rows for `entity` of a scene.
-pub(super) fn details_groups(world: &World, entity: Entity) -> Vec<DetailsGroup> {
+pub(crate) fn details_groups(world: &World, entity: Entity) -> Vec<DetailsGroup> {
     let registry = world.resource::<AppTypeRegistry>().read();
     let types = world.get_resource::<SceneTypes>();
     let text_group = |entry: usize, name: String, fields: Vec<FieldEntry>| DetailsGroup {
@@ -60,8 +61,7 @@ pub(super) fn details_groups(world: &World, entity: Entity) -> Vec<DetailsGroup>
                 ScenePart::Component(part) => {
                     let table = registry.get(part.component)?.type_info().type_path_table();
                     let value = part.value().as_partial_reflect();
-                    let mut fields = field_entries(value, &registry);
-                    show_asset_paths(value, &registry, &mut fields);
+                    let fields = field_entries(value, &registry);
                     let component = SceneComponent::Own(part.component);
                     DetailsGroup {
                         key: table.path().into(),
@@ -186,26 +186,6 @@ fn is_unknown(value: &dyn PartialReflect, path: &str) -> bool {
     })
 }
 
-/// Shows the path of the asset in the rows of handles.
-fn show_asset_paths(
-    value: &dyn PartialReflect,
-    registry: &TypeRegistry,
-    fields: &mut [FieldEntry],
-) {
-    for field in fields {
-        let FieldValue::Label(label) = &mut field.value else {
-            continue;
-        };
-        let held = match field.path.is_empty() {
-            true => Some(value),
-            false => field.path.as_str().reflect_element(value).ok(),
-        };
-        if let Some(Ok(BsnValue::String(path))) = held.map(|held| value_to_bsn(held, registry)) {
-            *label = path;
-        }
-    }
-}
-
 /// The component with the type path `key`, or with the short name `key` if it is the only one.
 pub(crate) fn component_of_key(world: &World, key: &str) -> Result<SceneComponent, String> {
     let registry = world.resource::<AppTypeRegistry>().read();
@@ -248,7 +228,7 @@ pub(crate) fn component_of_key(world: &World, key: &str) -> Result<SceneComponen
 }
 
 /// Writes `value` into the field at `path` of a component. Returns whether the value fits the field.
-pub(super) fn write(
+pub(crate) fn write(
     world: &mut World,
     entity: Entity,
     component: &SceneComponent,
@@ -257,6 +237,7 @@ pub(super) fn write(
 ) -> Result<bool, String> {
     let registry = world.resource::<AppTypeRegistry>().clone();
     let types = world.get_resource::<SceneTypes>().cloned();
+    let assets = world.get_resource::<AssetServer>().cloned();
     let mut fits = false;
     set_scene_field(world, entity, component, path, |target| {
         fits = match component {

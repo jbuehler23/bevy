@@ -1,0 +1,521 @@
+//! The fields of the details panel that point to an asset.
+
+use alloc::{
+    borrow::ToOwned,
+    format,
+    string::{String, ToString},
+    vec::Vec,
+};
+use std::path::Component as PathPart;
+
+use bevy_asset::{AssetPath, AssetServer, ReflectHandle};
+use bevy_ecs::{prelude::*, world::CommandQueue};
+use bevy_feathers::{
+    constants::size,
+    controls::FeathersButton,
+    theme::{ThemeBorderColor, ThemeTextColor, ThemedText},
+    tokens,
+};
+use bevy_inspector::{
+    details_panel::{AssetFieldWidget, FieldValue, InspectorAsset, InspectorField},
+    open_palette_with,
+    operation_tooltip::{described_tooltip, TooltipParts},
+    InspectorSelection, PaletteChoices,
+};
+use bevy_log::warn;
+use bevy_operations::{palette::PaletteEntry, prelude::*, ui::OperationUnavailableReason};
+use bevy_picking::Pickable;
+use bevy_reflect::TypePath;
+use bevy_scene::prelude::*;
+use bevy_scene_document::{reset_scene_field, scene_root};
+use bevy_tasks::futures::now_or_never;
+use bevy_ui::{px, AlignItems, BorderRadius, JustifyContent, Node, Overflow, PositionType, UiRect};
+use bevy_ui_widgets::popover::PopoverSide;
+
+use super::{
+    listing::{folder_of, is_asset, name_of},
+    panel::{symbol, text, LIST_SYMBOL, ONE_LINE},
+    picture::PictureNode,
+    FileType, FileTypes, ProjectFile, ProjectFiles, OUTSIDE,
+};
+use crate::{
+    cancel_with, is_unattended,
+    scene::{
+        component_name, component_of_key, details_groups, edit, label_of, no_target, selected,
+        target, type_path_of, with_target, write, ENTITY,
+    },
+};
+
+/// A node with the picture of a file outside of the panel.
+#[derive(Component, Clone, Debug, Default)]
+pub(super) struct FileSymbol;
+
+/// The button of a field that points to an asset.
+#[derive(Component, Clone, Debug, Default)]
+pub(super) struct AssetFieldButton;
+
+pub(super) fn widget() -> AssetFieldWidget {
+    AssetFieldWidget::new(fill_field)
+}
+
+/// The part of a path before the label.
+fn file_of(path: &str) -> &str {
+    path.split_once('#').map_or(path, |(file, _)| file)
+}
+
+/// Shows the picture and the name of the asset in the button of the field `node`.
+fn fill_field(world: &mut World, node: Entity) {
+    let (Some(asset), Some(field)) = (
+        world.get::<InspectorAsset>(node).cloned(),
+        world.get::<InspectorField>(node),
+    ) else {
+        return;
+    };
+    let args = SetAsset::args(&*field.component.0, field.path.clone());
+    let children = world.get::<Children>(node).into_iter().flatten().copied();
+    let mut buttons = children.filter(|child| world.get::<AssetFieldButton>(*child).is_some());
+    let known = buttons.next();
+    let button = known.or_else(|| match world.spawn_scene(field_button(node, args)) {
+        Ok(mut button) => Some(button.insert(ChildOf(node)).id()),
+        Err(error) => {
+            warn!("The field of an asset cannot be shown: {error}");
+            None
+        }
+    });
+    let Some(button) = button else {
+        return;
+    };
+    world.entity_mut(button).despawn_children();
+
+    let types = world.resource::<FileTypes>();
+    let path = asset.path.as_deref();
+    let name = path.map_or("None".to_owned(), |path| {
+        let file = file_of(path);
+        let is_usual = types.asset_path(file, &asset.asset_type).as_deref() == Some(path);
+        let label = &path[file.len()..];
+        format!("{}{}", name_of(file), if is_usual { "" } else { label })
+    });
+    let color = match path {
+        Some(_) => tokens::BUTTON_TEXT,
+        None => tokens::TEXT_DIM,
+    };
+    if let Some(path) = path {
+        let picture = Node {
+            width: px(24),
+            height: px(18),
+            flex_shrink: 0.0,
+            align_items: AlignItems::Center,
+            justify_content: JustifyContent::Center,
+            overflow: Overflow::clip(),
+            ..Default::default()
+        };
+        let picture = world.spawn((picture, ThemedText, Pickable::IGNORE, ChildOf(button)));
+        let picture = picture.id();
+        fill_symbol(world, picture, path);
+    }
+    world.spawn((
+        text(name, size::SMALL_FONT, ONE_LINE),
+        ThemeTextColor(color),
+        ChildOf(button),
+    ));
+}
+
+fn field_button(node: Entity, args: OperationArgs) -> impl Scene {
+    let run = RunOperation::new::<SetAsset>().with_args(args);
+    let tooltip = described_tooltip(PopoverSide::Bottom, move |button, world| {
+        let asset = world.get::<InspectorAsset>(node);
+        let reason = world.get::<OperationUnavailableReason>(button);
+        TooltipParts {
+            label: asset.and_then(|asset| asset.path.clone()),
+            description: Some("Chooses the asset. A file can also be dropped here".into()),
+            reason: reason.map(ToString::to_string),
+            ..Default::default()
+        }
+    });
+    bsn! {
+        @FeathersButton
+        AssetFieldButton
+        Node {
+            flex_grow: 1.0,
+            min_width: px(0),
+            height: px(22),
+            justify_content: JustifyContent::Start,
+            column_gap: px(6),
+            padding: UiRect::horizontal(px(4)),
+            overflow: Overflow::clip(),
+        }
+        template(move |_| Ok(run.clone()))
+        @{tooltip}
+    }
+}
+
+/// Shows the picture, the icon or the badge of the file at `path` in `node`.
+fn fill_symbol(world: &mut World, node: Entity, path: &str) {
+    let file = ProjectFile::new(file_of(path).to_owned(), None);
+    let assets = world.resource::<AssetServer>().clone();
+    let types = world.resource::<FileTypes>();
+    let ty = types.of(&file.path).map(|(_, ty)| ty.clone());
+    let badge = types.badge(&file.path);
+    let mut queue = CommandQueue::default();
+    let mut commands = Commands::new(&mut queue, world);
+    commands.entity(node).insert(FileSymbol);
+    if let Some(preview) = ty.as_ref().and_then(|ty| ty.preview(&file)) {
+        commands
+            .entity(node)
+            .queue_spawn_related_scenes::<Children>(Vec::from([preview]));
+    } else {
+        let ty = ty.as_ref();
+        let symbol = symbol(&mut commands, node, &file, ty, badge, LIST_SYMBOL, &assets);
+        if ty.is_some_and(|ty| ty.picture().is_some()) && file.asset_path().is_some() {
+            commands
+                .entity(node)
+                .insert(PictureNode::new(&file.path, symbol));
+        }
+    }
+    queue.apply(world);
+}
+
+/// Outlines the field that a file is dragged over.
+pub(super) fn mark_field(world: &mut World, node: Entity) -> Entity {
+    let marker = Node {
+        position_type: PositionType::Absolute,
+        left: px(0),
+        right: px(0),
+        top: px(0),
+        bottom: px(0),
+        border: UiRect::all(px(1)),
+        border_radius: BorderRadius::all(px(5)),
+        ..Default::default()
+    };
+    let color = ThemeBorderColor(tokens::TEXT_ACCENT);
+    let marker = world.spawn((marker, color, Pickable::IGNORE, ChildOf(node)));
+    marker.id()
+}
+
+/// The node of the field that `entity` is in, if it is of an entity of a scene.
+pub(super) fn field_of(world: &World, entity: Entity) -> Option<Entity> {
+    let mut node = entity;
+    while world.get::<InspectorAsset>(node).is_none() {
+        node = world.get::<ChildOf>(node)?.parent();
+    }
+    scene_root(world, selected(world.resource::<InspectorSelection>())?)?;
+    Some(node)
+}
+
+/// Why the file at `path` cannot be dropped on the field `node`.
+pub(super) fn drop_problem(world: &World, node: Entity, path: &str) -> Option<String> {
+    let asset = world.get::<InspectorAsset>(node)?;
+    plain_problem(path).or_else(|| asset_path(world, path, &asset.asset_type).err())
+}
+
+/// Sets the field `node` to the file at `path`, or returns why it stays as it is.
+pub(super) fn drop_file(world: &mut World, node: Entity, path: &str) -> Result<(), String> {
+    let Some(field) = world.get::<InspectorField>(node) else {
+        return Ok(());
+    };
+    let args =
+        SetAsset::args(&*field.component.0, field.path.clone()).with("path", path.to_owned());
+    let (outcome, reply) = world
+        .run_operation_for_reply(SetAsset::ID, args)
+        .map_err(|error| error.to_string())?;
+    match (outcome, reply.problem) {
+        (OperationOutcome::Canceled, Some(problem)) => Err(problem),
+        _ => Ok(()),
+    }
+}
+
+/// Why a scene cannot have the path of a file.
+pub(super) fn plain_problem(path: &str) -> Option<String> {
+    let is_plain = AssetPath::try_parse(path).is_ok_and(|parsed| {
+        let mut parts = parsed.path().components();
+        parsed.path().to_str() == Some(path)
+            && parts.all(|part| matches!(part, PathPart::Normal(_)))
+    });
+    (is_asset(path) && !is_plain).then(|| format!("{path} is not a path that a scene can have"))
+}
+
+/// How well a file fits a field.
+#[derive(Debug, PartialEq)]
+enum Fit {
+    /// It gives the asset at this path.
+    Yes(String),
+    /// Neither the types of files nor the loaders tell.
+    Unknown,
+    No,
+}
+
+/// Whether the loader of the file at `path` gives an asset of the type `asset_type`, if it is known.
+fn is_loaded_as(world: &World, path: &str, asset_type: &str) -> Option<bool> {
+    let assets = world.get_resource::<AssetServer>()?;
+    let loader = now_or_never(assets.get_asset_loader_with_path(path.to_owned()))?.ok()?;
+    let registry = world.resource::<AppTypeRegistry>().read();
+    let asset = registry
+        .get_with_type_path(&format!("bevy_asset::handle::Handle<{asset_type}>"))
+        .and_then(|handle| handle.data::<ReflectHandle>())
+        .map(ReflectHandle::asset_type_id);
+    Some(match asset {
+        Some(asset) => loader.asset_type_id() == asset,
+        None => loader.asset_type_name() == asset_type,
+    })
+}
+
+fn fit(world: &World, path: &str, asset_type: &str) -> Fit {
+    if asset_type.is_empty() {
+        return Fit::Unknown;
+    }
+    let loaded = is_loaded_as(world, path, asset_type);
+    if loaded == Some(true) {
+        return Fit::Yes(path.to_owned());
+    }
+    let types = world.resource::<FileTypes>();
+    let given = types.asset_path(path, asset_type);
+    if let Some(given) = given.filter(|given| given != path || loaded.is_none()) {
+        return Fit::Yes(given);
+    }
+    let is_type_known = types
+        .iter()
+        .any(|(_, ty)| ty.label_of(asset_type).is_some());
+    match loaded.is_none() && (!is_type_known || types.of(path).is_none()) {
+        true => Fit::Unknown,
+        false => Fit::No,
+    }
+}
+
+/// The path of the asset of the type `asset_type` that `path` stands for, or why there is none. A path
+/// with a label is taken as it is.
+fn asset_path(world: &World, path: &str, asset_type: &str) -> Result<String, String> {
+    if !is_asset(path) {
+        return Err(OUTSIDE.to_owned());
+    }
+    let parsed = AssetPath::try_parse(path);
+    let parsed = parsed.map_err(|_| format!("{path} is not the path of an asset"))?;
+    if parsed.label().is_some() {
+        return Ok(path.to_owned());
+    }
+    match fit(world, path, asset_type) {
+        Fit::Yes(path) => Ok(path),
+        Fit::Unknown => Ok(path.to_owned()),
+        Fit::No => {
+            let ty = world.resource::<FileTypes>().of(path);
+            let ty = ty.map_or("this type", |(_, ty)| ty.label());
+            let asset = short_name(asset_type);
+            Err(format!("A file of the type {ty} has no {asset} in it"))
+        }
+    }
+}
+
+fn short_name(asset_type: &str) -> &str {
+    let name = asset_type.split('<').next().unwrap_or(asset_type);
+    name.rsplit("::").next().unwrap_or(name)
+}
+
+/// The paths of the assets that a field for the type `asset_type` can point to, by file. These are all
+/// files that may fit if nothing is known to give the type.
+fn choices(world: &World, asset_type: &str) -> Vec<String> {
+    let files = world.resource::<ProjectFiles>().read_files();
+    let files = files.into_iter().map(|file| file.path);
+    let mut fitting = Vec::new();
+    let mut others = Vec::new();
+    for path in files.filter(|path| plain_problem(path).is_none()) {
+        match fit(world, &path, asset_type) {
+            Fit::Yes(path) => fitting.push(path),
+            Fit::Unknown => others.push(path),
+            Fit::No => {}
+        }
+    }
+    let types = world.resource::<FileTypes>();
+    let is_known = types
+        .iter()
+        .any(|(_, ty)| ty.label_of(asset_type).is_some());
+    match fitting.is_empty() && !is_known {
+        true => others,
+        false => fitting,
+    }
+}
+
+/// Points a field of a component of an entity of the scene to an asset.
+///
+/// Without the argument `path` it opens a list of the files that fit, see [`FileType::gives`]. A path
+/// that is not in the list can be typed into its search box.
+pub struct SetAsset;
+
+impl SetAsset {
+    /// The arguments for the field `field` of `component`, which is a type path or a name.
+    pub fn args(component: impl Into<String>, field: impl Into<String>) -> OperationArgs {
+        OperationArgs::new()
+            .with("component", component.into())
+            .with("field", field.into())
+    }
+}
+
+impl Operation for SetAsset {
+    const ID: &'static str = "scene.asset.set";
+    const LABEL: &'static str = "Set Asset...";
+    const DESCRIPTION: &'static str = "Points a field of a component to an asset";
+    const PARAMETERS: &'static [OperationParam] = &[
+        ENTITY,
+        OperationParam::new::<String>("component", "The type path or the name of the component"),
+        OperationParam::new::<String>(
+            "field",
+            "The path of the field. The first one for an asset if it is left out",
+        )
+        .optional(),
+        OperationParam::new::<String>(
+            "path",
+            "The path of a file, or of an asset in it with a label. An empty text resets the field",
+        )
+        .optional(),
+    ];
+
+    fn system() -> OperationSystem {
+        OperationSystem::new(|InRef(args): InRef<OperationArgs>, world: &mut World| {
+            let Some(entity) = target(world, args) else {
+                return OperationOutcome::Canceled;
+            };
+            let key = args.required::<String>("component");
+            let field = args.get::<String>("field").map(String::as_str);
+            let (field, asset_type) = match find_field(world, entity, key, field) {
+                Ok(found) => found,
+                Err(problem) => return cancel_with(world, problem),
+            };
+            let Some(path) = args.get::<String>("path") else {
+                if is_unattended(world) {
+                    return cancel_with(world, "The parameter `path` is missing");
+                }
+                let args = SetAsset::args(key, field).with("entity", entity);
+                open_choices(world, args, &asset_type);
+                return OperationOutcome::Finished;
+            };
+            let value = match path.as_str() {
+                "" => None,
+                path => match asset_path(world, path, &asset_type) {
+                    Ok(path) => Some(FieldValue::Asset {
+                        asset_type,
+                        path: Some(path),
+                    }),
+                    Err(problem) => return cancel_with(world, problem),
+                },
+            };
+            let action = if value.is_some() { "Set" } else { "Reset" };
+            let name = component_name(world, key);
+            let label = format!("{action} Asset in {name} of {}", label_of(world, entity));
+            edit(world, entity, label, |world| {
+                let component = component_of_key(world, key)?;
+                match value {
+                    Some(value) => write(world, entity, &component, &field, &value)?
+                        .then_some(())
+                        .ok_or_else(|| format!("the asset does not fit `{field}`"))?,
+                    None => {
+                        reset_scene_field(world, entity, &component, &field)
+                            .map_err(|error| error.to_string())?;
+                    }
+                }
+                Ok(Some(entity))
+            })
+        })
+    }
+
+    fn run_if() -> Option<AvailabilitySystem> {
+        Some(with_target())
+    }
+
+    fn unavailable_reason() -> Option<ReasonSystem> {
+        Some(no_target())
+    }
+}
+
+/// The path of the field and the type of its asset.
+fn find_field(
+    world: &World,
+    entity: Entity,
+    key: &str,
+    field: Option<&str>,
+) -> Result<(String, String), String> {
+    let component = component_of_key(world, key)?;
+    let type_path = type_path_of(world, &component).unwrap_or_default();
+    let groups = details_groups(world, entity).into_iter();
+    let mut group = groups.filter(|group| *group.key.0 == *type_path);
+    let group = group
+        .next()
+        .ok_or_else(|| format!("the entity has no component `{key}`"))?;
+    let mut fields = group.fields.into_iter().filter_map(|entry| {
+        let FieldValue::Asset { asset_type, .. } = entry.value else {
+            return None;
+        };
+        field
+            .is_none_or(|field| field == entry.path)
+            .then_some((entry.path, asset_type))
+    });
+    fields.next().ok_or_else(|| match field {
+        Some(field) => format!("`{field}` in `{key}` is not a field for an asset"),
+        None => format!("`{key}` has no field for an asset"),
+    })
+}
+
+fn open_choices(world: &mut World, args: OperationArgs, asset_type: &str) {
+    let entry = |path: &str, label: String, description: String| {
+        PaletteEntry::of::<SetAsset>(label)
+            .with_args(args.clone().with("path", path.to_owned()))
+            .with_description(description)
+            .with_tooltip(path)
+    };
+    let entries = choices(world, asset_type).into_iter().map(|path| {
+        let file = file_of(&path);
+        entry(&path, name_of(file).into(), folder_of(file).into())
+    });
+    let entries = entries.collect();
+    let placeholder = match short_name(asset_type) {
+        "" => "Search files or type a path...".to_owned(),
+        name => format!("Search files with a {name} or type a path..."),
+    };
+    let typed = args.clone();
+    let choices = PaletteChoices::new(placeholder, entries)
+        .with_pictures(|world, node, entry| {
+            if let Some(path) = entry.args.get::<String>("path").cloned() {
+                fill_symbol(world, node, &path);
+            }
+        })
+        .with_typed(move |text| {
+            let is_path = text.contains(['.', '#']) && is_asset(text);
+            (is_path && AssetPath::try_parse(text).is_ok()).then(|| {
+                PaletteEntry::of::<SetAsset>(text)
+                    .with_args(typed.clone().with("path", text.to_owned()))
+                    .with_description("The typed path")
+            })
+        });
+    open_palette_with(world, choices);
+}
+
+impl FileType {
+    /// Lets the fields for assets of the type with the type path `asset_type` point to files of this type.
+    /// `label` is that of the asset in the file, or empty if it is the file itself. The loaders in the
+    /// [`AssetServer`] tell that too, for files without a label.
+    pub fn gives(mut self, asset_type: impl Into<String>, label: impl Into<String>) -> Self {
+        self.assets.push((asset_type.into(), label.into()));
+        self
+    }
+
+    /// Like [`gives`](Self::gives), for the asset `A`.
+    pub fn gives_asset<A: TypePath>(self, label: impl Into<String>) -> Self {
+        self.gives(A::type_path(), label)
+    }
+
+    /// The label of the asset of the type `asset_type` in files of this type.
+    pub fn label_of(&self, asset_type: &str) -> Option<&str> {
+        let mut assets = self.assets.iter().rev();
+        assets
+            .find(|(given, _)| given == asset_type)
+            .map(|(_, label)| label.as_str())
+    }
+}
+
+impl FileTypes {
+    /// The path of the asset of the type `asset_type` that the file at `path` gives, with its label.
+    pub fn asset_path(&self, path: &str, asset_type: &str) -> Option<String> {
+        let (_, ty) = self.of(path)?;
+        Some(match ty.label_of(asset_type)? {
+            "" => path.to_owned(),
+            label => format!("{path}#{label}"),
+        })
+    }
+}

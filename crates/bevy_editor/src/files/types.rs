@@ -9,10 +9,14 @@ use core::fmt;
 
 use bevy_app::App;
 use bevy_ecs::{entity::Entity, resource::Resource, world::World};
+use bevy_image::Image;
 use bevy_inspector::icons;
+use bevy_mesh::Mesh;
 use bevy_scene::Scene;
 use bevy_scene_document::{value_text, BsnValue};
+use bevy_text::Font;
 use bevy_transform::components::Transform;
+use bevy_world_serialization::WorldAsset;
 
 use super::{
     listing::name_of, picture::model_picture, thumbnail::image_thumbnail, FilePicture, ProjectFile,
@@ -38,6 +42,8 @@ pub struct FileType {
     image: Option<String>,
     preview: Option<Preview>,
     picture: Option<FilePicture>,
+    /// The type paths of the assets in a file, with their labels.
+    pub(super) assets: Vec<(String, String)>,
     open: Option<Open>,
     entity: Option<EntityText>,
     drop: Option<Drop>,
@@ -82,6 +88,7 @@ impl FileType {
             image: None,
             preview: None,
             picture: None,
+            assets: Vec::new(),
             open: None,
             entity: None,
             drop: None,
@@ -308,6 +315,8 @@ impl Default for FileTypes {
                 FileType::new("Model", ["glb", "gltf"])
                     .with_icon(icons::MESH)
                     .with_picture(model_picture())
+                    .gives_asset::<WorldAsset>("Scene0")
+                    .gives_asset::<Mesh>("Mesh0/Primitive0")
                     .placed_as(|path| {
                         let scene = value_text(&BsnValue::String(format!("{path}#Scene0")));
                         format!("WorldAssetRoot({scene})")
@@ -330,17 +339,23 @@ impl Default for FileTypes {
                         "exr", "hdr", "ktx2", "dds", "basis", "svg",
                     ],
                 )
-                .with_preview(|file| image_thumbnail(&file.path)),
+                .with_preview(|file| image_thumbnail(&file.path))
+                .gives_asset::<Image>(""),
             )
             .register(
                 Self::AUDIO,
                 FileType::new("Audio", ["ogg", "oga", "wav", "mp3", "flac"])
-                    .with_icon(icons::AUDIO_SOURCE),
+                    .with_icon(icons::AUDIO_SOURCE)
+                    .gives("bevy_audio::audio_source::AudioSource", ""),
             )
-            .register(Self::FONT, FileType::new("Font", ["ttf", "otf", "ttc"]))
+            .register(
+                Self::FONT,
+                FileType::new("Font", ["ttf", "otf", "ttc"]).gives_asset::<Font>(""),
+            )
             .register(
                 Self::SHADER,
-                FileType::new("Shader", ["wgsl", "wesl", "glsl", "vert", "frag", "spv"]),
+                FileType::new("Shader", ["wgsl", "wesl", "glsl", "vert", "frag", "spv"])
+                    .gives("bevy_shader::shader::Shader", ""),
             )
             .register(
                 Self::TEXT,
