@@ -17,6 +17,7 @@ bevy = { path = "../..", features = [
   "bevy_remote",
   "bevy_settings",
   "file_watcher",
+  "reflect_documentation",
   # Image formats that projects use, next to the PNG, HDR and KTX2 of the default features.
   "bmp",
   "dds",

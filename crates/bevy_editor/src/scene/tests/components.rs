@@ -1,3 +1,4 @@
+use bevy_annotations::Tooltip;
 use bevy_ecs::component::Component;
 use bevy_inspector::details_panel::COMPONENT_CONTEXT_MENU;
 use bevy_operations::{
@@ -5,7 +6,7 @@ use bevy_operations::{
     run::OperationsWorldExt,
 };
 use bevy_scene_document::{undo_scene_edit, SceneHistory};
-use bevy_ui::{Display, Node};
+use bevy_ui::{widget::Text, Display, Node};
 
 use super::{
     fields::{describe, door_app, settle},
@@ -24,8 +25,12 @@ struct Table {
 }
 
 #[derive(Component, Reflect, Default)]
-#[reflect(Component, Default)]
+#[reflect(Component, Default, @Tooltip("Holds books"))]
 struct Shelf;
+
+#[derive(Component, Reflect, Default)]
+#[reflect(Component, Default, @Tooltip("Lights a room"))]
+struct Candle;
 
 #[derive(Component, Reflect, Default)]
 #[reflect(Component, Default)]
@@ -78,6 +83,41 @@ fn components_of_the_project_and_the_app_can_be_added() {
     let (mut app, hall) = door_app(TEXT);
     furnish(&mut app);
     assert_eq!(names(&mut app, hall), ["Shelf", "Table"]);
+}
+
+#[test]
+fn components_are_listed_with_what_they_are_for() {
+    let (mut app, hall) = door_app("#Hall\n");
+    app.world_mut().insert_resource(SceneTypes::default());
+    app.register_type::<Candle>();
+    let described = |app: &mut App, name: &str| {
+        let components = addable_components(app.world_mut(), hall).into_iter();
+        let mut named = components.filter(|component| component.name == name);
+        named.next().unwrap().description
+    };
+    assert_eq!(described(&mut app, "Candle").unwrap(), "Lights a room");
+    furnish(&mut app);
+    assert_eq!(described(&mut app, "Shelf").unwrap(), "Holds books");
+    assert_eq!(described(&mut app, "Table"), None);
+
+    select(&mut app, hall);
+    let world = app.world_mut();
+    world.run_operation::<AddComponent>().unwrap();
+    world.flush();
+    app.update();
+    let world = app.world_mut();
+    let mut texts = world.query::<(&Text, &ChildOf)>();
+    let with_tooltip: Vec<_> = texts
+        .iter(world)
+        .filter(|(_, row)| {
+            world
+                .get::<bevy_ui_widgets::Tooltip>(row.parent())
+                .is_some()
+        })
+        .map(|(text, _)| text.0.as_str())
+        .collect();
+    assert!(with_tooltip.contains(&"Shelf"));
+    assert!(!with_tooltip.contains(&"Table"));
 }
 
 #[test]

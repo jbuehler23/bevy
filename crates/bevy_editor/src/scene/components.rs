@@ -26,6 +26,7 @@ use bevy_reflect::{
     prelude::ReflectDefault, PartialReflect, ReflectRef, TypePath, TypeRegistration,
 };
 use bevy_remote::schemas::{
+    docs::type_description,
     dynamic::{clone_dynamic, OpaqueJson},
     index::TypeSchema,
     reflect_json::{change_dynamic, JsonReader},
@@ -105,6 +106,8 @@ pub(crate) struct Addable {
     pub type_path: String,
     pub name: String,
     pub requires: Vec<String>,
+    /// What the component is for.
+    pub description: Option<String>,
 }
 
 /// Lists the components that a scene can give to `entity` and that it does not have, first those of
@@ -133,7 +136,16 @@ pub(crate) fn addable_components(world: &mut World, entity: Entity) -> Vec<Addab
             continue;
         };
         let key = (true, path.short_path().to_string(), path.path().to_string());
-        listed.insert(key, requires);
+        let description = types
+            .as_ref()
+            .and_then(|types| {
+                types
+                    .get(path.path())?
+                    .description()
+                    .map(ToString::to_string)
+            })
+            .or_else(|| type_description(registration.type_info()));
+        listed.insert(key, (requires, description));
     }
     for ty in types.iter().flat_map(SceneTypes::iter) {
         let path = ty.type_path();
@@ -146,15 +158,17 @@ pub(crate) fn addable_components(world: &mut World, entity: Entity) -> Vec<Addab
             let requires = requires.flat_map(|info| &info.required_component_types);
             let requires = requires.map(|path| short_name(path)).collect();
             let key = (false, ty.short_path().to_string(), path.to_string());
-            listed.insert(key, requires);
+            let description = ty.description().map(ToString::to_string);
+            listed.insert(key, (requires, description));
         }
     }
     listed
         .into_iter()
-        .map(|((_, name, type_path), requires)| Addable {
+        .map(|((_, name, type_path), (requires, description))| Addable {
             type_path,
             name,
             requires,
+            description,
         })
         .collect()
 }
@@ -224,9 +238,13 @@ impl Addable {
         let args = OperationArgs::new()
             .with("entity", entity)
             .with("component", self.type_path);
-        PaletteEntry::of::<AddComponent>(self.name)
+        let entry = PaletteEntry::of::<AddComponent>(self.name)
             .with_args(args)
-            .with_description(description)
+            .with_description(description);
+        match self.description {
+            Some(description) => entry.with_tooltip(description),
+            None => entry,
+        }
     }
 }
 
