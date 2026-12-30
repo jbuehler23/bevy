@@ -175,6 +175,18 @@ pub struct HiddenEdit {
     pub hidden: bool,
 }
 
+/// The tooltip of the eye that asks to hide an entity with a [`HiddenEdit`]. The tool that applies the
+/// edit can say here what it does.
+#[derive(Resource, Debug, Clone, PartialEq, Eq, Reflect)]
+#[reflect(Resource, Debug, Default, Clone, PartialEq)]
+pub struct HideInViewLabel(pub String);
+
+impl Default for HideInViewLabel {
+    fn default() -> Self {
+        Self("Hide in the view".into())
+    }
+}
+
 /// The eye at the end of a row whose entity has a [`Visibility`]. Clicking it hides or shows that
 /// entity.
 #[derive(Component, Debug, Clone, Copy, Reflect)]
@@ -210,16 +222,20 @@ impl InspectorEye {
         !matches!(self, Self::Open | Self::OpenInView)
     }
 
-    fn label(self) -> &'static str {
-        match self {
+    fn label(self, world: &World) -> String {
+        let label = match self {
             Self::Open => "Hide",
             Self::Closed => "Show",
-            Self::OpenInView => "Hide in the view. This is not saved in the file",
+            Self::OpenInView => {
+                let label = world.get_resource::<HideInViewLabel>().cloned();
+                return label.unwrap_or_default().0;
+            }
             Self::ClosedInView => "Show in the view",
             Self::ClosedByValue => {
                 "Hidden by its Visibility. Click to select it and change that in the details"
             }
-        }
+        };
+        label.into()
     }
 }
 
@@ -2012,7 +2028,7 @@ fn eye_state(world: &World, row: Entity) -> Option<InspectorEye> {
         .map(|toggle| toggle.state)
 }
 
-fn eye(state: InspectorEye) -> impl Scene {
+fn eye(state: InspectorEye, label: String) -> impl Scene {
     let image = match state.is_closed() {
         true => icons::EYE_CLOSED,
         false => icons::EYE,
@@ -2023,7 +2039,7 @@ fn eye(state: InspectorEye) -> impl Scene {
             flex_shrink: 0.0,
         }
         AccessibilityNode(accesskit::Node::new(Role::Button))
-        template(move |_| Ok(AccessibleLabel::new(state.label())))
+        template(move |_| Ok(AccessibleLabel::new(label.clone())))
         Tooltip
         Children [
             @icon(image)
@@ -2040,7 +2056,8 @@ fn spawn_eye(world: &mut World, row: Entity, inspected: Entity, state: Inspector
     let Some(header) = child_with::<FeathersTreeItemHeader>(world, row) else {
         return;
     };
-    match world.spawn_scene(eye(state)) {
+    let label = state.label(world);
+    match world.spawn_scene(eye(state, label)) {
         Ok(mut eye) => {
             eye.insert((
                 InspectorVisibilityToggle { inspected, state },
@@ -3630,6 +3647,7 @@ mod tests {
         struct Asked(Vec<(Entity, bool)>);
 
         let (mut app, _) = tree_app();
+        app.insert_resource(HideInViewLabel("Hide here only".into()));
         app.init_resource::<Asked>().add_observer(
             |edit: On<HiddenEdit>, mut asked: ResMut<Asked>| {
                 asked.0.push((edit.entity, edit.hidden));
@@ -3655,6 +3673,9 @@ mod tests {
         assert!(!is_dimmed(&app, entity));
         let state = |app: &App| eye_of(app, entity).unwrap().state;
         assert_eq!(state(&app), InspectorEye::OpenInView);
+        let eye = row_eye(app.world(), row_of(&app, entity)).unwrap();
+        let label = app.world().get::<AccessibleLabel>(eye).unwrap();
+        assert_eq!(&*label.0, "Hide here only");
         click_eye(&mut app, entity);
 
         app.world_mut().entity_mut(entity).insert(InspectorHidden);
