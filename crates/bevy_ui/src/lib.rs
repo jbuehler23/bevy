@@ -218,6 +218,7 @@ impl Plugin for UiPlugin {
                 // since this system will only ever update viewport images.
                 widget::update_viewport_render_target_size
                     .in_set(UiSystems::PostLayout)
+                    .before(bevy_app::TransformGizmoRenderStep)
                     .in_set(AmbiguousWithText)
                     .in_set(AmbiguousWithUpdateText2dLayout),
             ),

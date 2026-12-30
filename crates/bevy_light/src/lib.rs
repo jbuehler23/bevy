@@ -181,6 +181,7 @@ impl Plugin for LightPlugin {
             .configure_sets(
                 PostUpdate,
                 SimulationLightSystems::CheckLightVisibility
+                    .before(bevy_app::TransformGizmoRenderStep)
                     .ambiguous_with(SimulationLightSystems::CheckLightVisibility),
             )
             .configure_sets(
