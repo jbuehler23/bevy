@@ -44,7 +44,7 @@ use crate::{
     pipelines::{count_pipelines, WaitingPipelines},
     scene::{active_scene, ShowHidden},
     viewport::{grid_scale, scene_view, LightLayer, ShowMarkers, OUTLINE_LAYER, SCENE_ORDER},
-    EditorSnapping,
+    EditorGrid, EditorSnapping,
 };
 
 const DEFAULT_SIZE: UVec2 = UVec2::new(1280, 720);
@@ -212,12 +212,15 @@ fn spawn_picture(
     if params.grid {
         let zoom = projection.get_clip_from_view().y_axis.y;
         let snapping = world.get_resource::<EditorSnapping>().cloned();
+        let settings = world.get_resource::<EditorGrid>().copied();
+        let settings = settings.unwrap_or_default();
         let camera = (zoom, transform.translation, params.size.y as f32);
         let grid = world.spawn((
             Name::new("Picture Grid"),
             InfiniteGrid,
             InfiniteGridSettings {
-                scale: grid_scale(&snapping.unwrap_or_default(), Some(camera)),
+                scale: grid_scale(&settings, &snapping.unwrap_or_default(), Some(camera)),
+                fadeout_distance: settings.distance(),
                 ..Default::default()
             },
             InspectorUi,

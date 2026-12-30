@@ -19,7 +19,9 @@ pub(crate) mod tests;
 
 pub use camera::EditorViewportControls;
 pub use markers::{EditorMarkerAppExt, MarkerShape};
-pub use operations::{EditorGrid, FrameSelection, ToggleGrid, NO_VIEWPORT};
+pub use operations::{
+    EditorGrid, FrameSelection, SetGridCell, SetGridDistance, ToggleGrid, NO_VIEWPORT,
+};
 pub use overlays::{EditorOverlayAppExt, EditorOverlays, ToggleOverlay, ToggleOverlays};
 pub use snapping::{EditorSnapping, SetMoveStep, SetScaleStep, SetTurnStep, ToggleSnapping};
 pub use tools::{
@@ -264,6 +266,8 @@ impl Plugin for EditorViewportPlugin {
             .init_resource::<BoxSelect>()
             .register_operation::<FrameSelection>()
             .register_operation::<ToggleGrid>()
+            .register_operation::<SetGridCell>()
+            .register_operation::<SetGridDistance>()
             .add_key_binding(
                 KeyBinding::of::<FrameSelection>(KeyChord::character('f'))
                     .in_context(Self::KEY_CONTEXT),

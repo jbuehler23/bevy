@@ -221,6 +221,43 @@ fn the_grid_shows_the_step_where_it_can_be_read() {
 }
 
 #[test]
+fn the_grid_has_cells_of_a_chosen_size_and_ends_at_the_chosen_distance() {
+    let mut app = snapping_app(|snapping| snapping.move_step = 0.25);
+    let look = |app: &mut App| {
+        app.update();
+        let grid = single::<With<InfiniteGridSettings>>(app);
+        let grid = app.world().get::<InfiniteGridSettings>(grid).unwrap();
+        (1.0 / grid.scale, grid.fadeout_distance)
+    };
+    assert_eq!(look(&mut app), (0.25, 100.0));
+    let set_cell = |app: &mut App, size| {
+        let world = app.world_mut();
+        world.run_operation_with::<SetGridCell>(SetGridCell::args(size))
+    };
+    set_cell(&mut app, Some(0.5)).unwrap();
+    app.world_mut()
+        .run_operation_with::<SetGridDistance>(SetGridDistance::args(300.0))
+        .unwrap();
+    assert_eq!(look(&mut app), (0.5, 300.0));
+
+    for size in [0.0, -1.0, f32::NAN] {
+        let outcome = set_cell(&mut app, Some(size)).unwrap();
+        assert_eq!(outcome, OperationOutcome::Canceled);
+    }
+    assert_eq!(look(&mut app), (0.5, 300.0));
+    set_cell(&mut app, None).unwrap();
+    assert_eq!(look(&mut app), (0.25, 300.0));
+
+    app.insert_resource(EditorGrid {
+        follows_step: false,
+        cell: f32::INFINITY,
+        distance: 0.0,
+        ..Default::default()
+    });
+    assert_eq!(look(&mut app), (1.0, 100.0));
+}
+
+#[test]
 fn every_tool_is_an_operation_in_the_palette() {
     let mut app = viewport_app();
     let world = app.world_mut();

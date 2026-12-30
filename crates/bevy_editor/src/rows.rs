@@ -441,6 +441,8 @@ impl ScenePaneTools {
     pub const STEPS: &'static str = "editor.snapping.steps";
     /// The key of the button that shows and hides the grid.
     pub const GRID: &'static str = "editor.viewport.grid";
+    /// The key of the menu with the look of the grid, which is also the group of both.
+    pub const GRID_MENU: &'static str = "editor.viewport.grid.menu";
     /// The key of the button that shows and hides the overlays.
     pub const OVERLAYS: &'static str = "editor.viewport.overlays";
     /// The key of the menu with the overlays, which is also the group of both.

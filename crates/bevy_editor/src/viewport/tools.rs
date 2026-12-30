@@ -42,7 +42,9 @@ use bevy_ui::{px, Checked, Node};
 use bevy_ui_widgets::popover::PopoverSide;
 
 use super::{
-    operations::{viewport_not_shown, viewport_shown, EditorGrid, ToggleGrid},
+    operations::{
+        viewport_not_shown, viewport_shown, EditorGrid, SetGridCell, SetGridDistance, ToggleGrid,
+    },
     overlays::{EditorOverlays, OverlayMenu, ToggleOverlays},
     snapping::{EditorSnapping, SetMoveStep, SetScaleStep, SetTurnStep, ToggleSnapping},
     EditorViewportCamera,
@@ -265,6 +267,18 @@ pub(super) fn add_tools(app: &mut App) {
                 .with_args(SetPivot::args(pivot)),
         );
     }
+    for size in grid_cells() {
+        app.add_palette_entry(
+            PaletteEntry::of::<SetGridCell>(format!("Grid Cell: {}", cell_label(size)))
+                .with_args(SetGridCell::args(size)),
+        );
+    }
+    for distance in EditorGrid::DISTANCES {
+        app.add_palette_entry(
+            PaletteEntry::of::<SetGridDistance>(format!("Grid Distance: {}", move_label(distance)))
+                .with_args(SetGridDistance::args(distance)),
+        );
+    }
     let tools = [
         (
             ScenePaneTools::SELECT,
@@ -321,7 +335,12 @@ pub(super) fn add_tools(app: &mut App) {
             ScenePaneTools::GRID,
             ScenePaneTool::right(80, || {
                 tool_button::<ToggleGrid>(icons::GROUND_PLANE, ToolChoice::Grid)
-            }),
+            })
+            .in_group(ScenePaneTools::GRID_MENU),
+        ),
+        (
+            ScenePaneTools::GRID_MENU,
+            ScenePaneTool::right(85, grid_menu).in_group(ScenePaneTools::GRID_MENU),
         ),
     ];
     for (key, tool) in tools {
@@ -340,6 +359,8 @@ pub(super) enum ToolChoice {
     TurnStep(f32),
     ScaleStep(f32),
     Grid,
+    GridCell(Option<f32>),
+    GridDistance(f32),
     Overlays,
     Overlay(&'static str),
 }
@@ -367,6 +388,9 @@ impl ToolChoice {
             Self::TurnStep(step) => snapping.turn_step == step,
             Self::ScaleStep(step) => snapping.scale_step == step,
             Self::Grid => grid.shown,
+            Self::GridCell(None) => grid.follows_step,
+            Self::GridCell(Some(size)) => !grid.follows_step && grid.cell == size,
+            Self::GridDistance(distance) => grid.distance == distance,
             Self::Overlays => overlays.shown,
             Self::Overlay(key) => overlays.is_chosen(key),
         }
@@ -406,6 +430,24 @@ pub(super) fn steps_text(snapping: &EditorSnapping) -> String {
         turn_label(snapping.turn_step),
         scale_label(snapping.scale_step),
     )
+}
+
+/// The step for moving and the sizes that can be chosen for a cell.
+fn grid_cells() -> impl Iterator<Item = Option<f32>> {
+    core::iter::once(None).chain(EditorGrid::CELLS.map(Some))
+}
+
+fn cell_label(size: Option<f32>) -> String {
+    size.map_or("Move Step".into(), move_label)
+}
+
+fn grid_text(grid: &EditorGrid) -> String {
+    let size = match grid.follows_step {
+        true => "the step for moving".into(),
+        false => move_label(grid.cell),
+    };
+    let distance = move_label(grid.distance);
+    format!("Cells of {size}, seen up to {distance} away")
 }
 
 fn space_text(handles: &EditorHandles) -> String {
@@ -516,6 +558,40 @@ fn overlay_menu() -> impl Scene {
             --
             @FeathersMenuPopup
             OverlayMenu
+        ]
+    }
+}
+
+fn grid_menu() -> impl Scene {
+    let cells = grid_cells()
+        .map(|size| {
+            let text = format!("Cell {}", cell_label(size));
+            item::<SetGridCell>(text, ToolChoice::GridCell(size), SetGridCell::args(size))
+        })
+        .collect::<Vec<_>>();
+    let distances = EditorGrid::DISTANCES
+        .map(|distance| {
+            let text = format!("Visible up to {}", move_label(distance));
+            let args = SetGridDistance::args(distance);
+            item::<SetGridDistance>(text, ToolChoice::GridDistance(distance), args)
+        })
+        .into_iter()
+        .collect::<Vec<_>>();
+    bsn! {
+        @FeathersMenu
+        Node { height: size::ICON_BUTTON }
+        Children [
+            @chevron()
+            @menu_tooltip("Grid", grid_text)
+            --
+            @FeathersMenuPopup
+            Children [
+                {cells}
+                --
+                @FeathersMenuDivider
+                --
+                {distances}
+            ]
         ]
     }
 }

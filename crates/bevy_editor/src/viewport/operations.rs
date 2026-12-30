@@ -23,7 +23,10 @@ use bevy_inspector::{
 use bevy_math::Vec3;
 use bevy_operations::{
     args::OperationArgs,
-    operation::{AvailabilitySystem, Operation, OperationOutcome, OperationSystem, ReasonSystem},
+    operation::{
+        AvailabilitySystem, Operation, OperationOutcome, OperationParam, OperationSystem,
+        ReasonSystem,
+    },
 };
 use bevy_reflect::{std_traits::ReflectDefault, Reflect};
 #[cfg(feature = "bevy_settings")]
@@ -223,10 +226,10 @@ fn frame_selection(
     OperationOutcome::Finished
 }
 
-/// Whether the viewports show a grid on the ground.
+/// The grid that the viewports show on the ground.
 ///
 /// It is saved between runs with the `bevy_settings` feature and `SettingsPlugin`.
-#[derive(Resource, Reflect, Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Resource, Reflect, Clone, Copy, Debug, PartialEq)]
 #[reflect(Resource, Default, Clone, Debug, PartialEq)]
 #[cfg_attr(feature = "bevy_settings", derive(SettingsGroup))]
 #[cfg_attr(feature = "bevy_settings", reflect(SettingsGroup))]
@@ -237,11 +240,50 @@ fn frame_selection(
 pub struct EditorGrid {
     /// Shows the grid when `true`, the default.
     pub shown: bool,
+    /// Uses [`EditorSnapping::move_step`] as the size of a cell when `true`, the default, and
+    /// [`cell`](Self::cell) otherwise.
+    pub follows_step: bool,
+    /// The size of a cell in meters.
+    pub cell: f32,
+    /// How far from the camera the grid can be seen, in meters.
+    pub distance: f32,
+}
+
+impl EditorGrid {
+    /// The sizes of a cell the editor offers, in meters.
+    pub const CELLS: [f32; 5] = [0.1, 0.5, 1.0, 5.0, 10.0];
+    /// The distances the editor offers, in meters.
+    pub const DISTANCES: [f32; 3] = [100.0, 300.0, 1000.0];
+
+    fn cell(&self, snapping: &EditorSnapping) -> f32 {
+        let (chosen, default) = match self.follows_step {
+            true => (snapping.move_step, EditorSnapping::default().move_step),
+            false => (self.cell, Self::default().cell),
+        };
+        if is_step(chosen) {
+            chosen
+        } else {
+            default
+        }
+    }
+
+    pub(crate) fn distance(&self) -> f32 {
+        if is_step(self.distance) {
+            self.distance
+        } else {
+            Self::default().distance
+        }
+    }
 }
 
 impl Default for EditorGrid {
     fn default() -> Self {
-        Self { shown: true }
+        Self {
+            shown: true,
+            follows_step: true,
+            cell: 1.0,
+            distance: 100.0,
+        }
     }
 }
 
@@ -269,6 +311,94 @@ impl Operation for ToggleGrid {
     }
 }
 
+/// Sets [`EditorGrid::cell`], or lets the grid follow the step for moving.
+pub struct SetGridCell;
+
+impl SetGridCell {
+    /// The arguments that choose cells of `size` meters, or of the step for moving.
+    pub fn args(size: Option<f32>) -> OperationArgs {
+        let args = OperationArgs::new();
+        match size {
+            Some(size) => args.with("size", size),
+            None => args,
+        }
+    }
+}
+
+impl Operation for SetGridCell {
+    const ID: &'static str = "editor.viewport.set_grid_cell";
+    const LABEL: &'static str = "Set Grid Cell";
+    const DESCRIPTION: &'static str = "Chooses the size of the cells of the grid";
+    const PARAMETERS: &'static [OperationParam] = &[OperationParam::new::<f32>(
+        "size",
+        "The size in meters. The step for moving if it is left out",
+    )
+    .optional()];
+
+    fn system() -> OperationSystem {
+        OperationSystem::new(
+            |InRef(args): InRef<OperationArgs>, mut grid: ResMut<EditorGrid>| {
+                let size = args.get::<f32>("size").copied();
+                if size.is_some_and(|size| !is_step(size)) {
+                    return OperationOutcome::Canceled;
+                }
+                grid.follows_step = size.is_none();
+                grid.cell = size.unwrap_or(grid.cell);
+                OperationOutcome::Finished
+            },
+        )
+    }
+
+    fn run_if() -> Option<AvailabilitySystem> {
+        Some(viewport_shown())
+    }
+
+    fn unavailable_reason() -> Option<ReasonSystem> {
+        Some(viewport_not_shown())
+    }
+}
+
+/// Sets [`EditorGrid::distance`] to a number greater than zero.
+pub struct SetGridDistance;
+
+impl SetGridDistance {
+    /// The arguments that choose `distance`.
+    pub fn args(distance: f32) -> OperationArgs {
+        OperationArgs::new().with("distance", distance)
+    }
+}
+
+impl Operation for SetGridDistance {
+    const ID: &'static str = "editor.viewport.set_grid_distance";
+    const LABEL: &'static str = "Set Grid Distance";
+    const DESCRIPTION: &'static str = "Chooses how far away the grid can be seen";
+    const PARAMETERS: &'static [OperationParam] = &[OperationParam::new::<f32>(
+        "distance",
+        "The distance in meters",
+    )];
+
+    fn system() -> OperationSystem {
+        OperationSystem::new(
+            |InRef(args): InRef<OperationArgs>, mut grid: ResMut<EditorGrid>| {
+                let distance = *args.required::<f32>("distance");
+                if !is_step(distance) {
+                    return OperationOutcome::Canceled;
+                }
+                grid.distance = distance;
+                OperationOutcome::Finished
+            },
+        )
+    }
+
+    fn run_if() -> Option<AvailabilitySystem> {
+        Some(viewport_shown())
+    }
+
+    fn unavailable_reason() -> Option<ReasonSystem> {
+        Some(viewport_not_shown())
+    }
+}
+
 /// The smallest size of a cell of the grid straight below the camera, in logical pixels.
 const SMALLEST_CELL: f32 = 8.0;
 /// How many cells of the grid are between two of its bold lines.
@@ -284,19 +414,19 @@ pub(super) fn grid_cell(step: f32, pixels_per_unit: f32) -> f32 {
     cell
 }
 
-/// The scale of a grid with cells of the step for moving, or larger ones for a camera from which they
+/// The scale of a grid with cells of the chosen size, or larger ones for a camera from which they
 /// would be too small. `zoom` is the vertical scale of its projection, `place` is where it is and
 /// `height` is the size of its picture in pixels.
-pub(crate) fn grid_scale(snapping: &EditorSnapping, camera: Option<(f32, Vec3, f32)>) -> f32 {
+pub(crate) fn grid_scale(
+    grid: &EditorGrid,
+    snapping: &EditorSnapping,
+    camera: Option<(f32, Vec3, f32)>,
+) -> f32 {
     let pixels_per_unit = camera
         .map(|(zoom, place, height)| zoom * height / 2.0 / place.y.abs().max(f32::EPSILON))
         .filter(|pixels| pixels.is_finite() && *pixels > 0.0)
         .unwrap_or(f32::MAX);
-    let step = match is_step(snapping.move_step) {
-        true => snapping.move_step,
-        false => EditorSnapping::default().move_step,
-    };
-    1.0 / grid_cell(step, pixels_per_unit)
+    1.0 / grid_cell(grid.cell(snapping), pixels_per_unit)
 }
 
 /// The grid that the viewports show.
@@ -326,7 +456,7 @@ pub(super) fn sync_grid(
             let zoom = camera.clip_from_view().y_axis.y;
             Some((zoom, transform.translation(), size.y))
         });
-    let scale = grid_scale(&snapping, camera);
+    let scale = grid_scale(&settings, &snapping, camera);
     if grids.is_empty() {
         commands.spawn((
             Name::new("Editor Grid"),
@@ -334,6 +464,7 @@ pub(super) fn sync_grid(
             InfiniteGrid,
             InfiniteGridSettings {
                 scale,
+                fadeout_distance: settings.distance(),
                 ..Default::default()
             },
             InspectorUi,
@@ -343,6 +474,9 @@ pub(super) fn sync_grid(
     for (_, mut grid) in &mut grids {
         if grid.scale != scale {
             grid.scale = scale;
+        }
+        if grid.fadeout_distance != settings.distance() {
+            grid.fadeout_distance = settings.distance();
         }
     }
 }

@@ -641,7 +641,11 @@ fn an_app_can_add_and_remove_tools_of_the_scene_pane() {
     let tools = world.resource::<ScenePaneTools>();
     assert_eq!(
         tools.keys(ScenePaneToolSide::Right),
-        [ScenePaneTools::OVERLAYS, ScenePaneTools::OVERLAY_MENU]
+        [
+            ScenePaneTools::OVERLAYS,
+            ScenePaneTools::OVERLAY_MENU,
+            ScenePaneTools::GRID_MENU
+        ]
     );
     assert_eq!(tools.keys(ScenePaneToolSide::Middle)[1], "test.measure");
     assert_eq!(children[1], tool);
