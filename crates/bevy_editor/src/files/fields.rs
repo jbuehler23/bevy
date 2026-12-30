@@ -43,8 +43,9 @@ use super::{
 use crate::{
     cancel_with, is_unattended,
     scene::{
-        component_name, component_of_key, details_groups, edit, label_of, no_target, selected,
-        target, type_path_of, with_target, write, ENTITY,
+        change_each, changed_entities, component_name, component_of_key, details_groups, edit,
+        has_component, label_of_all, no_target, selected, type_path_of, with_target, write, ENTITY,
+        WITH_SELECTION, WITH_SELECTION_PARAM,
     },
 };
 
@@ -73,7 +74,7 @@ fn fill_field(world: &mut World, node: Entity) {
     ) else {
         return;
     };
-    let args = SetAsset::args(&*field.component.0, field.path.clone());
+    let args = SetAsset::args(&*field.component.0, field.path.clone()).with(WITH_SELECTION, true);
     let children = world.get::<Children>(node).into_iter().flatten().copied();
     let mut buttons = children.filter(|child| world.get::<AssetFieldButton>(*child).is_some());
     let known = buttons.next();
@@ -90,8 +91,9 @@ fn fill_field(world: &mut World, node: Entity) {
     world.entity_mut(button).despawn_children();
 
     let types = world.resource::<FileTypes>();
-    let path = asset.path.as_deref();
-    let name = path.map_or("None".to_owned(), |path| {
+    let path = asset.path.as_deref().filter(|_| !asset.mixed);
+    let none = if asset.mixed { "Mixed" } else { "None" };
+    let name = path.map_or(none.to_owned(), |path| {
         let file = file_of(path);
         let is_usual = types.asset_path(file, &asset.asset_type).as_deref() == Some(path);
         let label = &path[file.len()..];
@@ -128,7 +130,10 @@ fn field_button(node: Entity, args: OperationArgs) -> impl Scene {
         let asset = world.get::<InspectorAsset>(node);
         let reason = world.get::<OperationUnavailableReason>(button);
         TooltipParts {
-            label: asset.and_then(|asset| asset.path.clone()),
+            label: asset.and_then(|asset| match asset.mixed {
+                true => Some("The entities have different assets".into()),
+                false => asset.path.clone(),
+            }),
             description: Some("Chooses the asset. A file can also be dropped here".into()),
             reason: reason.map(ToString::to_string),
             ..Default::default()
@@ -220,8 +225,9 @@ pub(super) fn drop_file(world: &mut World, node: Entity, path: &str) -> Result<(
     let Some(field) = world.get::<InspectorField>(node) else {
         return Ok(());
     };
-    let args =
-        SetAsset::args(&*field.component.0, field.path.clone()).with("path", path.to_owned());
+    let args = SetAsset::args(&*field.component.0, field.path.clone())
+        .with(WITH_SELECTION, true)
+        .with("path", path.to_owned());
     let (outcome, reply) = world
         .run_operation_for_reply(SetAsset::ID, args)
         .map_err(|error| error.to_string())?;
@@ -361,6 +367,7 @@ impl Operation for SetAsset {
     const DESCRIPTION: &'static str = "Points a field of a component to an asset";
     const PARAMETERS: &'static [OperationParam] = &[
         ENTITY,
+        WITH_SELECTION_PARAM,
         OperationParam::new::<String>("component", "The type path or the name of the component"),
         OperationParam::new::<String>(
             "field",
@@ -376,7 +383,8 @@ impl Operation for SetAsset {
 
     fn system() -> OperationSystem {
         OperationSystem::new(|InRef(args): InRef<OperationArgs>, world: &mut World| {
-            let Some(entity) = target(world, args) else {
+            let entities = changed_entities(world, args);
+            let Some(entity) = entities.last().copied() else {
                 return OperationOutcome::Canceled;
             };
             let key = args.required::<String>("component");
@@ -389,7 +397,10 @@ impl Operation for SetAsset {
                 if is_unattended(world) {
                     return cancel_with(world, "The parameter `path` is missing");
                 }
-                let args = SetAsset::args(key, field).with("entity", entity);
+                let mut args = SetAsset::args(key, field).with("entity", entity);
+                if entities.len() > 1 {
+                    args = args.with(WITH_SELECTION, true);
+                }
                 open_choices(world, args, &asset_type);
                 return OperationOutcome::Finished;
             };
@@ -403,20 +414,27 @@ impl Operation for SetAsset {
                     Err(problem) => return cancel_with(world, problem),
                 },
             };
+            let mut entities = entities;
+            if let Ok(component) = component_of_key(world, key) {
+                entities.retain(|entity| has_component(world, *entity, &component));
+            }
             let action = if value.is_some() { "Set" } else { "Reset" };
             let name = component_name(world, key);
-            let label = format!("{action} Asset in {name} of {}", label_of(world, entity));
+            let label = format!(
+                "{action} Asset in {name} of {}",
+                label_of_all(world, &entities)
+            );
             edit(world, entity, label, |world| {
                 let component = component_of_key(world, key)?;
-                match value {
-                    Some(value) => write(world, entity, &component, &field, &value)?
+                let entities = entities.into_iter().map(|entity| (entity, ()));
+                change_each(world, entities, |world, entity, ()| match &value {
+                    Some(value) => write(world, entity, &component, &field, value)?
                         .then_some(())
-                        .ok_or_else(|| format!("the asset does not fit `{field}`"))?,
-                    None => {
-                        reset_scene_field(world, entity, &component, &field)
-                            .map_err(|error| error.to_string())?;
-                    }
-                }
+                        .ok_or_else(|| format!("the asset does not fit `{field}`")),
+                    None => reset_scene_field(world, entity, &component, &field)
+                        .map(|_| ())
+                        .map_err(|error| error.to_string()),
+                })?;
                 Ok(Some(entity))
             })
         })

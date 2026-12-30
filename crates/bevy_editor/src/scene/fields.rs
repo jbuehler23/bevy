@@ -29,8 +29,8 @@ use bevy_inspector::{
 use bevy_reflect::{list::DynamicList, PartialReflect, ReflectPath, TypePath, TypeRegistration};
 use bevy_remote::schemas::dynamic::OpaqueJson;
 use bevy_scene_document::{
-    is_field_written, scene_parts, set_scene_field, unwritable_field_reason, SceneComponent,
-    SceneNode, ScenePart, SceneProblems, SceneTypes,
+    has_scene_component, is_field_written, scene_parts, set_scene_field, unwritable_field_reason,
+    SceneComponent, SceneNode, ScenePart, SceneProblems, SceneTypes,
 };
 
 /// The groups of rows for `entity` of a scene.
@@ -276,6 +276,20 @@ pub(crate) fn component_of_key(world: &World, key: &str) -> Result<SceneComponen
                 .map(|(_, component)| component)
         })
         .ok_or_else(|| format!("no component, or more than one, has the name `{key}`"))
+}
+
+/// Whether the scene has an entry for the component, or the entity has it because of another one.
+pub(crate) fn has_component(world: &World, entity: Entity, component: &SceneComponent) -> bool {
+    has_scene_component(world, entity, component)
+        || scene_parts(world, entity)
+            .iter()
+            .any(|part| match (part, component) {
+                (ScenePart::Component(part), SceneComponent::Own(id)) => part.component == *id,
+                (ScenePart::Described(part), SceneComponent::Described(path)) => {
+                    part.type_path == *path
+                }
+                _ => false,
+            })
 }
 
 /// Writes `value` into the field at `path` of a component. Returns whether the value fits the field.

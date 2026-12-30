@@ -14,19 +14,20 @@ use super::{
 };
 use crate::{
     scene::components::{addable_components, AddComponent, AddComponentButton, RemoveComponent},
+    scene::operations::whole_selection,
     EditorMenuEntry,
 };
 
 #[derive(Component, Reflect, Default)]
 #[reflect(Component, Default)]
 #[require(Shelf)]
-struct Table {
+pub(super) struct Table {
     legs: u8,
 }
 
 #[derive(Component, Reflect, Default)]
 #[reflect(Component, Default, @Tooltip("Holds books"))]
-struct Shelf;
+pub(super) struct Shelf;
 
 #[derive(Component, Reflect, Default)]
 #[reflect(Component, Default, @Tooltip("Lights a room"))]
@@ -44,7 +45,7 @@ struct Rules;
 
 const TEXT: &str = "#Hall\n// Bright.\nLamp { power: 0.5 }\n";
 
-fn furnish(app: &mut App) {
+pub(super) fn furnish(app: &mut App) {
     let types = describe(|types| {
         types.register::<Table>();
         types.register::<Shelf>();
@@ -59,7 +60,7 @@ fn furnish(app: &mut App) {
 }
 
 fn names(app: &mut App, entity: Entity) -> Vec<String> {
-    let components = addable_components(app.world_mut(), entity);
+    let components = addable_components(app.world_mut(), &[entity]);
     components.into_iter().map(|listed| listed.name).collect()
 }
 
@@ -76,7 +77,7 @@ fn components_of_the_project_and_the_app_can_be_added() {
     assert!(names(&mut app, hall).contains(&"Lamp".into()));
     furnish(&mut app);
     assert_eq!(names(&mut app, hall), ["Shelf", "Table", "Lamp"]);
-    let table = addable_components(app.world_mut(), hall).remove(1);
+    let table = addable_components(app.world_mut(), &[hall]).remove(1);
     assert_eq!(table.type_path, Table::type_path());
     assert_eq!(table.requires, ["Shelf"]);
 
@@ -91,7 +92,7 @@ fn components_are_listed_with_what_they_are_for() {
     app.world_mut().insert_resource(SceneTypes::default());
     app.register_type::<Candle>();
     let described = |app: &mut App, name: &str| {
-        let components = addable_components(app.world_mut(), hall).into_iter();
+        let components = addable_components(app.world_mut(), &[hall]).into_iter();
         let mut named = components.filter(|component| component.name == name);
         named.next().unwrap().description
     };
@@ -171,7 +172,7 @@ fn a_component_of_the_app_is_removed_from_its_menu() {
         menus.entries(COMPONENT_CONTEXT_MENU),
         [
             EditorMenuEntry::operation::<CopyTypePath>(),
-            EditorMenuEntry::operation::<RemoveComponent>()
+            EditorMenuEntry::operation::<RemoveComponent>().with_args(whole_selection())
         ]
     );
     let world = app.world_mut();
@@ -195,7 +196,9 @@ fn the_button_shows_only_for_entities_of_a_scene() {
         buttons.single(app.world()).unwrap().display
     };
     assert_eq!(display(&mut app), Display::Flex);
-    app.world_mut().resource_mut::<InspectorSelection>().0 = None;
+    app.world_mut()
+        .resource_mut::<bevy_inspector::InspectorSelection>()
+        .0 = None;
     assert_eq!(display(&mut app), Display::None);
     select(&mut app, hall);
     assert_eq!(display(&mut app), Display::Flex);

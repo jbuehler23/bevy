@@ -166,7 +166,7 @@ fn add_entry((label, scene): (&str, &str)) -> EditorMenuEntry {
 }
 
 /// The arguments for an entity that stands for all selected ones if it is one of them.
-fn whole_selection() -> OperationArgs {
+pub(crate) fn whole_selection() -> OperationArgs {
     OperationArgs::new().with(WITH_SELECTION, true)
 }
 
@@ -223,6 +223,60 @@ fn targets(world: &World, args: &OperationArgs) -> Vec<Entity> {
     found
 }
 
+/// The entities whose components an operation changes: the [`target`], or with the argument
+/// `with_selection` all that are selected in its scene if it is one of them. The primary one is last.
+pub(crate) fn changed_entities(world: &World, args: &OperationArgs) -> Vec<Entity> {
+    let Some(entity) = target(world, args) else {
+        return Vec::new();
+    };
+    let selected = selected_entities(world).collect::<Vec<_>>();
+    if args.get::<bool>(WITH_SELECTION) != Some(&true) || !selected.contains(&entity) {
+        return Vec::from([entity]);
+    }
+    in_scene_of(world, entity, selected)
+}
+
+/// Those of `entities` that are in the same scene as `entity`.
+pub(super) fn in_scene_of(
+    world: &World,
+    entity: Entity,
+    entities: impl IntoIterator<Item = Entity>,
+) -> Vec<Entity> {
+    let root = scene_root(world, entity);
+    let mut entities = entities.into_iter().collect::<Vec<_>>();
+    entities.retain(|entity| scene_root(world, *entity) == root);
+    entities
+}
+
+/// Calls `change` for each of `entities`. One for which it fails stays as it is. If it fails for all of
+/// them, this returns why it did for the last one.
+pub(crate) fn change_each<T>(
+    world: &mut World,
+    entities: impl IntoIterator<Item = (Entity, T)>,
+    mut change: impl FnMut(&mut World, Entity, T) -> Result<(), String>,
+) -> Result<(), String> {
+    let mut is_changed = false;
+    let mut problem = None;
+    for (entity, value) in entities {
+        let before = world.get::<SceneNode>(entity).cloned();
+        match change(world, entity, value) {
+            Ok(()) => is_changed = true,
+            Err(error) => {
+                problem = Some(error);
+                if let Some(before) = before
+                    && let Some(mut node) = world.get_mut::<SceneNode>(entity)
+                {
+                    node.set_if_neq(before);
+                }
+            }
+        }
+    }
+    match problem {
+        Some(problem) if !is_changed => Err(problem),
+        _ => Ok(()),
+    }
+}
+
 /// The entities of the scene directly below `parent`, in the order they are written.
 fn placed_below(world: &World, parent: Entity) -> Vec<Entity> {
     let mut below = world
@@ -260,7 +314,7 @@ pub(crate) fn label_of(world: &World, entity: Entity) -> String {
 }
 
 /// The label of the entity, or the number of them if there are several.
-pub(super) fn label_of_all(world: &World, entities: &[Entity]) -> String {
+pub(crate) fn label_of_all(world: &World, entities: &[Entity]) -> String {
     match entities {
         [entity] => label_of(world, *entity),
         _ => format!("{} Entities", entities.len()),
@@ -384,8 +438,8 @@ pub(crate) const ENTITY: OperationParam = OperationParam::new::<Entity>(
 )
 .optional();
 
-const WITH_SELECTION: &str = "with_selection";
-const WITH_SELECTION_PARAM: OperationParam = OperationParam::new::<bool>(
+pub(crate) const WITH_SELECTION: &str = "with_selection";
+pub(crate) const WITH_SELECTION_PARAM: OperationParam = OperationParam::new::<bool>(
     WITH_SELECTION,
     "Whether all selected entities are meant if the entity is one of them",
 )

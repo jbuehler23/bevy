@@ -51,7 +51,10 @@ use serde_json::{Map, Value};
 use super::{
     component_name,
     fields::component_of_key,
-    operations::{edit, label_of, no_target, selected, target, with_target, ENTITY},
+    operations::{
+        change_each, changed_entities, edit, label_of, label_of_all, no_target, selected, target,
+        whole_selection, with_target, ENTITY, WITH_SELECTION, WITH_SELECTION_PARAM,
+    },
 };
 use crate::{cancel_with, is_unattended, EditorMenuEntry, EditorSceneAppExt};
 
@@ -65,7 +68,7 @@ pub(super) fn add_component_operations(app: &mut bevy_app::App) {
         .add_observer(add_button)
         .add_context_menu_entry(
             COMPONENT_CONTEXT_MENU,
-            EditorMenuEntry::operation::<RemoveComponent>(),
+            EditorMenuEntry::operation::<RemoveComponent>().with_args(whole_selection()),
         );
 }
 
@@ -103,7 +106,7 @@ fn add_button(toolbar: On<Add<InspectorDetailsToolbar>>, mut commands: Commands)
             flex_shrink: 0.0,
         }
         Propagate::<ThemeContext>(ThemeContext(SurfaceLevel::Base))
-        template(|_| Ok(RunOperation::new::<AddComponent>()))
+        template(|_| Ok(RunOperation::new::<AddComponent>().with_args(whole_selection())))
     };
     commands
         .entity(toolbar.entity)
@@ -138,14 +141,19 @@ pub(crate) struct Addable {
     pub description: Option<String>,
 }
 
-/// Lists the components that a scene can give to `entity` and that it does not have, first those of
-/// the project. Once the types of the project are known, only components that it has are listed.
-pub(crate) fn addable_components(world: &mut World, entity: Entity) -> Vec<Addable> {
+/// Lists the components that a scene can give to `entities` and that not all of them have, first those
+/// of the project. Once the types of the project are known, only components that it has are listed.
+pub(crate) fn addable_components(world: &mut World, entities: &[Entity]) -> Vec<Addable> {
     let registry = world.resource::<AppTypeRegistry>().clone();
     let registry = registry.read();
     let types = world.get_resource::<SceneTypes>().cloned();
     let types = types.filter(|types| !types.is_empty());
-    let present = components_of(world, entity);
+    let mut present = entities.iter().map(|entity| components_of(world, *entity));
+    let first = present.next().unwrap_or_default();
+    let present = present.fold(first, |mut present, other| {
+        present.retain(|component| other.contains(component));
+        present
+    });
 
     let mut listed = BTreeMap::new();
     for registration in registry.iter() {
@@ -256,16 +264,14 @@ fn short_name(path: &str) -> String {
 }
 
 impl Addable {
-    fn entry(self, entity: Entity) -> PaletteEntry {
+    fn entry(self, args: OperationArgs) -> PaletteEntry {
         let module = self.type_path.rsplit_once("::");
         let module = module.map_or("", |(module, _)| module);
         let description = match self.requires.is_empty() {
             true => module.to_string(),
             false => format!("{module}, requires {}", self.requires.join(", ")),
         };
-        let args = OperationArgs::new()
-            .with("entity", entity)
-            .with("component", self.type_path);
+        let args = args.with("component", self.type_path);
         let entry = PaletteEntry::of::<AddComponent>(self.name)
             .with_args(args)
             .with_description(description);
@@ -286,34 +292,46 @@ impl Operation for AddComponent {
     const DESCRIPTION: &'static str = "Adds a component to the selected entity";
     const PARAMETERS: &'static [OperationParam] = &[
         ENTITY,
+        WITH_SELECTION_PARAM,
         OperationParam::new::<String>("component", "The type path or the name of the component")
             .optional(),
     ];
 
     fn system() -> OperationSystem {
         OperationSystem::new(|InRef(args): InRef<OperationArgs>, world: &mut World| {
-            let Some(entity) = target(world, args) else {
+            let entities = changed_entities(world, args);
+            let Some(entity) = entities.last().copied() else {
                 return OperationOutcome::Canceled;
             };
             let Some(key) = args.get::<String>("component") else {
                 if is_unattended(world) {
                     return cancel_with(world, "The parameter `component` is missing");
                 }
-                let components = addable_components(world, entity).into_iter();
-                let entries = components.map(|component| component.entry(entity));
+                let mut args = OperationArgs::new().with("entity", entity);
+                if entities.len() > 1 {
+                    args = args.with(WITH_SELECTION, true);
+                }
+                let components = addable_components(world, &entities).into_iter();
+                let entries = components.map(|component| component.entry(args.clone()));
                 let entries = entries.collect();
                 open_palette_with(world, PaletteChoices::new("Search components...", entries));
                 return OperationOutcome::Finished;
             };
             let name = component_name(world, key);
-            let label = format!("Add {name} to {}", label_of(world, entity));
+            let label = format!("Add {name} to {}", label_of_all(world, &entities));
             edit(world, entity, label, |world| {
                 let component = component_of_key(world, key)?;
-                match add_scene_component(world, entity, &component) {
-                    Ok(true) => Ok(Some(entity)),
-                    Ok(false) => Err("the entity already has it".to_string()),
-                    Err(error) => Err(error.to_string()),
-                }
+                let entities = entities.into_iter().map(|entity| (entity, ()));
+                change_each(
+                    world,
+                    entities,
+                    |world, entity, ()| match add_scene_component(world, entity, &component) {
+                        Ok(true) => Ok(()),
+                        Ok(false) => Err("the entity already has it".to_string()),
+                        Err(error) => Err(error.to_string()),
+                    },
+                )?;
+                Ok(Some(entity))
             })
         })
     }
@@ -336,20 +354,26 @@ impl Operation for RemoveComponent {
     const DESCRIPTION: &'static str = "Removes the component from the entity";
     const PARAMETERS: &'static [OperationParam] = &[
         ENTITY,
+        WITH_SELECTION_PARAM,
         OperationParam::new::<String>("component", "The type path or the name of the component"),
     ];
 
     fn system() -> OperationSystem {
         OperationSystem::new(|InRef(args): InRef<OperationArgs>, world: &mut World| {
-            let Some((entity, component)) = removable(world, args) else {
+            let (Some(entity), Some((entities, component))) =
+                (changed_entities(world, args).pop(), removable(world, args))
+            else {
                 return OperationOutcome::Canceled;
             };
             let name = args.get::<String>("component");
             let name = component_name(world, name.map_or("", String::as_str));
-            let label = format!("Remove {name} from {}", label_of(world, entity));
+            let label = format!("Remove {name} from {}", label_of_all(world, &entities));
             edit(world, entity, label, |world| {
-                remove_scene_component(world, entity, &component)
-                    .map_err(|error| error.to_string())?;
+                let entities = entities.into_iter().map(|entity| (entity, ()));
+                change_each(world, entities, |world, entity, ()| {
+                    let removed = remove_scene_component(world, entity, &component);
+                    removed.map(|_| ()).map_err(|error| error.to_string())
+                })?;
                 Ok(Some(entity))
             })
         })
@@ -368,11 +392,12 @@ impl Operation for RemoveComponent {
     }
 }
 
-/// The entity and component in the arguments, if the scene has an entry for the component.
-fn removable(world: &World, args: &OperationArgs) -> Option<(Entity, SceneComponent)> {
-    let entity = target(world, args)?;
+/// The component in the arguments, and the entities to change for which the scene has an entry for it.
+fn removable(world: &World, args: &OperationArgs) -> Option<(Vec<Entity>, SceneComponent)> {
     let component = component_of_key(world, args.get::<String>("component")?).ok()?;
-    has_scene_component(world, entity, &component).then_some((entity, component))
+    let mut entities = changed_entities(world, args);
+    entities.retain(|entity| has_scene_component(world, *entity, &component));
+    (!entities.is_empty()).then_some((entities, component))
 }
 
 /// Changes a component of an entity of the scene, and adds it before if the entity does not have it.

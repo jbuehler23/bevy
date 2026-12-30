@@ -11,7 +11,7 @@ use bevy_camera::visibility::Visibility;
 use bevy_ecs::{
     change_detection::{DetectChanges, DetectChangesMut},
     component::Component,
-    entity::Entity,
+    entity::{Entity, EntityHashSet},
     event::EntityEvent,
     lifecycle::Insert,
     name::Name,
@@ -36,7 +36,7 @@ use bevy_inspector::{
     },
     entity_tree::{sync_entity_tree, EntityTreeSync, VisibilityEdit},
     icons, ComponentIcon, ComponentIconsAppExt, InspectorComponents, InspectorDetails,
-    InspectorSelection, InspectorSource, InspectorStandIn, InspectorTreeRoots,
+    InspectorSource, InspectorStandIn, InspectorTreeRoots,
 };
 use bevy_log::warn;
 use bevy_operations::operation::Operation;
@@ -56,6 +56,7 @@ use crate::{
 };
 pub(crate) use drag::write_dragged_transforms;
 use drag::{finish_drag, WrittenDrag};
+use operations::in_scene_of;
 
 /// Shows and edits the open scenes of [`bevy_scene_document`] in the panels of the inspector.
 ///
@@ -90,10 +91,11 @@ pub use operations::{
 
 #[cfg(feature = "remote")]
 pub(crate) use components::addable_components;
-pub(crate) use fields::{component_of_key, details_groups, write};
+pub(crate) use fields::{component_of_key, details_groups, has_component, write};
 pub(crate) use operations::{
-    edit, label_of, no_target, reply_with, select_entities, selected, selected_entities, target,
-    try_edit, with_target, ENTITY, NO_OPEN_SCENE,
+    change_each, changed_entities, edit, label_of, label_of_all, no_target, reply_with,
+    select_entities, selected, selected_entities, try_edit, with_target, ENTITY, NO_OPEN_SCENE,
+    WITH_SELECTION, WITH_SELECTION_PARAM,
 };
 
 /// The ids of the operations that change nothing but the open scene and the selection, so that several
@@ -346,29 +348,24 @@ type SceneChanged = Or<(
 
 fn show_scene_details(
     world: &World,
-    selection: Res<InspectorSelection>,
     types: Option<Res<SceneTypes>>,
     changed: Query<(), SceneChanged>,
     details: Query<Entity, With<InspectorDetails>>,
     nodes: Query<(), With<SceneNode>>,
     mut commands: Commands,
 ) {
-    let selected = selection
-        .0
-        .as_ref()
-        .filter(|selection| selection.source == InspectorSource::Local)
-        .map(|selection| selection.entity)
-        .filter(|entity| nodes.contains(*entity));
-    if let Some(entity) = selected
-        && (changed.contains(entity)
-            || !details.contains(entity)
-            || types.is_some_and(|types| types.is_changed()))
-    {
-        commands
-            .entity(entity)
-            .insert(InspectorDetails(details_groups(world, entity)));
+    let selected = selected_entities(world)
+        .filter(|entity| nodes.contains(*entity))
+        .collect::<EntityHashSet>();
+    let types_changed = types.is_some_and(|types| types.is_changed());
+    for &entity in &selected {
+        if types_changed || changed.contains(entity) || !details.contains(entity) {
+            commands
+                .entity(entity)
+                .insert(InspectorDetails(details_groups(world, entity)));
+        }
     }
-    for entity in details.iter().filter(|entity| Some(*entity) != selected) {
+    for entity in details.iter().filter(|entity| !selected.contains(entity)) {
         commands.entity(entity).remove::<InspectorDetails>();
     }
 }
@@ -379,10 +376,20 @@ fn edit_field(edit: On<FieldEdit>, nodes: Query<(), With<SceneNode>>, mut comman
     }
     let edit = edit.event().clone();
     commands.queue(move |world: &mut World| {
-        let label = field_label(world, &edit);
+        let others = edit.others.iter().map(|(entity, _)| *entity);
+        let entities = edited_entities(world, edit.entity, others, &edit.component);
+        let label = field_label(world, &edit, &entities);
         let gesture = format!("{}.{}", edit.component, edit.path);
         let step = SceneEdit::new(label).in_gesture(edit.entity, gesture);
-        let result = edit_scene(world, edit.entity, step, |world| write_edit(world, &edit));
+        let result = edit_scene(world, edit.entity, step, |world| {
+            let entities = entities.into_iter().collect::<EntityHashSet>();
+            let values = edit
+                .values()
+                .filter(|(entity, _)| entities.contains(entity));
+            change_each(world, values, |world, entity, value| {
+                write_edit(world, &edit, entity, value)
+            })
+        });
         if let Err(error) = result {
             warn!("`{}` was not changed: {error}", edit.component);
         }
@@ -405,15 +412,20 @@ fn edit_items(edit: On<ItemEdit>, nodes: Query<(), With<SceneNode>>, mut command
             ItemChange::Move { .. } => "Reorder",
         };
         let component = component_name(world, &edit.component);
+        let others = edit.others.iter().copied();
+        let entities = edited_entities(world, edit.entity, others, &edit.component);
         let label = format!(
             "{action} {} in {component} of {}",
             edit.path,
-            label_of(world, edit.entity)
+            label_of_all(world, &entities)
         );
         end_gesture(world);
         let result = edit_scene(world, edit.entity, SceneEdit::new(label), |world| {
             let component = component_of_key(world, &edit.component)?;
-            fields::write_items(world, edit.entity, &component, &edit.path, &edit.change)
+            let entities = entities.into_iter().map(|entity| (entity, ()));
+            change_each(world, entities, |world, entity, ()| {
+                fields::write_items(world, entity, &component, &edit.path, &edit.change)
+            })
         });
         if let Err(error) = result {
             warn!("`{}` was not changed: {error}", edit.component);
@@ -434,19 +446,24 @@ fn change_field_mark(
     commands.queue(move |world: &mut World| {
         let action = if edit.set { "Set" } else { "Reset" };
         let component = component_name(world, &edit.component);
+        let others = edit.others.iter().copied();
+        let entities = edited_entities(world, edit.entity, others, &edit.component);
         let label = format!(
             "{action} {} in {component} of {}",
             edit.path,
-            label_of(world, edit.entity)
+            label_of_all(world, &entities)
         );
         end_gesture(world);
         let result = edit_scene(world, edit.entity, SceneEdit::new(label), |world| {
             let component = component_of_key(world, &edit.component)?;
-            let changed = match edit.set {
-                true => start_scene_field(world, edit.entity, &component, &edit.path),
-                false => reset_scene_field(world, edit.entity, &component, &edit.path),
-            };
-            changed.map_err(|error| error.to_string())
+            let entities = entities.into_iter().map(|entity| (entity, ()));
+            change_each(world, entities, |world, entity, ()| {
+                let changed = match edit.set {
+                    true => start_scene_field(world, entity, &component, &edit.path),
+                    false => reset_scene_field(world, entity, &component, &edit.path),
+                };
+                changed.map(|_| ()).map_err(|error| error.to_string())
+            })
         });
         if let Err(error) = result {
             warn!("`{}` was not changed: {error}", edit.component);
@@ -454,8 +471,27 @@ fn change_field_mark(
     });
 }
 
-fn field_label(world: &World, edit: &FieldEdit) -> String {
-    let entity = label_of(world, edit.entity);
+/// Those of `others` that are in the scene of `entity` and have the component `key`, and `entity`.
+fn edited_entities(
+    world: &World,
+    entity: Entity,
+    others: impl IntoIterator<Item = Entity>,
+    key: &str,
+) -> Vec<Entity> {
+    let mut entities = in_scene_of(world, entity, others);
+    if key != Name::type_path() {
+        let component = component_of_key(world, key).ok();
+        entities.retain(|entity| {
+            let component = component.as_ref();
+            component.is_some_and(|component| has_component(world, *entity, component))
+        });
+    }
+    entities.push(entity);
+    entities
+}
+
+fn field_label(world: &World, edit: &FieldEdit, entities: &[Entity]) -> String {
+    let entity = label_of_all(world, entities);
     if edit.component == Name::type_path() {
         return format!("Rename {entity}");
     }
@@ -524,15 +560,20 @@ fn end_typing_on_enter(
     }
 }
 
-fn write_edit(world: &mut World, edit: &FieldEdit) -> Result<(), String> {
+fn write_edit(
+    world: &mut World,
+    edit: &FieldEdit,
+    entity: Entity,
+    value: &FieldValue,
+) -> Result<(), String> {
     if edit.component == Name::type_path() {
-        let FieldValue::Text(name) = &edit.value else {
+        let FieldValue::Text(name) = value else {
             return Err("a name is a text".into());
         };
-        return rename_scene_entity(world, edit.entity, name).map_err(|error| error.to_string());
+        return rename_scene_entity(world, entity, name).map_err(|error| error.to_string());
     }
     let component = component_of_key(world, &edit.component)?;
-    let written = write(world, edit.entity, &component, &edit.path, &edit.value)?;
+    let written = write(world, entity, &component, &edit.path, value)?;
     written
         .then_some(())
         .ok_or_else(|| format!("the value does not fit `{}`", edit.path))

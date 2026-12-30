@@ -19,7 +19,7 @@ use super::*;
 use crate::{
     files::{
         drag::DragProblem,
-        fields::{AssetFieldButton, FileSymbol},
+        fields::{drop_file, AssetFieldButton, FileSymbol},
         picture::PictureNode,
     },
     SetComponent, Unattended,
@@ -416,4 +416,27 @@ fn the_button_is_disabled_for_an_entity_outside_of_a_scene() {
     settle(&mut app);
     let (_, button) = field(&mut app, "picture");
     assert!(app.world().get::<InteractionDisabled>(button).is_some());
+}
+
+#[test]
+fn an_asset_is_chosen_for_all_selected_entities() {
+    let folder = TestFolder::new(&FILES);
+    let scene = "Children [\n    #A\n    Poster { picture: \"sky.png\" }\n    --\n    #B\n    \
+                 Poster { height: 2.0 }\n]\n";
+    let (mut app, root) = field_app(&folder, scene);
+    let entities = app.world().get::<Children>(root).unwrap().to_vec();
+    crate::viewport::tests::select_all(&mut app, &entities);
+    settle(&mut app);
+    shown_as(&mut app, "picture", "Mixed");
+
+    let (node, _) = field(&mut app, "picture");
+    drop_file(app.world_mut(), node, "sky.png").unwrap();
+    settle(&mut app);
+    let text = scene_text(app.world(), root);
+    let text = text.unwrap().unwrap();
+    assert_eq!(text.matches("picture: \"sky.png\"").count(), 2, "{text}");
+    shown_as(&mut app, "picture", "sky.png");
+
+    set_path(&mut app, "Poster", "picture", "").unwrap();
+    shown_as(&mut app, "picture", "Mixed");
 }

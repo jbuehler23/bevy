@@ -359,7 +359,7 @@ pub(super) fn types(In(params): In<Option<Value>>, world: &mut World) -> BrpResu
         return describe_type(world, &name);
     }
     let search = search.to_lowercase();
-    let types = addable_components(world, Entity::PLACEHOLDER).into_iter();
+    let types = addable_components(world, &[]).into_iter();
     let types = types.filter(|ty| ty.type_path.to_lowercase().contains(&search));
     let types =
         types.map(|ty| json!({ "type": ty.type_path, "name": ty.name, "requires": ty.requires }));
