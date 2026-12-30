@@ -41,8 +41,8 @@ use bevy_text::{
     EditableText, FontSource, FontWeight, LineBreak, Placeholder, TextEdit, TextFont, TextLayout,
 };
 use bevy_ui::{
-    percent, px, widget::Text, AlignItems, Checked, Display, FlexDirection, FlexWrap,
-    JustifyContent, Node, Overflow, UiRect, Val,
+    percent, px, widget::Text, AlignItems, Checked, Display, FlexDirection, FlexWrap, Node,
+    Overflow, UiRect, Val,
 };
 use bevy_ui_widgets::{Activate, NumericValue, ToggleChecked, ValueChange};
 use bevy_utils::prelude::ShortName;
@@ -56,6 +56,7 @@ use super::{
         inspector_field_i64_changed, inspector_field_text_changed, inspector_field_text_entered,
         inspector_field_text_focus_lost, inspector_field_variant_changed,
     },
+    items::{spawn_item_buttons, spawn_new_key},
     marks::{spawn_mark, MarkWidget},
     rotation::shown_angle,
     ticks::{UNWRITTEN_BAR, WRITE_BAR_WIDTH},
@@ -104,6 +105,7 @@ pub(super) fn spawn_fields(
             }
         } else {
             spawn_field_row(world, container, component, entry, indent);
+            spawn_new_key(world, container, component, entry, row_padding(indent + 1));
             index += 1;
             continue;
         }
@@ -324,6 +326,7 @@ fn spawn_field_group(
                 flex_direction: FlexDirection::Row,
                 align_items: AlignItems::Center,
                 column_gap: px(4),
+                padding: UiRect::right(px(CARD_PADDING)),
                 min_width: px(0),
                 ..Default::default()
             },
@@ -344,14 +347,8 @@ fn spawn_field_group(
     )?;
     let label = spawn_row_label(world, header, entry.label.clone(), false);
     let mark = spawn_mark(world, header, label, component, entry);
-    if let Some(button) = mark.and_then(|mark| mark.button) {
-        world
-            .entity_mut(button)
-            .entry::<Node>()
-            .and_modify(|mut node| {
-                node.margin = UiRect::left(Val::Auto).with_right(px(CARD_PADDING));
-            });
-    }
+    let items = spawn_item_buttons(world, header, component, entry);
+    push_right(world, mark, items);
     track_widget(world, component, entry, block, None, None, mark);
     let body = world
         .spawn((
@@ -372,6 +369,14 @@ fn spawn_field_group(
         .entity_mut(toggle)
         .insert(InspectorFieldGroupToggle(body));
     Some(body)
+}
+
+/// Moves the buttons at the end of a line to its right edge.
+fn push_right(world: &mut World, mark: Option<MarkWidget>, items: Option<Entity>) {
+    let button = mark.and_then(|mark| mark.button).or(items);
+    if let Some(mut node) = button.and_then(|button| world.get_mut::<Node>(button)) {
+        node.margin = UiRect::left(Val::Auto);
+    }
 }
 
 /// Observer that flips the disclosure toggle inside a header when the rest of the header is
@@ -468,7 +473,7 @@ fn spawn_label_line(
     component: &ComponentDetails,
     entry: &FieldEntry,
 ) -> (Option<Entity>, Option<MarkWidget>) {
-    if entry.mark == FieldMark::None {
+    if entry.mark == FieldMark::None && entry.item.is_none() {
         return (
             spawn_row_label(world, row, entry.label.clone(), false),
             None,
@@ -482,7 +487,6 @@ fn spawn_label_line(
                 display: Display::Flex,
                 flex_direction: FlexDirection::Row,
                 align_items: AlignItems::Center,
-                justify_content: JustifyContent::SpaceBetween,
                 min_width: px(0),
                 ..Default::default()
             },
@@ -491,6 +495,8 @@ fn spawn_label_line(
         .id();
     let label = spawn_row_label(world, line, entry.label.clone(), false);
     let mark = spawn_mark(world, line, label, component, entry);
+    let items = spawn_item_buttons(world, line, component, entry);
+    push_right(world, mark, items);
     (label, mark)
 }
 
@@ -563,7 +569,11 @@ fn spawn_field_row(
 
     let mark = match line {
         Some((_, mark)) => mark,
-        None => spawn_mark(world, row, Some(label), component, entry),
+        None => {
+            let mark = spawn_mark(world, row, Some(label), component, entry);
+            spawn_item_buttons(world, row, component, entry);
+            mark
+        }
     };
     track_widget(
         world,
@@ -844,7 +854,7 @@ fn spawn_widget(world: &mut World, row: Entity, entry: &FieldEntry) -> Option<Fi
 
 /// Spawns a text input sized by `width` and `flex_grow`, returning the entity holding its
 /// [`EditableText`].
-fn spawn_text_input(
+pub(super) fn spawn_text_input(
     world: &mut World,
     parent: Entity,
     width: Val,

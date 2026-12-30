@@ -309,7 +309,10 @@ fn removes_rows_that_no_longer_exist() {
         .query_filtered::<&Children, With<InspectorDetailsFields>>()
         .iter(app.world())
         .flat_map(|rows| rows.iter())
-        .filter(|&&row| !app.world().entity(row).contains::<ColumnSplitHandle>())
+        .filter(|&&row| {
+            let row = app.world().entity(row);
+            !row.contains::<ColumnSplitHandle>() && !row.contains::<InspectorNewKey>()
+        })
         .count();
     assert_eq!(rows, expected.len());
 }

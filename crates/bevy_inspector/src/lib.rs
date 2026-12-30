@@ -97,7 +97,7 @@ use bevy_ui_widgets::{AlsoSelectedTreeItems, DockSystems, SelectedTreeItem};
 use crate::column_split::ColumnSplitPlugin;
 pub use crate::component_icons::{ComponentIcon, ComponentIcons, ComponentIconsAppExt};
 use crate::details_panel::{
-    apply_field_edit, record_tick_time, show_selection_count, store_column_splits,
+    apply_field_edit, apply_item_edit, record_tick_time, show_selection_count, store_column_splits,
     sync_details_panel, DetailsCollapsed, DetailsColumnSplits, DetailsIndex, DetailsPanelSync,
     InspectorDetailsBody, InspectorHiddenComponents, TickLog,
 };
@@ -567,6 +567,7 @@ impl Plugin for InspectorPlugin {
             .add_message::<PointerHits>()
             .add_message::<PointerInput>()
             .add_observer(apply_field_edit)
+            .add_observer(apply_item_edit)
             .add_systems(
                 First,
                 record_tick_time

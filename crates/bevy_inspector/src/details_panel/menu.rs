@@ -49,6 +49,14 @@ const THREE_DOTS: &str = "\u{b7}\u{b7}\u{b7}";
 
 pub(super) fn menu_button() -> impl Scene {
     bsn! {
+        @dots_button("Component menu")
+        InspectorDetailsMenuButton
+    }
+}
+
+/// A button that opens the [`OperationContextMenu`] of the row it is in.
+pub(super) fn dots_button(label: &'static str) -> impl Scene {
+    bsn! {
         @FeathersToolButton {
             @caption: bsn! {
                 @caption(THREE_DOTS)
@@ -60,7 +68,6 @@ pub(super) fn menu_button() -> impl Scene {
             },
             @variant: ButtonVariant::Plain,
         }
-        InspectorDetailsMenuButton
         Node {
             width: size::ICON_BUTTON,
             min_width: size::ICON_BUTTON,
@@ -69,13 +76,13 @@ pub(super) fn menu_button() -> impl Scene {
             flex_shrink: 0.0,
         }
         AccessibilityNode(accesskit::Node::new(accesskit::Role::Button))
-        template(|_| Ok(AccessibleLabel::new("Component menu")))
+        template(move |_| Ok(AccessibleLabel::new(label)))
         Tooltip
         on(open_menu)
     }
 }
 
-/// Opens the context menu of the header that the button is in, below the button.
+/// Opens the context menu of the row that the button is in, below the button.
 fn open_menu(
     activate: On<Activate>,
     parents: Query<&ChildOf>,

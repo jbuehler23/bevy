@@ -25,7 +25,10 @@ use bevy_operations::{
 use bevy_time::{Time, Virtual};
 
 use crate::{
-    details_panel::{CopyTypePath, COMPONENT_CONTEXT_MENU, REMOTE_COMPONENT_CONTEXT_MENU},
+    details_panel::{
+        AddItem, CopyTypePath, MoveItem, RemoveItem, COMPONENT_CONTEXT_MENU, ITEM_CONTEXT_MENU,
+        REMOTE_COMPONENT_CONTEXT_MENU,
+    },
     overlay::{self, InspectorPresentation, InspectorPresentations, OverlayToggle},
     palette,
     time_controls::{apply_time_control, is_paused, FrameStep, TimeControl},
@@ -38,6 +41,16 @@ pub(crate) fn register_inspector_operations(app: &mut App) {
         .register_operation::<StepTime>()
         .register_operation::<SetInspectorMode>()
         .register_operation::<CopyTypePath>()
+        .register_operation::<AddItem>()
+        .register_operation::<RemoveItem>()
+        .register_operation::<MoveItem>()
+        .add_context_menu_entry(ITEM_CONTEXT_MENU, move_item("Move Up", -1))
+        .add_context_menu_entry(ITEM_CONTEXT_MENU, move_item("Move Down", 1))
+        .add_context_menu_entry(ITEM_CONTEXT_MENU, OperationMenuEntry::Separator)
+        .add_context_menu_entry(
+            ITEM_CONTEXT_MENU,
+            OperationMenuEntry::operation::<RemoveItem>(),
+        )
         .add_context_menu_entry(
             COMPONENT_CONTEXT_MENU,
             OperationMenuEntry::operation::<CopyTypePath>(),
@@ -46,6 +59,12 @@ pub(crate) fn register_inspector_operations(app: &mut App) {
             REMOTE_COMPONENT_CONTEXT_MENU,
             OperationMenuEntry::operation::<CopyTypePath>(),
         );
+}
+
+fn move_item(label: &str, by: i64) -> OperationMenuEntry {
+    OperationMenuEntry::operation::<MoveItem>()
+        .with_args(OperationArgs::new().with("by", by))
+        .with_label(label)
 }
 
 pub(crate) fn register_overlay_operations(app: &mut App) {

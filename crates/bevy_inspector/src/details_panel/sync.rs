@@ -560,6 +560,9 @@ fn update_in_place(world: &mut World, component: &ComponentDetails) -> Option<Ve
             return None;
         }
         if !expanded {
+            let mut index = world.resource_mut::<DetailsIndex>();
+            let group = index.groups.get_mut(&component.key)?;
+            group.layout = component.fields.iter().map(RowLayout::new).collect();
             return Some(Vec::new());
         }
         if group.layout.len() != component.fields.len()
@@ -591,6 +594,18 @@ fn update_in_place(world: &mut World, component: &ComponentDetails) -> Option<Ve
         update_mark(world, &mut widget, mark);
         if let Some(stored) = world.resource_mut::<DetailsIndex>().fields.get_mut(&key) {
             stored.mark = Some(widget);
+        }
+    }
+    if let Some(group) = world
+        .resource_mut::<DetailsIndex>()
+        .groups
+        .get_mut(&component.key)
+    {
+        for (row, entry) in group.layout.iter_mut().zip(&component.fields) {
+            if row.items != entry.items || row.item != entry.item {
+                row.items.clone_from(&entry.items);
+                row.item.clone_from(&entry.item);
+            }
         }
     }
     let mut changed = Vec::new();

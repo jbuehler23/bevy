@@ -4,6 +4,8 @@ use core::any::TypeId;
 
 use alloc::{
     borrow::Cow,
+    boxed::Box,
+    format,
     string::{String, ToString},
     vec::Vec,
 };
@@ -11,10 +13,11 @@ use alloc::{
 use bevy_annotations::ValueRange;
 use bevy_reflect::{
     enums::{DynamicEnum, VariantInfo, VariantType},
-    NamedField, PartialReflect, ReflectRef, TypeInfo, TypeRegistry, UnnamedField,
+    prelude::ReflectDefault,
+    NamedField, PartialReflect, ReflectRef, Type, TypeInfo, TypeRegistry, UnnamedField,
 };
 use bevy_remote::schemas::{
-    dynamic::default_variant,
+    dynamic::{default_variant, starting_dynamic},
     index::{SchemaField, TypeSchema},
     json_schema::{SchemaAnnotations, SchemaKind},
 };
@@ -75,6 +78,43 @@ impl<'a> FieldType<'a> {
             Self::Reflected(_) => self,
             Self::Described(ty) => Self::Described(ty.and_then(item)),
         }
+    }
+
+    /// The default of the items of the list `value`, or of the values of a map.
+    pub fn default_item(self, value: &dyn PartialReflect) -> Option<Box<dyn PartialReflect>> {
+        match self {
+            Self::Reflected(registry) => {
+                let default = registry.get_type_data::<ReflectDefault>(item_type(value)?.id())?;
+                Some(default.default().into_partial_reflect())
+            }
+            Self::Described(ty) => starting_dynamic(ty?.items().filter(|ty| has_default(*ty))?),
+        }
+    }
+
+    /// Why [`Self::default_item`] has nothing for `value`.
+    pub fn no_default_item(self, value: &dyn PartialReflect) -> Option<String> {
+        let (name, has_default) = match self {
+            Self::Reflected(registry) => {
+                let ty = item_type(value);
+                let has_default =
+                    |ty: &Type| registry.get_type_data::<ReflectDefault>(ty.id()).is_some();
+                (
+                    ty.map(|ty| ShortName(ty.path()).to_string()),
+                    ty.is_some_and(|ty| has_default(&ty)),
+                )
+            }
+            Self::Described(ty) => {
+                let ty = ty.and_then(|ty| ty.items());
+                (
+                    ty.map(|ty| ty.short_path().to_string()),
+                    ty.is_some_and(has_default),
+                )
+            }
+        };
+        (!has_default).then(|| match name {
+            Some(name) => format!("{name} has no default"),
+            None => "The type of the items is not known".to_string(),
+        })
     }
 
     pub fn is_option(self, value: &dyn PartialReflect) -> bool {
@@ -179,6 +219,19 @@ impl<'a> FieldType<'a> {
             }
         }
     }
+}
+
+/// The type of the items of the list `value`, or of the values of a map.
+fn item_type(value: &dyn PartialReflect) -> Option<Type> {
+    match value.get_represented_type_info()? {
+        TypeInfo::List(info) => Some(info.item_ty()),
+        TypeInfo::Map(info) => Some(info.value_ty()),
+        _ => None,
+    }
+}
+
+fn has_default(ty: TypeSchema<'_>) -> bool {
+    ty.default_value().is_some() || ty.is_asset_handle()
 }
 
 fn described_field<'a>(

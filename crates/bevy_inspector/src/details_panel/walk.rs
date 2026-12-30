@@ -21,10 +21,11 @@ use bevy_utils::prelude::ShortName;
 use super::{
     annotations::{narrowed_limit, FieldAnnotations},
     asset::{asset_of, asset_text},
+    items::items_of,
     rotation::{angles_of, shown_angle},
     rows::color_to_hex,
     types::FieldType,
-    FieldEntry, FieldMark, FieldValue, MAX_DEPTH, MAX_ITEMS,
+    FieldEntry, FieldItem, FieldMark, FieldValue, ItemKey, MAX_DEPTH, MAX_ITEMS,
 };
 
 /// Flattens a reflected component value into the rows the details panel renders.
@@ -135,6 +136,7 @@ pub(super) fn walk_entries(
                 FieldValue::Label(summary),
                 &annotations,
             );
+            walk.offer_items(value, ty);
         }
         walk.children(
             value,
@@ -181,6 +183,8 @@ impl Walk<'_> {
             annotations: annotations.clone(),
             unit_enum: false,
             mark: FieldMark::None,
+            items: None,
+            item: None,
         });
     }
 
@@ -203,6 +207,8 @@ impl Walk<'_> {
             annotations: annotations.clone(),
             unit_enum,
             mark: FieldMark::None,
+            items: None,
+            item: None,
         });
     }
 
@@ -231,6 +237,8 @@ impl Walk<'_> {
             annotations: annotations.clone(),
             unit_enum: false,
             mark: FieldMark::None,
+            items: None,
+            item: None,
         });
     }
 
@@ -240,6 +248,26 @@ impl Walk<'_> {
         } else {
             entry
         });
+    }
+
+    /// Lets items be added to `value`, which has the last row.
+    fn offer_items(&mut self, value: &dyn PartialReflect, ty: FieldType<'_>) {
+        if let Some(entry) = self.entries.last_mut()
+            && !entry.annotations.read_only
+        {
+            entry.items = items_of(value, ty);
+        }
+    }
+
+    /// Lets the item that has the row at `row` be removed from the list, map or set at `list`.
+    fn offer_item(&mut self, row: usize, list: &str, key: Option<ItemKey>, len: usize) {
+        if let Some(entry) = self.entries.get_mut(row) {
+            entry.item = key.map(|key| FieldItem {
+                list: list.to_string(),
+                key,
+                len,
+            });
+        }
     }
 
     /// Adds the rows of `value`, whose own annotations are `annotations`, filled with those of its
@@ -325,6 +353,7 @@ impl Walk<'_> {
 
         let summary = FieldValue::Label(summary);
         self.push(path.clone(), label, depth, summary, &annotations);
+        self.offer_items(value, ty);
         self.children(
             value,
             ty,
@@ -398,6 +427,7 @@ impl Walk<'_> {
             }
             ReflectRef::List(value) => {
                 for (index, item) in value.iter().take(MAX_ITEMS).enumerate() {
+                    let row = self.entries.len();
                     let path = format!("{prefix}[{index}]");
                     let annotations = constraints.clone();
                     let inherited = read_only.clone();
@@ -410,6 +440,8 @@ impl Walk<'_> {
                         annotations,
                         inherited,
                     );
+                    let key = editable.then_some(ItemKey::Index(index));
+                    self.offer_item(row, prefix, key, value.len());
                 }
             }
             ReflectRef::Array(value) => {
@@ -430,6 +462,7 @@ impl Walk<'_> {
             }
             ReflectRef::Map(value) => {
                 for (index, (key, item)) in value.iter().take(MAX_ITEMS).enumerate() {
+                    let row = self.entries.len();
                     let path = entry_path(prefix, key, index);
                     let inherited = FieldAnnotations {
                         read_only: !editable || key_access(key).is_none(),
@@ -445,10 +478,13 @@ impl Walk<'_> {
                         annotations,
                         inherited,
                     );
+                    let key = key_text(key).filter(|_| editable).map(ItemKey::Key);
+                    self.offer_item(row, prefix, key, value.len());
                 }
             }
             ReflectRef::Set(value) => {
                 for (index, item) in value.iter().take(MAX_ITEMS).enumerate() {
+                    let row = self.entries.len();
                     let path = entry_path(prefix, item, index);
                     let annotations = constraints.clone();
                     let inherited = FieldAnnotations {
@@ -464,6 +500,8 @@ impl Walk<'_> {
                         annotations,
                         inherited,
                     );
+                    let key = key_text(item).filter(|_| editable).map(ItemKey::Key);
+                    self.offer_item(row, prefix, key, value.len());
                 }
             }
             ReflectRef::Enum(value) => {
@@ -543,12 +581,16 @@ fn flatten_newtypes<'v, 't>(
 
 /// The caption shown on the row of a container value, or `None` if the value has no fields.
 fn summary(value: &dyn PartialReflect) -> Option<String> {
+    let items = |len: usize| match len > MAX_ITEMS {
+        true => format!("{len} items, the first {MAX_ITEMS} are shown"),
+        false => format!("{len} items"),
+    };
     Some(match value.reflect_ref() {
         ReflectRef::Struct(_) | ReflectRef::TupleStruct(_) | ReflectRef::Tuple(_) => String::new(),
-        ReflectRef::List(value) => format!("{} items", value.len()),
-        ReflectRef::Array(value) => format!("{} items", value.len()),
-        ReflectRef::Map(value) => format!("{} items", value.len()),
-        ReflectRef::Set(value) => format!("{} items", value.len()),
+        ReflectRef::List(value) => items(value.len()),
+        ReflectRef::Array(value) => items(value.len()),
+        ReflectRef::Map(value) => items(value.len()),
+        ReflectRef::Set(value) => items(value.len()),
         ReflectRef::Enum(value) => value.variant_name().to_string(),
         _ => return None,
     })
@@ -596,13 +638,18 @@ fn entry_path(prefix: &str, key: &dyn PartialReflect, index: usize) -> String {
 ///
 /// Returns `None` for keys other than strings and primitive integers.
 fn key_access(key: &dyn PartialReflect) -> Option<String> {
+    key_text(key).map(|key| quoted_key(&key))
+}
+
+/// The text of a key that is a string or a primitive integer.
+fn key_text(key: &dyn PartialReflect) -> Option<String> {
     if let Some(key) = key.try_downcast_ref::<String>() {
-        return Some(quoted_key(key));
+        return Some(key.clone());
     }
     if let Some(key) = key.try_downcast_ref::<Cow<'static, str>>() {
-        return Some(quoted_key(key));
+        return Some(key.to_string());
     }
-    integer_key(key).map(|integer| quoted_key(&integer))
+    integer_key(key)
 }
 
 fn quoted_key(key: &str) -> String {

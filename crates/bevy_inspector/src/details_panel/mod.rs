@@ -4,6 +4,7 @@ mod annotations;
 mod asset;
 mod edit;
 mod entity_section;
+mod items;
 mod marks;
 mod menu;
 mod rotation;
@@ -19,6 +20,11 @@ mod tests;
 
 pub use annotations::FieldAnnotations;
 pub use asset::{AssetFieldWidget, InspectorAsset};
+pub use items::{
+    change_described_items, change_items, default_item, AddItem, FieldItem, FieldItems,
+    InspectorAddItemButton, InspectorItemMenuButton, InspectorNewKey, ItemChange, ItemEdit,
+    ItemKey, MoveItem, RemoveItem, ITEM_CONTEXT_MENU,
+};
 pub use menu::{CopyTypePath, InspectorDetailsMenuButton};
 pub use sync::sync_details_panel;
 pub(crate) use tick_log::{record_tick_time, TickLog};
@@ -28,6 +34,7 @@ pub use edit::{write_described_field, write_field};
 pub use marks::{FieldMark, FieldMarkEdit, InspectorFieldMark};
 
 pub(crate) use edit::apply_field_edit;
+pub(crate) use items::apply_item_edit;
 #[cfg(test)]
 pub(crate) use sync::inspect_components;
 
@@ -337,6 +344,10 @@ pub struct FieldEntry {
     pub unit_enum: bool,
     /// Whether the field has a value of its own.
     pub mark: FieldMark,
+    /// What can be added to the field, for a list, map or set that can be edited.
+    pub items: Option<FieldItems>,
+    /// The list, map or set the field can be removed from.
+    pub item: Option<FieldItem>,
 }
 
 impl FieldEntry {
@@ -354,6 +365,8 @@ impl FieldEntry {
             },
             unit_enum: false,
             mark: FieldMark::None,
+            items: None,
+            item: None,
         }
     }
 
@@ -379,6 +392,8 @@ impl FieldEntry {
                 read_only: true,
                 ..self.annotations
             },
+            items: None,
+            item: None,
             ..self
         }
     }
@@ -431,6 +446,8 @@ struct RowLayout {
     annotations: FieldAnnotations,
     unit_enum: bool,
     mark: RowMark,
+    items: Option<FieldItems>,
+    item: Option<FieldItem>,
 }
 
 /// The kinds of [`FieldMark`] that need different widgets.
@@ -462,6 +479,8 @@ impl RowLayout {
             annotations: entry.annotations.clone(),
             unit_enum: entry.unit_enum,
             mark: entry.mark.into(),
+            items: entry.items.clone(),
+            item: entry.item.clone(),
         }
     }
 
@@ -474,6 +493,22 @@ impl RowLayout {
             && self.annotations == entry.annotations
             && self.unit_enum == entry.unit_enum
             && self.mark == entry.mark.into()
+            && self.has_buttons_of(entry)
+    }
+}
+
+impl RowLayout {
+    /// Whether the buttons for the items are the same, whatever the number of items is.
+    fn has_buttons_of(&self, entry: &FieldEntry) -> bool {
+        let has_items = match (&self.items, &entry.items) {
+            (Some(shown), Some(new)) => shown.has_layout_of(new),
+            (shown, new) => shown.is_none() && new.is_none(),
+        };
+        has_items
+            && match (&self.item, &entry.item) {
+                (Some(shown), Some(new)) => shown.list == new.list && shown.key == new.key,
+                (shown, new) => shown.is_none() && new.is_none(),
+            }
     }
 }
 

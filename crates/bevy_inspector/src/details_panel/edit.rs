@@ -375,50 +375,82 @@ fn write_field_edit(world: &mut World, edit: &FieldEdit) {
     if world.get::<InspectorDetails>(edit.entity).is_some() {
         return;
     }
-    let Some(registry) = world.get_resource::<AppTypeRegistry>().cloned() else {
-        return;
-    };
+    let written = change_component(
+        world,
+        edit.entity,
+        &edit.component,
+        |target, registry, assets| {
+            let write = write_checked(target, edit, FieldType::Reflected(registry), assets);
+            let is_changed = matches!(write, Some((FieldWrite::Written, _)));
+            (is_changed, write)
+        },
+    );
+    if written.flatten().is_some_and(|(_, held)| !held) {
+        refresh_details_panel(world);
+    }
+}
+
+/// Changes a component of an entity of the local world with `change`, which returns whether the
+/// component changed and a result.
+///
+/// Returns `None` if the component cannot be changed.
+pub(super) fn change_component<R>(
+    world: &mut World,
+    entity: Entity,
+    component: &str,
+    change: impl FnOnce(&mut dyn Reflect, &TypeRegistry, Option<&AssetServer>) -> (bool, R),
+) -> Option<R> {
+    let registry = world.get_resource::<AppTypeRegistry>()?.clone();
     let registry = registry.read();
-    let ty = FieldType::Reflected(&registry);
     let Some((registration, reflect_component)) = registry
-        .get_with_type_path(&edit.component)
+        .get_with_type_path(component)
         .and_then(|registration| Some((registration, registration.data::<ReflectComponent>()?)))
     else {
-        warn!("the inspector cannot edit `{}`", edit.component);
-        return;
+        warn!("the inspector cannot edit `{component}`");
+        return None;
     };
-    if world.get_entity(edit.entity).is_err() {
-        return;
-    }
+    world.get_entity(entity).ok()?;
     let id = world.components().get_id(registration.type_id());
     let mutable = id
         .and_then(|id| world.components().get_info(id))
         .map(ComponentInfo::mutable);
     if mutable == Some(false) {
-        warn!("`{}` is immutable and cannot be edited", edit.component);
-        return;
+        warn!("`{component}` is immutable and cannot be edited");
+        return None;
     }
 
     let assets = world.get_resource::<AssetServer>().cloned();
-    let component = mutable.and_then(|_| {
-        reflect_component
-            .reflect_mut(world.entity_mut(edit.entity))
-            .ok()
-    });
-    let Some(mut component) = component else {
-        warn!("`{}` is no longer on the entity", edit.component);
+    let value = mutable.and_then(|_| reflect_component.reflect_mut(world.entity_mut(entity)).ok());
+    let Some(mut value) = value else {
+        warn!("`{component}` is no longer on the entity");
         refresh_details_panel(world);
-        return;
+        return None;
     };
+    let target = value.bypass_change_detection();
+    let (is_changed, result) = change(target, &registry, assets.as_ref());
+    if is_changed {
+        value.set_changed();
+        if let Some(id) = id {
+            record_inspector_write(world, entity, ComponentKey::from(component), id);
+        }
+    }
+    Some(result)
+}
 
-    let annotations = field_annotations(component.as_partial_reflect(), &edit.path, ty);
+/// Writes the value of `edit` into `target`, and returns whether the field holds it now. Returns
+/// `None` for a read-only field.
+fn write_checked(
+    target: &mut dyn Reflect,
+    edit: &FieldEdit,
+    ty: FieldType<'_>,
+    assets: Option<&AssetServer>,
+) -> Option<(FieldWrite, bool)> {
+    let annotations = field_annotations(target.as_partial_reflect(), &edit.path, ty);
     if annotations.read_only {
         warn!("`{}` at `{}` is read-only", edit.component, edit.path);
-        return;
+        return None;
     }
     let value = clamp_to_range(&edit.value, annotations.range.as_ref());
-
-    let target = component.bypass_change_detection();
     let field = if edit.path.is_empty() {
         Ok(target.as_partial_reflect_mut())
     } else {
@@ -426,7 +458,7 @@ fn write_field_edit(world: &mut World, edit: &FieldEdit) {
     };
     let (write, held, typing_a_char) = match field {
         Ok(field) => {
-            let write = write_any(field, &value, ty, assets.as_ref());
+            let write = write_any(field, &value, ty, assets);
             let held = write != FieldWrite::Rejected && holds_value(field, &edit.value, ty);
             let typing_a_char = matches!(edit.value, FieldValue::Text(_))
                 && field.try_downcast_ref::<char>().is_some();
@@ -434,26 +466,13 @@ fn write_field_edit(world: &mut World, edit: &FieldEdit) {
         }
         Err(_) => (FieldWrite::Rejected, false, false),
     };
-    if write == FieldWrite::Written {
-        component.set_changed();
-        if let Some(id) = id {
-            record_inspector_write(
-                world,
-                edit.entity,
-                ComponentKey::from(edit.component.as_str()),
-                id,
-            );
-        }
-    }
     if write == FieldWrite::Rejected && !typing_a_char {
         warn!(
             "the inspector cannot edit `{}` at `{}`",
             edit.component, edit.path
         );
     }
-    if !held {
-        refresh_details_panel(world);
-    }
+    Some((write, held))
 }
 
 /// Whether `field` holds `value`, so that a widget showing `value` is up to date.
@@ -572,7 +591,7 @@ fn write_any(
 }
 
 /// The type of the field at `path` of `target`, which has the type `ty`.
-fn type_at<'a>(
+pub(super) fn type_at<'a>(
     target: &dyn PartialReflect,
     path: &ParsedPath,
     mut ty: FieldType<'a>,
@@ -599,7 +618,7 @@ fn type_at<'a>(
 
 /// The annotations of the field at `path`. One without a row of its own, such as a part of a
 /// quaternion, is read-only if the row it is shown in is.
-fn field_annotations(
+pub(super) fn field_annotations(
     target: &dyn PartialReflect,
     path: &str,
     ty: FieldType<'_>,

@@ -58,6 +58,7 @@ mod asset;
 mod described;
 mod edit;
 mod entity_section;
+mod items;
 mod menu;
 mod replaced;
 mod rotation;
@@ -89,7 +90,7 @@ struct StrongHandle;
 #[reflect(Component, Default)]
 struct Holder(Arc<StrongHandle>);
 
-#[derive(Reflect, Debug, Default, Clone, Copy, PartialEq)]
+#[derive(Reflect, Debug, Default, Clone, Copy, PartialEq, Eq, Hash)]
 enum Mode {
     #[default]
     Idle,
