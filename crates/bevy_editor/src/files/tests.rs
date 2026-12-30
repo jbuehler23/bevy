@@ -32,7 +32,7 @@ use bevy_scene_document::{
 };
 use bevy_text::{EditableText, TextEdit};
 use bevy_transform::components::{GlobalTransform, Transform};
-use bevy_ui::{ComputedNode, Node};
+use bevy_ui::{widget::ImageNode, ComputedNode, Node};
 use bevy_ui_widgets::{VirtualList, VirtualListItem, VirtualListPlugin};
 use bevy_window::{PrimaryWindow, WindowRef};
 use bevy_world_serialization::{WorldAsset, WorldAssetRoot};
@@ -979,7 +979,7 @@ fn images_are_loaded_only_while_they_can_be_seen() {
     change_files(&mut app, |files| files.open_folder("images"));
     wait_until(&mut app, |app| {
         let world = app.world_mut();
-        let mut shown = world.query::<(&ImageThumbnail, &bevy_ui::widget::ImageNode)>();
+        let mut shown = world.query::<(&ImageThumbnail, &ImageNode)>();
         let shown = shown
             .iter(world)
             .map(|(thumbnail, _)| thumbnail.path.clone());
@@ -1011,7 +1011,7 @@ fn thumbnails_wait_for_images_that_are_still_read() {
     change_files(&mut app, |files| files.open_folder("images"));
     let is_shown = |app: &mut App| {
         let world = app.world_mut();
-        let mut shown = world.query::<(&ImageThumbnail, &bevy_ui::widget::ImageNode)>();
+        let mut shown = world.query::<(&ImageThumbnail, &ImageNode)>();
         shown.iter(world).next().is_some()
     };
     for _ in 0..50 {
@@ -1328,4 +1328,45 @@ fn an_asset_folder_deep_in_the_project_is_shown_where_it_is() {
         folders.collect::<Vec<_>>(),
         [("/", 0), ("/game", 1), ("/game/data", 2), ("", 3)]
     );
+}
+
+#[test]
+fn a_type_can_have_a_fixed_image() {
+    let folder = TestFolder::new(&["draft.bsn", "assets/room.bsn", "assets/wind.sky"]);
+    let mut app = project_app(&folder, |app| {
+        app.register_file_type("sky", FileType::new("Sky", ["sky"]).with_image("sky.png"));
+    });
+    let image = |app: &mut App, path: &str| {
+        let tile = tile(app, path);
+        let world = app.world();
+        assert_eq!(crate::tests::text_under(world, tile), name_of(path));
+        let parts = crate::tests::descendants(world, tile);
+        assert!(!parts
+            .iter()
+            .any(|part| world.get::<PictureNode>(*part).is_some()));
+        let mut images = parts
+            .into_iter()
+            .filter_map(|part| Some((world.get::<ImageNode>(part)?, world.get::<Node>(part)?)));
+        let (image, node) = images.next().unwrap();
+        assert!(images.next().is_none());
+        let path = image.image.path().unwrap().to_string();
+        (path, node.height, image.color.alpha() < 1.0)
+    };
+    let bird = "embedded://bevy_editor/assets/bevy_bird.svg".to_string();
+    for (view, height) in [(FilesView::Grid, 64.0), (FilesView::List, 20.0)] {
+        show(&mut app, FilesScope::Assets);
+        change_files(&mut app, |files| files.view = view);
+        let height = bevy_ui::px(height);
+        let scene = (bird.clone(), height, false);
+        assert_eq!(image(&mut app, "room.bsn"), scene);
+        assert_eq!(
+            image(&mut app, "wind.sky"),
+            ("sky.png".into(), height, false)
+        );
+        show(&mut app, FilesScope::Project);
+        assert_eq!(image(&mut app, "room.bsn"), scene);
+        change_files(&mut app, |files| files.open_folder("/"));
+        assert_eq!(image(&mut app, "/draft.bsn"), (bird.clone(), height, true));
+        change_files(&mut app, |files| files.open_folder(""));
+    }
 }

@@ -9,7 +9,6 @@ use core::fmt;
 
 use bevy_app::App;
 use bevy_ecs::{entity::Entity, resource::Resource, world::World};
-use bevy_inspector::icons;
 use bevy_scene::Scene;
 use bevy_scene_document::{value_text, BsnValue};
 use bevy_transform::components::Transform;
@@ -17,6 +16,7 @@ use bevy_transform::components::Transform;
 use super::{
     listing::name_of, picture::model_picture, thumbnail::image_thumbnail, FilePicture, ProjectFile,
 };
+use crate::LOGO_DOCUMENT;
 
 type Preview = Arc<dyn Fn(&ProjectFile) -> Box<dyn Scene> + Send + Sync>;
 type Open = Arc<dyn Fn(&mut World, &str) + Send + Sync>;
@@ -34,6 +34,7 @@ pub struct FileType {
     extensions: Vec<String>,
     badge: Option<String>,
     icon: Option<String>,
+    image: Option<String>,
     preview: Option<Preview>,
     picture: Option<FilePicture>,
     open: Option<Open>,
@@ -77,6 +78,7 @@ impl FileType {
             extensions: extensions.collect(),
             badge: None,
             icon: None,
+            image: None,
             preview: None,
             picture: None,
             open: None,
@@ -94,6 +96,13 @@ impl FileType {
     /// Sets the asset path of an icon to show in place of the badge.
     pub fn with_icon(mut self, icon: impl Into<String>) -> Self {
         self.icon = Some(icon.into());
+        self
+    }
+
+    /// Sets the asset path of an image to show in place of the icon and the badge. It keeps its colors and
+    /// fills the height of a tile. An SVG file or an image with mipmaps is sharp at every size.
+    pub fn with_image(mut self, image: impl Into<String>) -> Self {
+        self.image = Some(image.into());
         self
     }
 
@@ -161,6 +170,10 @@ impl FileType {
 
     pub(super) fn icon(&self) -> Option<&str> {
         self.icon.as_deref()
+    }
+
+    pub(super) fn image(&self) -> Option<&str> {
+        self.image.as_deref()
     }
 
     pub(super) fn preview(&self, file: &ProjectFile) -> Option<Box<dyn Scene>> {
@@ -301,7 +314,7 @@ impl Default for FileTypes {
             .register(
                 Self::SCENE,
                 FileType::new("Scene", ["bsn"])
-                    .with_icon(icons::SCENE_VIEW)
+                    .with_image(LOGO_DOCUMENT)
                     .placed_as(|path| {
                         format!(":{}", value_text(&BsnValue::String(path.to_string())))
                     }),

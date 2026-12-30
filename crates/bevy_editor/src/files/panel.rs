@@ -7,6 +7,7 @@ use alloc::{
 
 use bevy_app::Propagate;
 use bevy_asset::AssetServer;
+use bevy_color::Color;
 use bevy_ecs::{prelude::*, template::template};
 use bevy_feathers::{
     constants::{fonts, icons::CHEVRON_DOWN, icons::CHEVRON_RIGHT, size},
@@ -63,6 +64,8 @@ const TILE_WIDTH: f32 = 96.0;
 const TILE_HEIGHT: f32 = 108.0;
 const PREVIEW_HEIGHT: f32 = 64.0;
 const INDENT: f32 = 14.0;
+/// How much is seen of the image of a file that cannot be used in a scene.
+const DIMMED: f32 = 0.4;
 const ARROW_SIZE: f32 = 14.0;
 const ONE_LINE: TextLayout = TextLayout::new(Justify::Left, LineBreak::NoWrap);
 
@@ -567,7 +570,7 @@ fn grid_tile(
             .entity(picture)
             .queue_spawn_related_scenes::<Children>(Vec::from([preview]));
     } else {
-        let symbol = symbol(commands, picture, ty, badge, 32.0, assets);
+        let symbol = symbol(commands, picture, file, ty, badge, GRID_SYMBOL, assets);
         if ty.is_some_and(|ty| ty.picture().is_some()) && file.asset_path().is_some() {
             let node = PictureNode::new(&file.path, symbol);
             commands.entity(picture).insert(node);
@@ -613,7 +616,7 @@ fn list_row(
             ChildOf(tile),
         ))
         .id();
-    symbol(commands, picture, ty, badge, 16.0, assets);
+    symbol(commands, picture, file, ty, badge, LIST_SYMBOL, assets);
     commands.spawn((
         text(file.name(), size::MEDIUM_FONT, ONE_LINE),
         ThemeTextColor(tokens::LISTROW_TEXT),
@@ -628,20 +631,50 @@ fn list_row(
     }
 }
 
-/// The icon of a type, or else its badge.
+/// The heights of images and icons.
+struct SymbolSize {
+    image: f32,
+    icon: f32,
+}
+
+const GRID_SYMBOL: SymbolSize = SymbolSize {
+    image: PREVIEW_HEIGHT,
+    icon: 32.0,
+};
+const LIST_SYMBOL: SymbolSize = SymbolSize {
+    image: 20.0,
+    icon: 16.0,
+};
+
+/// The image of a type, or else its icon or its badge.
 fn symbol(
     commands: &mut Commands,
     parent: Entity,
+    file: &ProjectFile,
     ty: Option<&FileType>,
     badge: String,
-    icon_size: f32,
+    size: SymbolSize,
     assets: &AssetServer,
 ) -> Entity {
+    if let Some(image) = ty.and_then(FileType::image) {
+        let node = Node {
+            height: px(size.image),
+            max_width: percent(100),
+            ..Default::default()
+        };
+        let image = ImageNode::new(assets.load(image.to_owned()));
+        let image = match file.asset_path() {
+            Some(_) => image,
+            None => image.with_color(Color::WHITE.with_alpha(DIMMED)),
+        };
+        let symbol = commands.spawn((node, image, Pickable::IGNORE, ChildOf(parent)));
+        return symbol.id();
+    }
     let symbol = match ty.and_then(FileType::icon) {
         Some(icon) => commands.spawn((
             Node {
-                width: px(icon_size),
-                height: px(icon_size),
+                width: px(size.icon),
+                height: px(size.icon),
                 ..Default::default()
             },
             ImageNode::new(assets.load(icon.to_owned())),

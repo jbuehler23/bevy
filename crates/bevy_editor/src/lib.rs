@@ -303,6 +303,12 @@ pub struct ScenePaneSelector;
 pub struct EditorLogo;
 
 const MENU_BAR_HEIGHT: f32 = 26.0;
+const LOGO_DOCUMENT: &str = "embedded://bevy_editor/assets/bevy_bird.svg";
+
+fn embed_logo_document(app: &mut App) {
+    embedded_asset!(app, "assets/bevy_bird.svg");
+}
+
 const LOGO: &str = "embedded://bevy_editor/assets/bevy_bird.png";
 
 fn row_slot(position: EditorRowPosition) -> impl Scene {

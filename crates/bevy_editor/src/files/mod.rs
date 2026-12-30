@@ -44,8 +44,8 @@ use bevy_ui::UiSystems;
 use bevy_ui_widgets::{DockEdge, VirtualListSystems};
 
 use crate::{
-    cancel_with, pipelines::count_pipelines, EditorMenuAppExt, EditorMenuEntry, EditorSceneAppExt,
-    ScenePaneMenus,
+    cancel_with, embed_logo_document, pipelines::count_pipelines, EditorMenuAppExt,
+    EditorMenuEntry, EditorSceneAppExt, ScenePaneMenus,
 };
 use listing::{folder_of, is_asset, Listing, ProjectFolder, PROJECT};
 use picture::{make_pictures, show_pictures, PictureNode, Pictures, StageLight};
@@ -121,6 +121,7 @@ impl ProjectFilesPlugin {
 impl Plugin for ProjectFilesPlugin {
     fn build(&self, app: &mut App) {
         count_pipelines(app);
+        embed_logo_document(app);
         app.register_inspector_panel(
             Self::PANEL,
             InspectorPanel::new(
