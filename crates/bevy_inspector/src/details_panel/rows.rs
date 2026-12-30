@@ -37,20 +37,24 @@ use bevy_feathers::{
 use bevy_log::warn;
 use bevy_picking::{cursor::EntityCursor, events::PointerClick, pointer::PointerButton};
 use bevy_scene::{bsn, on, Scene, WorldSceneExt};
-use bevy_text::{EditableText, FontSource, FontWeight, LineBreak, TextEdit, TextFont, TextLayout};
+use bevy_text::{
+    EditableText, FontSource, FontWeight, LineBreak, Placeholder, TextEdit, TextFont, TextLayout,
+};
 use bevy_ui::{
     percent, px, widget::Text, AlignItems, Checked, Display, FlexDirection, FlexWrap,
     JustifyContent, Node, Overflow, UiRect, Val,
 };
 use bevy_ui_widgets::{Activate, NumericValue, ToggleChecked, ValueChange};
+use bevy_utils::prelude::ShortName;
 use bevy_window::SystemCursorIcon;
 
 use super::{
+    asset::{show_asset, AssetFieldWidget, InspectorAsset},
     edit::{
         emit_field_edit, inspector_field_bool_changed, inspector_field_color_changed,
-        inspector_field_f32_changed, inspector_field_f64_changed, inspector_field_hex_entered,
-        inspector_field_hex_focus_lost, inspector_field_i32_changed, inspector_field_i64_changed,
-        inspector_field_text_changed, inspector_field_variant_changed,
+        inspector_field_f32_changed, inspector_field_f64_changed, inspector_field_i32_changed,
+        inspector_field_i64_changed, inspector_field_text_changed, inspector_field_text_entered,
+        inspector_field_text_focus_lost, inspector_field_variant_changed,
     },
     marks::{spawn_mark, MarkWidget},
     rotation::shown_angle,
@@ -535,18 +539,11 @@ fn spawn_field_row(
     }?;
 
     let widget = spawn_widget(world, row, entry)?;
-    if !matches!(entry.value, FieldValue::Variant { .. }) {
-        apply_value(world, &widget, &entry.value);
-    }
-
-    let mark = match line {
-        Some((_, mark)) => mark,
-        None => spawn_mark(world, row, Some(label), component, entry),
-    };
     let inputs = match entry.value {
         FieldValue::Bool(_)
         | FieldValue::Number(_)
         | FieldValue::Text(_)
+        | FieldValue::Asset { .. }
         | FieldValue::Variant { .. } => [Some(widget.entity), None],
         FieldValue::Color(_) => [Some(widget.entity), widget.text],
         FieldValue::Rotation(_) | FieldValue::Label(_) => [None, None],
@@ -560,7 +557,14 @@ fn spawn_field_row(
             path: entry.path.clone(),
         });
     }
+    if !matches!(entry.value, FieldValue::Variant { .. }) {
+        apply_value(world, &widget, &entry.value);
+    }
 
+    let mark = match line {
+        Some((_, mark)) => mark,
+        None => spawn_mark(world, row, Some(label), component, entry),
+    };
     track_widget(
         world,
         component,
@@ -770,8 +774,8 @@ fn spawn_widget(world: &mut World, row: Entity, entry: &FieldEntry) -> Option<Fi
             let text = spawn_text_input(world, cell, px(0), 1.0)?;
             world
                 .entity_mut(text)
-                .observe(inspector_field_hex_entered)
-                .observe(inspector_field_hex_focus_lost);
+                .observe(inspector_field_text_entered)
+                .observe(inspector_field_text_focus_lost);
             return Some(FieldWidget {
                 entity,
                 text: Some(text),
@@ -805,6 +809,27 @@ fn spawn_widget(world: &mut World, row: Entity, entry: &FieldEntry) -> Option<Fi
                         }
                     },
                 )?
+            }
+        }
+        FieldValue::Asset { asset_type, .. } => {
+            if world.contains_resource::<AssetFieldWidget>() {
+                let node = Node {
+                    flex_grow: 1.0,
+                    flex_basis: px(0),
+                    min_width: px(0),
+                    ..Default::default()
+                };
+                let node = (InspectorUi, ThemedText, node, ChildOf(row));
+                world.spawn(node).id()
+            } else {
+                let placeholder = Placeholder::new(ShortName(asset_type).to_string());
+                let text = spawn_text_input(world, row, px(0), 1.0)?;
+                world
+                    .entity_mut(text)
+                    .insert(placeholder)
+                    .observe(inspector_field_text_entered)
+                    .observe(inspector_field_text_focus_lost);
+                text
             }
         }
         FieldValue::Label(text) => spawn_value_caption(world, row, text.clone())?,
@@ -918,6 +943,13 @@ pub(super) fn apply_value(world: &mut World, widget: &FieldWidget, value: &Field
                     variant.set_if_neq(ButtonVariant::selected(index == *selected));
                 }
             }
+        }
+        FieldValue::Asset { asset_type, path } => {
+            let asset = InspectorAsset {
+                asset_type: asset_type.clone(),
+                path: path.clone(),
+            };
+            show_asset(world, widget.entity, asset);
         }
         FieldValue::Label(text) => set_text(world, widget.entity, text.clone()),
     }

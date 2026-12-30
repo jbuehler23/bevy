@@ -201,8 +201,14 @@ fn a_part_of_a_read_only_rotation_is_not_written() {
     let registry = TypeRegistry::new();
     let mut turned = Turned::default();
     let one = float(1.0);
-    assert!(!write_field(&mut turned, "fixed.x", &one, &registry));
-    assert!(write_field(&mut turned, "rotation.x", &one, &registry));
+    assert!(!write_field(&mut turned, "fixed.x", &one, &registry, None));
+    assert!(write_field(
+        &mut turned,
+        "rotation.x",
+        &one,
+        &registry,
+        None
+    ));
     assert_eq!((turned.fixed.x, turned.rotation.x), (0.0, 1.0));
 }
 
@@ -211,7 +217,7 @@ fn a_double_precision_rotation_has_angles_too() {
     let registry = TypeRegistry::new();
     let mut rotation = DQuat::IDENTITY;
     let angles = FieldValue::Rotation(DVec3::new(0.0, 0.0, 60.0));
-    assert!(write_field(&mut rotation, "", &angles, &registry));
+    assert!(write_field(&mut rotation, "", &angles, &registry, None));
     let entries = field_entries(&rotation, &registry);
     let FieldValue::Rotation(angles) = entry(&entries, "").value else {
         panic!("{entries:?}");

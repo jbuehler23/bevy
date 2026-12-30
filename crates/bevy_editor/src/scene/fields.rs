@@ -260,9 +260,9 @@ pub(super) fn write(
     let mut fits = false;
     set_scene_field(world, entity, component, path, |target| {
         fits = match component {
-            SceneComponent::Own(_) => target
-                .try_as_reflect_mut()
-                .is_some_and(|target| write_field(target, path, value, &registry.read())),
+            SceneComponent::Own(_) => target.try_as_reflect_mut().is_some_and(|target| {
+                write_field(target, path, value, &registry.read(), assets.as_ref())
+            }),
             SceneComponent::Described(type_path) => types
                 .as_ref()
                 .and_then(|types| types.get(type_path))

@@ -20,6 +20,7 @@ use bevy_utils::prelude::ShortName;
 
 use super::{
     annotations::{narrowed_limit, FieldAnnotations},
+    asset::{asset_of, asset_text},
     rotation::{angles_of, shown_angle},
     rows::color_to_hex,
     types::FieldType,
@@ -87,7 +88,9 @@ pub(super) fn walk_entries(
         display_name.unwrap_or(name).to_string()
     };
     let editable = !annotations.read_only;
-    if let Some(caption) = ty.caption(value) {
+    if let Some(asset) = asset_of(value, ty) {
+        walk.push(path, label("value"), 0, asset, &annotations);
+    } else if let Some(caption) = ty.caption(value) {
         walk.push(
             path,
             label("value"),
@@ -275,6 +278,11 @@ impl Walk<'_> {
         if depth >= MAX_DEPTH {
             let value = FieldValue::Label("...".to_string());
             self.push(path, label, depth, value, &annotations);
+            return;
+        }
+
+        if let Some(asset) = asset_of(value, ty) {
+            self.push(path, label, depth, asset, &annotations);
             return;
         }
 
@@ -497,6 +505,7 @@ pub(crate) fn read_only(value: FieldValue) -> FieldValue {
         FieldValue::Variant { variants, selected } => {
             variants.get(selected).cloned().unwrap_or_default()
         }
+        FieldValue::Asset { asset_type, path } => asset_text(&asset_type, path),
     })
 }
 

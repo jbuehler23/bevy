@@ -7,6 +7,7 @@ use alloc::{
     string::{String, ToString},
 };
 
+use bevy_asset::{AssetPath, AssetServer};
 use bevy_color::{
     Color, ColorToComponents, Hsla, Hsva, Hwba, Laba, Lcha, LinearRgba, Okhsla, Okhsva, Okhwba,
     Oklaba, Oklcha, Srgba, Xyza,
@@ -42,6 +43,7 @@ use bevy_ui_widgets::{NumericValue, ValueChange};
 
 use super::{
     annotations::{clamp_to_range, FieldAnnotations},
+    asset::{asset_of, write_asset},
     rotation::{angles_of, same_angles, shown_angle, write_angles},
     rows::{apply_value, color_to_hex, replace_text},
     sync::refresh_details_panel,
@@ -159,8 +161,8 @@ number_changed_observer!(inspector_field_i64_changed, i64, I64);
 /// Observer that turns a details panel text input edit into a [`FieldEdit`].
 ///
 /// Text equal to the value the input last showed is skipped, since it is the panel writing that
-/// value into the input. Hexadecimal color inputs are committed by [`inspector_field_hex_entered`]
-/// and [`inspector_field_hex_focus_lost`] instead.
+/// value into the input. The inputs for a hexadecimal color or the path of an asset are committed by
+/// [`inspector_field_text_entered`] and [`inspector_field_text_focus_lost`] instead.
 pub(crate) fn inspector_field_text_changed(
     change: On<TextEditChange>,
     texts: Query<&EditableText>,
@@ -178,7 +180,7 @@ pub(crate) fn inspector_field_text_changed(
         false,
         |current| match current {
             FieldValue::Text(current) if *current == text => None,
-            FieldValue::Color(_) => None,
+            FieldValue::Color(_) | FieldValue::Asset { .. } => None,
             _ => Some(FieldValue::Text(text)),
         },
         &fields,
@@ -187,8 +189,9 @@ pub(crate) fn inspector_field_text_changed(
     );
 }
 
-/// Observer that commits a details panel hexadecimal color input when Enter is pressed.
-pub(crate) fn inspector_field_hex_entered(
+/// Observer that commits what is typed into an input for a hexadecimal color or an asset path when Enter
+/// is pressed.
+pub(crate) fn inspector_field_text_entered(
     key: On<FocusedInput<KeyboardInput>>,
     texts: Query<&EditableText>,
     fields: Query<&InspectorField>,
@@ -200,7 +203,7 @@ pub(crate) fn inspector_field_hex_entered(
     {
         return;
     }
-    commit_hex_color(
+    commit_text(
         key.event_target(),
         &texts,
         &fields,
@@ -209,15 +212,16 @@ pub(crate) fn inspector_field_hex_entered(
     );
 }
 
-/// Observer that commits a details panel hexadecimal color input when it loses focus.
-pub(crate) fn inspector_field_hex_focus_lost(
+/// Observer that commits what is typed into an input for a hexadecimal color or an asset path when it
+/// loses focus.
+pub(crate) fn inspector_field_text_focus_lost(
     focus_lost: On<FocusLost>,
     texts: Query<&EditableText>,
     fields: Query<&InspectorField>,
     mut index: ResMut<DetailsIndex>,
     mut commands: Commands,
 ) {
-    commit_hex_color(
+    commit_text(
         focus_lost.event_target(),
         &texts,
         &fields,
@@ -226,11 +230,11 @@ pub(crate) fn inspector_field_hex_focus_lost(
     );
 }
 
-/// Emits a [`FieldEdit`] for the color typed into the hexadecimal input `widget`.
+/// Emits a [`FieldEdit`] for the color or the asset path typed into the input `widget`.
 ///
-/// Text that does not parse, or that names the stored color, is replaced by the stored color's
-/// hexadecimal code.
-fn commit_hex_color(
+/// Text that does not parse, or that names the stored value, is replaced by the text of the stored
+/// value.
+fn commit_text(
     widget: Entity,
     texts: &Query<&EditableText>,
     fields: &Query<&InspectorField>,
@@ -245,11 +249,8 @@ fn commit_hex_color(
     emit_field_edit(
         widget,
         true,
-        |current| {
-            let FieldValue::Color(stored) = current else {
-                return None;
-            };
-            match parse_hex_color(&text) {
+        |current| match current {
+            FieldValue::Color(stored) => match parse_hex_color(&text) {
                 Some(color) if color_to_hex(color) != color_to_hex(*stored) => {
                     edited_color(*stored, color)
                 }
@@ -257,14 +258,30 @@ fn commit_hex_color(
                     restore = Some(color_to_hex(*stored));
                     None
                 }
+            },
+            FieldValue::Asset {
+                asset_type,
+                path: stored,
+            } => {
+                let path = Some(text.trim()).filter(|path| !path.is_empty());
+                let is_valid = path.is_none_or(|path| AssetPath::try_parse(path).is_ok());
+                if !is_valid || path == stored.as_deref() {
+                    restore = Some(stored.clone().unwrap_or_default());
+                    return None;
+                }
+                Some(FieldValue::Asset {
+                    asset_type: asset_type.clone(),
+                    path: path.map(ToString::to_string),
+                })
             }
+            _ => None,
         },
         fields,
         index,
         commands,
     );
-    if let Some(hex) = restore {
-        commands.queue(move |world: &mut World| replace_text(world, Some(widget), &hex));
+    if let Some(text) = restore {
+        commands.queue(move |world: &mut World| replace_text(world, Some(widget), &text));
     }
 }
 
@@ -382,6 +399,7 @@ fn write_field_edit(world: &mut World, edit: &FieldEdit) {
         return;
     }
 
+    let assets = world.get_resource::<AssetServer>().cloned();
     let component = mutable.and_then(|_| {
         reflect_component
             .reflect_mut(world.entity_mut(edit.entity))
@@ -408,7 +426,7 @@ fn write_field_edit(world: &mut World, edit: &FieldEdit) {
     };
     let (write, held, typing_a_char) = match field {
         Ok(field) => {
-            let write = write_field_value(field, &value, ty);
+            let write = write_any(field, &value, ty, assets.as_ref());
             let held = write != FieldWrite::Rejected && holds_value(field, &edit.value, ty);
             let typing_a_char = matches!(edit.value, FieldValue::Text(_))
                 && field.try_downcast_ref::<char>().is_some();
@@ -441,7 +459,9 @@ fn write_field_edit(world: &mut World, edit: &FieldEdit) {
 /// Whether `field` holds `value`, so that a widget showing `value` is up to date.
 fn holds_value(field: &dyn PartialReflect, value: &FieldValue, ty: FieldType<'_>) -> bool {
     let angles = angles_of(field, ty).map(FieldValue::Rotation);
-    let held = angles.or_else(|| scalar_value(field));
+    let held = angles
+        .or_else(|| asset_of(field, ty))
+        .or_else(|| scalar_value(field));
     held.is_some_and(|current| same_value(value, &current))
 }
 
@@ -487,15 +507,17 @@ fn assign<T: PartialEq>(target: &mut T, value: T) -> FieldWrite {
 }
 
 /// Writes `value` into the field at `path` of `target`, limited to the range the field is annotated
-/// with. Returns `false` if the value cannot be written there or the field is read-only.
+/// with. Returns `false` if the value cannot be written there or the field is read-only. A handle is only
+/// written with `assets`, where its asset starts to load.
 pub fn write_field(
     target: &mut dyn Reflect,
     path: &str,
     value: &FieldValue,
     registry: &TypeRegistry,
+    assets: Option<&AssetServer>,
 ) -> bool {
     let target = target.as_partial_reflect_mut();
-    write_in(target, path, value, FieldType::Reflected(registry))
+    write_in(target, path, value, FieldType::Reflected(registry), assets)
 }
 
 /// Writes `value` like [`write_field`]. The type of `target` is only described by `schema`, see
@@ -506,7 +528,13 @@ pub fn write_described_field(
     value: &FieldValue,
     schema: TypeSchema<'_>,
 ) -> bool {
-    write_in(target, path, value, FieldType::Described(Some(schema)))
+    write_in(
+        target,
+        path,
+        value,
+        FieldType::Described(Some(schema)),
+        None,
+    )
 }
 
 fn write_in(
@@ -514,6 +542,7 @@ fn write_in(
     path: &str,
     value: &FieldValue,
     ty: FieldType<'_>,
+    assets: Option<&AssetServer>,
 ) -> bool {
     let annotations = field_annotations(target, path, ty);
     if annotations.read_only {
@@ -525,7 +554,21 @@ fn write_in(
     };
     let ty = type_at(target, &accesses, ty);
     let field = accesses.reflect_element_mut(target);
-    field.is_ok_and(|field| write_field_value(field, &value, ty) != FieldWrite::Rejected)
+    field.is_ok_and(|field| write_any(field, &value, ty, assets) != FieldWrite::Rejected)
+}
+
+fn write_any(
+    field: &mut dyn PartialReflect,
+    value: &FieldValue,
+    ty: FieldType<'_>,
+    assets: Option<&AssetServer>,
+) -> FieldWrite {
+    match (value, ty) {
+        (FieldValue::Asset { path, .. }, FieldType::Reflected(registry)) => {
+            write_asset(field, path.as_deref(), registry, assets)
+        }
+        _ => write_field_value(field, value, ty),
+    }
 }
 
 /// The type of the field at `path` of `target`, which has the type `ty`.
@@ -590,6 +633,12 @@ fn write_field_value(
         FieldValue::Variant { variants, selected } => match variants.get(*selected) {
             Some(name) => write_variant_field(field, name, ty),
             None => FieldWrite::Rejected,
+        },
+        FieldValue::Asset { path, .. } => match (ty, field.try_downcast_mut::<String>()) {
+            (FieldType::Described(Some(ty)), Some(target)) if ty.is_asset_handle() => {
+                assign(target, path.clone().unwrap_or_default())
+            }
+            _ => FieldWrite::Rejected,
         },
         FieldValue::Label(_) => FieldWrite::Rejected,
     }

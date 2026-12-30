@@ -41,10 +41,10 @@ fn a_field_can_be_written_into_a_value() {
     let registry = registry.read();
     let mut subject = Subject::default();
     let number = FieldValue::Number(NumericValue::F32(3.0));
-    assert!(write_field(&mut subject, "scale", &number, &registry));
+    assert!(write_field(&mut subject, "scale", &number, &registry, None));
     assert_eq!(subject.scale, 3.0);
-    assert!(!write_field(&mut subject, "name", &number, &registry));
-    assert!(!write_field(&mut subject, "gone", &number, &registry));
+    assert!(!write_field(&mut subject, "name", &number, &registry, None));
+    assert!(!write_field(&mut subject, "gone", &number, &registry, None));
 }
 
 #[test]

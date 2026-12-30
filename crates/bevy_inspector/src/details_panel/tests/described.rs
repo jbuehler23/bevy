@@ -189,7 +189,7 @@ fn a_described_value_is_written_like_the_value_itself() {
         ("gone", number(1.0), false),
     ];
     for (path, edit, fits) in edits {
-        let own = write_field(&mut expected, path, &edit, &registry);
+        let own = write_field(&mut expected, path, &edit, &registry, None);
         let described = write_described_field(&mut *value, path, &edit, schema);
         assert_eq!((own, described), (fits, fits), "{path}");
         let mut found = Whole::default();

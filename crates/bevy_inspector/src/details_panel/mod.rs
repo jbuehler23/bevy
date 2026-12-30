@@ -1,6 +1,7 @@
 //! A panel showing the components of the selected entity, and the systems that keep it in sync.
 
 mod annotations;
+mod asset;
 mod edit;
 mod entity_section;
 mod marks;
@@ -17,6 +18,7 @@ mod walk;
 mod tests;
 
 pub use annotations::FieldAnnotations;
+pub use asset::{AssetFieldWidget, InspectorAsset};
 pub use menu::{CopyTypePath, InspectorDetailsMenuButton};
 pub use sync::sync_details_panel;
 pub(crate) use tick_log::{record_tick_time, TickLog};
@@ -221,6 +223,8 @@ pub enum FieldKind {
     Color,
     /// A select listing the variants an enum can switch to.
     Variant,
+    /// The widget of an [`AssetFieldWidget`], or a text input for the path of an asset.
+    Asset,
     /// A plain text label.
     #[default]
     Label,
@@ -249,6 +253,14 @@ pub enum FieldValue {
         /// The index of the current variant in `variants`.
         selected: usize,
     },
+    /// The asset a handle points to.
+    Asset {
+        /// The type path of the asset, or an empty text if it is not known.
+        asset_type: String,
+        /// The path of the asset. `None` for a handle that points to no asset. One of an asset without a
+        /// path is a [`Label`](Self::Label).
+        path: Option<String>,
+    },
     /// A read-only value with no dedicated widget, such as a container summary.
     Label(String),
 }
@@ -263,6 +275,7 @@ impl FieldValue {
             FieldValue::Text(_) => FieldKind::Text,
             FieldValue::Color(_) => FieldKind::Color,
             FieldValue::Variant { .. } => FieldKind::Variant,
+            FieldValue::Asset { .. } => FieldKind::Asset,
             FieldValue::Label(_) => FieldKind::Label,
         }
     }
