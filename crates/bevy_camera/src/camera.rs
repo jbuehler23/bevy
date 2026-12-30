@@ -5,9 +5,13 @@ use super::{
     ClearColorConfig, MsaaWriteback,
 };
 use bevy_asset::Handle;
-use bevy_derive::Deref;
+use bevy_derive::{Deref, DerefMut};
 use bevy_ecs::{
-    component::Component, entity::Entity, reflect::ReflectComponent, template::FromTemplate,
+    component::Component,
+    entity::Entity,
+    reflect::{ReflectComponent, ReflectResource},
+    resource::Resource,
+    template::FromTemplate,
 };
 use bevy_image::Image;
 use bevy_math::{ops, Dir3, FloatOrd, Mat4, Rect, URect, UVec2, Vec2, Vec3, Vec3A};
@@ -229,10 +233,11 @@ pub struct ComputedCameraValues {
 
 /// How much energy a [`Camera3d`](crate::Camera3d) absorbs from incoming light.
 ///
+/// A camera without this uses the [`GlobalExposure`].
+///
 /// <https://en.wikipedia.org/wiki/Exposure_(photography)>
-#[derive(Component, Clone, Copy, Reflect)]
-#[reflect(opaque)]
-#[reflect(Component, Default, Clone)]
+#[derive(Component, Clone, Copy, Debug, PartialEq, Reflect)]
+#[reflect(Component, Default, Clone, Debug, PartialEq)]
 pub struct Exposure {
     /// <https://en.wikipedia.org/wiki/Exposure_value#Tabulated_exposure_values>
     pub ev100: f32,
@@ -285,6 +290,11 @@ impl Default for Exposure {
         Self::BLENDER
     }
 }
+
+/// The [`Exposure`] of every camera that has none of its own.
+#[derive(Resource, Clone, Copy, Debug, Default, PartialEq, Deref, DerefMut, Reflect)]
+#[reflect(Resource, Default, Clone, Debug, PartialEq)]
+pub struct GlobalExposure(pub Exposure);
 
 /// Parameters based on physical camera characteristics for calculating EV100
 /// values for use with [`Exposure`]. This is also used for depth of field.

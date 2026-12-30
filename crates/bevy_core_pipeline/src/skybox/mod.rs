@@ -1,6 +1,6 @@
 use bevy_app::{App, Plugin};
 use bevy_asset::{embedded_asset, load_embedded_asset, AssetServer, Handle};
-use bevy_camera::Exposure;
+use bevy_camera::{Exposure, GlobalExposure};
 use bevy_ecs::{
     prelude::{Component, Entity},
     query::With,
@@ -69,12 +69,14 @@ pub fn extract_skybox(
     mut commands: Commands,
     mut previous_len: Local<usize>,
     query: Extract<Query<(RenderEntity, &Skybox, Option<&Exposure>)>>,
+    global_exposure: Extract<Option<Res<GlobalExposure>>>,
 ) {
+    let global_exposure = global_exposure
+        .as_ref()
+        .map_or_else(Exposure::default, |global| global.0);
     let mut values = Vec::with_capacity(*previous_len);
     for (entity, skybox, exposure) in &query {
-        let exposure = exposure
-            .map(Exposure::exposure)
-            .unwrap_or_else(|| Exposure::default().exposure());
+        let exposure = exposure.unwrap_or(&global_exposure).exposure();
         let uniforms = SkyboxUniforms {
             brightness: skybox.brightness * exposure,
             transform: Transform::from_rotation(skybox.rotation.inverse()).to_matrix(),

@@ -25,9 +25,9 @@ use bevy_camera::{
     primitives::Frustum,
     visibility::{self, RenderLayers, VisibleEntities},
     Camera, Camera2d, Camera3d, CameraMainTextureUsages, CameraOutputMode, CameraUpdateSystems,
-    ClearColor, ClearColorConfig, CompositingSpace, Exposure, Hdr, ManualTextureViewHandle,
-    MsaaWriteback, NormalizedRenderTarget, Projection, RenderTarget, RenderTargetInfo,
-    TonemappingPass, Viewport,
+    ClearColor, ClearColorConfig, CompositingSpace, Exposure, GlobalExposure, Hdr,
+    ManualTextureViewHandle, MsaaWriteback, NormalizedRenderTarget, Projection, RenderTarget,
+    RenderTargetInfo, TonemappingPass, Viewport,
 };
 use bevy_derive::{Deref, DerefMut};
 use bevy_ecs::{
@@ -68,7 +68,6 @@ impl Plugin for CameraPlugin {
         app.register_required_components::<Camera, Msaa>()
             .register_required_components::<Camera, SyncToRenderWorld>()
             .register_required_components::<Camera3d, ColorGrading>()
-            .register_required_components::<Camera3d, Exposure>()
             .add_plugins((
                 ExtractResourcePlugin::<ClearColor>::default(),
                 ExtractComponentPlugin::<CameraMainTextureUsages>::default(),
@@ -521,6 +520,7 @@ pub fn extract_cameras(
     >,
     mut removed_cameras: Extract<RemovedComponents<Camera>>,
     primary_window: Extract<Query<Entity, With<PrimaryWindow>>>,
+    global_exposure: Extract<Option<Res<GlobalExposure>>>,
     manual_display_targets: Res<ManualDisplayTargets>,
     manual_texture_views: Res<ManualTextureViews>,
     images: Res<RenderAssets<GpuImage>>,
@@ -550,6 +550,9 @@ pub fn extract_cameras(
     }
 
     main_pass_formats.clear();
+    let global_exposure = global_exposure
+        .as_ref()
+        .map_or_else(Exposure::default, |global| global.0);
     let primary_window = primary_window.iter().next();
 
     // Count cameras per render target to make sure tonemapping isn't duplicated.
@@ -724,9 +727,7 @@ pub fn extract_cameras(
                     clear_color: camera.clear_color,
                     // this will be set in sort_cameras
                     sorted_camera_index_for_target: 0,
-                    exposure: exposure
-                        .map(Exposure::exposure)
-                        .unwrap_or_else(|| Exposure::default().exposure()),
+                    exposure: exposure.unwrap_or(&global_exposure).exposure(),
                     hdr: hdr_output,
                     tonemap_in_shader: in_shader,
                 },
