@@ -224,3 +224,11 @@ fn a_double_precision_rotation_has_angles_too() {
     };
     assert!(angles.abs_diff_eq(DVec3::new(0.0, 0.0, 60.0), 1e-9));
 }
+
+#[test]
+fn a_quaternion_of_zeros_can_be_set_to_no_rotation() {
+    let registry = TypeRegistry::new();
+    let mut rotation = Quat::from_xyzw(0.0, 0.0, 0.0, 0.0);
+    write_angles(&mut rotation, DVec3::ZERO, FieldType::Reflected(&registry));
+    assert_eq!(rotation, Quat::IDENTITY);
+}

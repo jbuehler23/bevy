@@ -43,7 +43,8 @@ pub(super) fn write_angles(
         return FieldWrite::Rejected;
     };
     let rotation = rotation(angles);
-    if same_rotation(normalize(current), rotation) {
+    let current = current.try_normalize().map(DQuat::from_vec4);
+    if current.is_some_and(|current| same_rotation(current, rotation)) {
         return FieldWrite::Unchanged;
     }
     let ReflectMut::Struct(field) = field.reflect_mut() else {
