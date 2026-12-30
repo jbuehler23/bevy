@@ -37,7 +37,7 @@ pub fn read_answer(path: &Path) -> io::Result<SchemaRegistry> {
     Ok(SchemaRegistry::from_schemas(answer.schema))
 }
 
-/// A command that runs `program` as `cargo run` does. `program` is the one of `built` or a copy.
+/// A command that runs `program`, which is one of the files of `built`, as `cargo run` does.
 pub fn program_command(project: &Project, built: &Built, program: &Path) -> Command {
     let mut command = Command::new(program);
     forget_own_build(&mut command);
@@ -163,9 +163,6 @@ fn keep_output(stream: Option<impl Read + Send + 'static>, kept: &Arc<Mutex<Vec<
 
 /// Lets a program that links Bevy dynamically find its libraries, as `cargo run` does.
 fn add_library_folders(command: &mut Command, project: &Project, libraries: &[PathBuf]) {
-    if libraries.is_empty() {
-        return;
-    }
     let variable = if cfg!(windows) {
         "PATH"
     } else if cfg!(target_os = "macos") {

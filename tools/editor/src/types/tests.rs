@@ -166,6 +166,8 @@ fn a_program_that_is_missing_is_a_problem() {
     let folder = TestFolder::new();
     let project = fake_game(&folder, "");
     let built = Built {
+        executable: folder.0.join("missing"),
+        written: None,
         program: folder.0.join("missing"),
         libraries: Vec::new(),
         takes_scene: false,

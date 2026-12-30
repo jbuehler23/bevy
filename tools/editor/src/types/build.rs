@@ -9,6 +9,7 @@ use std::{
     path::{Path, PathBuf},
     process::{Command, Stdio},
     thread,
+    time::SystemTime,
 };
 
 use super::process::{low_priority, Processes};
@@ -55,12 +56,29 @@ pub struct Place {
 /// What a successful build left behind.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Built {
+    /// Where cargo put the program. A later build replaces it.
+    pub executable: PathBuf,
+    /// When and with how many bytes [`executable`](Self::executable) was written.
+    pub written: Option<(SystemTime, u64)>,
     /// A copy of the program that later builds do not replace.
     pub program: PathBuf,
     /// The folders of the dynamic libraries the program may load.
     pub libraries: Vec<PathBuf>,
     /// Whether the program can start with a scene of the editor.
     pub takes_scene: bool,
+}
+
+impl Built {
+    /// Whether another build has replaced [`executable`](Self::executable), such as one of the user
+    /// without the features that the editor needs.
+    pub fn is_replaced(&self) -> bool {
+        written(&self.executable) != self.written
+    }
+}
+
+fn written(file: &Path) -> Option<(SystemTime, u64)> {
+    let file = fs::metadata(file).ok()?;
+    Some((file.modified().ok()?, file.len()))
 }
 
 /// The result of a build, and the packages on disk it was made from.
@@ -188,7 +206,7 @@ fn run(
 struct Messages {
     problems: Vec<Problem>,
     packages: HashSet<PathBuf>,
-    program: Option<PathBuf>,
+    built: Option<Built>,
     libraries: HashSet<PathBuf>,
 }
 
@@ -219,13 +237,36 @@ fn read_messages(output: impl BufRead, project: &Project) -> Messages {
                     && target.kind.iter().any(|kind| kind == "bin")
                     && Some(&target.name) == project.program.as_ref()
                 {
-                    messages.program = Some(keep_program(&executable, project));
+                    messages
+                        .libraries
+                        .extend(executable.parent().map(Path::to_owned));
+                    messages.built = Some(Built {
+                        written: written(&executable),
+                        program: keep_program(&executable, project),
+                        executable,
+                        libraries: Vec::new(),
+                        takes_scene: false,
+                    });
                 }
+            }
+            Ok(CargoMessage::BuildScriptExecuted { linked_paths }) => {
+                let folders = linked_paths.iter().map(|path| linked_folder(path));
+                let built = folders.filter(|folder| folder.starts_with(&project.target));
+                messages.libraries.extend(built.map(Path::to_owned));
             }
             _ => {}
         }
     }
     messages
+}
+
+/// The folder in a line such as `native=/path` of a build script.
+fn linked_folder(path: &str) -> &Path {
+    let kinds = ["native", "dependency", "crate", "framework", "all"];
+    match path.split_once('=') {
+        Some((kind, path)) if kinds.contains(&kind) => Path::new(path),
+        _ => Path::new(path),
+    }
 }
 
 /// Links the program into the editor's folder while cargo still holds its lock, so that a build of
@@ -249,11 +290,11 @@ fn result(
 ) -> BuildResult {
     let packages = messages.packages.into_iter().collect();
     let mut missing = None;
-    let built = match messages.program {
-        Some(program) if success => Ok(Built {
-            program,
+    let built = match messages.built {
+        Some(built) if success => Ok(Built {
             libraries: messages.libraries.into_iter().collect(),
             takes_scene: features.contains(&TAKES_SCENE),
+            ..built
         }),
         _ if !messages.problems.is_empty() => {
             let mut seen = HashSet::new();
@@ -376,6 +417,9 @@ enum CargoMessage {
         target: ArtifactTarget,
         filenames: Vec<PathBuf>,
         executable: Option<PathBuf>,
+    },
+    BuildScriptExecuted {
+        linked_paths: Vec<String>,
     },
     #[serde(other)]
     Other,

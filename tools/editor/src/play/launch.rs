@@ -196,21 +196,12 @@ impl LaunchFolder {
     pub fn scenes(&self) -> PathBuf {
         self.folder.join(SCENES)
     }
-
-    /// Copies `program`, so that a later build can replace it while it runs.
-    pub fn keep(&self, program: &Path) -> io::Result<PathBuf> {
-        let kept = self.folder.join(program.file_name().unwrap_or_default());
-        if cfg!(windows) || fs::hard_link(program, &kept).is_err() {
-            fs::copy(program, &kept)?;
-        }
-        Ok(kept)
-    }
 }
 
 impl Drop for LaunchFolder {
     fn drop(&mut self) {
         self.lock = None;
-        let _ = fs::remove_dir_all(&self.folder);
+        remove_folder(&self.folder);
     }
 }
 

@@ -149,17 +149,17 @@ fn work(project: &Project, processes: &Processes, requests: &Requests, reports: 
     let mut sources = Sources::new(project);
     let mut built = sources.snapshot();
     let mut last_look = built.clone();
-    let mut program = None;
+    let mut program: Option<Built> = None;
     while !processes.is_stopped() {
         let look = sources.snapshot();
         let is_awaited = requests.program.load(Ordering::Relaxed);
         let changed = look != built && (is_awaited || look == last_look);
         last_look = look;
-        let is_missing = is_awaited && program.is_none();
+        let is_missing = is_awaited && program.as_ref().is_none_or(Built::is_replaced);
         if !requests.build.swap(false, Ordering::Relaxed) && !changed && !is_missing {
             match &program {
                 Some(program) if requests.program.swap(false, Ordering::Relaxed) => {
-                    let _ = reports.send(Report::Program(Built::clone(program)));
+                    let _ = reports.send(Report::Program(program.clone()));
                 }
                 _ => thread::park_timeout(LOOK_INTERVAL),
             }

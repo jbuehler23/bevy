@@ -24,7 +24,7 @@ use bevy::{
     scene::{ASSET_OVERLAY_VAR, LAUNCH_SCENE_VAR},
     settings::SaveSettingsDeferred,
 };
-use std::{io, mem, time::Duration};
+use std::{fs, io, mem, path::PathBuf, time::Duration};
 
 use crate::{
     project::Project,
@@ -371,8 +371,11 @@ fn start_program(world: &mut World, mut answers: Local<MessageCursor<ProgramAnsw
 
 fn start(project: &Project, built: &Built, play: &Play, patience: Duration) -> io::Result<Game> {
     let launch = play.launch.as_ref().ok_or(io::ErrorKind::NotFound)?;
-    let program = launch.folder.keep(&built.program)?;
-    let mut command = program_command(project, built, &program);
+    let mut command = if cfg!(windows) {
+        program_command(project, built, &copy_program(project, built)?)
+    } else {
+        program_command(project, built, &built.executable)
+    };
     command.env("NO_COLOR", "1");
     if built.takes_scene {
         if let Some(scene) = &launch.scene {
@@ -392,6 +395,16 @@ fn start(project: &Project, built: &Built, play: &Play, patience: Duration) -> i
         );
     }
     Game::start(command, &play.output, patience)
+}
+
+/// Copies the program to a folder where the files that it writes beside itself stay. Windows lets no
+/// build replace a program that runs.
+fn copy_program(project: &Project, built: &Built) -> io::Result<PathBuf> {
+    let folder = project.editor_files().join("run");
+    fs::create_dir_all(&folder)?;
+    let copy = folder.join(built.executable.file_name().unwrap_or_default());
+    fs::copy(&built.program, &copy)?;
+    Ok(copy)
 }
 
 fn follow_game(world: &mut World) {

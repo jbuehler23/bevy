@@ -571,6 +571,117 @@ fn a_saved_scene_is_read_from_its_file() {
 }
 
 #[test]
+fn a_library_that_a_build_script_made_is_found() {
+    let mut editor = editor_with("end", |folder| {
+        let build = "fn main() {
+            let out = std::env::var(\"OUT_DIR\").unwrap();
+            std::fs::write(format!(\"{out}/lamp.c\"), \"int lamp(void) { return 42; }\").unwrap();
+            let status = std::process::Command::new(\"cc\")
+                .args([\"-shared\", \"-fPIC\", \"-o\", \"liblamp.so\", \"lamp.c\"])
+                .current_dir(&out)
+                .status();
+            assert!(status.unwrap().success());
+            println!(\"cargo:rustc-link-search=native={out}\");
+            println!(\"cargo:rustc-link-lib=dylib=lamp\");
+        }";
+        let source = GAME.replace(
+            "fn main() {",
+            "unsafe extern \"C\" {
+                fn lamp() -> i32;
+            }
+            fn main() {
+                println!(\"lamp {}\", unsafe { lamp() });",
+        );
+        folder
+            .write("game/build.rs", build)
+            .write("game/src/main.rs", &source);
+    });
+    editor.wait_for_types();
+    editor.play();
+    editor.wait_for(PlayState::Stopped);
+    assert!(editor.line("lamp 42").is_some());
+}
+
+#[test]
+fn a_file_beside_the_program_is_found_and_kept() {
+    let mut editor = editor_with("end", |folder| {
+        let source = GAME.replace(
+            "    let task =",
+            "    let beside = env::current_exe().unwrap().parent().unwrap().to_owned();
+            println!(\"names: {:?}\", fs::read_to_string(beside.join(\"names.txt\")).ok());
+            println!(\"saved: {}\", beside.join(\"save.txt\").exists());
+            fs::write(beside.join(\"save.txt\"), \"\").unwrap();
+            let task =",
+        );
+        folder
+            .write("game/src/main.rs", &source)
+            .write("target/debug/names.txt", "Ada");
+    });
+    for saved in ["saved: false", "saved: true"] {
+        editor.play();
+        editor.wait_for(PlayState::Stopped);
+        assert!(editor.line("names: Some(\"Ada\")").is_some());
+        assert!(editor.line(saved).is_some(), "{saved}");
+    }
+}
+
+#[test]
+fn a_program_can_be_named_scenes() {
+    let mut editor = editor_with("end", |folder| {
+        let manifest = fs::read_to_string(folder.0.join("game/Cargo.toml")).unwrap();
+        let manifest = manifest.replace("name = \"game\"", "name = \"scenes\"");
+        folder.write("game/Cargo.toml", &manifest);
+    });
+    editor.open("room.bsn");
+    editor.play();
+    editor.wait_for(PlayState::Stopped);
+    assert!(editor.line("room.bsn =").is_some());
+}
+
+#[test]
+fn a_program_that_a_build_of_the_user_replaced_is_built_again() {
+    let mut editor = editor_with("end", |folder| {
+        let source = GAME.replace(
+            "    let task =",
+            "    println!(\"features: {}\", bevy::EXPORTS);
+            let task =",
+        );
+        folder.write("game/src/main.rs", &source);
+    });
+    editor.wait_for_types();
+    let status = Command::new("cargo")
+        .args(["build", "--quiet", "--offline"])
+        .current_dir(&editor.project.folder)
+        .env("CARGO_TARGET_DIR", &editor.project.target)
+        .status();
+    assert!(status.unwrap().success());
+    editor.play();
+    editor.wait_for(PlayState::Stopped);
+    assert!(editor.line("features: true").is_some());
+}
+
+#[test]
+fn the_program_can_be_built_again_while_it_runs() {
+    let mut editor = editor("");
+    editor.wait_for_types();
+    editor.play();
+    editor.wait_for_text("no scene");
+    let game = editor.game_id();
+    let before = editor.app.world().resource::<ProjectTypes>().revision;
+    let source = GAME.replace("version 1", "version 2");
+    editor.folder.write("game/src/main.rs", &source);
+    editor.wait("new types", |world| {
+        world.resource::<ProjectTypes>().revision > before
+    });
+    assert_eq!(editor.state(), PlayState::Playing);
+    assert!(runs(game));
+    editor.stop();
+    editor.wait_for(PlayState::Stopped);
+    editor.play();
+    editor.wait_for_text("version 2");
+}
+
+#[test]
 fn a_scene_whose_name_is_not_an_asset_path_is_a_problem() {
     let mut editor = editor_with("end", |folder| {
         folder.write("game/assets/room#2.bsn", "#Room\nTransform\n");
