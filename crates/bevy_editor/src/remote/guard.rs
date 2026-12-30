@@ -90,9 +90,11 @@ impl Guard {
             }
             let text = |name: &str| request.headers.get(name).map(HeaderValue::as_bytes);
             let port = port.load(Ordering::Acquire);
+            let mut hosts = request.headers.get_all("host").iter();
+            let host = hosts.next().filter(|_| hosts.next().is_none());
             let is_local = ["127.0.0.1", "localhost", "[::1]"]
                 .iter()
-                .any(|name| text("host") == Some(format!("{name}:{port}").as_bytes()));
+                .any(|name| host.is_some_and(|host| *host == format!("{name}:{port}")));
             if !is_local || request.headers.contains_key("origin") {
                 return Err(StatusCode::FORBIDDEN);
             }

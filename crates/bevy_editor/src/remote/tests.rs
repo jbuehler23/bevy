@@ -314,6 +314,9 @@ fn only_a_program_with_the_token_is_answered() {
             403,
         ),
         (format!("{host}{token}Origin: null\r\n"), 403),
+        (format!("{host}Host: example.com:{port}\r\n{token}"), 403),
+        (format!("Host: example.com:{port}\r\n{host}{token}"), 403),
+        (format!("{host}{token}origin: http://example.com\r\n"), 403),
     ] {
         let client = editor.post(&headers, body());
         let (status, answer) = editor.finish(client);
@@ -931,4 +934,30 @@ fn a_picture_that_cannot_be_taken_is_an_error() {
     editor.app.insert_resource(waiting);
     let client = editor.start("editor.picture", json!({ "wait": 0.1 }));
     assert!(editor.finish_call(client).is_ok());
+}
+
+#[test]
+fn a_server_of_the_app_does_not_answer_for_the_editor() {
+    let mut editor = editor_with(|app| {
+        app.add_plugins(
+            RemoteHttpPlugin::default()
+                .with_port(0)
+                .with_render_port(None),
+        );
+    });
+    assert_eq!(editor.address, None);
+    let port = editor
+        .app
+        .world()
+        .resource::<bevy_remote::http::HostPort>()
+        .0;
+    editor.address = Some(EditorRemoteAddress {
+        url: format!("http://127.0.0.1:{port}"),
+        token: String::new(),
+        process: 0,
+    });
+    for method in ["editor.status", "operations.list"] {
+        let problem = message(editor.call(method, json!({})));
+        assert!(problem.contains(method), "{problem}");
+    }
 }

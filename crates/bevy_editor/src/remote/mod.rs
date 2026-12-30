@@ -15,7 +15,8 @@ pub use guard::{read_address, EditorRemoteAddress, EditorRemoteSettings};
 pub use read::{EditorProblem, EditorProblems};
 pub use run::RemoteRefusals;
 
-use alloc::{boxed::Box, string::String, vec::Vec};
+use alloc::{boxed::Box, collections::BTreeMap, string::String, vec::Vec};
+use core::mem;
 use std::path::PathBuf;
 
 use bevy_app::{App, Last, Plugin, PostStartup, PostUpdate, Update};
@@ -25,15 +26,19 @@ use bevy_ecs::{
     system::{In, IntoSystem},
 };
 use bevy_inspector::operations::ToggleCommandPalette;
+use bevy_log::error;
 use bevy_operations::prelude::*;
 use bevy_remote::{
-    http::RemoteHttpPlugin, BrpResponder, BrpResult, RemoteMethodHandler, RemoteMethods,
-    RemotePlugin,
+    http::RemoteHttpPlugin, BrpResponder, BrpResult, RemoteMethod, RemoteMethodHandler,
+    RemoteMethods, RemotePlugin,
 };
 use serde_json::Value;
 
 /// The largest request that is read, in bytes.
 pub const MAX_REQUEST_SIZE: usize = 4 * 1024 * 1024;
+
+/// How many connections can be open at once.
+pub const MAX_CONNECTIONS: usize = 64;
 
 /// Answers requests of the Bevy Remote Protocol from programs on the same machine, so that a script can
 /// run the operations of the editor, read the open scenes and take pictures of them.
@@ -42,7 +47,8 @@ pub const MAX_REQUEST_SIZE: usize = 4 * 1024 * 1024;
 /// [`EditorRemoteAddress`] file, which only the user can read and which is removed at exit. Every
 /// request needs the header `Authorization: Bearer <token>`. Requests of web pages are refused.
 ///
-/// `DefaultPlugins` does not add this. It does nothing while [`EditorRemoteSettings`] turns it off.
+/// `DefaultPlugins` does not add this. It does nothing while [`EditorRemoteSettings`] turns it off, or in
+/// an app with a [`RemoteHttpPlugin`] of its own, which would answer requests without the token.
 ///
 /// | Method | Parameters |
 /// | --- | --- |
@@ -87,6 +93,7 @@ impl Plugin for EditorRemotePlugin {
         app.init_resource::<EditorRemoteSettings>()
             .init_resource::<EditorProblems>()
             .init_resource::<RemoteRefusals>()
+            .init_resource::<EditorMethods>()
             .add_editor_method("operations.list", run::list_operations)
             .add_editor_method("operations.run", run::run_operation)
             .add_editor_method("operations.run_list", run::run_list)
@@ -112,7 +119,11 @@ impl Plugin for EditorRemotePlugin {
 
     fn finish(&self, app: &mut App) {
         let settings = app.world().resource::<EditorRemoteSettings>();
-        if !settings.enabled || app.is_plugin_added::<RemoteHttpPlugin>() {
+        if !settings.enabled {
+            return;
+        }
+        if app.is_plugin_added::<RemoteHttpPlugin>() {
+            error!("scripts cannot use the editor, because the app has its own `RemoteHttpPlugin`");
             return;
         }
         let guard = guard::Guard::new(self.address_file.clone());
@@ -120,12 +131,29 @@ impl Plugin for EditorRemotePlugin {
             .with_port(0)
             .with_render_port(None)
             .with_max_request_size(MAX_REQUEST_SIZE)
+            .with_max_connections(MAX_CONNECTIONS)
             .with_request_check(guard.check())
             .build(app);
         app.insert_resource(guard)
             .add_systems(PostStartup, guard::write_address)
             .add_systems(PostUpdate, guard::follow_settings)
             .add_systems(Last, guard::remove_address_on_exit);
+        offer_methods(app.world_mut());
+    }
+}
+
+/// The methods that are not offered yet.
+#[derive(Resource, Default)]
+struct EditorMethods(BTreeMap<String, RemoteMethod>);
+
+/// Offers the methods if the requests for them are checked.
+fn offer_methods(world: &mut World) {
+    if world.contains_resource::<guard::Guard>() {
+        let added = mem::take(&mut world.resource_mut::<EditorMethods>().0);
+        let mut methods = world.resource_mut::<RemoteMethods>();
+        for (name, method) in added {
+            methods.insert(name, method);
+        }
     }
 }
 
@@ -192,6 +220,8 @@ impl EditorRemoteAppExt for App {
 fn add_method<'a>(app: &'a mut App, name: &str, handler: RemoteMethodHandler) -> &'a mut App {
     let world = app.world_mut();
     let method = handler.register(world);
-    world.resource_mut::<RemoteMethods>().insert(name, method);
+    let mut methods = world.resource_mut::<EditorMethods>();
+    methods.0.insert(name.into(), method);
+    offer_methods(world);
     app
 }
