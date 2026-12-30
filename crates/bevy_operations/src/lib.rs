@@ -32,6 +32,9 @@
 //! `settings` feature can save the bindings the user changes. The [`palette`] module lists the
 //! operations a command palette offers.
 //!
+//! With the `remote` feature, `OperationsRemotePlugin` lets clients of the Bevy Remote Protocol list and
+//! run operations.
+//!
 //! ```
 //! use bevy_app::App;
 //! use bevy_ecs::prelude::*;
@@ -98,6 +101,8 @@ pub mod menu;
 pub mod operation;
 pub mod palette;
 pub mod registry;
+#[cfg(feature = "remote")]
+pub mod remote;
 pub mod run;
 #[cfg(feature = "settings")]
 pub mod settings;
