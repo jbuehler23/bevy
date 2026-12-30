@@ -3,7 +3,7 @@
 mod controls;
 mod game;
 mod launch;
-mod output;
+pub mod output;
 mod panel;
 mod settings;
 
@@ -107,7 +107,7 @@ pub struct Play {
     pub state: PlayState,
     game: Option<Game>,
     launch: Option<Launch>,
-    output: Arc<Output>,
+    pub output: Arc<Output>,
     has_shown_output: bool,
 }
 

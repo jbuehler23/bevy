@@ -285,7 +285,8 @@ fn scene_tab(name: impl Into<String>) -> EditorDocument {
 }
 
 /// Lists `problem` for the file at `path` and opens the Problems panel, or removes what was listed for
-/// it. Problems of files that are not open are only listed until then.
+/// it. Problems of files that are not open are only listed until then. A script gets the problem as its
+/// answer instead.
 fn show_problem(world: &mut World, path: &str, problem: Option<Problem>) {
     let mut files = world.query::<&SceneFile>();
     let open = files.iter(world).map(|file| file.path.clone());
@@ -305,6 +306,10 @@ fn show_problem(world: &mut World, path: &str, problem: Option<Problem>) {
         ),
         None => error!("{}: {}", problem.message, problem.details),
     }
+    if is_unattended(world) {
+        return;
+    }
+    let mut problems = world.resource_mut::<SceneFileProblems>();
     problems.files.push((path.to_owned(), problem));
     if let Some(mut panels) = world.get_resource_mut::<InspectorPanels>() {
         panels.set_open(PROBLEMS_PANEL, true);

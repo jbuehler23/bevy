@@ -39,7 +39,7 @@ pub struct Output(Mutex<Lines>);
 #[derive(Default)]
 pub struct Lines {
     pub kept: VecDeque<Line>,
-    /// The number of lines before the first kept one.
+    /// The number of the first kept line. Every line since the start of the editor has its own.
     pub dropped: usize,
     /// Grows with every change.
     pub revision: u64,
@@ -73,8 +73,8 @@ impl Output {
     /// Removes all lines.
     pub fn clear(&self) {
         let mut lines = self.lines();
+        lines.dropped += lines.kept.len();
         lines.kept.clear();
-        lines.dropped = 0;
         lines.revision += 1;
     }
 

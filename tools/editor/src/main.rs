@@ -12,6 +12,7 @@ extern crate alloc;
 mod open;
 mod play;
 mod project;
+mod remote;
 mod scene;
 mod settings;
 mod shell;
@@ -40,6 +41,7 @@ use std::{
 use open::{take_next_project, OpenProjectPlugin};
 use play::PlayPlugin;
 use project::Project;
+use remote::ScriptsPlugin;
 use scene::SceneFilePlugin;
 use settings::RecentProjects;
 use shell::ProjectShellPlugin;
@@ -121,6 +123,7 @@ fn project_assets(project: &Project) -> AssetPlugin {
 
 fn editor(project: Project) -> App {
     let files = ProjectFilesPlugin::new(project.assets());
+    let scripts = ScriptsPlugin::new(&project);
     let mut app = App::new();
     app.insert_resource(UnresolvedEntries::LeaveOut);
     app.add_plugins(
@@ -149,6 +152,7 @@ fn editor(project: Project) -> App {
         SceneFilePlugin,
         PlayPlugin,
         files,
+        scripts,
     ));
     app
 }

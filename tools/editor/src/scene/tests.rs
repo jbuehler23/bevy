@@ -844,6 +844,9 @@ fn a_script_gets_the_scene_or_the_reason() {
     );
     assert!(problem.contains("cannot be read"), "{problem}");
 
+    let problems = &app.world().resource::<SceneFileProblems>().files;
+    assert!(problems.is_empty(), "{problems:?}");
+
     let (new, _) = run(&mut app, NewScene::ID, OperationArgs::new());
     assert_eq!(new, active_scene(app.world()));
     let (_, problem) = run(&mut app, SaveDocument::ID, OperationArgs::new());
