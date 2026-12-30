@@ -10,6 +10,9 @@ use super::{
 };
 use crate::{cancel_with, is_unattended, EditorMenuEntry, EditorMenus};
 
+/// The place in the File menu below the entry that closes a document.
+const AFTER_CLOSE: usize = 4;
+
 const COPY: OperationParam = OperationParam::new::<String>("copy", "The `id` of the copy");
 
 pub(super) fn add_recovery_operations(app: &mut App) {
@@ -18,9 +21,10 @@ pub(super) fn add_recovery_operations(app: &mut App) {
         .register_operation::<DiscardRecoveryCopy>()
         .register_operation::<ToggleRecoveryCopies>();
     let mut menus = app.world_mut().get_resource_or_init::<EditorMenus>();
-    menus
-        .menu_mut(EditorMenus::FILE)
-        .push(EditorMenuEntry::operation::<ListRecoveryCopies>());
+    menus.menu_mut(EditorMenus::FILE).insert(
+        AFTER_CLOSE,
+        EditorMenuEntry::operation::<ListRecoveryCopies>(),
+    );
 }
 
 /// Asks about each copy that is left from an editor that did not end normally. A script gets their list.

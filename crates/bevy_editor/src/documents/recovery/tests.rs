@@ -21,7 +21,8 @@ use super::{
 use crate::{
     documents::tests::{exits, press, texts, update},
     tests::{show_editor, single, test_app_with},
-    CloseDocument, DocumentSave, EditorDocumentsPlugin, Quit, SaveDocument, Unattended,
+    CloseDocument, DocumentSave, EditorDocumentsPlugin, EditorMenuEntry, EditorMenus, Quit,
+    SaveDocument, Unattended,
 };
 
 struct Folder(PathBuf);
@@ -496,6 +497,20 @@ fn projects_that_share_a_folder_do_not_share_copies() {
     assert!(of("/one/game").starts_with("target/game-"));
     assert_eq!(of("/one/game"), of("/one/game"));
     assert_ne!(of("/one/game"), of("/two/game"));
+}
+
+#[test]
+fn the_file_menu_offers_recovery_after_close_and_before_quit() {
+    let app = editor(&Folder::new(), &[]);
+    let menus = app.world().resource::<EditorMenus>();
+    let entries = menus.get(EditorMenus::FILE).unwrap().entries();
+    let place = |id: &str| {
+        let is_it = |entry: &EditorMenuEntry| matches!(entry, EditorMenuEntry::Operation { id: known, .. } if known == id);
+        entries.iter().position(is_it).unwrap()
+    };
+    let recover = place(ListRecoveryCopies::ID);
+    assert_eq!(recover, place(CloseDocument::ID) + 1);
+    assert!(recover < place(Quit::ID));
 }
 
 #[test]
