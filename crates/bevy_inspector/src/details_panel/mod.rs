@@ -53,6 +53,7 @@ use alloc::{
     vec::Vec,
 };
 
+use bevy_app::PropagateOver;
 use bevy_color::Color;
 use bevy_ecs::{
     change_detection::{ComponentTicks, DetectChanges, DetectChangesMut, Tick},
@@ -69,10 +70,12 @@ use bevy_ecs::{
     world::World,
 };
 use bevy_feathers::{
+    constants::{fonts, size},
     containers::{subpane, subpane_body, subpane_header},
     controls::{format_number, FeathersScrollbar, FeathersTextInput},
     display::caption,
-    theme::ThemedText,
+    theme::{ThemeTextColor, ThemedText},
+    tokens,
 };
 use bevy_math::DVec3;
 use bevy_platform::{
@@ -81,7 +84,7 @@ use bevy_platform::{
 };
 use bevy_reflect::{prelude::ReflectDefault, Reflect};
 use bevy_scene::{bsn, on, Scene};
-use bevy_text::Placeholder;
+use bevy_text::{FontSourceTemplate, FontWeight, Placeholder, TextFont};
 use bevy_ui::{
     percent, px, widget::Text, AlignItems, Display, FlexDirection, Node, Overflow, PositionType,
     UiRect,
@@ -745,7 +748,14 @@ pub fn details_body() -> impl Scene {
             }
             --
             SelectionCountNote
-            @caption("")
+            Text("")
+            TextFont {
+                font: FontSourceTemplate::Families(fonts::SANS),
+                font_size: size::SMALL_FONT,
+                weight: FontWeight::NORMAL,
+            }
+            PropagateOver<TextFont>
+            ThemeTextColor(tokens::TEXT_DIM)
             Node {
                 display: Display::None,
                 flex_shrink: 0.0,
@@ -809,7 +819,7 @@ pub(crate) fn show_selection_count(
         if count > 1 {
             let source = selection.0.as_ref().map(|selection| &selection.source);
             let components = match source == Some(&InspectorSource::Local) {
-                true => "Components that not all of them have are hidden.",
+                true => "Components that are not shared are hidden.",
                 false => "These are the components of the last one.",
             };
             text.set_if_neq(Text(format!("{count} entities selected. {components}")));
