@@ -453,6 +453,8 @@ pub fn create_dark_theme() -> ThemeProps {
             (tokens::LISTROW_TEXT_DISABLED, semantic::TEXT_DISABLED),
             (tokens::LISTROW_TEXT_DIMMED, semantic::TEXT_ITEM_DIMMED),
             (tokens::TREE_ROW_BG_SELECTED, semantic::FILL_ITEM_SELECTED),
+            (tokens::CARD_BORDER, semantic::BORDER_DEFAULT),
+            (tokens::CARD_HEADER_BG, semantic::SURFACE_SUBPANE_HEADER),
             (tokens::TREE_ROW_BG_SHADED, semantic::FILL_ITEM_SHADED),
             (
                 tokens::TREE_ROW_BG_SHADED_HOVER,

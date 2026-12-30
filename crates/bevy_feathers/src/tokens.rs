@@ -508,6 +508,13 @@ pub const TREE_GUIDE: ThemeToken = ThemeToken::new_static("feathers.tree.guide")
 /// Tree view indent guide of the branch holding the selected row
 pub const TREE_GUIDE_SELECTED: ThemeToken = ThemeToken::new_static("feathers.tree.guide.selected");
 
+// Card
+
+/// Card border
+pub const CARD_BORDER: ThemeToken = ThemeToken::new_static("feathers.card.border");
+/// Card header background
+pub const CARD_HEADER_BG: ThemeToken = ThemeToken::new_static("feathers.card.header.bg");
+
 // Modal Dialog
 
 /// Dialog background
