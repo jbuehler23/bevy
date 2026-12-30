@@ -9,6 +9,7 @@ mod marks;
 mod menu;
 mod rotation;
 mod rows;
+mod several;
 mod sync;
 mod tick_log;
 mod ticks;
@@ -32,6 +33,7 @@ pub use walk::{described_field_entries, field_entries};
 
 pub use edit::{write_described_field, write_field};
 pub use marks::{FieldMark, FieldMarkEdit, InspectorFieldMark};
+pub use several::{compare_fields, FieldMixed};
 
 pub(crate) use edit::apply_field_edit;
 pub(crate) use items::apply_item_edit;
@@ -293,6 +295,9 @@ impl FieldValue {
 /// The edit is applied through commands, and only when the [`InspectorSource`] is
 /// [`InspectorSource::Local`]; it is ignored otherwise. [`FieldValue::Label`] values are not
 /// supported. An edit that cannot be applied logs a warning and leaves the component unchanged.
+///
+/// While several entities are selected, one edit is for all of them. An entity without the field is
+/// left as it is.
 #[derive(EntityEvent, Debug, Clone)]
 pub struct FieldEdit {
     /// The inspected entity holding the component.
@@ -306,9 +311,20 @@ pub struct FieldEdit {
     pub path: String,
     /// The value to write into the field.
     pub value: FieldValue,
+    /// The other entities to write the field of, and the value for each. It is the same as `value`,
+    /// except that an edit of one angle of a rotation leaves the other angles of each entity.
+    pub others: Vec<(Entity, FieldValue)>,
     /// Whether this ends the interaction, see [`ValueChange::is_final`](bevy_ui_widgets::ValueChange).
     /// Typing into a text field never does.
     pub is_final: bool,
+}
+
+impl FieldEdit {
+    /// All entities to write the field of, and the value for each.
+    pub fn values(&self) -> impl Iterator<Item = (Entity, &FieldValue)> {
+        let others = self.others.iter().map(|(entity, value)| (*entity, value));
+        core::iter::once((self.entity, &self.value)).chain(others)
+    }
 }
 
 /// The component field that a details panel widget edits.
@@ -334,6 +350,8 @@ pub struct FieldEntry {
     pub depth: usize,
     /// The value of the field.
     pub value: FieldValue,
+    /// Whether other selected entities have another value, see [`compare_fields`].
+    pub mixed: FieldMixed,
     /// The range a number input is limited to: that of an integer type narrower than the input,
     /// narrowed to the [`ValueRange`](bevy_annotations::ValueRange) annotation that applies to the
     /// field.
@@ -358,6 +376,7 @@ impl FieldEntry {
             label: label.to_string(),
             depth: 0,
             value: FieldValue::Label(text),
+            mixed: FieldMixed::No,
             limit: None,
             annotations: FieldAnnotations {
                 read_only: true,
@@ -407,12 +426,15 @@ struct FieldWidget {
     text: Option<Entity>,
     row: Option<Entity>,
     value: FieldValue,
+    mixed: FieldMixed,
     mark: Option<MarkWidget>,
 }
 
 /// A component of the inspected entity, with its fields flattened into rows.
 #[derive(Debug, Clone)]
 pub(crate) struct ComponentDetails {
+    /// `None` for a group that is not a component of the entity.
+    pub(crate) id: Option<ComponentId>,
     pub(crate) key: ComponentKey,
     /// The name shown in the group header, a [`ShortName`](bevy_utils::prelude::ShortName) of the component type.
     pub(crate) name: String,
@@ -518,6 +540,7 @@ enum EmptyState {
     NoSelection,
     Despawned,
     NoComponents,
+    NothingShared,
 }
 
 impl EmptyState {
@@ -526,9 +549,13 @@ impl EmptyState {
             EmptyState::NoSelection => "No entity selected",
             EmptyState::Despawned => "The selected entity no longer exists",
             EmptyState::NoComponents => "The selected entity has no components",
+            EmptyState::NothingShared => "The selected entities have no component in common",
         }
     }
 }
+
+/// The angles of each rotation for each of the other selected entities.
+type OtherAngles = HashMap<(ComponentKey, String), Vec<(Entity, DVec3)>>;
 
 /// Maps the components and fields shown by the details panel to the widgets displaying them.
 #[derive(Resource, Debug, Default)]
@@ -537,6 +564,10 @@ pub struct DetailsIndex {
     groups: HashMap<ComponentKey, GroupWidget>,
     body: Option<Entity>,
     selection: Option<InspectableEntity>,
+    /// The entities that are edited together with `selection`.
+    others: Vec<Entity>,
+    /// The angles of the rotations of `others`, as they were entered.
+    angles: OtherAngles,
     empty: Option<EmptyState>,
     changed: HashMap<ComponentKey, Tick>,
     inspector_writes: HashMap<(Entity, ComponentKey), Tick>,
@@ -558,6 +589,7 @@ impl DetailsIndex {
 
     /// Shows the angles of rotations as the inspected value gives them, not as they were entered.
     fn forget_angles(&mut self) {
+        self.angles.clear();
         for widget in self.fields.values_mut() {
             if let FieldValue::Rotation(angles) = &mut widget.value {
                 *angles = DVec3::NAN;
@@ -755,9 +787,12 @@ pub(crate) fn show_selection_count(
     };
     for (mut text, mut node) in &mut notes {
         if count > 1 {
-            text.set_if_neq(Text(format!(
-                "{count} entities selected. These are the components of the last one."
-            )));
+            let source = selection.0.as_ref().map(|selection| &selection.source);
+            let components = match source == Some(&InspectorSource::Local) {
+                true => "Components that not all of them have are hidden.",
+                false => "These are the components of the last one.",
+            };
+            text.set_if_neq(Text(format!("{count} entities selected. {components}")));
         }
         if node.display != display {
             node.display = display;

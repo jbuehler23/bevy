@@ -23,7 +23,7 @@ use bevy_remote::schemas::index::TypeSchema;
 use bevy_text::EditableText;
 use bevy_utils::prelude::ShortName;
 
-use super::{edit::FieldWrite, rows::replace_text, types::FieldType, FieldValue};
+use super::{edit::FieldWrite, rows::show_text, types::FieldType, FieldValue};
 
 const HANDLE_TEMPLATE_PREFIX: &str = "bevy_asset::handle::HandleTemplate<";
 
@@ -36,6 +36,8 @@ pub struct InspectorAsset {
     pub asset_type: String,
     /// The path of the asset, if there is one.
     pub path: Option<String>,
+    /// Whether the selected entities point to different assets.
+    pub mixed: bool,
 }
 
 /// Fills the nodes of the fields that point to an asset. Without this resource they are text inputs for
@@ -164,11 +166,9 @@ fn empty_handle(handle: &ReflectHandle) -> Box<dyn Reflect> {
 /// Shows an asset in the `widget` of its field.
 pub(super) fn show_asset(world: &mut World, widget: Entity, asset: InspectorAsset) {
     if world.get::<EditableText>(widget).is_some() {
-        replace_text(
-            world,
-            Some(widget),
-            asset.path.as_deref().unwrap_or_default(),
-        );
+        let hint = ShortName(&asset.asset_type).to_string();
+        let text = asset.path.as_deref().unwrap_or_default();
+        show_text(world, Some(widget), text, asset.mixed, Some(hint));
         return;
     }
     if let Ok(mut node) = world.get_entity_mut(widget) {

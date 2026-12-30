@@ -62,6 +62,7 @@ fn entity_section(world: &World, entity: Entity) -> Option<ComponentDetails> {
         ("disabled", disabled.to_string()),
     ];
     Some(ComponentDetails {
+        id: None,
         key: ComponentKey::from(SECTION_KEY),
         name: "Entity".to_string(),
         memory: String::new(),

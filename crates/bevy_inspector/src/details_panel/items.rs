@@ -7,6 +7,7 @@ use alloc::{
     boxed::Box,
     format,
     string::{String, ToString},
+    vec::Vec,
 };
 
 use bevy_a11y::AccessibilityNode;
@@ -158,6 +159,8 @@ pub struct ItemEdit {
     pub path: String,
     /// What changes.
     pub change: ItemChange,
+    /// The other selected entities, which are changed too if they have the item.
+    pub others: Vec<Entity>,
 }
 
 /// What can be added to `value` of the type `ty`, if it is a list, map or set.
@@ -337,35 +340,35 @@ fn change_in(
     Err(format!("`{path}` has no such item"))
 }
 
-/// Observer that applies an [`ItemEdit`] to the component of the inspected entity.
+/// Observer that applies an [`ItemEdit`] to the component of the inspected entities.
 pub(crate) fn apply_item_edit(edit: On<ItemEdit>, mut commands: Commands) {
     let edit = edit.event().clone();
+    if edit.source != InspectorSource::Local {
+        return;
+    }
     commands.queue(move |world: &mut World| {
-        if edit.source != InspectorSource::Local
-            || world.get::<InspectorDetails>(edit.entity).is_some()
-        {
-            return;
-        }
-        change_component(world, edit.entity, &edit.component, |value, registry, _| {
-            let changed = change_items(
-                value.as_partial_reflect_mut(),
-                &edit.path,
-                &edit.change,
-                registry,
-            );
-            if let Err(problem) = &changed {
-                warn!("`{}` was not changed: {problem}", edit.component);
+        for &entity in core::iter::once(&edit.entity).chain(&edit.others) {
+            if world.get::<InspectorDetails>(entity).is_some() {
+                continue;
             }
-            (changed.is_ok(), ())
-        });
+            change_component(world, entity, &edit.component, |value, registry, _| {
+                let value = value.as_partial_reflect_mut();
+                let changed = change_items(value, &edit.path, &edit.change, registry);
+                if let Err(problem) = &changed {
+                    warn!("`{}` was not changed: {problem}", edit.component);
+                }
+                (changed.is_ok(), ())
+            });
+        }
         refresh_details_panel(world);
     });
 }
 
 /// Sends an [`ItemEdit`] for the entity the details panel shows.
 fn send_item_edit(world: &mut World, component: &str, path: &str, change: ItemChange) -> bool {
-    let selection = world.resource::<DetailsIndex>().selection.clone();
-    let Some(selection) = selection else {
+    let index = world.resource::<DetailsIndex>();
+    let others = index.others.clone();
+    let Some(selection) = index.selection.clone() else {
         return false;
     };
     world.trigger(ItemEdit {
@@ -374,6 +377,7 @@ fn send_item_edit(world: &mut World, component: &str, path: &str, change: ItemCh
         component: component.into(),
         path: path.into(),
         change,
+        others,
     });
     world.flush();
     refresh_details_panel(world);

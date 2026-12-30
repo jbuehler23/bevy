@@ -114,6 +114,7 @@ pub struct DetailsGroup {
 impl From<&DetailsGroup> for ComponentDetails {
     fn from(group: &DetailsGroup) -> Self {
         Self {
+            id: None,
             key: group.key.clone(),
             name: group.name.clone(),
             memory: String::new(),

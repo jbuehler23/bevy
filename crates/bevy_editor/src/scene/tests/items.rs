@@ -65,6 +65,7 @@ fn change(app: &mut App, entity: Entity, path: &str, change: ItemChange) {
         component: Path::type_path().into(),
         path: path.into(),
         change,
+        others: Vec::new(),
     });
     fields::settle(app);
 }

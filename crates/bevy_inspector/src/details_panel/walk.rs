@@ -25,7 +25,7 @@ use super::{
     rotation::{angles_of, shown_angle},
     rows::color_to_hex,
     types::FieldType,
-    FieldEntry, FieldItem, FieldMark, FieldValue, ItemKey, MAX_DEPTH, MAX_ITEMS,
+    FieldEntry, FieldItem, FieldMark, FieldMixed, FieldValue, ItemKey, MAX_DEPTH, MAX_ITEMS,
 };
 
 /// Flattens a reflected component value into the rows the details panel renders.
@@ -179,6 +179,7 @@ impl Walk<'_> {
             label,
             depth,
             value,
+            mixed: FieldMixed::No,
             limit: None,
             annotations: annotations.clone(),
             unit_enum: false,
@@ -203,6 +204,7 @@ impl Walk<'_> {
             label,
             depth,
             value: variant,
+            mixed: FieldMixed::No,
             limit: None,
             annotations: annotations.clone(),
             unit_enum,
@@ -233,6 +235,7 @@ impl Walk<'_> {
             label,
             depth,
             value: scalar,
+            mixed: FieldMixed::No,
             limit,
             annotations: annotations.clone(),
             unit_enum: false,

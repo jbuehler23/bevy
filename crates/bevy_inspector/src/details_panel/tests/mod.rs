@@ -63,6 +63,7 @@ mod menu;
 mod replaced;
 mod rotation;
 mod rows;
+mod several;
 mod sync;
 mod tick_log;
 mod ticks;
@@ -199,6 +200,7 @@ fn edit_component<C: TypePath>(app: &mut App, entity: Entity, path: &str, value:
         component: C::type_path().to_string(),
         path: path.to_string(),
         value,
+        others: Vec::new(),
         is_final: true,
     });
     app.world_mut().flush();

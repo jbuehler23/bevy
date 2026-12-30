@@ -1,6 +1,6 @@
 //! Showing which fields have a value of their own, and the button that resets or sets a field.
 
-use alloc::string::String;
+use alloc::{string::String, vec::Vec};
 
 use bevy_camera::visibility::Visibility;
 use bevy_ecs::{
@@ -64,6 +64,8 @@ pub struct FieldMarkEdit {
     pub path: String,
     /// Whether the field is set. It is reset otherwise.
     pub set: bool,
+    /// The other selected entities, for which the field is changed too.
+    pub others: Vec<Entity>,
 }
 
 /// The button of a field row that sends a [`FieldMarkEdit`].
@@ -204,5 +206,6 @@ fn change_mark(
         component: String::from(&*field.component.0),
         path: field.path.clone(),
         set: button.set,
+        others: index.others.clone(),
     });
 }

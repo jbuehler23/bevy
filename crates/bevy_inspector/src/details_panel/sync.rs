@@ -51,7 +51,8 @@ use super::{
     inspector_details_toggled,
     marks::update_mark,
     menu::menu_button,
-    rows::{apply_value, descendant_with, spawn_child_scene, spawn_fields, toggle_on_header_click},
+    rows::{descendant_with, show_value, spawn_child_scene, spawn_fields, toggle_on_header_click},
+    several::{compare_with, others},
     ticks::{changed_paths, rows_of, show_ticks, spawn_ticks_row, written_by_app, WRITE_BAR_WIDTH},
     walk::field_entries,
     CollapseState, ComponentDetails, ComponentKey, DetailsCollapsed, DetailsColumnSplits,
@@ -88,7 +89,9 @@ pub fn sync_details_panel(world: &mut World) {
     let run = DetailsPanelSync::tick(world);
 
     let selection = world.resource::<InspectorSelection>().0.clone();
-    let selection_changed = world.resource::<DetailsIndex>().selection.clone() != selection;
+    let others = others(world, selection.as_ref());
+    let index = world.resource::<DetailsIndex>();
+    let selection_changed = index.selection != selection || index.others != others;
     if !run && !selection_changed {
         return;
     }
@@ -103,7 +106,7 @@ pub fn sync_details_panel(world: &mut World) {
     let Some(inspector_source) = inspector_source else {
         let index = world.resource::<DetailsIndex>();
         if index.body != Some(body) || index.empty != Some(EmptyState::NoSelection) {
-            reset_body(world, body, None, Some(EmptyState::NoSelection));
+            reset_body(world, body, None, Vec::new(), Some(EmptyState::NoSelection));
         }
         return;
     };
@@ -111,7 +114,12 @@ pub fn sync_details_panel(world: &mut World) {
 
     let inspected = crate::world_to_inspect(world, &inspector_source);
     let mut components = inspect_components(inspected, selection.clone(), local);
-    let empty = empty_state(inspected, maybe_selected, &components);
+    let had_components = !components.is_empty();
+    let angles = compare_with(inspected, &others, local, &mut components);
+    let empty = match had_components && components.is_empty() {
+        true => Some(EmptyState::NothingShared),
+        false => empty_state(inspected, maybe_selected, &components),
+    };
     let resource = maybe_selected.is_some_and(|entity| {
         inspected
             .get_entity(entity)
@@ -119,6 +127,7 @@ pub fn sync_details_panel(world: &mut World) {
     });
     if local
         && matches!(empty, None | Some(EmptyState::NoComponents))
+        && others.is_empty()
         && let Some(entity) = maybe_selected
         && inspected.get::<InspectorDetails>(entity).is_none()
     {
@@ -127,14 +136,18 @@ pub fn sync_details_panel(world: &mut World) {
 
     let index = world.resource::<DetailsIndex>();
     if index.body != Some(body) || index.empty != empty {
-        reset_body(world, body, selection.clone(), empty);
+        reset_body(world, body, selection.clone(), others, empty);
     } else if selection_changed {
         discard_focused_group(world);
         let mut index = world.resource_mut::<DetailsIndex>();
         index.selection = selection.clone();
+        index.others = others;
         index.changed.clear();
         index.forget_angles();
     }
+    world
+        .resource_mut::<DetailsIndex>()
+        .set_other_angles(angles);
     let written = maybe_selected
         .map(|entity| written_by_app(world, entity, &components))
         .unwrap_or_default();
@@ -251,6 +264,7 @@ pub(crate) fn inspect_components(
             )
             .display_name;
             ComponentDetails {
+                id: Some(component.component_id),
                 key: ComponentKey::of(world, component.component_id),
                 name: display_name
                     .map(Cow::into_owned)
@@ -302,6 +316,7 @@ fn reset_body(
     world: &mut World,
     body: Entity,
     selection: Option<InspectableEntity>,
+    others: Vec<Entity>,
     empty: Option<EmptyState>,
 ) {
     let children: Vec<Entity> = world
@@ -321,6 +336,7 @@ fn reset_body(
     *world.resource_mut::<DetailsIndex>() = DetailsIndex {
         body: Some(body),
         selection,
+        others,
         empty,
         ..Default::default()
     };
@@ -580,13 +596,19 @@ fn update_in_place(world: &mut World, component: &ComponentDetails) -> Option<Ve
             if let Some(mark) = widget.mark {
                 marks.push((key.clone(), mark, entry.mark));
             }
-            if same_value(&widget.value, &entry.value) {
+            if widget.mixed == entry.mixed && same_value(&widget.value, &entry.value) {
                 continue;
             }
             if matches!(entry.value, FieldValue::Variant { .. }) {
                 return None;
             }
-            updates.push((key, widget.clone(), entry.value.clone()));
+            let mut widget = widget.clone();
+            widget.value = match same_value(&widget.value, &entry.value) {
+                true => widget.value,
+                false => entry.value.clone(),
+            };
+            widget.mixed = entry.mixed;
+            updates.push((key, widget));
         }
     }
 
@@ -609,11 +631,12 @@ fn update_in_place(world: &mut World, component: &ComponentDetails) -> Option<Ve
         }
     }
     let mut changed = Vec::new();
-    for (key, widget, value) in updates {
-        apply_value(world, &widget, &value);
+    for (key, widget) in updates {
+        show_value(world, &widget);
         changed.extend(widget.row);
         if let Some(stored) = world.resource_mut::<DetailsIndex>().fields.get_mut(&key) {
-            stored.value = value;
+            stored.value = widget.value;
+            stored.mixed = widget.mixed;
         }
     }
     Some(changed)

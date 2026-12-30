@@ -1,6 +1,7 @@
 //! Spawning and updating the field rows and widgets of a component group.
 
 use alloc::{
+    format,
     string::{String, ToString},
     vec::Vec,
 };
@@ -17,7 +18,7 @@ use bevy_ecs::{
     observer::On,
     query::With,
     system::{Commands, Query, ResMut},
-    world::World,
+    world::{EntityWorldMut, World},
 };
 use bevy_feathers::{
     constants::{fonts, size},
@@ -25,13 +26,13 @@ use bevy_feathers::{
     controls::{
         list_rows_from_strings, ButtonVariant, ColorInputValue, FeathersButton, FeathersCheckbox,
         FeathersColorInput, FeathersDisclosureToggle, FeathersNumberInput, FeathersSelect,
-        FeathersTextInput, FeathersTextInputContainer, HardLimit, NumberInputPrecision,
-        NumberInputSnapToStep, NumberInputStep,
+        FeathersTextInput, FeathersTextInputContainer, HardLimit, NumberInputMixed,
+        NumberInputPrecision, NumberInputSnapToStep, NumberInputStep,
     },
     display::caption,
     font_styles::InheritableFont,
     rounded_corners::RoundedCorners,
-    theme::{ThemeBorderColor, ThemeToken, ThemedText},
+    theme::{ThemeBorderColor, ThemeTextColor, ThemeToken, ThemedText},
     tokens,
 };
 use bevy_log::warn;
@@ -130,6 +131,7 @@ fn track_widget(
             text,
             row,
             value: entry.value.clone(),
+            mixed: entry.mixed,
             mark,
         },
     );
@@ -253,9 +255,10 @@ fn spawn_vector_row(
             text: None,
             row: Some(row),
             value: axis_entry.value.clone(),
+            mixed: axis_entry.mixed,
             mark: None,
         };
-        apply_value(world, &widget, &axis_entry.value);
+        show_value(world, &widget);
         track_widget(world, component, axis_entry, input, None, Some(row), None);
     }
 }
@@ -287,9 +290,10 @@ fn spawn_rotation_row(
         text: None,
         row: Some(row),
         value: entry.value.clone(),
+        mixed: entry.mixed,
         mark,
     };
-    apply_value(world, &widget, &entry.value);
+    show_value(world, &widget);
     track_widget(world, component, entry, row, None, Some(row), mark);
 }
 
@@ -563,9 +567,7 @@ fn spawn_field_row(
             path: entry.path.clone(),
         });
     }
-    if !matches!(entry.value, FieldValue::Variant { .. }) {
-        apply_value(world, &widget, &entry.value);
-    }
+    show_value(world, &widget);
 
     let mark = match line {
         Some((_, mark)) => mark,
@@ -641,7 +643,7 @@ fn spawn_segmented(
     world: &mut World,
     parent: Entity,
     labels: Vec<String>,
-    selected: usize,
+    selected: Option<usize>,
 ) -> Option<Entity> {
     let entity = world
         .spawn((
@@ -666,7 +668,7 @@ fn spawn_segmented(
             (false, true) => RoundedCorners::Right,
             (false, false) => RoundedCorners::None,
         };
-        let variant = ButtonVariant::selected(index == selected);
+        let variant = ButtonVariant::selected(Some(index) == selected);
         let button = spawn_child_scene(
             world,
             entity,
@@ -723,11 +725,11 @@ pub(crate) fn inspector_field_segment_activated(
     emit_field_edit(
         child_of.parent(),
         true,
-        |current| match current {
+        |current| match &current.value {
             FieldValue::Variant {
                 variants,
-                selected: current,
-            } if *current != selected => Some(FieldValue::Variant {
+                selected: shown,
+            } if *shown != selected || !current.mixed.is_same() => Some(FieldValue::Variant {
                 variants: variants.clone(),
                 selected,
             }),
@@ -791,6 +793,7 @@ fn spawn_widget(world: &mut World, row: Entity, entry: &FieldEntry) -> Option<Fi
                 text: Some(text),
                 row: Some(row),
                 value: value.clone(),
+                mixed: entry.mixed,
                 mark: None,
             });
         }
@@ -799,10 +802,11 @@ fn spawn_widget(world: &mut World, row: Entity, entry: &FieldEntry) -> Option<Fi
                 .iter()
                 .map(|name| entry.annotations.variant_label(name).to_string())
                 .collect();
+            let selected = entry.mixed.is_same().then_some(*selected);
             if entry.unit_enum && SEGMENTS.contains(&labels.len()) {
-                spawn_segmented(world, row, labels, *selected)?
+                spawn_segmented(world, row, labels, selected)?
             } else {
-                let options = list_rows_from_strings(labels, Some(*selected));
+                let options = list_rows_from_strings(labels, selected);
                 spawn_child_scene(
                     world,
                     row,
@@ -848,6 +852,7 @@ fn spawn_widget(world: &mut World, row: Entity, entry: &FieldEntry) -> Option<Fi
         text: None,
         row: Some(row),
         value: value.clone(),
+        mixed: entry.mixed,
         mark: None,
     })
 }
@@ -900,12 +905,13 @@ fn spawn_value_caption(world: &mut World, row: Entity, text: String) -> Option<E
     Some(entity)
 }
 
-/// Shows `value` in the widgets of `widget`.
+/// Shows the value of `widget`, and whether other selected entities have another one.
 ///
 /// Variant selects are left untouched, since a changed variant respawns its group instead, while
 /// segmented variant controls highlight the selected variant.
-pub(super) fn apply_value(world: &mut World, widget: &FieldWidget, value: &FieldValue) {
-    match value {
+pub(super) fn show_value(world: &mut World, widget: &FieldWidget) {
+    let is_same = widget.mixed.is_same();
+    match &widget.value {
         FieldValue::Bool(checked) => {
             let Ok(mut entity) = world.get_entity_mut(widget.entity) else {
                 return;
@@ -915,26 +921,30 @@ pub(super) fn apply_value(world: &mut World, widget: &FieldWidget, value: &Field
             } else {
                 entity.remove::<Checked>();
             }
+            show_mixed_note(world, widget);
         }
         FieldValue::Number(number) => {
             if let Ok(mut entity) = world.get_entity_mut(widget.entity) {
+                show_mixed_number(&mut entity, !is_same);
                 entity.insert(*number);
             }
         }
         FieldValue::Rotation(angles) => {
             for (input, axis) in angle_inputs(world, widget.entity) {
                 let number = NumericValue::F64(shown_angle(angles[axis]));
-                if world.get::<NumericValue>(input) != Some(&number) {
-                    world.entity_mut(input).insert(number);
+                let mut input = world.entity_mut(input);
+                show_mixed_number(&mut input, widget.mixed.angle(axis));
+                if input.get::<NumericValue>() != Some(&number) {
+                    input.insert(number);
                 }
             }
         }
-        FieldValue::Text(text) => replace_text(world, Some(widget.entity), text),
+        FieldValue::Text(text) => show_text(world, Some(widget.entity), text, !is_same, None),
         FieldValue::Color(color) => {
             if let Ok(mut entity) = world.get_entity_mut(widget.entity) {
                 entity.insert(ColorInputValue(*color));
             }
-            replace_text(world, widget.text, &color_to_hex(*color));
+            show_text(world, widget.text, &color_to_hex(*color), !is_same, None);
         }
         FieldValue::Variant { selected, .. } => {
             let segments: Vec<Entity> = world
@@ -949,18 +959,98 @@ pub(super) fn apply_value(world: &mut World, widget: &FieldWidget, value: &Field
                     continue;
                 };
                 if let Some(mut variant) = world.get_mut::<ButtonVariant>(segment) {
-                    variant.set_if_neq(ButtonVariant::selected(index == *selected));
+                    variant.set_if_neq(ButtonVariant::selected(is_same && index == *selected));
                 }
             }
+            show_mixed_note(world, widget);
         }
         FieldValue::Asset { asset_type, path } => {
             let asset = InspectorAsset {
                 asset_type: asset_type.clone(),
                 path: path.clone(),
+                mixed: !is_same,
             };
             show_asset(world, widget.entity, asset);
         }
-        FieldValue::Label(text) => set_text(world, widget.entity, text.clone()),
+        FieldValue::Label(text) => {
+            let text = match is_same || text.is_empty() {
+                true => text.clone(),
+                false => format!("{text} (mixed)"),
+            };
+            set_text(world, widget.entity, text);
+        }
+    }
+}
+
+fn show_mixed_number(input: &mut EntityWorldMut, mixed: bool) {
+    match (mixed, input.contains::<NumberInputMixed>()) {
+        (true, false) => {
+            input.insert(NumberInputMixed);
+        }
+        (false, true) => {
+            input.remove::<NumberInputMixed>();
+        }
+        _ => {}
+    }
+}
+
+/// Shows `text` in a text input. If it is `mixed`, the input is empty and has a hint that says so. Its
+/// hint is `hint` otherwise.
+pub(super) fn show_text(
+    world: &mut World,
+    input: Option<Entity>,
+    text: &str,
+    mixed: bool,
+    hint: Option<String>,
+) {
+    replace_text(world, input, if mixed { "" } else { text });
+    let Some(mut input) = input.and_then(|input| world.get_entity_mut(input).ok()) else {
+        return;
+    };
+    match hint.filter(|_| !mixed) {
+        Some(hint) => {
+            input.insert(Placeholder::new(hint));
+        }
+        None if mixed => {
+            input.insert(Placeholder::new("Mixed"));
+        }
+        None => {
+            input.remove::<Placeholder>();
+        }
+    }
+}
+
+/// The dimmed text behind a widget whose value is not the same for all selected entities.
+#[derive(Component, Debug, Default, Clone, Copy)]
+pub(super) struct MixedNote;
+
+fn show_mixed_note(world: &mut World, widget: &FieldWidget) {
+    let Some(row) = widget.row else {
+        return;
+    };
+    let children = world.get::<Children>(row).into_iter().flatten().copied();
+    let children = children.collect::<Vec<_>>();
+    let note = children
+        .iter()
+        .copied()
+        .find(|child| world.get::<MixedNote>(*child).is_some());
+    match (widget.mixed.is_same(), note) {
+        (true, Some(note)) => {
+            world.entity_mut(note).despawn();
+        }
+        (false, None) => {
+            let Some(note) = spawn_child_scene(world, row, caption("mixed")) else {
+                return;
+            };
+            world
+                .entity_mut(note)
+                .insert((MixedNote, ThemeTextColor(tokens::TEXT_DIM)));
+            let widget = children.iter().position(|child| *child == widget.entity);
+            if let Some(index) = widget {
+                world.entity_mut(row).insert_children(index + 1, &[note]);
+            }
+        }
+        _ => {}
     }
 }
 

@@ -45,25 +45,39 @@ use super::{
     annotations::{clamp_to_range, FieldAnnotations},
     asset::{asset_of, write_asset},
     rotation::{angles_of, same_angles, shown_angle, write_angles},
-    rows::{apply_value, color_to_hex, replace_text},
+    rows::{color_to_hex, replace_text, show_value},
     sync::refresh_details_panel,
     ticks::record_inspector_write,
     types::FieldType,
     walk::{scalar_value, walk_entries},
-    ComponentKey, DetailsIndex, FieldEdit, FieldValue, InspectorAngle, InspectorField,
+    ComponentKey, DetailsIndex, FieldEdit, FieldMixed, FieldValue, FieldWidget, InspectorAngle,
+    InspectorField,
 };
 use crate::{InspectorDetails, InspectorSource, InspectorSources};
 
 /// Records a widget's new value, writes it back into the widget and emits a [`FieldEdit`] for the
-/// entity the panel was built for.
+/// entities the panel was built for.
 ///
-/// `value` maps the value the widget last showed to the new one, or returns `None` to skip the
+/// `value` maps what the widget last showed to the new value, or returns `None` to skip the
 /// change. The feathers controls do not update themselves when the user changes them, so the
 /// widget only shows the new value once it is written back.
 pub(super) fn emit_field_edit(
     widget: Entity,
     is_final: bool,
-    value: impl FnOnce(&FieldValue) -> Option<FieldValue>,
+    value: impl FnOnce(&FieldWidget) -> Option<FieldValue>,
+    fields: &Query<&InspectorField>,
+    index: &mut DetailsIndex,
+    commands: &mut Commands,
+) {
+    emit_edit(widget, is_final, None, value, fields, index, commands);
+}
+
+/// Like [`emit_field_edit`], for only the angle around `axis` of a rotation.
+fn emit_edit(
+    widget: Entity,
+    is_final: bool,
+    axis: Option<usize>,
+    value: impl FnOnce(&FieldWidget) -> Option<FieldValue>,
     fields: &Query<&InspectorField>,
     index: &mut DetailsIndex,
     commands: &mut Commands,
@@ -80,19 +94,25 @@ pub(super) fn emit_field_edit(
     else {
         return;
     };
-    let Some(value) = value(&stored.value) else {
+    let Some(value) = value(stored) else {
         return;
     };
 
     stored.value = value.clone();
+    stored.mixed = match axis {
+        Some(axis) => stored.mixed.without_angle(axis),
+        None => FieldMixed::No,
+    };
     let displayed = stored.clone();
-    commands.queue(move |world: &mut World| apply_value(world, &displayed, &displayed.value));
+    commands.queue(move |world: &mut World| show_value(world, &displayed));
+    let others = index.values_for_others(&field.component, &field.path, &value, axis);
     commands.trigger(FieldEdit {
         entity: selection.entity,
         source: selection.source,
         component: field.component.0.to_string(),
         path: field.path.clone(),
         value,
+        others,
         is_final,
     });
 }
@@ -126,13 +146,14 @@ macro_rules! number_changed_observer {
             mut commands: Commands,
         ) {
             let value = NumericValue::$variant(change.value);
-            let axis = angles.get(change.source).ok();
-            emit_field_edit(
+            let axis = angles.get(change.source).ok().map(|axis| axis.0);
+            emit_edit(
                 change.source,
                 change.is_final,
-                |current| match (current, axis) {
+                axis,
+                |current| match (&current.value, axis) {
                     (FieldValue::Rotation(angles), Some(axis)) => {
-                        Some(FieldValue::Rotation(with_angle(*angles, axis.0, value)))
+                        Some(FieldValue::Rotation(with_angle(*angles, axis, value)))
                     }
                     _ => Some(FieldValue::Number(value)),
                 },
@@ -178,8 +199,9 @@ pub(crate) fn inspector_field_text_changed(
     emit_field_edit(
         widget,
         false,
-        |current| match current {
-            FieldValue::Text(current) if *current == text => None,
+        |current| match &current.value {
+            FieldValue::Text(shown) if *shown == text && current.mixed.is_same() => None,
+            FieldValue::Text(_) if text.is_empty() && !current.mixed.is_same() => None,
             FieldValue::Color(_) | FieldValue::Asset { .. } => None,
             _ => Some(FieldValue::Text(text)),
         },
@@ -249,13 +271,19 @@ fn commit_text(
     emit_field_edit(
         widget,
         true,
-        |current| match current {
+        |current| match &current.value {
+            _ if text.is_empty() && !current.mixed.is_same() => None,
             FieldValue::Color(stored) => match parse_hex_color(&text) {
-                Some(color) if color_to_hex(color) != color_to_hex(*stored) => {
+                Some(color)
+                    if color_to_hex(color) != color_to_hex(*stored) || !current.mixed.is_same() =>
+                {
                     edited_color(*stored, color)
                 }
                 _ => {
-                    restore = Some(color_to_hex(*stored));
+                    restore = Some(match current.mixed.is_same() {
+                        true => color_to_hex(*stored),
+                        false => String::new(),
+                    });
                     None
                 }
             },
@@ -265,8 +293,9 @@ fn commit_text(
             } => {
                 let path = Some(text.trim()).filter(|path| !path.is_empty());
                 let is_valid = path.is_none_or(|path| AssetPath::try_parse(path).is_ok());
-                if !is_valid || path == stored.as_deref() {
-                    restore = Some(stored.clone().unwrap_or_default());
+                let is_same = current.mixed.is_same();
+                if !is_valid || (path == stored.as_deref() && is_same) {
+                    restore = Some(stored.clone().filter(|_| is_same).unwrap_or_default());
                     return None;
                 }
                 Some(FieldValue::Asset {
@@ -296,7 +325,7 @@ pub(crate) fn inspector_field_color_changed(
     emit_field_edit(
         change.source,
         change.is_final,
-        |current| match current {
+        |current| match &current.value {
             FieldValue::Color(stored) => edited_color(*stored, value),
             _ => Some(FieldValue::Color(value)),
         },
@@ -339,7 +368,7 @@ pub(crate) fn inspector_field_variant_changed(
     emit_field_edit(
         change.source,
         change.is_final,
-        |current| match current {
+        |current| match &current.value {
             FieldValue::Variant { variants, .. } => Some(FieldValue::Variant {
                 variants: variants.clone(),
                 selected,
@@ -358,35 +387,36 @@ pub(crate) fn apply_field_edit(edit: On<FieldEdit>, mut commands: Commands) {
     commands.queue(move |world: &mut World| write_field_edit(world, &edit));
 }
 
-/// Writes `edit` into its component, marking the component changed only if its value changes.
+/// Writes `edit` into the component of each entity, marking the component changed only if its value
+/// changes.
 ///
-/// The details panel is refreshed on the next tick whenever the field does not end up holding the
+/// The details panel is refreshed on the next tick whenever a field does not end up holding the
 /// edited value, so that its widget is reverted.
 fn write_field_edit(world: &mut World, edit: &FieldEdit) {
     let Some(inspector_sources) = world.get_resource::<InspectorSources>() else {
         return;
     };
-    if !inspector_sources.sources.contains(&edit.source) {
+    if !inspector_sources.sources.contains(&edit.source) || edit.source != InspectorSource::Local {
         return;
     }
-    if edit.source != InspectorSource::Local {
-        return;
-    }
-    if world.get::<InspectorDetails>(edit.entity).is_some() {
-        return;
-    }
-    let written = change_component(
-        world,
-        edit.entity,
-        &edit.component,
-        |target, registry, assets| {
-            let write = write_checked(target, edit, FieldType::Reflected(registry), assets);
-            let is_changed = matches!(write, Some((FieldWrite::Written, _)));
-            (is_changed, write)
-        },
-    );
-    if written.flatten().is_some_and(|(_, held)| !held) {
-        refresh_details_panel(world);
+    for (entity, value) in edit.values() {
+        if world.get::<InspectorDetails>(entity).is_some() {
+            continue;
+        }
+        let written = change_component(
+            world,
+            entity,
+            &edit.component,
+            |target, registry, assets| {
+                let ty = FieldType::Reflected(registry);
+                let write = write_checked(target, edit, value, ty, assets);
+                let is_changed = matches!(write, Some((FieldWrite::Written, _)));
+                (is_changed, write)
+            },
+        );
+        if written.flatten().is_some_and(|(_, held)| !held) {
+            refresh_details_panel(world);
+        }
     }
 }
 
@@ -437,11 +467,12 @@ pub(super) fn change_component<R>(
     Some(result)
 }
 
-/// Writes the value of `edit` into `target`, and returns whether the field holds it now. Returns
+/// Writes `value` into the field of `edit` in `target`, and returns whether the field holds it now. Returns
 /// `None` for a read-only field.
 fn write_checked(
     target: &mut dyn Reflect,
     edit: &FieldEdit,
+    value: &FieldValue,
     ty: FieldType<'_>,
     assets: Option<&AssetServer>,
 ) -> Option<(FieldWrite, bool)> {
@@ -450,7 +481,7 @@ fn write_checked(
         warn!("`{}` at `{}` is read-only", edit.component, edit.path);
         return None;
     }
-    let value = clamp_to_range(&edit.value, annotations.range.as_ref());
+    let clamped = clamp_to_range(value, annotations.range.as_ref());
     let field = if edit.path.is_empty() {
         Ok(target.as_partial_reflect_mut())
     } else {
@@ -458,10 +489,10 @@ fn write_checked(
     };
     let (write, held, typing_a_char) = match field {
         Ok(field) => {
-            let write = write_any(field, &value, ty, assets);
-            let held = write != FieldWrite::Rejected && holds_value(field, &edit.value, ty);
-            let typing_a_char = matches!(edit.value, FieldValue::Text(_))
-                && field.try_downcast_ref::<char>().is_some();
+            let write = write_any(field, &clamped, ty, assets);
+            let held = write != FieldWrite::Rejected && holds_value(field, value, ty);
+            let typing_a_char =
+                matches!(value, FieldValue::Text(_)) && field.try_downcast_ref::<char>().is_some();
             (write, held, typing_a_char)
         }
         Err(_) => (FieldWrite::Rejected, false, false),
