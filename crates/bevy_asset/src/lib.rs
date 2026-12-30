@@ -225,7 +225,7 @@ use bevy_ecs::{
 use bevy_platform::collections::{HashMap, HashSet};
 use bevy_reflect::{FromReflect, GetTypeRegistration, Reflect, TypePath};
 use core::any::TypeId;
-use tracing::error;
+use tracing::{error, warn};
 
 /// Provides "asset" loading and processing functionality. An [`Asset`] is a "runtime value" that is loaded from an [`AssetSource`],
 /// which can be something like a filesystem, a network, etc.
@@ -373,6 +373,7 @@ impl Plugin for AssetPlugin {
                 AssetMode::Unprocessed => {
                     let mut builders = app.world_mut().resource_mut::<AssetSourceBuilders>();
                     let sources = builders.build_sources(watch, false);
+                    let sources = builders.apply_default_overlay(sources);
 
                     app.insert_resource(AssetServer::new_with_meta_check(
                         Arc::new(sources),
@@ -388,6 +389,12 @@ impl Plugin for AssetPlugin {
                         .unwrap_or(cfg!(feature = "asset_processor"));
                     if use_asset_processor {
                         let mut builders = app.world_mut().resource_mut::<AssetSourceBuilders>();
+                        if builders.has_default_overlay() {
+                            warn!(
+                                "The files that cover the default asset source are not used, since \
+                                the app processes its assets. The saved files are used instead"
+                            );
+                        }
                         let (processor, sources) = AssetProcessor::new(&mut builders, watch);
                         // the main asset server shares loaders with the processor asset server
                         app.insert_resource(AssetServer::new_with_loaders(
@@ -402,8 +409,8 @@ impl Plugin for AssetPlugin {
                         .add_systems(bevy_app::Startup, AssetProcessor::start);
                     } else {
                         let mut builders = app.world_mut().resource_mut::<AssetSourceBuilders>();
-                        let mut sources = builders.build_sources(false, watch);
-                        builders.overlay_processed(&mut sources);
+                        let sources = builders.build_sources(false, watch);
+                        let sources = builders.apply_default_overlay(sources);
                         app.insert_resource(AssetServer::new_with_meta_check(
                             Arc::new(sources),
                             AssetServerMode::Processed,

@@ -369,22 +369,23 @@ impl AssetSourceBuilders {
             sources.insert(id.clone_owned(), source);
         }
 
-        let mut default = self
-            .default
-            .as_mut()
-            .map(|p| p.build(AssetSourceId::Default, watch, watch_processed))
-            .expect(MISSING_DEFAULT_SOURCE);
-        if let Some(overlay) = &mut self.default_overlay {
-            default.reader = Box::new(OverlayAssetReader::new(overlay(), default.reader));
+        AssetSources {
+            sources,
+            default: self
+                .default
+                .as_mut()
+                .map(|p| p.build(AssetSourceId::Default, watch, watch_processed))
+                .expect(MISSING_DEFAULT_SOURCE),
         }
-        AssetSources { sources, default }
     }
 
-    /// Lets the default source look for each file in `reader` before its own reader. This also covers a
-    /// default source that is added later.
+    /// Lets the [`AssetServer`](crate::AssetServer) look for each file of the default source in `reader`
+    /// before its own reader. This also covers a default source that is added later.
     ///
-    /// The files of `reader` are not watched for changes. Without an asset processor, processed assets
-    /// come from it as they are.
+    /// The files of `reader` are not watched for changes. In [`AssetMode::Processed`](crate::AssetMode)
+    /// they are used as they are, and they are not used at all in an app that runs the
+    /// [`AssetProcessor`](crate::processor::AssetProcessor), so that they are never written to the
+    /// processed assets.
     pub fn overlay_default_source(
         &mut self,
         reader: impl FnMut() -> Box<dyn ErasedAssetReader> + Send + Sync + 'static,
@@ -392,15 +393,23 @@ impl AssetSourceBuilders {
         self.default_overlay = Some(Box::new(reader));
     }
 
-    /// Puts the reader of [`overlay_default_source`](Self::overlay_default_source) in front of the
-    /// processed assets too.
-    pub(crate) fn overlay_processed(&mut self, sources: &mut AssetSources) {
-        if let Some(overlay) = &mut self.default_overlay
-            && let Some(processed) = sources.default.processed_reader.take()
-        {
-            let reader = OverlayAssetReader::new(overlay(), processed);
-            sources.default.processed_reader = Some(Arc::new(reader));
+    pub(crate) fn has_default_overlay(&self) -> bool {
+        self.default_overlay.is_some()
+    }
+
+    /// Puts the reader of [`overlay_default_source`](Self::overlay_default_source) in front of the ones
+    /// in `sources`.
+    pub(crate) fn apply_default_overlay(&mut self, mut sources: AssetSources) -> AssetSources {
+        if let Some(overlay) = &mut self.default_overlay {
+            let mut default = sources.default;
+            default.reader = Box::new(OverlayAssetReader::new(overlay(), default.reader));
+            default.processed_reader = default.processed_reader.map(|processed| {
+                let reader = OverlayAssetReader::new(overlay(), processed);
+                Arc::new(reader) as Arc<dyn ErasedAssetReader>
+            });
+            sources.default = default;
         }
+        sources
     }
 
     /// Initializes the default [`AssetSourceBuilder`] if it has not already been set.

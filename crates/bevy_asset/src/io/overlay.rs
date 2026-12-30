@@ -83,6 +83,7 @@ mod tests {
         memory::{Dir, MemoryAssetReader},
         AssetSourceBuilder, AssetSourceBuilders, AssetSourceId,
     };
+    use crate::processor::AssetProcessor;
     use alloc::{string::String, vec};
     use bevy_tasks::block_on;
     use std::path::PathBuf;
@@ -162,8 +163,36 @@ mod tests {
             AssetSourceBuilder::new(move || Box::new(MemoryAssetReader { root: base.clone() })),
         );
         let sources = builders.build_sources(false, false);
+        let sources = builders.apply_default_overlay(sources);
         let source = sources.get(AssetSourceId::Default).unwrap();
         let texts = ["a.txt", "b.txt"].map(|path| read(source.reader(), path).unwrap());
         assert_eq!(texts.to_vec(), vec!["new a", "b"]);
+    }
+
+    #[test]
+    fn an_asset_processor_does_not_read_the_overlay() {
+        let mut builders = AssetSourceBuilders::default();
+        let overlay = Dir::default();
+        overlay.insert_asset_text(Path::new("a.txt"), "new a");
+        builders.overlay_default_source(move || {
+            Box::new(MemoryAssetReader {
+                root: overlay.clone(),
+            })
+        });
+        let base = Dir::default();
+        base.insert_asset_text(Path::new("a.txt"), "a");
+        let written = Dir::default();
+        builders.insert(
+            AssetSourceId::Default,
+            AssetSourceBuilder::new(move || Box::new(MemoryAssetReader { root: base.clone() }))
+                .with_processed_reader(move || {
+                    Box::new(MemoryAssetReader {
+                        root: written.clone(),
+                    })
+                }),
+        );
+        let (_, sources) = AssetProcessor::new(&mut builders, false);
+        let source = sources.get(AssetSourceId::Default).unwrap();
+        assert_eq!(read(source.reader(), "a.txt").unwrap(), "a");
     }
 }
