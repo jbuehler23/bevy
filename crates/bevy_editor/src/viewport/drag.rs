@@ -343,10 +343,14 @@ impl DraggedEntity {
                     |value: Vec3| start.rotation * (factor * (start.rotation.inverse() * value));
                 self.shift(&mut transform, stretch(offset) - offset);
                 if !is_primary {
+                    let length = |axis: Vec3| match axis == Vec3::ZERO {
+                        true => 1.0,
+                        false => stretch(axis).length(),
+                    };
                     transform.scale *= Vec3::new(
-                        stretch(self.axes.x_axis).length(),
-                        stretch(self.axes.y_axis).length(),
-                        stretch(self.axes.z_axis).length(),
+                        length(self.axes.x_axis),
+                        length(self.axes.y_axis),
+                        length(self.axes.z_axis),
                     );
                 }
             }
@@ -365,17 +369,31 @@ impl DraggedEntity {
     /// Takes the error of the calculation from what was snapped, so that a scene is written with
     /// short numbers. Below a parent with a rotation or a scale there are none.
     fn round(&self, transform: &mut Transform) {
-        let round = |value: Vec3, start: Vec3| {
+        let round = |value: Vec3, start: Vec3, digits: fn(f64) -> f64| {
             Vec3::from_array(core::array::from_fn(|axis| {
                 match value[axis] == start[axis] {
                     true => value[axis],
-                    false => ((f64::from(value[axis]) * ROUNDING).round() / ROUNDING) as f32,
+                    false => {
+                        let value = f64::from(value[axis]);
+                        let digits = digits(value);
+                        ((value * digits).round() / digits) as f32
+                    }
                 }
             }))
         };
         if self.world_to_parent.abs_diff_eq(Mat3::IDENTITY, 1e-6) {
-            transform.translation = round(transform.translation, self.start.translation);
+            transform.translation =
+                round(transform.translation, self.start.translation, |_| ROUNDING);
         }
-        transform.scale = round(transform.scale, self.start.scale);
+        transform.scale = round(transform.scale, self.start.scale, digits_of_scale);
     }
+}
+
+/// What a scale is multiplied with before it is rounded. It is higher for small ones.
+fn digits_of_scale(scale: f64) -> f64 {
+    let mut digits = ROUNDING;
+    while scale != 0.0 && (scale * digits).abs() < ROUNDING / 10.0 {
+        digits *= 10.0;
+    }
+    digits
 }

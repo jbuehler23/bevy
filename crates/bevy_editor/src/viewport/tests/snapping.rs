@@ -283,6 +283,22 @@ fn the_menus_of_the_toolbar_show_what_is_chosen() {
 }
 
 #[test]
+fn a_small_scale_keeps_its_digits() {
+    let mut app = snapping_app(|snapping| snapping.scale_step = 0.1);
+    let small = Transform::from_scale(Vec3::new(0.00254, 0.0000254, -0.0254));
+    let small = spawn(&mut app, small);
+    let primary = spawn(&mut app, Transform::IDENTITY);
+    select_all(&mut app, &[small, primary]);
+    app.world_mut().run_operation::<ScaleTool>().unwrap();
+    app.update();
+    hold_handles(&mut app, TransformGizmoAxis::View, |at| at.scale *= 1.1);
+    release_handles(&mut app);
+    assert_eq!(transform(&app, primary).scale, Vec3::splat(1.1));
+    let scale = transform(&app, small).scale;
+    assert_eq!(scale, Vec3::new(0.002794, 0.00002794, -0.02794));
+}
+
+#[test]
 fn a_narrow_header_has_one_menu_in_place_of_the_tool_buttons() {
     let mut app = viewport_app();
     let shown = |app: &mut App, width: f32| {

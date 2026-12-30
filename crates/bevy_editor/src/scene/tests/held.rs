@@ -10,7 +10,7 @@ use super::{
 use crate::{
     is_document_unsaved,
     viewport::tests::{all_selected, hold_handles, release_handles, select_all},
-    CloseDocument, SaveAllDocuments, SaveDocument,
+    CloseDocument, SaveAllDocuments, SaveDocument, ScaleTool,
 };
 
 #[derive(Resource, Default)]
@@ -153,6 +153,35 @@ fn an_entity_that_a_script_despawns_leaves_the_selection() {
     app.update();
     app.update();
     assert_eq!(all_selected(&app), [a]);
+}
+
+#[test]
+fn a_scale_keeps_what_is_below_a_flat_parent() {
+    let (mut app, _) = room_app();
+    let flat = "#Room
+Transform
+Children [
+    #A
+    Transform
+    --
+    #Flat
+    Transform { scale: Vec3 { y: 0.0 } }
+    Children [
+        #On
+        Transform { scale: Vec3 { x: 2.0, y: 2.0, z: 2.0 } }
+    ]
+]
+";
+    let room = open_room(&mut app, flat, "flat.bsn");
+    let [a, on] = named(&app, room, ["A", "On"]);
+    select_all(&mut app, &[on, a]);
+    run::<ScaleTool>(&mut app, OperationArgs::new());
+    hold_handles(&mut app, TransformGizmoAxis::View, |at| at.scale *= 2.0);
+    release_handles(&mut app);
+    let preview = preview_of(app.world(), on).unwrap();
+    let scale = app.world().get::<Transform>(preview).unwrap().scale;
+    assert_eq!((scale.x, scale.z), (4.0, 4.0));
+    assert!(scale.y >= 2.0, "{scale}");
 }
 
 #[test]
