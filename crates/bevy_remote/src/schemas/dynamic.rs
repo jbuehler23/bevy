@@ -305,6 +305,9 @@ pub fn concrete_color(
     value
 }
 
+/// The id in a handle that points to no asset.
+const EMPTY_HANDLE: &str = "97128bb1-2588-480b-bdc6-87b4adbec477";
+
 fn from_json(json: &Value, ty: TypeSchema<'_>, depth: usize) -> Box<dyn PartialReflect> {
     let opaque = || -> Box<dyn PartialReflect> { Box::new(OpaqueJson(Some(json.clone()))) };
     if depth >= MAX_DEPTH {
@@ -319,7 +322,8 @@ fn from_json(json: &Value, ty: TypeSchema<'_>, depth: usize) -> Box<dyn PartialR
         let (items, ty) = (json.as_array()?, ty.items()?);
         Some(items.iter().map(move |item| from_json(item, ty, depth + 1)))
     };
-    if ty.is_asset_handle() && matches!(json, Value::String(_) | Value::Null) {
+    let is_empty_handle = || json.get("Uuid").and_then(Value::as_str) == Some(EMPTY_HANDLE);
+    if ty.is_asset_handle() && (json.is_string() || json.is_null() || is_empty_handle()) {
         return Box::new(String::from(json.as_str().unwrap_or_default()));
     }
     match ty.kind() {
@@ -878,5 +882,33 @@ mod tests {
         assert!(built("Circle"));
         assert!(built("Line"));
         assert!(!built("Rect"));
+    }
+
+    #[cfg(feature = "bevy_asset")]
+    #[test]
+    fn the_default_of_a_handle_is_an_empty_path() {
+        #[derive(bevy_asset::Asset, Reflect)]
+        struct Sound;
+
+        #[derive(Reflect, Default)]
+        #[reflect(Default)]
+        struct Bell {
+            sound: bevy_asset::Handle<Sound>,
+        }
+
+        let mut registry = TypeRegistry::default();
+        registry.register::<Bell>();
+        registry.register_type_data::<bevy_asset::Handle<Sound>, bevy_asset::ReflectHandle>();
+        let schemas = SchemaRegistry::from_type_registry(
+            &registry,
+            &SchemaTypesMetadata::default(),
+            &Components::default(),
+        );
+        let bell = default_dynamic(schemas.get(Bell::type_path()).unwrap());
+        let ReflectRef::Struct(bell) = bell.reflect_ref() else {
+            panic!("{bell:?}");
+        };
+        let sound = bell.field("sound").unwrap();
+        assert_eq!(sound.try_downcast_ref::<String>(), Some(&String::new()));
     }
 }
