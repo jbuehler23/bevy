@@ -56,12 +56,13 @@ use bevy_ui::{
     GlobalZIndex, InteractionDisabled, Node, Overflow, PositionType, ScrollIntoView,
     ScrollIntoViewContainer, Selected, UiLayer, UiRect, UiSystems,
 };
-use bevy_ui_widgets::{ReselectListRow, ScrollArea, ValueChange};
+use bevy_ui_widgets::{popover::PopoverSide, ReselectListRow, ScrollArea, ValueChange};
 use bevy_window::Window;
 
 use crate::{
     entity_tree::InspectorUi,
     operation_menu::{shortcut_label, OperationShortcut},
+    operation_tooltip::{described_tooltip, TooltipParts},
     operations::{ClosePanel, OpenPanel, SetInspectorMode, SetPresentation, ToggleCommandPalette},
     overlay::{InspectorOverlay, InspectorPanels, InspectorPresentation, InspectorPresentations},
     InspectorMode,
@@ -85,6 +86,7 @@ pub(crate) struct CommandPalette {
 struct PaletteItem {
     label: String,
     description: String,
+    tooltip: Option<String>,
     operation: Cow<'static, str>,
     args: OperationArgs,
     available: bool,
@@ -252,6 +254,7 @@ fn show_palette(world: &mut World, placeholder: &'static str, entries: Vec<Palet
                         .map(|info| info.description().into())
                         .unwrap_or_default()
                 }),
+                tooltip: entry.tooltip,
                 label: entry.label,
                 operation: entry.operation,
                 args: entry.args,
@@ -387,6 +390,12 @@ fn palette_row(row: usize, item: &PaletteItem, highlighted: bool) -> impl Scene 
     let shortcut = OperationShortcut::new(item.operation.clone(), item.args.clone());
     let disabled = (!item.available).then_some(bsn! { InteractionDisabled });
     let selected = highlighted.then_some(bsn! { Selected });
+    let tooltip = item.tooltip.clone().map(|text| {
+        described_tooltip(PopoverSide::Right, move |_, _| TooltipParts {
+            description: Some(text.clone()),
+            ..Default::default()
+        })
+    });
     bsn! {
         @FeathersListRow
         PaletteRow(row)
@@ -395,6 +404,7 @@ fn palette_row(row: usize, item: &PaletteItem, highlighted: bool) -> impl Scene 
         }
         @{disabled}
         @{selected}
+        @{tooltip}
         Children [
             @caption(label)
             Node {
@@ -635,13 +645,16 @@ mod tests {
     };
     use bevy_text::EditableText;
     use bevy_time::{Time, Virtual};
-    use bevy_ui::{widget::Text, InteractionDisabled, Selected};
+    use bevy_ui::{widget::Text, InteractionDisabled, Node, Selected};
     use bevy_window::{PrimaryWindow, Window, WindowRef};
 
     use bevy_feathers::{
+        controls::FeathersTooltipContent,
         theme::{ThemeTextColor, ThemeToken},
         tokens,
     };
+
+    use bevy_scene::{bsn, WorldSceneExt};
 
     use super::open_palette_with;
     use super::{CommandPalette, PaletteInput, PaletteRow};
@@ -834,6 +847,34 @@ mod tests {
         let mut texts = app.world_mut().query::<&Text>();
         let is_shown = texts.iter(app.world()).any(|text| text.0 == "A fruit");
         assert!(is_shown);
+    }
+
+    #[test]
+    fn an_entry_shows_its_tooltip_when_the_pointer_rests_on_its_row() {
+        let mut app = shown_app();
+        let id = ToggleInspector::ID;
+        let entries = [
+            PaletteEntry::new("Pear", id).with_tooltip("Grows on trees"),
+            PaletteEntry::new("Apple", id),
+        ];
+        open_palette_with(app.world_mut(), "Search fruits...", entries.into());
+        app.update();
+        let world = app.world_mut();
+        let mut rows = world.query::<(&PaletteRow, Option<&FeathersTooltipContent>)>();
+        let mut rows: Vec<_> = rows
+            .iter(world)
+            .map(|(row, content)| (row.0, content.map(|content| content.builder.clone())))
+            .collect();
+        rows.sort_by_key(|(row, _)| *row);
+        let [(_, Some(pear)), (_, None)] = rows.as_slice() else {
+            panic!("only the first row has a tooltip");
+        };
+        let content = pear(Entity::PLACEHOLDER, world);
+        world
+            .spawn_scene(bsn! { Node Children [ {content} ] })
+            .unwrap();
+        let mut texts = world.query::<&Text>();
+        assert!(texts.iter(world).any(|text| text.0 == "Grows on trees"));
     }
 
     #[test]

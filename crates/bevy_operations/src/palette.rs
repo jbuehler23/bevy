@@ -18,6 +18,8 @@ pub struct PaletteEntry {
     pub args: OperationArgs,
     /// The text shown instead of the operation's description.
     pub description: Option<String>,
+    /// The text of the tooltip of the entry, or `None` for no tooltip.
+    pub tooltip: Option<String>,
 }
 
 impl PaletteEntry {
@@ -28,6 +30,7 @@ impl PaletteEntry {
             operation: operation.into(),
             args: OperationArgs::new(),
             description: None,
+            tooltip: None,
         }
     }
 
@@ -45,6 +48,12 @@ impl PaletteEntry {
     /// Sets the text shown instead of the operation's description.
     pub fn with_description(mut self, description: impl Into<String>) -> Self {
         self.description = Some(description.into());
+        self
+    }
+
+    /// Sets the text of the tooltip.
+    pub fn with_tooltip(mut self, tooltip: impl Into<String>) -> Self {
+        self.tooltip = Some(tooltip.into());
         self
     }
 }
