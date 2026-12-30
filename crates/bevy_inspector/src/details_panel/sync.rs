@@ -52,10 +52,7 @@ use super::{
     marks::update_mark,
     menu::menu_button,
     rows::{apply_value, descendant_with, spawn_child_scene, spawn_fields, toggle_on_header_click},
-    ticks::{
-        changed_paths, rows_of, show_ticks, spawn_ticks_row, written_by_app, UNWRITTEN_BAR,
-        WRITE_BAR_WIDTH,
-    },
+    ticks::{changed_paths, rows_of, show_ticks, spawn_ticks_row, written_by_app, WRITE_BAR_WIDTH},
     walk::field_entries,
     CollapseState, ComponentDetails, ComponentKey, DetailsCollapsed, DetailsColumnSplits,
     DetailsIndex, DetailsPanelSync, EmptyState, FieldEntry, FieldValue, GroupWidget,
@@ -715,8 +712,8 @@ fn component_group(name: String, memory: String, icon: Option<String>, menu: boo
     let icon = icon.map(|icon| {
         bsn_list! {
             Node {
-                width: px(14),
-                height: px(14),
+                width: px(16),
+                height: px(16),
                 flex_shrink: 0.0,
             }
             SvgIcon {
@@ -755,7 +752,7 @@ fn component_group(name: String, memory: String, icon: Option<String>, menu: boo
                 border: UiRect::right(px(WRITE_BAR_WIDTH)),
             }
             ThemeBackgroundColor(tokens::CARD_HEADER_BG)
-            ThemeBorderColor(UNWRITTEN_BAR)
+            ThemeBorderColor(tokens::CARD_HEADER_BG)
             EntityCursor::System(SystemCursorIcon::Pointer)
             on(toggle_on_header_click)
             InheritableThemeTextColor(tokens::LISTROW_TEXT)

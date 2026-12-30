@@ -76,7 +76,7 @@ const TOP_ROW_GAP: f32 = 6.0;
 /// The gap between the rows below another one, in logical pixels.
 const ROW_GAP: f32 = 2.0;
 /// The width and height of the icon of a row, in logical pixels.
-const ICON_SIZE: f32 = 15.0;
+const ICON_SIZE: f32 = 16.0;
 /// The width of an [`InspectorTreeGuide`], in logical pixels.
 const GUIDE_WIDTH: f32 = 3.0;
 
@@ -1616,7 +1616,16 @@ fn entity_row(expandable: bool) -> impl Scene {
                 ThemedIcon
                 Pickable::IGNORE
                 --
-                @row_label(String::new())
+                InspectorRowName
+                Node {
+                    min_width: px(0),
+                    overflow: Overflow::clip(),
+                }
+                ThemedText
+                Pickable::IGNORE
+                Children [
+                    @row_label(String::new())
+                ]
             },
         }
     }
@@ -1645,6 +1654,10 @@ fn show_icon(world: &mut World, icon_entity: Entity, icon: String) {
         entity.insert((SvgIcon { svg }, InspectorRowIcon(icon)));
     }
 }
+
+/// Cuts off the label of a row where the eye begins.
+#[derive(Component, Default, Clone)]
+struct InspectorRowName;
 
 /// Adds the line drawn alongside the child rows of `row`, if it has none.
 fn add_guide(world: &mut World, row: Entity) {
@@ -1932,6 +1945,10 @@ fn eye(hidden: bool) -> impl Scene {
         Tooltip
         Children [
             @icon(image)
+            Node {
+                width: px(ICON_SIZE),
+                height: px(ICON_SIZE),
+            }
             Pickable::IGNORE
         ]
     }
@@ -2047,7 +2064,8 @@ fn has_known_name(world: &World, component_id: ComponentId) -> bool {
 
 pub(crate) fn row_label_entity(world: &World, row: Entity) -> Option<Entity> {
     let header = child_with::<FeathersTreeItemHeader>(world, row)?;
-    child_with::<InspectorRowLabel>(world, header)
+    let name = child_with::<InspectorRowName>(world, header).unwrap_or(header);
+    child_with::<InspectorRowLabel>(world, name)
 }
 
 fn row_icon_entity(world: &World, row: Entity) -> Option<Entity> {

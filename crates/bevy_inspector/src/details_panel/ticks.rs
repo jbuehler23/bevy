@@ -164,21 +164,21 @@ pub(super) fn show_ticks(
         set_text(world, row, text);
     }
     if let Some(header) = header {
-        show_bar(world, header, written);
+        show_bar(world, header, written, tokens::CARD_HEADER_BG);
     }
     for &row in previous.difference(&marked) {
-        show_bar(world, row, false);
+        show_bar(world, row, false, UNWRITTEN_BAR);
     }
     for &row in marked.difference(&previous) {
-        show_bar(world, row, true);
+        show_bar(world, row, true, UNWRITTEN_BAR);
     }
 }
 
-/// Colors the write bar of `entity` as written or not.
-fn show_bar(world: &mut World, entity: Entity, written: bool) {
+/// Colors the write bar of `entity` as written, or else as `unwritten`.
+fn show_bar(world: &mut World, entity: Entity, written: bool, unwritten: ThemeToken) {
     let token = match written {
         true => WRITTEN_BAR,
-        false => UNWRITTEN_BAR,
+        false => unwritten,
     };
     if let Ok(mut entity) = world.get_entity_mut(entity)
         && entity
