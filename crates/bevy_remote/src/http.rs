@@ -19,13 +19,13 @@ use crate::{
 use alloc::sync::Arc;
 use anyhow::Result as AnyhowResult;
 use async_channel::{Receiver, Sender};
-use async_io::Async;
+use async_io::{Async, Timer};
 use bevy_app::{App, Plugin, Startup};
 use bevy_ecs::resource::Resource;
 #[cfg(feature = "bevy_render")]
 use bevy_ecs::schedule::IntoScheduleConfigs as _;
 use bevy_ecs::system::{Res, ResMut};
-use bevy_log::error;
+use bevy_log::{error, warn_once};
 #[cfg(feature = "bevy_render")]
 use bevy_render::{RenderApp, RenderStartup};
 use bevy_tasks::{futures_lite::StreamExt, IoTaskPool};
@@ -34,6 +34,7 @@ use core::{
     net::{IpAddr, Ipv4Addr},
     pin::Pin,
     task::{Context, Poll},
+    time::Duration,
 };
 use http_body_util::{BodyExt as _, Full, LengthLimitError, Limited};
 use hyper::{
@@ -113,7 +114,11 @@ type RequestCheck = Arc<dyn Fn(&Parts) -> Result<(), StatusCode> + Send + Sync>;
 struct RequestRules {
     check: Option<RequestCheck>,
     max_size: Option<usize>,
+    max_connections: Option<usize>,
 }
+
+/// The time until the next try after a connection could not be accepted.
+const ACCEPT_PAUSE: Duration = Duration::from_millis(100);
 
 /// Add this plugin to your [`App`] to allow remote connections over HTTP to inspect and modify entities.
 /// It requires the [`RemotePlugin`](super::RemotePlugin).
@@ -229,6 +234,12 @@ impl RemoteHttpPlugin {
         self.rules.max_size = Some(bytes);
         self
     }
+    /// Close new connections at once while `count` others are open. There is no limit by default.
+    #[must_use]
+    pub fn with_max_connections(mut self, count: usize) -> Self {
+        self.rules.max_connections = Some(count);
+        self
+    }
     /// Set the extra headers that the response will include.
     ///
     /// ////// /// # Example
@@ -329,8 +340,8 @@ async fn server_main(
     methods: RemoteMethods,
     headers: Headers,
     rules: RequestRules,
-) -> AnyhowResult<()> {
-    listen(listener, &request_sender, &methods, &headers, &rules).await
+) {
+    listen(listener, &request_sender, &methods, &headers, &rules).await;
 }
 
 async fn listen(
@@ -339,10 +350,23 @@ async fn listen(
     methods: &RemoteMethods,
     headers: &Headers,
     rules: &RequestRules,
-) -> AnyhowResult<()> {
+) {
+    let open = Arc::new(());
     loop {
-        let (client, _) = listener.accept().await?;
+        let client = match listener.accept().await {
+            Ok((client, _)) => client,
+            Err(error) => {
+                warn_once!("The remote server cannot accept a connection: {error}");
+                Timer::after(ACCEPT_PAUSE).await;
+                continue;
+            }
+        };
+        let count = Arc::strong_count(&open) - 1;
+        if rules.max_connections.is_some_and(|max| count >= max) {
+            continue;
+        }
 
+        let open = Arc::clone(&open);
         let request_sender = request_sender.clone();
         let methods = methods.clone();
         let headers = headers.clone();
@@ -350,6 +374,7 @@ async fn listen(
         IoTaskPool::get()
             .spawn(async move {
                 let _ = handle_client(client, request_sender, methods, headers, rules).await;
+                drop(open);
             })
             .detach();
     }
@@ -604,7 +629,7 @@ mod tests {
     use std::{
         io::{Read, Write},
         thread,
-        time::{Duration, Instant},
+        time::Instant,
     };
 
     fn app(plugin: RemoteHttpPlugin) -> App {
@@ -689,5 +714,37 @@ mod tests {
         assert!(answer.starts_with("HTTP/1.1 413"), "{answer}");
         let answer = send(&mut app, "", "hello");
         assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
+    }
+
+    #[test]
+    fn connections_over_the_limit_are_closed() {
+        let mut app = app(RemoteHttpPlugin::default().with_max_connections(2));
+        let port = port(&app);
+        let connect = || {
+            let stream = TcpStream::connect((DEFAULT_ADDR, port)).unwrap();
+            let limit = Some(Duration::from_millis(500));
+            stream.set_read_timeout(limit).unwrap();
+            stream
+        };
+        let is_open = |mut stream: &TcpStream| {
+            let read = stream.read(&mut [0]);
+            read.is_err_and(|error| {
+                matches!(
+                    error.kind(),
+                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                )
+            })
+        };
+        let first = connect();
+        assert!(is_open(&first));
+        let second = connect();
+        assert!(is_open(&second));
+        assert!(!is_open(&connect()));
+
+        drop(first);
+        thread::sleep(Duration::from_millis(200));
+        let answer = send(&mut app, "", "hello");
+        assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
+        assert!(is_open(&second));
     }
 }
