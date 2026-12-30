@@ -4,12 +4,12 @@ use bevy_scene_document::{mark_scene_saved, SceneHistory};
 
 use super::{
     operations::{run, steps, undo},
-    several::{find, named, open_room, room_app, ROOM},
+    several::{find, named, names, names_below, open_room, room_app, ROOM},
     *,
 };
 use crate::{
     is_document_unsaved,
-    viewport::tests::{hold_handles, release_handles, select_all},
+    viewport::tests::{all_selected, hold_handles, release_handles, select_all},
     CloseDocument, SaveAllDocuments, SaveDocument,
 };
 
@@ -138,6 +138,34 @@ fn an_entity_taken_out_of_the_scene_during_a_drag_is_not_counted() {
     undo(&mut app);
     undo(&mut app);
     assert_eq!(text(&app, room), ROOM);
+}
+
+#[test]
+fn an_entity_that_a_script_despawns_leaves_the_selection() {
+    let (mut app, room) = room_app();
+    let [a, b, c] = named(&app, room, ["A", "B", "C"]);
+    select_all(&mut app, &[a, b, c]);
+    app.world_mut().despawn(b);
+    app.update();
+    app.update();
+    assert_eq!(all_selected(&app), [a, c]);
+    app.world_mut().despawn(c);
+    app.update();
+    app.update();
+    assert_eq!(all_selected(&app), [a]);
+}
+
+#[test]
+fn copies_of_one_list_stay_together() {
+    let (mut app, room) = room_app();
+    let [a, below, c] = named(&app, room, ["A", "Below", "C"]);
+    select_all(&mut app, &[a, below, c]);
+    run::<DuplicateEntity>(&mut app, OperationArgs::new());
+    assert_eq!(
+        names_below(&app, room),
+        ["A", "B", "C", "A2", "C2", "Turned"]
+    );
+    assert_eq!(names(&app, all_selected(&app)), ["A2", "C2", "Below2"]);
 }
 
 #[test]

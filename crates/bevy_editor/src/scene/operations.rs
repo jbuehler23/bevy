@@ -486,7 +486,9 @@ pub(super) fn follow_history(
         }
     }
     let is_gone = |world: &World, entity: Entity| {
-        world.get::<SceneNode>(entity).is_some() && scene_root(world, entity).is_none()
+        world.get_entity(entity).map_or(true, |found| {
+            found.contains::<SceneNode>() && scene_root(world, entity).is_none()
+        })
     };
     if selected_entities(world).any(|entity| is_gone(world, entity)) {
         commands.queue(move |world: &mut World| {
@@ -637,23 +639,22 @@ impl Operation for DuplicateEntity {
 
 /// Copies `entities` and places the copies of those in one list together behind the last of them.
 fn duplicate(world: &mut World, entities: &[Entity]) -> Result<Vec<Entity>, String> {
-    let list_of = |world: &World, entity: Entity| {
-        let parent = world.get::<ChildOf>(entity)?.parent();
-        Some((parent, world.get::<InSceneList>(entity)?.0))
-    };
+    let mut lists = Vec::<((Entity, usize), Vec<Entity>)>::new();
+    for entity in entities {
+        let place = scene_place(world, *entity).ok_or(NO_ENTITY)?;
+        let list = (place.parent, place.list);
+        match lists.iter_mut().find(|(known, _)| *known == list) {
+            Some((_, together)) => together.push(*entity),
+            None => lists.push((list, Vec::from([*entity]))),
+        }
+    }
     let mut copies = Vec::with_capacity(entities.len());
-    let mut open = entities;
-    while let Some(first) = open.first() {
-        let list = list_of(world, *first).ok_or(NO_ENTITY)?;
-        let count = open
-            .iter()
-            .take_while(|entity| list_of(world, **entity) == Some(list))
-            .count();
-        let (together, others) = open.split_at(count);
-        let last = scene_place(world, together[count - 1]).ok_or(NO_ENTITY)?;
+    for (_, together) in lists {
+        let last = together.last().and_then(|last| scene_place(world, *last));
+        let last = last.ok_or(NO_ENTITY)?;
         for (index, entity) in together.iter().enumerate() {
             let copy = duplicate_scene_entity(world, *entity).ok_or(NO_ENTITY)?;
-            if count > 1 {
+            if together.len() > 1 {
                 let place = ScenePlace {
                     index: last.index + 1 + index,
                     ..last
@@ -662,7 +663,6 @@ fn duplicate(world: &mut World, entities: &[Entity]) -> Result<Vec<Entity>, Stri
             }
             copies.push(copy);
         }
-        open = others;
     }
     Ok(copies)
 }
