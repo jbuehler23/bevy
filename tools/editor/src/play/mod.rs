@@ -131,8 +131,8 @@ impl Operation for PlayGame {
             match Launch::new(world) {
                 Ok(launch) => {
                     let mut play = world.resource_mut::<Play>();
-                    if let Some(note) = launch.note {
-                        play.output.note(note);
+                    for note in &launch.notes {
+                        play.output.note(note.clone());
                     }
                     play.launch = Some(launch);
                     play.state = PlayState::Building;

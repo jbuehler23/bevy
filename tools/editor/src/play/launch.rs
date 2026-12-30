@@ -1,8 +1,14 @@
 //! Puts what the game starts with into a folder of its own.
 
-use bevy::prelude::*;
+use bevy::{
+    asset::AssetPath,
+    editor::scene_document::{included_scenes, spawn_scene_text},
+    platform::collections::HashSet,
+    prelude::*,
+};
 use std::{
-    fs, io,
+    fs::{self, File},
+    io,
     path::{Path, PathBuf},
     process,
     sync::atomic::{AtomicU32, Ordering},
@@ -17,6 +23,8 @@ use crate::{
 };
 
 const FOLDER: &str = "play-";
+const SCENES: &str = "scenes";
+const LOCK: &str = "lock";
 /// Folders older than this were left behind by an editor that crashed.
 const OLD: Duration = Duration::from_hours(24);
 
@@ -27,7 +35,7 @@ pub struct Launch {
     /// Whether [`LaunchFolder::scenes`] holds scenes.
     pub has_scenes: bool,
     /// What the user should know about it.
-    pub note: Option<&'static str>,
+    pub notes: Vec<String>,
     pub folder: LaunchFolder,
 }
 
@@ -37,15 +45,15 @@ impl Launch {
         let project = world.resource::<Project>().clone();
         let settings = world.resource::<PlaySettings>().of(&project.folder);
         let active = active_scene(world);
-        let edited = edited_scenes(world)?;
-        let mut note = None;
+        let edited = edited_scenes(world);
+        let mut notes = Vec::new();
         let scene = match (settings.start, active) {
             (PlayStart::OpenScene, Some(scene)) => Some(match world.get::<SceneFile>(scene) {
                 Some(file) => file.path.clone(),
                 None => free_name(&project.assets(), &edited),
             }),
             (PlayStart::OpenScene, None) => {
-                note = Some("No scene is open, so the game starts by itself");
+                notes.push("No scene is open, so the game starts by itself".to_owned());
                 None
             }
             (PlayStart::StartScene, _) => {
@@ -61,6 +69,13 @@ impl Launch {
             }
             (PlayStart::Game, _) => None,
         };
+        if let Some(path) = &scene {
+            check_path(path)?;
+        }
+        let used = match edited.iter().all(|scene| scene.text.is_ok()) {
+            true => HashSet::default(),
+            false => used_scenes(world, scene.as_deref(), &edited),
+        };
         let failed = |error: io::Error| {
             Problem::new("The scenes to play cannot be copied", error.to_string())
         };
@@ -74,18 +89,72 @@ impl Launch {
                 }
                 None => continue,
             };
+            let text = match edited.text {
+                Ok(text) => text,
+                Err(problem) if used.contains(&path) => return Err(problem),
+                Err(problem) => {
+                    notes.push(format!(
+                        "{}, so the game reads {path} as it was saved: {}",
+                        problem.message, problem.details
+                    ));
+                    continue;
+                }
+            };
             let file = folder.scenes().join(path);
             fs::create_dir_all(file.parent().unwrap_or(Path::new(""))).map_err(failed)?;
-            fs::write(file, edited.text).map_err(failed)?;
+            fs::write(file, text).map_err(failed)?;
             has_scenes = true;
         }
         Ok(Self {
             scene,
             has_scenes,
-            note,
+            notes,
             folder,
         })
     }
+}
+
+/// The game loads the scene by its path, in which some letters have a meaning.
+fn check_path(path: &str) -> Result<(), Problem> {
+    let is_plain =
+        AssetPath::try_parse(path).is_ok_and(|parsed| parsed.path().to_str() == Some(path));
+    if is_plain {
+        return Ok(());
+    }
+    let details = "Its path cannot be loaded as an asset. Save it with a name without # and ://";
+    Err(Problem::new(format!("{path} cannot be played"), details))
+}
+
+/// The paths of `scene` and of all the scenes it includes, as they are in the editor.
+fn used_scenes(world: &World, scene: Option<&str>, edited: &[EditedScene]) -> HashSet<String> {
+    let assets = world.resource::<Project>().assets();
+    let mut used = HashSet::default();
+    let mut waiting = scene.map(str::to_owned).into_iter().collect::<Vec<_>>();
+    while let Some(path) = waiting.pop() {
+        if used.contains(&path) {
+            continue;
+        }
+        let open = edited.iter().find(|open| match &open.path {
+            Some(open) => *open == path,
+            None => Some(&*path) == scene && active_scene(world) == Some(open.scene),
+        });
+        let included = match open {
+            Some(open) => included_scenes(world, open.scene),
+            None => {
+                let mut read = World::new();
+                let text = fs::read_to_string(assets.join(&path)).unwrap_or_default();
+                let root = spawn_scene_text(&mut read, &text);
+                root.map_or_else(|_| Vec::new(), |root| included_scenes(&read, root))
+            }
+        };
+        let included = included.iter().filter_map(|path| {
+            let path = AssetPath::try_parse(path).ok()?;
+            Some(path.path().to_str()?.to_owned())
+        });
+        waiting.extend(included);
+        used.insert(path);
+    }
+    used
 }
 
 /// A path for a scene without a file that hides no file of the project.
@@ -101,27 +170,36 @@ fn free_name(assets: &Path, edited: &[EditedScene]) -> String {
 }
 
 /// A folder outside of the project's assets that is removed when it is dropped.
-pub struct LaunchFolder(PathBuf);
+pub struct LaunchFolder {
+    folder: PathBuf,
+    /// Is locked while the folder is in use.
+    lock: Option<File>,
+}
 
 impl LaunchFolder {
     fn new(project: &Project) -> io::Result<Self> {
         static COUNT: AtomicU32 = AtomicU32::new(0);
         let number = COUNT.fetch_add(1, Ordering::Relaxed);
         let name = format!("{FOLDER}{}-{number}", process::id());
-        let folder = Self(project.editor_files().join(name));
-        let _ = fs::remove_dir_all(&folder.0);
-        fs::create_dir_all(folder.scenes())?;
-        Ok(folder)
+        let folder = project.editor_files().join(name);
+        let _ = fs::remove_dir_all(&folder);
+        fs::create_dir_all(folder.join(SCENES))?;
+        let lock = File::create(folder.join(LOCK))?;
+        let _ = lock.try_lock();
+        Ok(Self {
+            folder,
+            lock: Some(lock),
+        })
     }
 
     /// The folder with the scenes, at their asset paths.
     pub fn scenes(&self) -> PathBuf {
-        self.0.join("scenes")
+        self.folder.join(SCENES)
     }
 
     /// Copies `program`, so that a later build can replace it while it runs.
     pub fn keep(&self, program: &Path) -> io::Result<PathBuf> {
-        let kept = self.0.join(program.file_name().unwrap_or_default());
+        let kept = self.folder.join(program.file_name().unwrap_or_default());
         if cfg!(windows) || fs::hard_link(program, &kept).is_err() {
             fs::copy(program, &kept)?;
         }
@@ -131,20 +209,31 @@ impl LaunchFolder {
 
 impl Drop for LaunchFolder {
     fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
+        self.lock = None;
+        let _ = fs::remove_dir_all(&self.folder);
     }
+}
+
+/// Removes a folder of [`LaunchFolder`] with what the editor wrote into it.
+fn remove_folder(folder: &Path) {
+    let _ = fs::remove_dir_all(folder.join(SCENES));
+    let _ = fs::remove_file(folder.join(LOCK));
+    let _ = fs::remove_dir(folder);
 }
 
 /// Removes the folders of editors that crashed.
 pub fn remove_old_folders(project: Res<Project>) {
     let folders = fs::read_dir(project.editor_files());
     for folder in folders.into_iter().flatten().flatten() {
-        let changed = folder.metadata().and_then(|folder| folder.modified());
+        if !folder.file_name().to_string_lossy().starts_with(FOLDER) {
+            continue;
+        }
+        let folder = folder.path();
+        let changed = fs::metadata(&folder).and_then(|folder| folder.modified());
         let age = changed.ok().and_then(|changed| changed.elapsed().ok());
-        if folder.file_name().to_string_lossy().starts_with(FOLDER)
-            && age.is_some_and(|age| age > OLD)
-        {
-            let _ = fs::remove_dir_all(folder.path());
+        let is_in_use = File::open(folder.join(LOCK)).is_ok_and(|lock| lock.try_lock().is_err());
+        if age.is_some_and(|age| age > OLD) && !is_in_use {
+            remove_folder(&folder);
         }
     }
 }

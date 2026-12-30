@@ -2,7 +2,10 @@ use alloc::collections::BTreeMap;
 use bevy::{
     editor::{
         activate_document,
-        scene_document::{edit_component, edit_scene, SceneEdit, SceneHistory},
+        scene_document::{
+            children_list, edit_component, edit_scene, paste_scene_text, SceneEdit, SceneHistory,
+            ScenePlace,
+        },
         EditorDocuments, SaveDocument,
     },
     input_focus::InputFocus,
@@ -239,10 +242,9 @@ impl Editor {
     }
 }
 
-/// Whether a process of the group that `leader` leads, or `leader` itself, runs.
-fn runs(leader: u32) -> bool {
+fn runs(process: u32) -> bool {
     let status = Command::new("kill")
-        .args(["-0", "--", &format!("-{leader}")])
+        .args(["-0", &process.to_string()])
         .stderr(Stdio::null())
         .status();
     status.unwrap().success()
@@ -566,4 +568,61 @@ fn a_saved_scene_is_read_from_its_file() {
     editor.play();
     editor.wait_for(PlayState::Stopped);
     assert!(editor.line("room.bsn =").unwrap().contains("3.5"));
+}
+
+#[test]
+fn a_scene_whose_name_is_not_an_asset_path_is_a_problem() {
+    let mut editor = editor_with("end", |folder| {
+        folder.write("game/assets/room#2.bsn", "#Room\nTransform\n");
+    });
+    editor.open("room#2.bsn");
+    let problem = Launch::new(editor.app.world_mut()).err().unwrap();
+    assert_eq!(problem.message, "room#2.bsn cannot be played");
+}
+
+#[test]
+fn a_scene_that_cannot_be_written_blocks_only_the_games_that_use_it() {
+    let mut editor = editor("end");
+    let lamp = editor.open("parts/lamp.bsn");
+    editor.move_to(lamp, 2.0);
+    let world = editor.app.world_mut();
+    let mut parent = lamp;
+    for _ in 0..50 {
+        let list = children_list(world, parent).unwrap();
+        let place = ScenePlace {
+            parent,
+            list,
+            index: 0,
+        };
+        parent = paste_scene_text(world, "#Deep", place).unwrap();
+    }
+
+    editor.open("room.bsn");
+    let problem = Launch::new(editor.app.world_mut()).err().unwrap();
+    assert_eq!(problem.message, "lamp.bsn cannot be played");
+
+    editor
+        .folder
+        .write("game/assets/hall.bsn", "#Hall\nTransform\n");
+    editor.open("hall.bsn");
+    let launch = Launch::new(editor.app.world_mut()).unwrap();
+    assert_eq!(launch.scene.as_deref(), Some("hall.bsn"));
+    assert!(launch.notes[0].contains("lamp.bsn"));
+}
+
+#[test]
+fn only_folders_that_no_editor_uses_are_removed() {
+    let mut editor = editor("end");
+    let launch = Launch::new(editor.app.world_mut()).unwrap();
+    let left = editor.project.editor_files().join("play-1-0");
+    fs::create_dir_all(left.join("scenes")).unwrap();
+    let old = std::time::SystemTime::now() - Duration::from_hours(48);
+    for folder in editor.launch_folders() {
+        let folder = fs::File::open(folder).unwrap();
+        folder.set_modified(old).unwrap();
+    }
+    let world = editor.app.world_mut();
+    world.run_system_cached(launch::remove_old_folders).unwrap();
+    assert!(!left.exists());
+    assert!(launch.folder.scenes().exists());
 }

@@ -406,11 +406,12 @@ pub struct EditedScene {
     pub scene: Entity,
     /// The path of its file in the asset folder. A new scene has none.
     pub path: Option<String>,
-    pub text: String,
+    /// The text to write, or why it cannot be played.
+    pub text: Result<String, Problem>,
 }
 
 /// The open scenes with unsaved changes, without a file, or with a file that another program changed.
-pub fn edited_scenes(world: &World) -> Result<Vec<EditedScene>, Problem> {
+pub fn edited_scenes(world: &World) -> Vec<EditedScene> {
     let mut edited = Vec::new();
     for scene in world.resource::<EditorDocuments>().iter() {
         let file = world.get::<SceneFile>(scene);
@@ -424,14 +425,14 @@ pub fn edited_scenes(world: &World) -> Result<Vec<EditedScene>, Problem> {
             let name = world.get::<EditorDocument>(scene).map(|tab| &*tab.name);
             let name = name.unwrap_or(NEW_NAME);
             Problem::new(format!("{name} cannot be played"), details)
-        })?;
+        });
         edited.push(EditedScene {
             scene,
             path: file.map(|file| file.path.clone()),
             text,
         });
     }
-    Ok(edited)
+    edited
 }
 
 fn write_scene(world: &mut World, scene: Entity, path: &str) -> Result<(), Problem> {
