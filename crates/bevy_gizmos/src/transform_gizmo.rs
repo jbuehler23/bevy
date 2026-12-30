@@ -215,6 +215,11 @@ pub struct TransformGizmoState {
 #[derive(SystemSet, Debug, Hash, PartialEq, Eq, Clone)]
 pub struct TransformGizmoSystems;
 
+/// The part of [`TransformGizmoSystems`] that writes the [`Transform`] of the dragged entity, before
+/// [`TransformSystems::Propagate`]. Systems that adjust the result of a drag run between the two.
+#[derive(SystemSet, Debug, Hash, PartialEq, Eq, Clone)]
+pub struct TransformGizmoDragSystems;
+
 /// Marker component for the root entity of the gizmo mesh hierarchy.
 #[derive(Component, Debug, Default, Clone, Copy)]
 pub struct TransformGizmoRoot;
@@ -253,7 +258,9 @@ impl Plugin for TransformGizmoPlugin {
             .add_systems(
                 PostUpdate,
                 (
-                    transform_gizmo_drag.before(TransformSystems::Propagate),
+                    transform_gizmo_drag
+                        .in_set(TransformGizmoDragSystems)
+                        .before(TransformSystems::Propagate),
                     transform_gizmo_hover.after(TransformSystems::Propagate),
                 )
                     .in_set(TransformGizmoSystems),
