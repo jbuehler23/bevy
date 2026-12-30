@@ -8,6 +8,7 @@ use bevy_ecs::{
     relationship::RelationshipTarget,
     resource::Resource,
     system::{Query, SystemParam},
+    world::World,
 };
 
 use crate::details_panel::{ComponentDetails, ComponentKey, FieldEntry};
@@ -22,6 +23,37 @@ pub struct InspectorStandIn(pub Entity);
 #[derive(Component, Debug, Default)]
 #[relationship_target(relationship = InspectorStandIn)]
 pub struct InspectorStandIns(Vec<Entity>);
+
+/// The type paths of the components of an entity that does not hold them itself, such as one of a file
+/// a tool edits. The app does not need to have the types.
+///
+/// The entity tree reads the icon and the visibility of such an entity from these and from its
+/// [`InspectorStandIn`]. A click on its eye sends a
+/// [`VisibilityEdit`](crate::entity_tree::VisibilityEdit) that an observer has to apply.
+#[derive(Component, Clone, Debug, Default, PartialEq, Eq)]
+pub struct InspectorComponents(pub Vec<String>);
+
+impl InspectorComponents {
+    /// Whether the component with this type path is one of them.
+    pub fn contains(&self, type_path: &str) -> bool {
+        self.0.iter().any(|component| component == type_path)
+    }
+}
+
+/// The entity that has the components of `entity`: its stand-in if it has [`InspectorComponents`], or
+/// else `entity` itself.
+pub(crate) fn shown_as(world: &World, entity: Entity) -> Entity {
+    let Ok(described) = world.get_entity(entity) else {
+        return entity;
+    };
+    if !described.contains::<InspectorComponents>() {
+        return entity;
+    }
+    described
+        .get::<InspectorStandIns>()
+        .and_then(|stand_ins| stand_ins.iter().next())
+        .unwrap_or(entity)
+}
 
 /// Finds the entity that stands for another one, and the other way around.
 #[derive(SystemParam)]

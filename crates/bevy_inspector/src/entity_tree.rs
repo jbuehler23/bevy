@@ -7,7 +7,9 @@ use alloc::{
 };
 use core::{cmp::Ordering, mem};
 
-use bevy_app::Propagate;
+use accesskit::Role;
+use bevy_a11y::AccessibilityNode;
+use bevy_asset::AssetServer;
 use bevy_camera::visibility::Visibility;
 use bevy_dev_tools::inspection::label_resolution::{
     resolve_label, ComponentLabelData, LabelDefinitionPriority, LabelResolutionRegistry,
@@ -28,17 +30,14 @@ use bevy_ecs::{
     world::World,
 };
 use bevy_feathers::{
-    constants::{fonts, size},
     containers::{subpane, subpane_body, subpane_header},
     controls::{
-        FeathersTextInput, FeathersTextInputContainer, FeathersTreeItem, FeathersTreeItemChildren,
-        FeathersTreeItemHeader, FeathersTreeItemToggle, FeathersTreeView,
+        FeathersTextInput, FeathersTreeHeading, FeathersTreeItem, FeathersTreeItemChildren,
+        FeathersTreeItemDimmed, FeathersTreeItemHeader, FeathersTreeItemShaded,
+        FeathersTreeItemToggle, FeathersTreeView,
     },
-    display::{caption, icon},
-    font_styles::InheritableFont,
-    theme::{
-        SurfaceLevel, ThemeBackgroundColor, ThemeContext, ThemeTextColor, ThemeToken, ThemedText,
-    },
+    display::{caption, icon, SvgIcon, ThemedIcon},
+    theme::{ThemeBackgroundColor, ThemeTextColor, ThemedText},
     tokens,
 };
 use bevy_fuzzy::{segments, FuzzyPattern};
@@ -49,31 +48,35 @@ use bevy_platform::collections::{HashMap, HashSet};
 use bevy_reflect::{prelude::ReflectDefault, Reflect};
 use bevy_scene::{bsn, bsn_list, on, Scene, WorldSceneExt};
 use bevy_text::{
-    EditableText, FontSource, FontWeight, LineBreak, Placeholder, TextEdit, TextEditChange,
-    TextFont, TextLayout, TextSpan,
+    EditableText, LineBreak, Placeholder, TextEdit, TextEditChange, TextLayout, TextSpan,
 };
 use bevy_ui::{
-    percent, px, widget::Text, BorderRadius, ComputedNode, Display, Expanded, Node, Overflow,
-    PositionType, ScrollIntoView, Selected, UiRect, Val,
+    percent, prelude::AccessibleLabel, px, widget::Text, BorderRadius, ComputedNode, Display,
+    Expanded, Node, Overflow, PositionType, ScrollIntoView, Selected, UiRect, Val,
 };
 use bevy_ui_widgets::{
-    tree_view_expand_self_update, AlsoSelectedTreeItems, SelectedTreeItem, TreeItem,
+    tree_view_expand_self_update, AlsoSelectedTreeItems, SelectedTreeItem, Tooltip, TreeItem,
     TreeItemChildren, TreeItemExpandChange, TreeSelectionChange, TreeSelectionExtend,
     TreeSelectionMode, TreeView, ValueChange,
 };
 use bevy_utils::DebugName;
 
 use crate::{
-    icons, InspectableEntity, InspectorAlsoSelected, InspectorSelection, InspectorSource,
-    InspectorSources, InspectorTreeRoots, PanelSync,
+    component_icons::EntityIcons, icons, list_helpers::filter_field, stand_in::shown_as,
+    ComponentIcons, InspectableEntity, InspectorAlsoSelected, InspectorComponents,
+    InspectorSelection, InspectorSource, InspectorSources, InspectorTreeRoots, PanelSync,
 };
 
 /// The name of the context menu on the rows of the local world. The operations in it get the entity of
 /// the row as the argument `entity`.
 pub const ENTITY_CONTEXT_MENU: &str = "inspector.entity";
 
-/// The minimum height of a row's header line, in logical pixels.
-const ROW_HEIGHT: f32 = 21.0;
+/// The gap between the rows at the top of the tree, in logical pixels.
+const TOP_ROW_GAP: f32 = 6.0;
+/// The gap between the rows below another one, in logical pixels.
+const ROW_GAP: f32 = 2.0;
+/// The width and height of the icon of a row, in logical pixels.
+const ICON_SIZE: f32 = 15.0;
 /// The width of an [`InspectorTreeGuide`], in logical pixels.
 const GUIDE_WIDTH: f32 = 3.0;
 
@@ -147,10 +150,25 @@ pub struct InspectorRowLabel {
 #[reflect(Component, Debug, Default, Clone)]
 pub struct InspectorTreeGuide;
 
-/// The dot shown in place of the disclosure chevron of a row without children.
+/// The dot shown in place of the disclosure chevron of a row at the top that has no children.
 #[derive(Component, Debug, Default, Clone, Copy, Reflect)]
 #[reflect(Component, Debug, Default, Clone)]
 pub struct InspectorLeafDot;
+
+/// The icon of a row, and its asset path. See [`ComponentIcons`].
+#[derive(Component, Debug, Default, Clone, PartialEq, Eq, Reflect)]
+#[reflect(Component, Debug, Default, Clone, PartialEq)]
+pub struct InspectorRowIcon(pub String);
+
+/// Asks to change the [`Visibility`] of an entity with [`InspectorComponents`], when its eye in the
+/// entity tree is clicked.
+#[derive(EntityEvent, Debug, Clone)]
+pub struct VisibilityEdit {
+    /// The entity whose eye was clicked.
+    pub entity: Entity,
+    /// The new value.
+    pub visibility: Visibility,
+}
 
 /// The eye at the end of a row whose entity has a [`Visibility`]. Clicking it hides or shows that
 /// entity.
@@ -247,26 +265,12 @@ pub fn entity_tree_body() -> impl Scene {
             min_height: px(0),
         }
         Children [
-            @FeathersTextInputContainer
-            Node {
-                flex_grow: 0.0,
-                flex_shrink: 0.0,
-                padding: UiRect {
-                    left: px(8.0),
-                },
-            }
-            Propagate::<ThemeContext>(ThemeContext(SurfaceLevel::Base))
-            Children [
-                @icon(icons::FILTER)
-                --
+            @filter_field(bsn! {
                 EntityTreeFilterInput
                 @FeathersTextInput
-                TextFont {
-                    font_size: size::SMALL_FONT,
-                }
                 template(|_| Ok(Placeholder::new("Filter...")))
                 on(inspector_tree_filter_changed)
-            ]
+            })
             --
             EntityTreeFilterNote
             @caption("")
@@ -275,7 +279,9 @@ pub fn entity_tree_body() -> impl Scene {
             }
             --
             InspectorTreeView
-            @FeathersTreeView
+            @FeathersTreeView {
+                @scrollbar_outside: true,
+            }
             Node {
                 flex_grow: 1.0,
                 min_height: px(0),
@@ -628,6 +634,8 @@ struct RowSpawn {
     inspected: Entity,
     source: InspectorSource,
     label: InspectorRowLabel,
+    icon: String,
+    top: bool,
     expandable: bool,
     expanded: bool,
     hidden: bool,
@@ -646,7 +654,7 @@ struct EyeUpdate {
 /// root entities of its source and each populated row's children container against that row's
 /// entity's current children (see [`diff_container`]). Rows that were never expanded are not
 /// diffed. The result records which rows to despawn, which to spawn, which labels to update or
-/// dim, which `expandable` flags to flip, which rows to expand or collapse and which containers to
+/// dim, which icons to change, which `expandable` flags to flip, which rows to expand or collapse and which containers to
 /// reorder. [`apply_sync`] then applies those changes. Expanding a row populates it, so its
 /// children are diffed by the next pass, which runs while the previous one expanded a row or
 /// added a header row.
@@ -663,6 +671,7 @@ struct SyncPlan {
     spawn: Vec<RowSpawn>,
     relabel: Vec<(Entity, InspectorRowLabel)>,
     dim: Vec<(Entity, bool)>,
+    icons: Vec<(Entity, String)>,
     expandable: Vec<(Entity, bool)>,
     eyes: Vec<EyeUpdate>,
     expand: Vec<Entity>,
@@ -757,8 +766,10 @@ fn plan_sync(
             filter.total
         ));
     }
+    let entity_icons = SourceIcons::new(world, &sources);
     let shown = ShownTree {
         sources: &sources,
+        icons: &entity_icons,
         filter,
         expanded: restore.unwrap_or(expanded),
     };
@@ -776,7 +787,7 @@ fn plan_sync(
             .filter(|root| shown.keeps(root))
             .cloned()
             .collect();
-        diff_container(world, &shown, container, &roots, &mut plan);
+        diff_container(world, &shown, container, &roots, true, &mut plan);
     }
 
     for row in rows {
@@ -812,7 +823,7 @@ fn plan_sync(
             continue;
         };
         let expected = shown.children(&row.inspected);
-        diff_container(world, &shown, container, &expected, &mut plan);
+        diff_container(world, &shown, container, &expected, false, &mut plan);
     }
 
     plan
@@ -823,6 +834,28 @@ fn plan_sync(
 struct Sources<'w> {
     inspectable_worlds: Vec<(InspectorSource, &'w World)>,
     priorities: Option<&'w LabelResolutionRegistry>,
+}
+
+/// The icons of the entities in each inspected world.
+struct SourceIcons<'w>(Vec<(InspectorSource, EntityIcons<'w>)>);
+
+impl<'w> SourceIcons<'w> {
+    fn new(world: &'w World, sources: &Sources<'w>) -> Self {
+        let icons = world.get_resource::<ComponentIcons>();
+        let sources = sources.inspectable_worlds.iter();
+        Self(
+            sources
+                .map(|(source, inspected)| (*source, EntityIcons::new(icons, inspected)))
+                .collect(),
+        )
+    }
+
+    fn get(&self, source: InspectorSource, world: &World, entity: Entity) -> &'w str {
+        let mut sources = self.0.iter();
+        sources
+            .find(|(kind, _)| *kind == source)
+            .map_or(icons::EMPTY, |(_, icons)| icons.of_entity(world, entity))
+    }
 }
 
 impl<'w> Sources<'w> {
@@ -966,6 +999,7 @@ impl FilteredTree {
 /// The entity tree to show: the whole hierarchy, or the entities a filter keeps.
 struct ShownTree<'a> {
     sources: &'a Sources<'a>,
+    icons: &'a SourceIcons<'a>,
     filter: Option<&'a FilteredTree>,
     expanded: &'a HashSet<InspectableEntity>,
 }
@@ -1066,12 +1100,13 @@ fn diff_header_container(
 }
 
 /// Diffs one container's rows in `world` against the `expected` inspected entities, recording the
-/// changes into `plan`. See [`SyncPlan`].
+/// changes into `plan`. `top` is whether the rows are at the top of the tree. See [`SyncPlan`].
 fn diff_container(
     world: &World,
     shown: &ShownTree,
     container: Entity,
     expected: &[InspectableEntity],
+    top: bool,
     plan: &mut SyncPlan,
 ) {
     let mut existing: HashMap<InspectableEntity, Entity> = HashMap::new();
@@ -1111,15 +1146,20 @@ fn diff_container(
         let label = shown.label(inspected_world, inspected);
         let hidden = is_hidden(inspected_world, inspected.entity);
         let eye = (inspected.source == InspectorSource::Local)
-            .then(|| inspected_world.get::<Visibility>(inspected.entity))
+            .then(|| own_visibility(inspected_world, inspected.entity))
             .flatten()
             .map(|visibility| *visibility == Visibility::Hidden);
+        let icon = shown
+            .icons
+            .get(inspected.source, inspected_world, inspected.entity);
         let Some(row) = existing.get(inspected).copied() else {
             plan.spawn.push(RowSpawn {
                 container,
                 inspected: inspected.entity,
                 source: inspected.source,
                 label,
+                icon: icon.to_string(),
+                top,
                 expandable,
                 expanded: expandable && shown.expands(inspected),
                 hidden,
@@ -1136,16 +1176,21 @@ fn diff_container(
             });
         }
 
-        if let Some(label_entity) = row_label_entity(world, row) {
-            if world.get::<InspectorRowLabel>(label_entity) != Some(&label) {
-                plan.relabel.push((label_entity, label));
-            }
-            if world
-                .get::<ThemeTextColor>(label_entity)
-                .is_some_and(|color| color.0 != row_label_color(hidden))
-            {
-                plan.dim.push((label_entity, hidden));
-            }
+        if let Some(icon_entity) = row_icon_entity(world, row)
+            && world
+                .get::<InspectorRowIcon>(icon_entity)
+                .is_some_and(|shown| shown.0 != icon)
+        {
+            plan.icons.push((icon_entity, icon.to_string()));
+        }
+
+        if let Some(label_entity) = row_label_entity(world, row)
+            && world.get::<InspectorRowLabel>(label_entity) != Some(&label)
+        {
+            plan.relabel.push((label_entity, label));
+        }
+        if world.get::<FeathersTreeItemDimmed>(row).is_some() != hidden {
+            plan.dim.push((row, hidden));
         }
 
         if world
@@ -1198,18 +1243,18 @@ fn apply_sync(world: &mut World, plan: SyncPlan) -> bool {
         write_label(world, label_entity, label);
     }
 
-    for (label_entity, hidden) in plan.dim {
-        let Ok(mut entity) = world.get_entity_mut(label_entity) else {
+    for (row, hidden) in plan.dim {
+        let Ok(mut row) = world.get_entity_mut(row) else {
             continue;
         };
-        entity.insert(ThemeTextColor(row_label_color(hidden)));
-        if let Some(label) = entity
-            .get::<InspectorRowLabel>()
-            .filter(|label| !label.matched.is_empty())
-            .cloned()
-        {
-            write_label(world, label_entity, label);
-        }
+        match hidden {
+            true => row.insert(FeathersTreeItemDimmed),
+            false => row.remove::<FeathersTreeItemDimmed>(),
+        };
+    }
+
+    for (icon_entity, icon) in plan.icons {
+        show_icon(world, icon_entity, icon);
     }
 
     for update in plan.eyes {
@@ -1225,7 +1270,12 @@ fn apply_sync(world: &mut World, plan: SyncPlan) -> bool {
         if let Some(mut item) = world.get_mut::<TreeItem>(row) {
             item.expandable = expandable;
         }
-        show_leaf_dot(world, row, !expandable);
+        if world.get::<FeathersTreeItemShaded>(row).is_some() {
+            show_leaf_dot(world, row, !expandable);
+        }
+        if expandable {
+            add_guide(world, row);
+        }
     }
 
     for row in plan.collapse {
@@ -1246,7 +1296,7 @@ fn apply_sync(world: &mut World, plan: SyncPlan) -> bool {
             continue;
         }
         if let Some(mut node) = world.get_mut::<Node>(spawn.container) {
-            node.row_gap = px(2);
+            node.row_gap = px(TOP_ROW_GAP);
         }
         let row = match world.spawn_scene(header_row()) {
             Ok(mut row) => {
@@ -1265,7 +1315,12 @@ fn apply_sync(world: &mut World, plan: SyncPlan) -> bool {
                 continue;
             }
         };
-        style_row(world, row, true);
+        if let Some(children) = child_with::<FeathersTreeItemChildren>(world, row)
+            && let Some(mut node) = world.get_mut::<Node>(children)
+        {
+            node.row_gap = px(TOP_ROW_GAP);
+            node.padding.top = px(TOP_ROW_GAP);
+        }
         if let Some(label_entity) = row_label_entity(world, row) {
             let label = InspectorRowLabel {
                 text: spawn.label,
@@ -1279,7 +1334,7 @@ fn apply_sync(world: &mut World, plan: SyncPlan) -> bool {
         if world.get_entity(spawn.container).is_err() {
             continue;
         }
-        let row = match world.spawn_scene(entity_row(spawn.expandable, spawn.hidden)) {
+        let row = match world.spawn_scene(entity_row(spawn.expandable)) {
             Ok(mut row) => {
                 row.insert((
                     InspectorEntityRow {
@@ -1292,6 +1347,12 @@ fn apply_sync(world: &mut World, plan: SyncPlan) -> bool {
                     let args = OperationArgs::new().with("entity", spawn.inspected);
                     row.insert(OperationContextMenu::new(ENTITY_CONTEXT_MENU).with_args(args));
                 }
+                if spawn.top {
+                    row.insert(FeathersTreeItemShaded);
+                }
+                if spawn.hidden {
+                    row.insert(FeathersTreeItemDimmed);
+                }
                 if spawn.expanded {
                     row.insert((InspectorRowPopulated, Expanded));
                     descended = true;
@@ -1303,7 +1364,14 @@ fn apply_sync(world: &mut World, plan: SyncPlan) -> bool {
                 continue;
             }
         };
-        style_row(world, row, spawn.expandable);
+        if spawn.expandable {
+            add_guide(world, row);
+        } else if spawn.top {
+            show_leaf_dot(world, row, true);
+        }
+        if let Some(icon_entity) = row_icon_entity(world, row) {
+            show_icon(world, icon_entity, spawn.icon);
+        }
         if let Some(hidden) = spawn.eye {
             spawn_eye(world, row, spawn.inspected, hidden);
         }
@@ -1524,18 +1592,31 @@ fn header_row() -> impl Scene {
     bsn! {
         @FeathersTreeItem {
             @expandable: true,
-            @label: bsn_list! { @row_label(String::new()) },
+            @label: bsn_list! {
+                @row_label(String::new())
+                ThemeTextColor(tokens::TEXT_DIM)
+            },
         }
+        FeathersTreeHeading
     }
 }
 
-fn entity_row(expandable: bool, hidden: bool) -> impl Scene {
+fn entity_row(expandable: bool) -> impl Scene {
     bsn! {
         @FeathersTreeItem {
             @expandable: {expandable},
             @label: bsn_list! {
+                InspectorRowIcon
+                Node {
+                    width: px(ICON_SIZE),
+                    height: px(ICON_SIZE),
+                    flex_shrink: 0.0,
+                }
+                SvgIcon
+                ThemedIcon
+                Pickable::IGNORE
+                --
                 @row_label(String::new())
-                ThemeTextColor({row_label_color(hidden)})
             },
         }
     }
@@ -1555,40 +1636,58 @@ pub(crate) fn row_label(text: String) -> impl Scene {
     }
 }
 
-/// The text color of the label of a row, dimmed for an entity that is hidden.
-fn row_label_color(hidden: bool) -> ThemeToken {
-    if hidden {
-        tokens::LISTROW_TEXT_DISABLED
-    } else {
-        tokens::LISTROW_TEXT
+fn show_icon(world: &mut World, icon_entity: Entity, icon: String) {
+    let Some(assets) = world.get_resource::<AssetServer>() else {
+        return;
+    };
+    let svg = assets.load(&icon);
+    if let Ok(mut entity) = world.get_entity_mut(icon_entity) {
+        entity.insert((SvgIcon { svg }, InspectorRowIcon(icon)));
     }
 }
 
-/// Fits the header line of `row` to the compact tree layout, and adds the line drawn alongside its
-/// child rows and the dot shown while it has none.
-fn style_row(world: &mut World, row: Entity, expandable: bool) {
-    if let Some(header) = child_with::<FeathersTreeItemHeader>(world, row) {
-        if let Some(mut node) = world.get_mut::<Node>(header) {
-            node.min_height = px(ROW_HEIGHT);
-            node.padding.top = px(3);
-            node.padding.bottom = px(3);
-            node.padding.right = px(3);
-            node.border_radius = BorderRadius::all(px(4));
+/// Adds the line drawn alongside the child rows of `row`, if it has none.
+fn add_guide(world: &mut World, row: Entity) {
+    let Some(children) = child_with::<FeathersTreeItemChildren>(world, row) else {
+        return;
+    };
+    if child_with::<InspectorTreeGuide>(world, children).is_some() {
+        return;
+    }
+    if let Some(mut node) = world.get_mut::<Node>(children) {
+        node.row_gap = px(ROW_GAP);
+        node.padding.top = px(ROW_GAP);
+    }
+    world.spawn((
+        InspectorTreeGuide,
+        Node {
+            position_type: PositionType::Absolute,
+            top: px(ROW_GAP),
+            bottom: px(0),
+            width: px(GUIDE_WIDTH),
+            ..Default::default()
+        },
+        ThemeBackgroundColor(tokens::TREE_GUIDE),
+        Pickable::IGNORE,
+        ChildOf(children),
+    ));
+}
+
+/// Adds or removes the [`InspectorLeafDot`] of `row`.
+fn show_leaf_dot(world: &mut World, row: Entity, show: bool) {
+    let Some(toggle) = child_with::<FeathersTreeItemHeader>(world, row)
+        .and_then(|header| child_with::<FeathersTreeItemToggle>(world, header))
+    else {
+        return;
+    };
+    match (child_with::<InspectorLeafDot>(world, toggle), show) {
+        (Some(dot), false) => {
+            world.entity_mut(dot).despawn();
         }
-        world.entity_mut(header).insert(InheritableFont {
-            font: FontSource::Families(fonts::SANS.into()),
-            font_size: size::SMALL_FONT,
-            weight: FontWeight::NORMAL,
-        });
-        if let Some(toggle) = child_with::<FeathersTreeItemToggle>(world, header) {
+        (None, true) => {
             world.spawn((
                 InspectorLeafDot,
                 Node {
-                    display: if expandable {
-                        Display::None
-                    } else {
-                        Display::Flex
-                    },
                     width: px(4),
                     height: px(4),
                     border_radius: BorderRadius::all(px(2)),
@@ -1599,41 +1698,7 @@ fn style_row(world: &mut World, row: Entity, expandable: bool) {
                 ChildOf(toggle),
             ));
         }
-    }
-    if let Some(children) = child_with::<FeathersTreeItemChildren>(world, row) {
-        if let Some(mut node) = world.get_mut::<Node>(children) {
-            node.row_gap = px(2);
-            node.padding.top = px(2);
-        }
-        world.spawn((
-            InspectorTreeGuide,
-            Node {
-                position_type: PositionType::Absolute,
-                top: px(2),
-                bottom: px(0),
-                width: px(GUIDE_WIDTH),
-                ..Default::default()
-            },
-            ThemeBackgroundColor(tokens::TREE_GUIDE),
-            Pickable::IGNORE,
-            ChildOf(children),
-        ));
-    }
-}
-
-/// Shows or hides the [`InspectorLeafDot`] of `row`.
-fn show_leaf_dot(world: &mut World, row: Entity, show: bool) {
-    let Some(dot) = child_with::<FeathersTreeItemHeader>(world, row)
-        .and_then(|header| child_with::<FeathersTreeItemToggle>(world, header))
-        .and_then(|toggle| child_with::<InspectorLeafDot>(world, toggle))
-    else {
-        return;
-    };
-    let display = if show { Display::Flex } else { Display::None };
-    if let Some(mut node) = world.get_mut::<Node>(dot)
-        && node.display != display
-    {
-        node.display = display;
+        _ => {}
     }
 }
 
@@ -1717,11 +1782,16 @@ fn px_value(val: Val) -> f32 {
     }
 }
 
+/// The [`Visibility`] of `entity`, or of the entity that is shown for it.
+fn own_visibility(world: &World, entity: Entity) -> Option<&Visibility> {
+    world.get::<Visibility>(shown_as(world, entity))
+}
+
 /// Whether `entity` is hidden, by its own [`Visibility`] or by that of an ancestor.
 fn is_hidden(world: &World, entity: Entity) -> bool {
     let mut current = entity;
     loop {
-        match world.get::<Visibility>(current) {
+        match own_visibility(world, current) {
             Some(Visibility::Hidden) => return true,
             Some(Visibility::Visible) => return false,
             _ => {}
@@ -1848,17 +1918,22 @@ fn eye_state(world: &World, row: Entity) -> Option<bool> {
 }
 
 fn eye(hidden: bool) -> impl Scene {
-    let image = if hidden {
-        icons::EYE_CLOSED
-    } else {
-        icons::EYE
+    let (image, label) = match hidden {
+        true => (icons::EYE_CLOSED, "Show"),
+        false => (icons::EYE, "Hide"),
     };
     bsn! {
-        @icon(image)
         Node {
             margin: UiRect::left(Val::Auto),
             flex_shrink: 0.0,
         }
+        AccessibilityNode(accesskit::Node::new(Role::Button))
+        template(move |_| Ok(AccessibleLabel::new(label)))
+        Tooltip
+        Children [
+            @icon(image)
+            Pickable::IGNORE
+        ]
     }
 }
 
@@ -1881,8 +1956,10 @@ fn spawn_eye(world: &mut World, row: Entity, inspected: Entity, hidden: bool) {
 fn toggle_visibility(
     mut click: On<PointerClick>,
     toggles: Query<&InspectorVisibilityToggle>,
+    described: Query<(), With<InspectorComponents>>,
     mut visibilities: Query<&mut Visibility>,
     mut sync: ResMut<EntityTreeSync>,
+    mut commands: Commands,
 ) {
     if click.button != PointerButton::Primary {
         return;
@@ -1891,14 +1968,18 @@ fn toggle_visibility(
     let Ok(toggle) = toggles.get(click.entity) else {
         return;
     };
-    let Ok(mut visibility) = visibilities.get_mut(toggle.inspected) else {
-        return;
+    let visibility = match toggle.hidden {
+        true => Visibility::Inherited,
+        false => Visibility::Hidden,
     };
-    *visibility = if *visibility == Visibility::Hidden {
-        Visibility::Inherited
-    } else {
-        Visibility::Hidden
-    };
+    if described.contains(toggle.inspected) {
+        commands.trigger(VisibilityEdit {
+            entity: toggle.inspected,
+            visibility,
+        });
+    } else if let Ok(mut current) = visibilities.get_mut(toggle.inspected) {
+        *current = visibility;
+    }
     sync.set_dirty();
 }
 
@@ -1967,6 +2048,11 @@ fn has_known_name(world: &World, component_id: ComponentId) -> bool {
 pub(crate) fn row_label_entity(world: &World, row: Entity) -> Option<Entity> {
     let header = child_with::<FeathersTreeItemHeader>(world, row)?;
     child_with::<InspectorRowLabel>(world, header)
+}
+
+fn row_icon_entity(world: &World, row: Entity) -> Option<Entity> {
+    let header = child_with::<FeathersTreeItemHeader>(world, row)?;
+    child_with::<InspectorRowIcon>(world, header)
 }
 
 fn child_with<C: Component>(world: &World, entity: Entity) -> Option<Entity> {
@@ -3110,9 +3196,9 @@ mod tests {
         assert_eq!(drag(&mut app, lamp, lamp, 10.0), None);
     }
 
-    fn label_color(app: &App, entity: Entity) -> ThemeToken {
-        let label = row_label_entity(app.world(), row_of(app, entity)).unwrap();
-        app.world().get::<ThemeTextColor>(label).unwrap().0.clone()
+    fn is_dimmed(app: &App, entity: Entity) -> bool {
+        let row = row_of(app, entity);
+        app.world().get::<FeathersTreeItemDimmed>(row).is_some()
     }
 
     fn eye_of(app: &App, entity: Entity) -> Option<InspectorVisibilityToggle> {
@@ -3262,7 +3348,7 @@ mod tests {
         assert_eq!(app.world().resource::<InspectorSelection>().0, None);
         sync(&mut app);
         assert!(eye_of(&app, entity).is_some_and(|eye| eye.hidden));
-        assert_eq!(label_color(&app, entity), tokens::LISTROW_TEXT_DISABLED);
+        assert!(is_dimmed(&app, entity));
 
         click_eye(&mut app, entity);
         assert_eq!(
@@ -3307,46 +3393,111 @@ mod tests {
         expand(&mut app, hidden);
         sync(&mut app);
 
-        assert_eq!(label_color(&app, hidden), tokens::LISTROW_TEXT_DISABLED);
-        assert_eq!(
-            label_color(&app, under_hidden),
-            tokens::LISTROW_TEXT_DISABLED
-        );
-        assert_eq!(
-            label_color(&app, visible_under_hidden),
-            tokens::LISTROW_TEXT
-        );
-        assert_eq!(label_color(&app, inherited), tokens::LISTROW_TEXT);
-        assert_eq!(label_color(&app, shown), tokens::LISTROW_TEXT);
+        assert!(is_dimmed(&app, hidden));
+        assert!(is_dimmed(&app, under_hidden));
+        assert!(!is_dimmed(&app, visible_under_hidden));
+        assert!(!is_dimmed(&app, inherited));
+        assert!(!is_dimmed(&app, shown));
 
         app.world_mut().entity_mut(shown).insert(Visibility::Hidden);
         sync(&mut app);
-        assert_eq!(label_color(&app, shown), tokens::LISTROW_TEXT_DISABLED);
+        assert!(is_dimmed(&app, shown));
     }
 
     fn leaf_dot_shown(app: &App, entity: Entity) -> bool {
         let world = app.world();
         let header = child_with::<FeathersTreeItemHeader>(world, row_of(app, entity)).unwrap();
         let toggle = child_with::<FeathersTreeItemToggle>(world, header).unwrap();
-        let dot = child_with::<InspectorLeafDot>(world, toggle).unwrap();
-        world.get::<Node>(dot).unwrap().display != Display::None
+        child_with::<InspectorLeafDot>(world, toggle).is_some()
     }
 
     #[test]
-    fn rows_without_children_show_a_dot() {
+    fn rows_without_children_at_the_top_show_a_dot() {
         let (mut app, _) = tree_app();
         let parent = app.world_mut().spawn(Name::new("Parent")).id();
         let leaf = app.world_mut().spawn(Name::new("Leaf")).id();
-        app.world_mut().spawn(ChildOf(parent));
+        let nested = app.world_mut().spawn(ChildOf(parent)).id();
         app.update();
         sync(&mut app);
+        expand(&mut app, parent);
 
         assert!(!leaf_dot_shown(&app, parent));
         assert!(leaf_dot_shown(&app, leaf));
+        assert!(!leaf_dot_shown(&app, nested));
 
-        app.world_mut().spawn(ChildOf(leaf));
+        let child = app.world_mut().spawn(ChildOf(leaf)).id();
         sync(&mut app);
         assert!(!leaf_dot_shown(&app, leaf));
+
+        app.world_mut().entity_mut(child).despawn();
+        sync(&mut app);
+        assert!(leaf_dot_shown(&app, leaf));
+    }
+
+    #[derive(Component, Reflect)]
+    #[reflect(Component)]
+    struct Lamp;
+
+    fn icon_shown(app: &App, entity: Entity) -> &str {
+        let world = app.world();
+        let icon = row_icon_entity(world, row_of(app, entity)).unwrap();
+        &world.get::<InspectorRowIcon>(icon).unwrap().0
+    }
+
+    #[test]
+    fn rows_show_the_icon_of_their_entity() {
+        let (mut app, _) = tree_app();
+        app.register_type::<Lamp>();
+        app.world_mut().resource_mut::<ComponentIcons>().register(
+            <Lamp as bevy_reflect::TypePath>::type_path(),
+            crate::ComponentIcon::new(icons::LIGHT).for_entities(0),
+        );
+        let lamp = app.world_mut().spawn(Lamp).id();
+        let other = app.world_mut().spawn(Name::new("Other")).id();
+        sync(&mut app);
+        assert_eq!(icon_shown(&app, lamp), icons::LIGHT);
+        assert_eq!(icon_shown(&app, other), icons::EMPTY);
+
+        app.world_mut().entity_mut(lamp).remove::<Lamp>();
+        app.world_mut().entity_mut(other).insert(Lamp);
+        sync(&mut app);
+        assert_eq!(icon_shown(&app, lamp), icons::EMPTY);
+        assert_eq!(icon_shown(&app, other), icons::LIGHT);
+    }
+
+    #[test]
+    fn the_eye_of_a_described_entity_asks_for_the_change() {
+        #[derive(Resource, Default)]
+        struct Asked(Vec<(Entity, Visibility)>);
+
+        let (mut app, _) = tree_app();
+        app.init_resource::<Asked>().add_observer(
+            |edit: On<VisibilityEdit>, mut asked: ResMut<Asked>| {
+                asked.0.push((edit.entity, edit.visibility));
+            },
+        );
+        let entity = app.world_mut().spawn(InspectorComponents::default()).id();
+        let stand_in = app
+            .world_mut()
+            .spawn((
+                Visibility::Hidden,
+                InspectorUi,
+                crate::InspectorStandIn(entity),
+            ))
+            .id();
+        sync(&mut app);
+        assert!(is_dimmed(&app, entity));
+        assert!(eye_of(&app, entity).is_some_and(|eye| eye.hidden));
+
+        click_eye(&mut app, entity);
+        assert_eq!(
+            app.world().resource::<Asked>().0,
+            [(entity, Visibility::Inherited)]
+        );
+        assert_eq!(
+            app.world().get::<Visibility>(stand_in),
+            Some(&Visibility::Hidden)
+        );
     }
 
     #[test]

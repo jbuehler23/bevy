@@ -31,6 +31,7 @@
 extern crate alloc;
 
 pub mod column_split;
+mod component_icons;
 #[cfg(feature = "remote")]
 pub mod connection_panel;
 pub mod details_panel;
@@ -94,6 +95,7 @@ use bevy_ui::{Display as NodeDisplay, Node, UiSystems};
 use bevy_ui_widgets::{AlsoSelectedTreeItems, DockSystems, SelectedTreeItem};
 
 use crate::column_split::ColumnSplitPlugin;
+pub use crate::component_icons::{ComponentIcon, ComponentIcons, ComponentIconsAppExt};
 use crate::details_panel::{
     apply_field_edit, record_tick_time, show_selection_count, store_column_splits,
     sync_details_panel, DetailsCollapsed, DetailsColumnSplits, DetailsIndex, DetailsPanelSync,
@@ -122,8 +124,8 @@ use crate::settings::{
     PendingResourceSelection, RecordSettings,
 };
 pub use crate::stand_in::{
-    DetailsGroup, InspectorDetails, InspectorStandIn, InspectorStandIns, InspectorTreeRoots,
-    StandIns,
+    DetailsGroup, InspectorComponents, InspectorDetails, InspectorStandIn, InspectorStandIns,
+    InspectorTreeRoots, StandIns,
 };
 
 /// Where the inspector reads its data from.
@@ -526,6 +528,7 @@ impl Plugin for InspectorPlugin {
         }
 
         icons::embed_icons(app);
+        component_icons::register_built_in_icons(app);
 
         app.add_plugins(bevy_operations::OperationsPlugin)
             .add_observer(operation_menu::show_operation_context_menu)
