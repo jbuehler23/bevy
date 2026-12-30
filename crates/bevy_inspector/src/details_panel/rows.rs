@@ -57,13 +57,14 @@ use super::{
         inspector_field_i64_changed, inspector_field_text_changed, inspector_field_text_entered,
         inspector_field_text_focus_lost, inspector_field_variant_changed,
     },
+    filter::DetailsFilterState,
     items::{spawn_item_buttons, spawn_new_key},
     marks::{spawn_mark, MarkWidget},
     rotation::shown_angle,
     ticks::{UNWRITTEN_BAR, WRITE_BAR_WIDTH},
     walk::join,
-    ComponentDetails, DetailsIndex, FieldAnnotations, FieldEntry, FieldMark, FieldValue,
-    FieldWidget, InspectorAngle, InspectorField, InspectorFieldGroupBody,
+    ComponentDetails, ComponentKey, DetailsIndex, FieldAnnotations, FieldEntry, FieldMark,
+    FieldValue, FieldWidget, InspectorAngle, InspectorField, InspectorFieldGroupBody,
     InspectorFieldGroupToggle, InspectorSegment, CARD_PADDING, CARD_RADIUS, INDENT,
 };
 use crate::{column_split::ColumnSplitLeading, entity_tree::InspectorUi};
@@ -83,12 +84,7 @@ pub(super) fn spawn_fields(
     let mut index = 0;
     while index < entries.len() {
         let entry = &entries[index];
-        let end = index
-            + 1
-            + entries[index + 1..]
-                .iter()
-                .take_while(|child| child.depth > entry.depth)
-                .count();
+        let end = index + 1 + descendants_of(entry, &entries[index + 1..]);
         let indent = entry.depth.saturating_sub(depth);
         if let FieldValue::Rotation(_) = entry.value {
             spawn_rotation_row(world, container, component, entry, indent);
@@ -148,9 +144,20 @@ const AXES: [(&str, ThemeToken); 4] = [
     ("W", tokens::TEXT_INPUT_W_AXIS),
 ];
 
+/// How many of `following`, the rows after `entry`, are inside of it.
+pub(super) fn descendants_of(entry: &FieldEntry, following: &[FieldEntry]) -> usize {
+    let children = following.iter();
+    children
+        .take_while(|child| child.depth > entry.depth)
+        .count()
+}
+
 /// The rows of the axes of `entry` if it is a mathematical vector: a struct of two to four editable numbers
 /// named `x`, `y`, `z` and `w` in that order.
-fn vector_axes<'a>(entry: &FieldEntry, children: &'a [FieldEntry]) -> Option<&'a [FieldEntry]> {
+pub(super) fn vector_axes<'a>(
+    entry: &FieldEntry,
+    children: &'a [FieldEntry],
+) -> Option<&'a [FieldEntry]> {
     let is_axis = |(child, (name, _)): (&FieldEntry, &(&str, ThemeToken))| {
         child.depth == entry.depth + 1
             && child.label.eq_ignore_ascii_case(name)
@@ -297,6 +304,10 @@ fn spawn_rotation_row(
     track_widget(world, component, entry, row, None, Some(row), mark);
 }
 
+/// The component and the path of the struct field that the toggle of a block is for.
+#[derive(Component, Debug, Clone)]
+pub(super) struct FieldBlock(ComponentKey, String);
+
 /// Spawns a block grouping the fields of the struct `entry` under a collapsible header, returning the
 /// body that holds the fields.
 fn spawn_field_group(
@@ -345,7 +356,6 @@ fn spawn_field_group(
         bsn! {
             InspectorUi
             @FeathersDisclosureToggle
-            Checked
             on(inspector_field_group_toggled)
         },
     )?;
@@ -369,9 +379,19 @@ fn spawn_field_group(
             ChildOf(block),
         ))
         .id();
-    world
-        .entity_mut(toggle)
-        .insert(InspectorFieldGroupToggle(body));
+    let block = FieldBlock(component.key.clone(), entry.path.clone());
+    let filter = world.get_resource::<DetailsFilterState>();
+    let is_open = filter.is_none_or(|filter| !filter.is_block_closed(&block.0, &block.1));
+    let mut toggle = world.entity_mut(toggle);
+    toggle.insert((InspectorFieldGroupToggle(body), block));
+    if is_open {
+        toggle.insert(Checked);
+    } else if let Ok(mut body) = world.get_entity_mut(body) {
+        body.insert(Visibility::Hidden);
+        if let Some(mut node) = body.get_mut::<Node>() {
+            node.display = Display::None;
+        }
+    }
     Some(body)
 }
 
@@ -408,13 +428,15 @@ pub(super) fn toggle_on_header_click(
 /// hidden fields out of layout and tab navigation.
 pub(crate) fn inspector_field_group_toggled(
     change: On<ValueChange<bool>>,
-    toggles: Query<&InspectorFieldGroupToggle>,
+    toggles: Query<(&InspectorFieldGroupToggle, &FieldBlock)>,
+    mut filter: ResMut<DetailsFilterState>,
     mut nodes: Query<(&mut Node, &mut Visibility)>,
     mut commands: Commands,
 ) {
-    let Ok(toggle) = toggles.get(change.source) else {
+    let Ok((toggle, block)) = toggles.get(change.source) else {
         return;
     };
+    filter.close_block(&block.0, &block.1, !change.value);
     if change.value {
         commands.entity(change.source).insert(Checked);
     } else {

@@ -4,6 +4,7 @@ mod annotations;
 mod asset;
 mod edit;
 mod entity_section;
+mod filter;
 mod items;
 mod marks;
 mod menu;
@@ -21,6 +22,10 @@ mod tests;
 
 pub use annotations::FieldAnnotations;
 pub use asset::{AssetFieldWidget, InspectorAsset};
+pub(crate) use filter::sync_details_filter_input;
+pub use filter::{
+    inspector_details_filter_changed, DetailsFilter, DetailsFilterInput, DetailsFilterState,
+};
 pub use items::{
     change_described_items, change_items, default_item, AddItem, FieldItem, FieldItems,
     InspectorAddItemButton, InspectorItemMenuButton, InspectorNewKey, ItemChange, ItemEdit,
@@ -60,11 +65,12 @@ use bevy_ecs::{
     reflect::{AppTypeRegistry, ReflectComponent, ReflectResource},
     resource::Resource,
     system::{Query, Res, ResMut},
+    template::template,
     world::World,
 };
 use bevy_feathers::{
     containers::{subpane, subpane_body, subpane_header},
-    controls::{format_number, FeathersScrollbar},
+    controls::{format_number, FeathersScrollbar, FeathersTextInput},
     display::caption,
     theme::ThemedText,
 };
@@ -74,7 +80,8 @@ use bevy_platform::{
     sync::Arc,
 };
 use bevy_reflect::{prelude::ReflectDefault, Reflect};
-use bevy_scene::{bsn, Scene};
+use bevy_scene::{bsn, on, Scene};
+use bevy_text::Placeholder;
 use bevy_ui::{
     percent, px, widget::Text, AlignItems, Display, FlexDirection, Node, Overflow, PositionType,
     UiRect,
@@ -84,8 +91,8 @@ use bevy_utils::prelude::DebugName;
 
 use self::{marks::MarkWidget, walk::read_only};
 use crate::{
-    column_split::ColumnSplit, entity_tree::InspectorUi, InspectableEntity, InspectorAlsoSelected,
-    InspectorSelection, InspectorSource,
+    column_split::ColumnSplit, entity_tree::InspectorUi, list_helpers::filter_field,
+    InspectableEntity, InspectorAlsoSelected, InspectorSelection, InspectorSource,
 };
 
 /// The deepest nesting level whose fields are rendered.
@@ -443,14 +450,13 @@ pub(crate) struct ComponentDetails {
     pub(crate) ticks: Option<ComponentTicks>,
 }
 
-/// The group spawned for one component, whether its fields were spawned, the row count its
-/// collapsed state was decided on, the rows they were spawned for, and the rows currently marked
+/// The group spawned for one component, whether its fields were spawned, the rows they were
+/// spawned for, and the rows currently marked
 /// as written by the app.
 #[derive(Debug, Clone)]
 struct GroupWidget {
     entity: Entity,
     state: CollapseState,
-    judged_rows: usize,
     layout: Vec<RowLayout>,
     header: Option<Entity>,
     ticks: Option<Entity>,
@@ -541,6 +547,7 @@ enum EmptyState {
     Despawned,
     NoComponents,
     NothingShared,
+    NothingMatches,
 }
 
 impl EmptyState {
@@ -550,6 +557,7 @@ impl EmptyState {
             EmptyState::Despawned => "The selected entity no longer exists",
             EmptyState::NoComponents => "The selected entity has no components",
             EmptyState::NothingShared => "The selected entities have no component in common",
+            EmptyState::NothingMatches => "No component or field matches the filter",
         }
     }
 }
@@ -562,6 +570,8 @@ type OtherAngles = HashMap<(ComponentKey, String), Vec<(Entity, DVec3)>>;
 pub struct DetailsIndex {
     fields: HashMap<(ComponentKey, String), FieldWidget>,
     groups: HashMap<ComponentKey, GroupWidget>,
+    /// The row count that the collapsed state of each component was decided on.
+    judged: HashMap<ComponentKey, usize>,
     body: Option<Entity>,
     selection: Option<InspectableEntity>,
     /// The entities that are edited together with `selection`.
@@ -724,6 +734,16 @@ pub fn details_body() -> impl Scene {
             row_gap: px(0),
         }
         Children [
+            @filter_field(bsn! {
+                DetailsFilterInput
+                @FeathersTextInput
+                template(|_| Ok(Placeholder::new("Filter...")))
+                on(inspector_details_filter_changed)
+            })
+            Node {
+                margin: UiRect::bottom(px(6)),
+            }
+            --
             SelectionCountNote
             @caption("")
             Node {
@@ -800,11 +820,13 @@ pub(crate) fn show_selection_count(
     }
 }
 
-/// Observer that records whether a component group is collapsed when its toggle changes.
+/// Observer that records whether a component group is collapsed when its toggle changes. While the
+/// panel is filtered, that is forgotten with the next change of the filter.
 pub fn inspector_details_toggled(
     change: On<ValueChange<bool>>,
     toggles: Query<&InspectorDetailsComponent>,
     mut collapsed: ResMut<DetailsCollapsed>,
+    mut filter: ResMut<DetailsFilterState>,
     mut sync: ResMut<DetailsPanelSync>,
 ) {
     let Ok(component) = toggles.get(change.source) else {
@@ -814,6 +836,11 @@ pub fn inspector_details_toggled(
         true => CollapseState::Expanded,
         false => CollapseState::Collapsed,
     };
-    collapsed.chosen.insert(component.0.clone(), state);
+    match filter.is_active() {
+        true => filter.set_state(&component.0, state),
+        false => {
+            collapsed.chosen.insert(component.0.clone(), state);
+        }
+    }
     sync.set_dirty();
 }

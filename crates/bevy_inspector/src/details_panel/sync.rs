@@ -1,5 +1,7 @@
 //! Keeping the details panel in sync with the selected entity.
 
+use core::mem;
+
 use alloc::{
     borrow::Cow,
     string::{String, ToString},
@@ -48,6 +50,7 @@ use super::{
     annotations::FieldAnnotations,
     edit::same_value,
     entity_section::{is_entity_section, prepend_entity_section},
+    filter::{filter_components, new_query, DetailsFilterState},
     inspector_details_toggled,
     marks::update_mark,
     menu::menu_button,
@@ -92,13 +95,20 @@ pub fn sync_details_panel(world: &mut World) {
     let others = others(world, selection.as_ref());
     let index = world.resource::<DetailsIndex>();
     let selection_changed = index.selection != selection || index.others != others;
-    if !run && !selection_changed {
+    let query = new_query(world);
+    if !run && !selection_changed && query.is_none() {
         return;
     }
 
     let Some(body) = find_body(world) else {
         return;
     };
+    if let Some(query) = query {
+        let components = world.resource_mut::<DetailsFilterState>().apply(query);
+        for component in components {
+            despawn_group(world, &component);
+        }
+    }
 
     let maybe_selected = selection.clone().map(|s| s.entity);
 
@@ -116,7 +126,7 @@ pub fn sync_details_panel(world: &mut World) {
     let mut components = inspect_components(inspected, selection.clone(), local);
     let had_components = !components.is_empty();
     let angles = compare_with(inspected, &others, local, &mut components);
-    let empty = match had_components && components.is_empty() {
+    let mut empty = match had_components && components.is_empty() {
         true => Some(EmptyState::NothingShared),
         false => empty_state(inspected, maybe_selected, &components),
     };
@@ -133,6 +143,17 @@ pub fn sync_details_panel(world: &mut World) {
     {
         prepend_entity_section(inspected, entity, &mut components);
     }
+    let rows = components
+        .iter()
+        .map(|component| (component.key.clone(), component.fields.len()))
+        .collect::<HashMap<_, _>>();
+    let all = world.resource::<DetailsFilterState>().is_active();
+    let all = all.then(|| components.clone());
+    filter_components(world, &mut components);
+    if components.is_empty() && !rows.is_empty() {
+        empty = Some(EmptyState::NothingMatches);
+    }
+    let judged = mem::take(&mut world.resource_mut::<DetailsIndex>().judged);
 
     let index = world.resource::<DetailsIndex>();
     if index.body != Some(body) || index.empty != empty {
@@ -145,21 +166,22 @@ pub fn sync_details_panel(world: &mut World) {
         index.changed.clear();
         index.forget_angles();
     }
-    world
-        .resource_mut::<DetailsIndex>()
-        .set_other_angles(angles);
+    let mut index = world.resource_mut::<DetailsIndex>();
+    index.set_other_angles(angles);
+    if !selection_changed {
+        index.judged = judged;
+    }
+    index
+        .judged
+        .retain(|component, _| rows.contains_key(component));
+    for (component, rows) in rows {
+        index.judged.entry(component).or_insert(rows);
+    }
     let written = maybe_selected
-        .map(|entity| written_by_app(world, entity, &components))
+        .map(|entity| written_by_app(world, entity, all.as_ref().unwrap_or(&components)))
         .unwrap_or_default();
     if !components.is_empty() {
-        sync_groups(
-            world,
-            body,
-            &components,
-            &written,
-            selection_changed,
-            resource,
-        );
+        sync_groups(world, body, &components, &written, resource);
     }
 }
 
@@ -347,45 +369,36 @@ fn reset_body(
 /// Groups of removed components, and groups whose collapsed state or field layout changed, are
 /// respawned or despawned. The remaining groups have their widget values updated in place.
 /// Input focus on a control in a respawned group moves to the same control in the new group.
-/// [`DetailsCollapsed::row_limit`] is checked against the row count a group had when it was first
-/// spawned for the current selection. The groups of a `resource` entity start expanded.
+/// [`DetailsCollapsed::row_limit`] is checked against the row count a component had when it was first
+/// shown for the current selection. The groups of a `resource` entity start expanded.
 fn sync_groups(
     world: &mut World,
     body: Entity,
     components: &[ComponentDetails],
     written: &HashSet<ComponentKey>,
-    selection_changed: bool,
     resource: bool,
 ) {
     let collapsed = world.resource::<DetailsCollapsed>().clone();
-    let state_of = |key: &ComponentKey, rows: usize| match resource {
-        true => collapsed.resource_state(key),
-        false => collapsed.state(key, rows),
-    };
-    let judged: HashMap<ComponentKey, usize> = match selection_changed {
-        true => HashMap::default(),
-        false => world
-            .resource::<DetailsIndex>()
-            .groups
-            .iter()
-            .map(|(key, group)| (key.clone(), group.judged_rows))
-            .collect(),
-    };
-    let rows: HashMap<&ComponentKey, usize> = components
+    let judged = &world.resource::<DetailsIndex>().judged;
+    let filter = world.resource::<DetailsFilterState>();
+    let states: HashMap<&ComponentKey, CollapseState> = components
         .iter()
         .map(|component| {
-            let rows = judged.get(&component.key).copied();
-            (&component.key, rows.unwrap_or(component.fields.len()))
+            let key = &component.key;
+            let rows = judged.get(key).copied();
+            let state = match (filter.is_active(), resource) {
+                (true, _) => filter.state(key),
+                (false, true) => collapsed.resource_state(key),
+                (false, false) => collapsed.state(key, rows.unwrap_or(component.fields.len())),
+            };
+            (key, state)
         })
         .collect();
     let stale: Vec<ComponentKey> = world
         .resource::<DetailsIndex>()
         .groups
         .iter()
-        .filter(|(key, group)| {
-            rows.get(key)
-                .is_none_or(|&rows| group.state != state_of(key, rows))
-        })
+        .filter(|(key, group)| states.get(key) != Some(&group.state))
         .map(|(key, _)| key.clone())
         .collect();
 
@@ -411,9 +424,7 @@ fn sync_groups(
                 };
                 let component = with_shown_angles(world, component);
                 despawn_group(world, &component.key);
-                let rows = rows[&component.key];
-                let state = state_of(&component.key, rows);
-                spawn_group(world, body, &component, state, rows);
+                spawn_group(world, body, &component, states[&component.key]);
                 reordered = true;
                 rows_of(world, &component.key, &paths)
             }
@@ -685,13 +696,12 @@ fn order_groups(world: &mut World, body: Entity, components: &[ComponentDetails]
 }
 
 /// Spawns the group of `component` at the end of the panel body, with its field rows if `state`
-/// is expanded. `judged_rows` is the row count the row limit was checked against.
+/// is expanded.
 fn spawn_group(
     world: &mut World,
     body: Entity,
     component: &ComponentDetails,
     state: CollapseState,
-    judged_rows: usize,
 ) {
     let expanded = state.is_expanded();
     let icon = world
@@ -716,7 +726,6 @@ fn spawn_group(
         GroupWidget {
             entity: group,
             state,
-            judged_rows,
             layout: component.fields.iter().map(RowLayout::new).collect(),
             header,
             ticks,

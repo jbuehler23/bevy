@@ -58,6 +58,7 @@ mod asset;
 mod described;
 mod edit;
 mod entity_section;
+mod filter;
 mod items;
 mod menu;
 mod replaced;

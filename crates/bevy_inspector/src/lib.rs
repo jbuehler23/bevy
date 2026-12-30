@@ -98,8 +98,9 @@ use crate::column_split::ColumnSplitPlugin;
 pub use crate::component_icons::{ComponentIcon, ComponentIcons, ComponentIconsAppExt};
 use crate::details_panel::{
     apply_field_edit, apply_item_edit, record_tick_time, show_selection_count, store_column_splits,
-    sync_details_panel, DetailsCollapsed, DetailsColumnSplits, DetailsIndex, DetailsPanelSync,
-    InspectorDetailsBody, InspectorHiddenComponents, TickLog,
+    sync_details_filter_input, sync_details_panel, DetailsCollapsed, DetailsColumnSplits,
+    DetailsFilter, DetailsFilterState, DetailsIndex, DetailsPanelSync, InspectorDetailsBody,
+    InspectorHiddenComponents, TickLog,
 };
 use crate::entity_tree::{
     reveal_in_tree, sync_entity_tree, sync_entity_tree_filter_input, update_tree_guides,
@@ -564,6 +565,8 @@ impl Plugin for InspectorPlugin {
             .init_resource::<DetailsIndex>()
             .init_resource::<DetailsCollapsed>()
             .init_resource::<DetailsColumnSplits>()
+            .init_resource::<DetailsFilter>()
+            .init_resource::<DetailsFilterState>()
             .init_resource::<DetailsPanelSync>()
             .init_resource::<InspectorHiddenComponents>()
             .init_resource::<TickLog>()
@@ -626,7 +629,11 @@ impl Plugin for InspectorPlugin {
             )
             .add_systems(
                 PostUpdate,
-                (sync_entity_tree_filter_input, sync_resource_filter_input)
+                (
+                    sync_entity_tree_filter_input,
+                    sync_resource_filter_input,
+                    sync_details_filter_input,
+                )
                     .chain()
                     .after(DockSystems::Panels)
                     .before(EditableTextSystems)
