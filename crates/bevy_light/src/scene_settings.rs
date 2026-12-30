@@ -12,7 +12,8 @@ use bevy_ecs::{
 use bevy_reflect::prelude::*;
 
 use crate::{
-    directional_light::validate_shadow_map_size, DirectionalLightShadowMap, SimulationLightSystems,
+    directional_light::validate_shadow_map_size, DirectionalLightShadowMap, GlobalAmbientLight,
+    SimulationLightSystems,
 };
 
 /// What a scene looks like as a whole. Put it on the root entity of the scene.
@@ -20,7 +21,8 @@ use crate::{
 /// Each value that is set takes the place of a resource while the entity exists, see
 /// [`SceneSettingPlugin`]. A value that is `None` leaves the resource as the app has it.
 ///
-/// Cameras can still have values of their own, with an [`Exposure`] component or with
+/// Cameras can still have values of their own, with an [`Exposure`] or an
+/// [`AmbientLight`](crate::AmbientLight) component or with
 /// [`ClearColorConfig::Custom`](bevy_camera::ClearColorConfig::Custom).
 #[derive(Component, Clone, Debug, Default, PartialEq, Reflect)]
 #[reflect(Component, Default, Clone, Debug, PartialEq)]
@@ -29,6 +31,8 @@ pub struct SceneRenderSettings {
     pub exposure: Option<Exposure>,
     /// The [`ClearColor`].
     pub clear_color: Option<ClearColor>,
+    /// The [`GlobalAmbientLight`].
+    pub ambient_light: Option<GlobalAmbientLight>,
     /// The [`DirectionalLightShadowMap`]. Its size is rounded up to a power of two and is at most
     /// [`MAX_SHADOW_MAP_SIZE`](Self::MAX_SHADOW_MAP_SIZE).
     pub directional_light_shadow_map: Option<DirectionalLightShadowMap>,
@@ -57,6 +61,9 @@ impl Plugin for SceneRenderSettingsPlugin {
                 settings.exposure.map(GlobalExposure)
             }),
             SceneSettingPlugin::new(|settings: &SceneRenderSettings| settings.clear_color.clone()),
+            SceneSettingPlugin::new(|settings: &SceneRenderSettings| {
+                settings.ambient_light.clone()
+            }),
             SceneSettingPlugin::new(SceneRenderSettings::shadow_map),
         ))
         .configure_sets(
@@ -264,6 +271,7 @@ mod tests {
         app.add_plugins(SceneRenderSettingsPlugin)
             .insert_resource(GlobalExposure(Exposure { ev100: 5.0 }))
             .insert_resource(ClearColor(Color::BLACK))
+            .insert_resource(GlobalAmbientLight::NONE)
             .insert_resource(DirectionalLightShadowMap { size: 512 });
         app.update();
         app
@@ -310,6 +318,7 @@ mod tests {
         let all = SceneRenderSettings {
             exposure: Some(Exposure { ev100: 1.0 }),
             clear_color: Some(ClearColor(Color::WHITE)),
+            ambient_light: None,
             directional_light_shadow_map: Some(DirectionalLightShadowMap { size: 1024 }),
         };
         let scene = app.world_mut().spawn(all.clone()).id();
@@ -323,6 +332,30 @@ mod tests {
         assert_eq!(shown(&mut app), (1.0, Color::WHITE, 1024));
         app.world_mut().despawn(scene);
         assert_eq!(shown(&mut app), (5.0, Color::BLACK, 512));
+    }
+
+    #[test]
+    fn a_scene_replaces_the_whole_ambient_light_of_the_app() {
+        let mut app = app();
+        let ambient_light = GlobalAmbientLight {
+            color: Color::srgb(0.5, 0.6, 1.0),
+            brightness: 300.0,
+            affects_lightmapped_meshes: false,
+        };
+        let scene = app
+            .world_mut()
+            .spawn(SceneRenderSettings {
+                ambient_light: Some(ambient_light.clone()),
+                ..Default::default()
+            })
+            .id();
+        assert_eq!(shown(&mut app), (5.0, Color::BLACK, 512));
+        assert_eq!(*app.world().resource::<GlobalAmbientLight>(), ambient_light);
+
+        app.world_mut().despawn(scene);
+        app.update();
+        let ambient_light = app.world().resource::<GlobalAmbientLight>();
+        assert_eq!(*ambient_light, GlobalAmbientLight::NONE);
     }
 
     #[test]

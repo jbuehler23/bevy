@@ -42,7 +42,8 @@ impl Default for AmbientLight {
 /// The global ambient light, which lights the entire scene equally.
 ///
 /// This resource is inserted by the [`LightPlugin`] and by default it is set to a low ambient light.
-/// Inserting an [`AmbientLight`] on a camera will override this default.
+/// Inserting an [`AmbientLight`] on a camera will override this default. A scene can set it with
+/// [`SceneRenderSettings`](crate::SceneRenderSettings).
 ///
 /// # Examples
 ///
@@ -57,8 +58,8 @@ impl Default for AmbientLight {
 /// ```
 ///
 /// [`LightPlugin`]: crate::LightPlugin
-#[derive(Resource, Clone, Debug, Reflect)]
-#[reflect(Resource, Debug, Default, Clone)]
+#[derive(Resource, Clone, Debug, PartialEq, Reflect)]
+#[reflect(Resource, Debug, Default, Clone, PartialEq)]
 pub struct GlobalAmbientLight {
     /// The color of the ambient light.
     pub color: Color,
