@@ -171,6 +171,7 @@ fn a_program_that_is_missing_is_a_problem() {
         program: folder.0.join("missing"),
         libraries: Vec::new(),
         takes_scene: false,
+        takes_remote: false,
     };
     let problem = ask(&project, &built, &Processes::default(), LIMIT, || true)
         .err()

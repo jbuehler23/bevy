@@ -20,6 +20,8 @@ use crate::project::{forget_own_build, Project};
 const DESCRIBES_TYPES: &str = "schema_export";
 /// The feature of Bevy that lets a program start with a scene of the editor.
 const TAKES_SCENE: &str = "launch_scene";
+/// The feature of Bevy that lets the editor reach a program that it started.
+const TAKES_REMOTE: &str = "launch_remote";
 
 /// An error to show in the Problems panel.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -77,6 +79,8 @@ pub struct Built {
     pub libraries: Vec<PathBuf>,
     /// Whether the program can start with a scene of the editor.
     pub takes_scene: bool,
+    /// Whether the program can be paused by the editor.
+    pub takes_remote: bool,
 }
 
 impl Built {
@@ -117,8 +121,8 @@ impl BuildResult {
     }
 }
 
-/// Builds the program of `project` so that it can describe its types, and start with a scene if its
-/// Bevy version can do that. Calls `progress` with the finished and total units.
+/// Builds the program of `project` so that it can describe its types, and so that it can start with a
+/// scene and be paused if its Bevy version can do that. Calls `progress` with the finished and total units.
 pub fn build(
     project: &Project,
     processes: &Processes,
@@ -133,12 +137,16 @@ pub fn build(
             ..BuildResult::failed(Problem::new(message, details))
         };
     }
-    let features = [DESCRIBES_TYPES, TAKES_SCENE];
-    let result = build_with(&features, project, processes, &progress);
-    if result.missing == Some(TAKES_SCENE) {
-        return build_with(&[DESCRIBES_TYPES], project, processes, &progress);
+    let mut features = vec![DESCRIBES_TYPES, TAKES_SCENE, TAKES_REMOTE];
+    loop {
+        let result = build_with(&features, project, processes, &progress);
+        match result.missing {
+            Some(missing) if missing != DESCRIBES_TYPES => {
+                features.retain(|feature| *feature != missing);
+            }
+            _ => return result,
+        }
     }
-    result
 }
 
 /// Builds the program of `project` without the features the editor needs.
@@ -257,6 +265,7 @@ fn read_messages(output: impl BufRead, project: &Project) -> Messages {
                         executable,
                         libraries: Vec::new(),
                         takes_scene: false,
+                        takes_remote: false,
                     });
                 }
             }
@@ -305,6 +314,7 @@ fn result(
         Some(built) if success => Ok(Built {
             libraries: messages.libraries.into_iter().collect(),
             takes_scene: features.contains(&TAKES_SCENE),
+            takes_remote: features.contains(&TAKES_REMOTE),
             ..built
         }),
         _ if !messages.problems.is_empty() => {

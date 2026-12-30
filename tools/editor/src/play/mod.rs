@@ -3,6 +3,7 @@
 mod controls;
 mod game;
 mod launch;
+mod link;
 pub mod output;
 mod panel;
 mod settings;
@@ -37,6 +38,7 @@ use crate::{
 };
 use game::{Ended, Game};
 use launch::Launch;
+use link::{follow_link, GameLink, PauseGame, StepGame};
 use output::Output;
 use panel::OUTPUT_PANEL;
 use settings::{PlaySettings, PlayStart};
@@ -57,17 +59,21 @@ impl Plugin for PlayPlugin {
             .add_message::<ProgramAnswer>()
             .register_operation::<PlayGame>()
             .register_operation::<StopGame>()
+            .register_operation::<PauseGame>()
+            .register_operation::<StepGame>()
             .register_operation::<SetPlayStart>()
             .register_operation::<SetStartScene>();
         let f5 = KeyChord::code(KeyCode::F5);
         for binding in [
             KeyBinding::of::<PlayGame>(f5),
             KeyBinding::of::<StopGame>(f5.with_shift()),
+            KeyBinding::of::<PauseGame>(KeyChord::code(KeyCode::F6)),
+            KeyBinding::of::<StepGame>(KeyChord::code(KeyCode::F7)),
         ] {
             app.add_key_binding(binding.in_context(EditorPlugin::KEY_CONTEXT));
         }
         app.add_systems(Startup, launch::remove_old_folders)
-            .add_systems(Update, (start_program, follow_game).chain())
+            .add_systems(Update, (start_program, follow_game, follow_link).chain())
             .add_systems(
                 Update,
                 save_choice.run_if(resource_exists_and_changed::<PlaySettings>),
@@ -106,9 +112,18 @@ pub enum PlayState {
 pub struct Play {
     pub state: PlayState,
     game: Option<Game>,
+    link: Option<GameLink>,
     launch: Option<Launch>,
     pub output: Arc<Output>,
     has_shown_output: bool,
+}
+
+impl Play {
+    /// Whether a game runs whose time stands still.
+    pub fn is_paused(&self) -> bool {
+        let link = self.link.as_ref();
+        self.state == PlayState::Playing && link.and_then(GameLink::is_paused) == Some(true)
+    }
 }
 
 /// Plays the project as chosen in [`PlaySettings`].
@@ -357,9 +372,10 @@ fn start_program(world: &mut World, mut answers: Local<MessageCursor<ProgramAnsw
     let patience = world.resource::<Patience>().0;
     let mut play = world.resource_mut::<Play>();
     match start(&project, &built, &play, patience) {
-        Ok(game) => {
+        Ok((game, link)) => {
             info!("the game runs as process {}", game.id);
             play.game = Some(game);
+            play.link = link;
             play.state = PlayState::Playing;
         }
         Err(error) => {
@@ -369,7 +385,12 @@ fn start_program(world: &mut World, mut answers: Local<MessageCursor<ProgramAnsw
     }
 }
 
-fn start(project: &Project, built: &Built, play: &Play, patience: Duration) -> io::Result<Game> {
+fn start(
+    project: &Project,
+    built: &Built,
+    play: &Play,
+    patience: Duration,
+) -> io::Result<(Game, Option<GameLink>)> {
     let launch = play.launch.as_ref().ok_or(io::ErrorKind::NotFound)?;
     let mut command = if cfg!(windows) {
         program_command(project, built, &copy_program(project, built)?)
@@ -394,7 +415,12 @@ fn start(project: &Project, built: &Built, play: &Play, patience: Duration) -> i
             without unsaved changes",
         );
     }
-    Game::start(command, &play.output, patience)
+    let link = match built.takes_remote {
+        true => Some(GameLink::new(&mut command, &launch.folder.address_file())?),
+        false => None,
+    };
+    let game = Game::start(command, &play.output, patience)?;
+    Ok((game, link))
 }
 
 /// Copies the program to a folder where the files that it writes beside itself stay. Windows lets no
@@ -414,6 +440,7 @@ fn follow_game(world: &mut World) {
     };
     let mut play = world.resource_mut::<Play>();
     play.game = None;
+    play.link = None;
     play.launch = None;
     let Ended {
         status,

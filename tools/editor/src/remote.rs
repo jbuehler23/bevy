@@ -74,6 +74,7 @@ fn describe_project(
     let game = match play.state {
         PlayState::Stopped => "stopped",
         PlayState::Building => "building",
+        PlayState::Playing if play.is_paused() => "paused",
         PlayState::Playing => "playing",
         PlayState::Stopping => "stopping",
         PlayState::Crashed => "crashed",

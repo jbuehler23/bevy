@@ -8,7 +8,7 @@ use bevy::{
     feathers::{
         constants::size,
         controls::{
-            FeathersButton, FeathersButtonGroup, FeathersIconButton, FeathersMenu,
+            ButtonVariant, FeathersButton, FeathersButtonGroup, FeathersIconButton, FeathersMenu,
             FeathersMenuButton, FeathersMenuDivider, FeathersMenuItem, FeathersMenuItemCheckbox,
             FeathersMenuPopup,
         },
@@ -29,6 +29,7 @@ use bevy::{
 };
 
 use super::{
+    link::{PauseGame, StepGame},
     settings::{PlayOfProject, PlaySettings, PlayStart},
     Play, PlayGame, PlayState, SetPlayStart, SetStartScene, StopGame,
 };
@@ -41,7 +42,7 @@ pub fn build(app: &mut App) {
     app.remove_editor_title_item(EditorTitleItems::TIME_CONTROLS)
         .add_editor_title_item("game.play", EditorTitleItem::new(20, play_controls))
         .add_editor_status_item("game.state", EditorStatusItem::right(-20, state_item))
-        .add_systems(Update, (show_state, show_choice));
+        .add_systems(Update, (show_state, show_pause, show_choice));
     let world = app.world_mut();
     let mut menus = world.get_resource_or_init::<EditorMenus>();
     let debug = menus.menu_mut(EditorMenus::DEBUG);
@@ -63,9 +64,11 @@ pub fn build(app: &mut App) {
     menus
         .menu_mut(EditorMenus::PROJECT)
         .insert(0, EditorMenuEntry::operation::<PlayGame>())
-        .insert(1, EditorMenuEntry::operation::<StopGame>())
-        .insert(2, EditorMenuEntry::submenu("What to Play", choices))
-        .insert(3, EditorMenuEntry::Separator);
+        .insert(1, EditorMenuEntry::operation::<PauseGame>())
+        .insert(2, EditorMenuEntry::operation::<StepGame>())
+        .insert(3, EditorMenuEntry::operation::<StopGame>())
+        .insert(4, EditorMenuEntry::submenu("What to Play", choices))
+        .insert(5, EditorMenuEntry::Separator);
     let mut operations = world.get_resource_or_init::<Operations>();
     for (id, label) in [
         (PlayTime::ID, "Resume Time of the Editor"),
@@ -88,6 +91,10 @@ fn label(start: PlayStart) -> &'static str {
 #[derive(Component, Default, Clone)]
 struct StateText;
 
+/// The button that looks pressed while the game is paused.
+#[derive(Component, Default, Clone)]
+struct PauseButton;
+
 const CONTROL_HEIGHT: Val = Val::Px(EditorTitleItems::CONTROL_HEIGHT);
 
 /// The text on the button that opens the choices.
@@ -103,21 +110,17 @@ struct ChoiceItem(PlayStart);
 struct StartSceneCaption;
 
 fn play_controls() -> impl Scene {
-    let play = RunOperation::new::<PlayGame>();
     let stop = RunOperation::new::<StopGame>();
     let use_open = RunOperation::new::<SetStartScene>();
     bsn! {
         @FeathersButtonGroup
         Children [
-            @FeathersIconButton {
-                @caption: bsn! { @panel_icon(icons::PLAY) },
-            }
-            Node {
-                width: px(24),
-                height: {CONTROL_HEIGHT},
-            }
-            play
-            @operation_tooltip(PopoverSide::Bottom)
+            @icon_button::<PlayGame>(icons::PLAY)
+            --
+            @icon_button::<PauseGame>(icons::PAUSE)
+            PauseButton
+            --
+            @icon_button::<StepGame>(icons::TIME_STEP)
             --
             @FeathersMenu
             Node {
@@ -178,6 +181,21 @@ fn play_controls() -> impl Scene {
     }
 }
 
+fn icon_button<O: Operation>(svg: &'static str) -> impl Scene {
+    let run = RunOperation::new::<O>();
+    bsn! {
+        @FeathersIconButton {
+            @caption: bsn! { @panel_icon(svg) },
+        }
+        Node {
+            width: px(24),
+            height: {CONTROL_HEIGHT},
+        }
+        run
+        @operation_tooltip(PopoverSide::Bottom)
+    }
+}
+
 fn small_text() -> impl Scene {
     bsn! {
         InheritableFont {
@@ -225,12 +243,19 @@ fn show_state(
             format!("building {finished}/{total}")
         }
         (PlayState::Building, _) => "building".to_owned(),
+        (PlayState::Playing, _) if play.is_paused() => "paused".to_owned(),
         (PlayState::Playing, _) => "playing".to_owned(),
         (PlayState::Stopping, _) => "stopping".to_owned(),
         (PlayState::Crashed, _) => "crashed".to_owned(),
     };
     for mut text in &mut texts {
         text.set_if_neq(Text(format!("Game: {state}")));
+    }
+}
+
+fn show_pause(play: Res<Play>, mut buttons: Query<&mut ButtonVariant, With<PauseButton>>) {
+    for mut variant in &mut buttons {
+        variant.set_if_neq(ButtonVariant::selected(play.is_paused()));
     }
 }
 

@@ -25,6 +25,10 @@ bevy = { path = "../..", features = [
   "tga",
   "webp",
 ] }
+bevy_remote = { path = "../../crates/bevy_remote", default-features = false, features = [
+  "client",
+  "http",
+] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 toml = { version = "1.1", default-features = false, features = [

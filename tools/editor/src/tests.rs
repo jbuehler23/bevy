@@ -314,7 +314,7 @@ pub fn fake_bevy(folder: &TestFolder) {
         .write(
             "bevy/Cargo.toml",
             "[package]\nname = \"bevy\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n\
-            [features]\nschema_export = []\nlaunch_scene = []\n",
+            [features]\nschema_export = []\nlaunch_scene = []\nlaunch_remote = []\n",
         )
         .write(
             "bevy/src/lib.rs",

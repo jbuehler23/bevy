@@ -28,6 +28,7 @@ use crate::{
 const FOLDER: &str = "play-";
 const SCENES: &str = "scenes";
 const LOCK: &str = "lock";
+const ADDRESS: &str = "address";
 /// Folders older than this were left behind by an editor that crashed.
 const OLD: Duration = Duration::from_hours(24);
 
@@ -200,6 +201,11 @@ impl LaunchFolder {
     pub fn scenes(&self) -> PathBuf {
         self.folder.join(SCENES)
     }
+
+    /// The file that the game writes its address to.
+    pub fn address_file(&self) -> PathBuf {
+        self.folder.join(ADDRESS)
+    }
 }
 
 impl Drop for LaunchFolder {
@@ -213,6 +219,7 @@ impl Drop for LaunchFolder {
 fn remove_folder(folder: &Path) {
     let _ = fs::remove_dir_all(folder.join(SCENES));
     let _ = fs::remove_file(folder.join(LOCK));
+    let _ = fs::remove_file(folder.join(ADDRESS));
     let _ = fs::remove_dir(folder);
 }
 

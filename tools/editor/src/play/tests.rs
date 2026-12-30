@@ -38,7 +38,14 @@ use crate::{
 /// Prints the scene it is given with the ones it includes, and then does what the file `do` in its
 /// folder says.
 const GAME: &str = r##"
-use std::{env, fs, path::Path, process, thread, time::Duration};
+use std::{
+    env, fs,
+    io::{Read, Write},
+    net::TcpListener,
+    path::Path,
+    process, thread,
+    time::Duration,
+};
 
 fn read(path: &str) -> String {
     let overlay = env::var("BEVY_ASSET_OVERLAY").map(|folder| Path::new(&folder).join(path));
@@ -52,6 +59,42 @@ fn show(path: &str) {
     println!("{path} = {}", text.split_whitespace().collect::<Vec<_>>().join(" "));
     for part in text.split(":\"").skip(1) {
         show(part.split('"').next().unwrap());
+    }
+}
+
+/// Answers the time methods. It pauses itself when it finds the file `pause`.
+fn answer_requests() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap().to_string();
+    let file = env::var("BEVY_LAUNCH_REMOTE").unwrap();
+    fs::write(format!("{file}.new"), address).unwrap();
+    fs::rename(format!("{file}.new"), file).unwrap();
+    let token = format!("Bearer {}", env::var("BEVY_LAUNCH_REMOTE_TOKEN").unwrap());
+    let (mut paused, mut frames) = (false, 0);
+    for client in listener.incoming() {
+        let mut client = client.unwrap();
+        let mut request = String::new();
+        while !request.ends_with('}') {
+            let mut part = [0; 1024];
+            let read = client.read(&mut part).unwrap();
+            request.push_str(std::str::from_utf8(&part[..read]).unwrap());
+        }
+        assert!(request.contains(&token));
+        let has = |method: &str| request.contains(&format!("\"{method}\""));
+        if has("time.pause") || fs::remove_file("pause").is_ok() {
+            paused = true;
+        }
+        if has("time.resume") {
+            paused = false;
+        }
+        if has("time.step") {
+            frames += 1;
+            println!("frame {frames}");
+        }
+        let state = format!("{{\"paused\":{paused},\"relative_speed\":1,\"elapsed\":{frames}}}");
+        let body = format!("{{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{state}}}");
+        let length = body.len();
+        write!(client, "HTTP/1.1 200 OK\r\nContent-Length: {length}\r\n\r\n{body}").unwrap();
     }
 }
 
@@ -74,6 +117,7 @@ fn main() {
         "panic" => panic!("the lamp is broken"),
         "abort" => process::abort(),
         "exit" => process::exit(3),
+        "remote" => answer_requests(),
         "child" => {
             let child = process::Command::new("sleep").arg("60").spawn().unwrap();
             println!("child {}", child.id());
@@ -541,6 +585,96 @@ fn a_project_without_the_feature_starts_by_itself() {
     assert!(editor.line("no scene").is_some());
     let types = editor.app.world().resource::<ProjectTypes>();
     assert!(types.problems[0].message.contains("cannot describe"));
+}
+
+fn pause_reason(editor: &mut Editor) -> Option<String> {
+    let world = editor.app.world_mut();
+    world
+        .operation_unavailable_reason(PauseGame::ID, OperationArgs::new())
+        .unwrap()
+}
+
+#[test]
+fn the_game_is_paused_stepped_and_resumed() {
+    let mut editor = editor("remote");
+    assert_eq!(
+        pause_reason(&mut editor).as_deref(),
+        Some("No game is running")
+    );
+    editor.play();
+    editor.wait("the game answers", |world| {
+        let link = world.resource::<Play>().link.as_ref();
+        link.is_some_and(|link| link.is_paused() == Some(false))
+    });
+    let world = editor.app.world_mut();
+    assert!(world.run_operation::<StepGame>().is_err());
+
+    world.run_operation::<PauseGame>().unwrap();
+    assert!(world.resource::<Play>().is_paused());
+    world.run_operation::<StepGame>().unwrap();
+    world.run_operation::<StepGame>().unwrap();
+    editor.wait_for_text("frame 2");
+    assert!(editor.app.world().resource::<Play>().is_paused());
+
+    let world = editor.app.world_mut();
+    let args = OperationArgs::new().with("paused", true);
+    world.run_operation_with::<PauseGame>(args).unwrap();
+    assert!(world.resource::<Play>().is_paused());
+    world.run_operation::<PauseGame>().unwrap();
+    assert!(!world.resource::<Play>().is_paused());
+    for _ in 0..100 {
+        editor.app.update();
+        thread::sleep(Duration::from_millis(5));
+        assert!(!editor.app.world().resource::<Play>().is_paused());
+    }
+
+    editor.stop();
+    editor.wait_for(PlayState::Stopped);
+    assert!(editor.launch_folders().is_empty());
+    assert!(pause_reason(&mut editor).is_some());
+}
+
+#[test]
+fn a_game_that_pauses_itself_is_shown_as_paused_until_it_ends() {
+    let mut editor = editor("remote");
+    editor.play();
+    editor.wait_for(PlayState::Playing);
+    editor.folder.write("game/pause", "");
+    editor.wait("the game pauses", |world| {
+        world.resource::<Play>().is_paused()
+    });
+    editor.stop();
+    editor.wait_for(PlayState::Stopped);
+    assert!(!editor.app.world().resource::<Play>().is_paused());
+}
+
+#[test]
+fn a_game_that_does_not_answer_cannot_be_paused() {
+    let mut editor = editor("");
+    editor.play();
+    editor.wait_for(PlayState::Playing);
+    let world = editor.app.world_mut();
+    assert!(world.run_operation::<PauseGame>().is_err());
+    assert_eq!(
+        pause_reason(&mut editor).as_deref(),
+        Some("The game is starting")
+    );
+}
+
+#[test]
+fn a_bevy_that_cannot_be_reached_is_named_as_the_reason() {
+    let mut editor = editor_with("", |folder| {
+        folder.write(
+            "bevy/Cargo.toml",
+            "[package]\nname = \"bevy\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n\
+            [features]\nschema_export = []\nlaunch_scene = []\n",
+        );
+    });
+    editor.open("room.bsn");
+    editor.play();
+    editor.wait_for_text("room.bsn = #Room");
+    let reason = pause_reason(&mut editor).unwrap();
+    assert!(reason.contains("launch_remote"), "{reason}");
 }
 
 #[test]
