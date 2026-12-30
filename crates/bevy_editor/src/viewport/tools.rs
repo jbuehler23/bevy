@@ -1,14 +1,11 @@
 //! The tools over the viewport and the buttons for them.
 
-use alloc::{
-    format,
-    string::{String, ToString},
-    vec::Vec,
-};
+use alloc::{format, string::String, vec::Vec};
 
 use bevy_app::App;
+use bevy_asset::AssetServer;
 use bevy_ecs::{
-    change_detection::DetectChangesMut,
+    change_detection::{DetectChanges, DetectChangesMut},
     component::Component,
     entity::Entity,
     hierarchy::Children,
@@ -17,15 +14,17 @@ use bevy_ecs::{
     system::{Commands, InRef, Query, Res, ResMut},
 };
 use bevy_feathers::{
+    constants::size,
     controls::{
-        ButtonVariant, FeathersMenu, FeathersMenuDivider, FeathersMenuItemCheckbox,
-        FeathersMenuPopup, FeathersMenuToolButton, FeathersToolButton,
+        ButtonVariant, FeathersIconButton, FeathersMenu, FeathersMenuDivider,
+        FeathersMenuIconButton, FeathersMenuItemCheckbox, FeathersMenuPopup,
     },
-    display::caption,
+    display::{caption, SvgIcon},
 };
 use bevy_gizmos::transform_gizmo::{TransformGizmoMode, TransformGizmoSpace};
-use bevy_inspector::operation_tooltip::{
-    described_tooltip, menu_item_tooltip, operation_tooltip, TooltipParts,
+use bevy_inspector::{
+    icons::{self, panel_icon},
+    operation_tooltip::{described_tooltip, menu_item_tooltip, operation_tooltip, TooltipParts},
 };
 use bevy_operations::{
     args::OperationArgs,
@@ -39,8 +38,7 @@ use bevy_operations::{
 };
 use bevy_reflect::Reflect;
 use bevy_scene::prelude::*;
-use bevy_text::{LineBreak, TextLayout};
-use bevy_ui::{widget::Text, Checked};
+use bevy_ui::{Checked, Node};
 use bevy_ui_widgets::popover::PopoverSide;
 
 use super::{
@@ -49,14 +47,7 @@ use super::{
     snapping::{EditorSnapping, SetMoveStep, SetScaleStep, SetTurnStep, ToggleSnapping},
     EditorViewportCamera,
 };
-use crate::{EditorShellAppExt, HeaderBreakpoint, ScenePaneTool, ScenePaneTools};
-
-/// The width of the scene pane header from which on each tool has a button of its own.
-const WIDE_HEADER: f32 = 720.0;
-
-/// The width of the scene pane header from which on there is a button for the markers. It is always in
-/// the View menu.
-const MARKERS_HEADER: f32 = 520.0;
+use crate::{EditorShellAppExt, ScenePaneTool, ScenePaneTools};
 
 /// What a drag in a viewport does.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Reflect)]
@@ -277,42 +268,54 @@ pub(super) fn add_tools(app: &mut App) {
     let tools = [
         (
             ScenePaneTools::SELECT,
-            ScenePaneTool::new(0, || mode_button::<SelectTool>(EditorTool::Select)),
+            ScenePaneTool::new(0, || {
+                tool_button::<SelectTool>(icons::SELECT, ToolChoice::Tool(EditorTool::Select))
+            })
+            .in_group(ScenePaneTools::TOOLS),
         ),
         (
             ScenePaneTools::MOVE,
-            ScenePaneTool::new(10, || mode_button::<MoveTool>(EditorTool::Move)),
+            ScenePaneTool::new(10, || {
+                tool_button::<MoveTool>(icons::MOVE, ToolChoice::Tool(EditorTool::Move))
+            })
+            .in_group(ScenePaneTools::TOOLS),
         ),
         (
             ScenePaneTools::ROTATE,
-            ScenePaneTool::new(20, || mode_button::<RotateTool>(EditorTool::Rotate)),
+            ScenePaneTool::new(20, || {
+                tool_button::<RotateTool>(icons::ROTATE, ToolChoice::Tool(EditorTool::Rotate))
+            })
+            .in_group(ScenePaneTools::TOOLS),
         ),
         (
             ScenePaneTools::SCALE,
-            ScenePaneTool::new(30, || mode_button::<ScaleTool>(EditorTool::Scale)),
+            ScenePaneTool::new(30, || {
+                tool_button::<ScaleTool>(icons::SCALE, ToolChoice::Tool(EditorTool::Scale))
+            })
+            .in_group(ScenePaneTools::TOOLS),
         ),
-        (ScenePaneTools::TOOL_MENU, ScenePaneTool::new(40, mode_menu)),
-        (ScenePaneTools::SPACE, ScenePaneTool::new(50, space_menu)),
+        (ScenePaneTools::SPACE, ScenePaneTool::new(40, space_menu)),
         (
             ScenePaneTools::SNAPPING,
-            ScenePaneTool::new(60, || {
-                tool_button::<ToggleSnapping>("Snap", ToolChoice::Snapping)
-            }),
+            ScenePaneTool::new(50, || {
+                tool_button::<ToggleSnapping>(icons::SNAP, ToolChoice::Snapping)
+            })
+            .in_group(ScenePaneTools::STEPS),
         ),
-        (ScenePaneTools::STEPS, ScenePaneTool::new(70, step_menu)),
         (
-            ScenePaneTools::GRID,
-            ScenePaneTool::new(80, || tool_button::<ToggleGrid>("Grid", ToolChoice::Grid)),
+            ScenePaneTools::STEPS,
+            ScenePaneTool::new(60, step_menu).in_group(ScenePaneTools::STEPS),
         ),
         (
             ScenePaneTools::MARKERS,
-            ScenePaneTool::new(90, || {
-                bsn! {
-                    @tool_button::<ToggleMarkers>("Markers", ToolChoice::Markers)
-                    HeaderBreakpoint {
-                        min: MARKERS_HEADER,
-                    }
-                }
+            ScenePaneTool::right(70, || {
+                tool_button::<ToggleMarkers>(icons::OVERLAYS, ToolChoice::Markers)
+            }),
+        ),
+        (
+            ScenePaneTools::GRID,
+            ScenePaneTool::right(80, || {
+                tool_button::<ToggleGrid>(icons::GROUND_PLANE, ToolChoice::Grid)
             }),
         ),
     ];
@@ -363,38 +366,14 @@ impl ToolChoice {
     }
 }
 
-/// The text on the button of a menu, which says what is chosen in it.
-#[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(super) enum ToolCaption {
-    #[default]
-    Tool,
-    Space,
-    Step,
-}
+/// The icon of the menu with the axes, which shows those that are chosen.
+#[derive(Component, Clone, Copy, Debug, Default)]
+pub(super) struct SpaceIcon;
 
-impl ToolCaption {
-    fn text(self, handles: &EditorHandles, snapping: &EditorSnapping) -> String {
-        match self {
-            Self::Tool => match handles.tool {
-                EditorTool::Select => SelectTool::LABEL,
-                EditorTool::Move => MoveTool::LABEL,
-                EditorTool::Rotate => RotateTool::LABEL,
-                EditorTool::Scale => ScaleTool::LABEL,
-            }
-            .to_string(),
-            Self::Space => {
-                let space = SPACES.iter().find(|(space, _)| *space == handles.space);
-                space
-                    .map(|(_, label)| *label)
-                    .unwrap_or_default()
-                    .to_string()
-            }
-            Self::Step => match handles.tool {
-                EditorTool::Select | EditorTool::Move => move_label(snapping.move_step),
-                EditorTool::Rotate => turn_label(snapping.turn_step),
-                EditorTool::Scale => scale_label(snapping.scale_step),
-            },
-        }
+pub(super) fn space_icon(space: TransformGizmoSpace) -> &'static str {
+    match space {
+        TransformGizmoSpace::World => icons::ORIENTATION_GLOBAL,
+        TransformGizmoSpace::Local => icons::ORIENTATION_LOCAL,
     }
 }
 
@@ -410,11 +389,33 @@ pub(super) fn scale_label(step: f32) -> String {
     format!("x{step}")
 }
 
-fn tool_button<O: Operation>(text: &'static str, choice: ToolChoice) -> impl Scene {
+/// What the tooltip of the menu with the steps says.
+pub(super) fn steps_text(snapping: &EditorSnapping) -> String {
+    format!(
+        "Moves by {}, rotates by {}, scales by {}",
+        move_label(snapping.move_step),
+        turn_label(snapping.turn_step),
+        scale_label(snapping.scale_step),
+    )
+}
+
+fn space_text(handles: &EditorHandles) -> String {
+    let space = match handles.space {
+        TransformGizmoSpace::World => "the world",
+        TransformGizmoSpace::Local => "the last selected",
+    };
+    let pivot = match handles.pivot {
+        EditorPivot::Primary => "the last selected",
+        EditorPivot::Middle => "the middle",
+    };
+    format!("Axes of {space}, turning around {pivot}")
+}
+
+fn tool_button<O: Operation>(svg: &'static str, choice: ToolChoice) -> impl Scene {
     let run = RunOperation::new::<O>();
     bsn! {
-        @FeathersToolButton {
-            @caption: bsn! { @caption(text) },
+        @FeathersIconButton {
+            @caption: bsn! { @panel_icon(svg) },
         }
         choice
         run
@@ -422,30 +423,12 @@ fn tool_button<O: Operation>(text: &'static str, choice: ToolChoice) -> impl Sce
     }
 }
 
-fn mode_button<O: Operation>(tool: EditorTool) -> impl Scene {
-    bsn! {
-        @tool_button::<O>(O::LABEL, ToolChoice::Tool(tool))
-        HeaderBreakpoint {
-            min: WIDE_HEADER,
-        }
-    }
-}
-
-fn menu_button(shown: ToolCaption, label: &'static str, description: &'static str) -> impl Scene {
-    bsn! {
-        @FeathersMenuToolButton {
-            @caption: bsn! {
-                shown
-                @caption("")
-                TextLayout { linebreak: LineBreak::NoWrap }
-            },
-        }
-        @described_tooltip(PopoverSide::Bottom, move |_, _| TooltipParts {
-            label: Some(label.into()),
-            description: Some(description.into()),
-            ..Default::default()
-        })
-    }
+fn menu_tooltip<R: Resource>(label: &'static str, text: fn(&R) -> String) -> impl Scene {
+    described_tooltip(PopoverSide::Bottom, move |_, world| TooltipParts {
+        label: Some(label.into()),
+        description: world.get_resource::<R>().map(text),
+        ..Default::default()
+    })
 }
 
 fn item<O: Operation>(
@@ -465,30 +448,6 @@ fn item<O: Operation>(
     }
 }
 
-fn mode_menu() -> impl Scene {
-    let none = OperationArgs::new;
-    bsn! {
-        @FeathersMenu
-        HeaderBreakpoint {
-            max: WIDE_HEADER,
-        }
-        Children [
-            @menu_button(ToolCaption::Tool, "Tool", "What a drag in the view does")
-            --
-            @FeathersMenuPopup
-            Children [
-                @item::<SelectTool>(SelectTool::LABEL, ToolChoice::Tool(EditorTool::Select), none())
-                --
-                @item::<MoveTool>(MoveTool::LABEL, ToolChoice::Tool(EditorTool::Move), none())
-                --
-                @item::<RotateTool>(RotateTool::LABEL, ToolChoice::Tool(EditorTool::Rotate), none())
-                --
-                @item::<ScaleTool>(ScaleTool::LABEL, ToolChoice::Tool(EditorTool::Scale), none())
-            ]
-        ]
-    }
-}
-
 fn space_menu() -> impl Scene {
     let spaces = SPACES
         .map(|(space, label)| {
@@ -505,12 +464,15 @@ fn space_menu() -> impl Scene {
         .collect::<Vec<_>>();
     bsn! {
         @FeathersMenu
+        Node { height: size::ICON_BUTTON }
         Children [
-            @menu_button(
-                ToolCaption::Space,
-                "Axes and Pivot",
-                "Whose axes the handles follow and what the selection turns around",
-            )
+            @FeathersMenuIconButton {
+                @caption: bsn! {
+                    @panel_icon(space_icon(TransformGizmoSpace::default()))
+                    SpaceIcon
+                },
+            }
+            @menu_tooltip("Axes and Pivot", space_text)
             --
             @FeathersMenuPopup
             Children [
@@ -548,12 +510,12 @@ fn step_menu() -> impl Scene {
         .collect::<Vec<_>>();
     bsn! {
         @FeathersMenu
+        Node { height: size::ICON_BUTTON }
         Children [
-            @menu_button(
-                ToolCaption::Step,
-                "Snapping Steps",
-                "How far one step of the snapping goes",
-            )
+            @FeathersMenuIconButton {
+                @caption: bsn! { @panel_icon(icons::MEASURE) },
+            }
+            @menu_tooltip("Snapping Steps", steps_text)
             --
             @FeathersMenuPopup
             Children [
@@ -579,13 +541,14 @@ pub(super) fn sync_tool_buttons(
     cameras: Query<(), With<EditorViewportCamera>>,
     mut buttons: Query<(&ToolChoice, &mut ButtonVariant)>,
     items: Query<(Entity, &ToolChoice, Has<Checked>), With<FeathersMenuItemCheckbox>>,
-    mut captions: Query<(&ToolCaption, &mut Text)>,
+    mut icons: Query<&mut SvgIcon, With<SpaceIcon>>,
+    asset_server: Res<AssetServer>,
     mut commands: Commands,
 ) {
     let is_chosen = |choice: &ToolChoice| choice.is_chosen(&handles, &snapping, &grid, &markers);
     for (choice, mut variant) in &mut buttons {
         let selected = !cameras.is_empty() && is_chosen(choice);
-        variant.set_if_neq(ButtonVariant::selected(selected));
+        variant.set_if_neq(ButtonVariant::toggled(selected));
     }
     for (entity, choice, is_checked) in &items {
         match (is_chosen(choice), is_checked) {
@@ -598,10 +561,9 @@ pub(super) fn sync_tool_buttons(
             _ => {}
         }
     }
-    for (caption, mut text) in &mut captions {
-        let shown = caption.text(&handles, &snapping);
-        if text.0 != shown {
-            text.0 = shown;
+    for mut icon in &mut icons {
+        if handles.is_changed() || icon.is_added() {
+            icon.svg = asset_server.load(space_icon(handles.space));
         }
     }
 }

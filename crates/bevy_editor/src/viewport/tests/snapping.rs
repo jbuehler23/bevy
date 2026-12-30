@@ -1,15 +1,16 @@
 use core::f32::consts::FRAC_PI_4;
 
 use bevy_dev_tools::infinite_grid::InfiniteGridSettings;
+use bevy_feathers::display::SvgIcon;
 use bevy_gizmos::transform_gizmo::TransformGizmoSpace;
 use bevy_math::Quat;
 use bevy_operations::{
     operation::OperationOutcome, palette::OperationPalette, registry::Operations, ui::RunOperation,
 };
-use bevy_ui::{widget::Text, Checked, ComputedNode};
+use bevy_ui::Checked;
 
 use super::{selection::hold_key, *};
-use crate::{rows::HeaderRow, viewport::tools::ToolCaption, EditorTitleItems, HeaderBreakpoint};
+use crate::viewport::tools::{space_icon, steps_text, SpaceIcon};
 
 fn snapping_app(change: impl FnOnce(&mut EditorSnapping)) -> App {
     let mut app = viewport_app();
@@ -260,7 +261,6 @@ fn the_menus_of_the_toolbar_show_what_is_chosen() {
     };
     let shown = chosen(&mut app);
     for choice in [
-        ToolChoice::Tool(EditorTool::Move),
         ToolChoice::MoveStep(2.0),
         ToolChoice::TurnStep(15.0),
         ToolChoice::Pivot(EditorPivot::Middle),
@@ -268,18 +268,25 @@ fn the_menus_of_the_toolbar_show_what_is_chosen() {
     ] {
         assert!(shown.contains(&choice), "{choice:?}");
     }
-    let caption = |app: &mut App| {
-        let world = app.world_mut();
-        let mut captions = world.query::<(&ToolCaption, &Text)>();
-        let step = captions
-            .iter(world)
-            .find(|(caption, _)| **caption == ToolCaption::Step);
-        step.unwrap().1 .0.clone()
-    };
-    assert_eq!(caption(&mut app), "2 m");
-    app.world_mut().run_operation::<RotateTool>().unwrap();
-    app.update();
-    assert_eq!(caption(&mut app), "15 deg");
+    let steps = steps_text(app.world().resource::<EditorSnapping>());
+    assert!(
+        steps.starts_with("Moves by 2 m, rotates by 15 deg"),
+        "{steps}"
+    );
+}
+
+#[test]
+fn the_menu_with_the_axes_shows_the_icon_of_those_chosen() {
+    let mut app = viewport_app();
+    for space in [TransformGizmoSpace::Local, TransformGizmoSpace::World] {
+        app.world_mut()
+            .run_operation_with::<SetTransformSpace>(SetTransformSpace::args(space))
+            .unwrap();
+        app.update();
+        let shown = single::<With<SpaceIcon>>(&mut app);
+        let icon = app.world().get::<SvgIcon>(shown).unwrap();
+        assert_eq!(icon.svg.path().unwrap().to_string(), space_icon(space));
+    }
 }
 
 #[test]
@@ -296,32 +303,6 @@ fn a_small_scale_keeps_its_digits() {
     assert_eq!(transform(&app, primary).scale, Vec3::splat(1.1));
     let scale = transform(&app, small).scale;
     assert_eq!(scale, Vec3::new(0.002794, 0.00002794, -0.02794));
-}
-
-#[test]
-fn a_narrow_header_has_one_menu_in_place_of_the_tool_buttons() {
-    let mut app = viewport_app();
-    let shown = |app: &mut App, width: f32| {
-        let world = app.world_mut();
-        let mut headers = world.query_filtered::<&mut ComputedNode, With<HeaderRow>>();
-        for mut header in headers.iter_mut(world) {
-            header.size = Vec2::new(width, 30.0) * 2.0;
-            header.inverse_scale_factor = 0.5;
-        }
-        app.update();
-        let world = app.world_mut();
-        let mut tools = world.query::<(&HeaderBreakpoint, &Node, Has<RunOperation>)>();
-        let mut shown = [0, 0];
-        for (_, _, is_button) in tools.iter(world).filter(|(breakpoint, node, _)| {
-            breakpoint.min < EditorTitleItems::WIDE && node.display != Display::None
-        }) {
-            shown[usize::from(is_button)] += 1;
-        }
-        shown
-    };
-    assert_eq!(shown(&mut app, 1000.0), [0, 5]);
-    assert_eq!(shown(&mut app, 400.0), [1, 0]);
-    assert_eq!(shown(&mut app, 1000.0), [0, 5]);
 }
 
 #[cfg(feature = "bevy_settings")]

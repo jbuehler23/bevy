@@ -10,6 +10,7 @@ use bevy_ecs::{
     resource::Resource,
     system::{Commands, Query, Res, ResMut},
 };
+use bevy_feathers::controls::FeathersButtonGroup;
 use bevy_input_focus::InputFocus;
 use bevy_scene::prelude::*;
 use bevy_ui::{ComputedNode, Display, Node};
@@ -25,6 +26,8 @@ struct Slot<P> {
     place: P,
     order: i32,
     scene: SceneFn,
+    /// The slots next to each other with the same group are joined.
+    group: Option<String>,
     revision: u64,
 }
 
@@ -45,6 +48,17 @@ impl<P> Default for Slots<P> {
 
 impl<P: Copy + PartialEq> Slots<P> {
     fn insert(&mut self, key: String, place: P, order: i32, scene: SceneFn) {
+        self.insert_in_group(key, place, order, scene, None);
+    }
+
+    fn insert_in_group(
+        &mut self,
+        key: String,
+        place: P,
+        order: i32,
+        scene: SceneFn,
+        group: Option<String>,
+    ) {
         let revision = self.next_revision;
         self.next_revision += 1;
         let slot = Slot {
@@ -52,6 +66,7 @@ impl<P: Copy + PartialEq> Slots<P> {
             place,
             order,
             scene,
+            group,
             revision,
         };
         match self.slots.iter_mut().find(|old| old.key == slot.key) {
@@ -95,9 +110,13 @@ impl<P: Copy + PartialEq> Slots<P> {
 
 /// The scenes a slot container has spawned, by key and revision, in display order.
 #[derive(Component, Clone, Debug, Default)]
-pub(crate) struct BuiltSlots(Vec<(String, u64, Entity)>);
+pub(crate) struct BuiltSlots {
+    slots: Vec<(String, u64, Entity)>,
+    /// The groups that hold those that are joined.
+    groups: Vec<Entity>,
+}
 
-/// Spawns the scenes of `slots` in `place` as the children of `container`, keeping the entities
+/// Spawns the scenes of `slots` in `place` as the children of `container` or of groups in it, keeping the entities
 /// whose key and revision did not change, and clears the input focus held under a despawned one.
 fn rebuild<P: Copy + PartialEq>(
     slots: &Slots<P>,
@@ -110,14 +129,14 @@ fn rebuild<P: Copy + PartialEq>(
 ) {
     let wanted: Vec<&Slot<P>> = slots.sorted(place).collect();
     if built
-        .0
+        .slots
         .iter()
         .map(|(key, revision, _)| (key.as_str(), *revision))
         .eq(wanted.iter().map(|slot| (slot.key.as_str(), slot.revision)))
     {
         return;
     }
-    let mut stale = core::mem::take(&mut built.0);
+    let mut stale = core::mem::take(&mut built.slots);
     for slot in wanted {
         let kept = stale
             .iter()
@@ -126,7 +145,7 @@ fn rebuild<P: Copy + PartialEq>(
             Some(index) => stale.remove(index).2,
             None => commands.spawn_scene((slot.scene)()).id(),
         };
-        built.0.push((slot.key.clone(), slot.revision, entity));
+        built.slots.push((slot.key.clone(), slot.revision, entity));
     }
     for (.., entity) in stale {
         if let Some(focus) = focus.as_mut()
@@ -138,8 +157,25 @@ fn rebuild<P: Copy + PartialEq>(
         }
         commands.entity(entity).despawn();
     }
-    let order: Vec<Entity> = built.0.iter().map(|(.., entity)| *entity).collect();
+    let old_groups = core::mem::take(&mut built.groups);
+    let entities = built.slots.iter().map(|(.., entity)| *entity);
+    let slots = slots.sorted(place).zip(entities).collect::<Vec<_>>();
+    let mut order = Vec::new();
+    for joined in slots.chunk_by(|(a, _), (b, _)| a.group.is_some() && a.group == b.group) {
+        let entities = joined.iter().map(|(_, entity)| *entity).collect::<Vec<_>>();
+        if joined[0].0.group.is_none() {
+            order.extend(entities);
+            continue;
+        }
+        let group = commands.spawn_scene(bsn! { @FeathersButtonGroup }).id();
+        commands.entity(group).replace_children(&entities);
+        built.groups.push(group);
+        order.push(group);
+    }
     commands.entity(container).replace_children(&order);
+    for group in old_groups {
+        commands.entity(group).despawn();
+    }
 }
 
 /// Where an [`EditorRow`] sits in the editor presentation.
@@ -322,32 +358,61 @@ impl EditorStatusItems {
     }
 }
 
-/// A tool at the right of the scene pane header, such as a button that chooses what a drag in the
-/// viewport does, built by a scene function.
+/// The part of the scene pane header a [`ScenePaneTool`] sits in.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum ScenePaneToolSide {
+    /// After the menus, for what changes the scene.
+    #[default]
+    Middle,
+    /// The right end, for what the view shows.
+    Right,
+}
+
+/// A tool in the scene pane header, such as a button that chooses what a drag in the viewport does,
+/// built by a scene function.
 pub struct ScenePaneTool {
+    side: ScenePaneToolSide,
     order: i32,
     scene: SceneFn,
+    group: Option<String>,
 }
 
 impl ScenePaneTool {
-    /// A tool placed by `order` among the others, lowest first from the left.
+    /// A tool after the menus, placed by `order` among the others there, lowest first from the left.
     pub fn new<S: Scene>(order: i32, scene: impl Fn() -> S + Send + Sync + 'static) -> Self {
         Self {
+            side: ScenePaneToolSide::Middle,
             order,
             scene: boxed_scene(scene),
+            group: None,
         }
+    }
+
+    /// A tool at the right end, placed by `order` among the others there, lowest first from the left.
+    pub fn right<S: Scene>(order: i32, scene: impl Fn() -> S + Send + Sync + 'static) -> Self {
+        Self {
+            side: ScenePaneToolSide::Right,
+            ..Self::new(order, scene)
+        }
+    }
+
+    /// Joins the tool with those next to it that have the same `group`. A joined tool is a button, or a
+    /// menu with a button.
+    pub fn in_group(mut self, group: impl Into<String>) -> Self {
+        self.group = Some(group.into());
+        self
     }
 }
 
-/// The tools at the right of the scene pane header by key.
+/// The tools in the scene pane header by key.
 ///
-/// They are shown left to right by ascending order, and tools of equal order in registration
-/// order. [`EditorViewportPlugin`](crate::EditorViewportPlugin) registers those with a key below, in
-/// the order of the keys and with the orders 0, 10, 20 and so on. A tool whose registration did not
-/// change keeps its entities when this changes.
+/// Those on each side are shown left to right by ascending order, and tools of equal order in
+/// registration order. [`EditorViewportPlugin`](crate::EditorViewportPlugin) registers those with a
+/// key below, in the order of the keys and with the orders 0, 10, 20 and so on. A tool whose
+/// registration did not change keeps its entities when this changes.
 #[derive(Resource, Default)]
 pub struct ScenePaneTools {
-    slots: Slots<()>,
+    slots: Slots<ScenePaneToolSide>,
 }
 
 impl ScenePaneTools {
@@ -359,13 +424,13 @@ impl ScenePaneTools {
     pub const ROTATE: &'static str = "editor.tool.rotate";
     /// The key of the button that shows the handles for scaling.
     pub const SCALE: &'static str = "editor.tool.scale";
-    /// The key of the menu that takes the place of the buttons above in a narrow header.
-    pub const TOOL_MENU: &'static str = "editor.tool.menu";
+    /// The group of the buttons above.
+    pub const TOOLS: &'static str = "editor.tool";
     /// The key of the menu with the axes and the pivot of the handles.
     pub const SPACE: &'static str = "editor.tool.space";
     /// The key of the button that turns snapping on and off.
     pub const SNAPPING: &'static str = "editor.snapping";
-    /// The key of the menu with the steps of the snapping.
+    /// The key of the menu with the steps of the snapping, which is also the group of both.
     pub const STEPS: &'static str = "editor.snapping.steps";
     /// The key of the button that shows and hides the grid.
     pub const GRID: &'static str = "editor.viewport.grid";
@@ -374,7 +439,14 @@ impl ScenePaneTools {
 
     /// Registers `tool` under `key`, replacing the tool registered there.
     pub fn insert(&mut self, key: impl Into<String>, tool: ScenePaneTool) -> &mut Self {
-        self.slots.insert(key.into(), (), tool.order, tool.scene);
+        let ScenePaneTool {
+            side,
+            order,
+            scene,
+            group,
+        } = tool;
+        self.slots
+            .insert_in_group(key.into(), side, order, scene, group);
         self
     }
 
@@ -383,9 +455,9 @@ impl ScenePaneTools {
         self.slots.remove(key)
     }
 
-    /// The keys of the tools, left to right.
-    pub fn keys(&self) -> Vec<&str> {
-        self.slots.keys(())
+    /// The keys of the tools on `side`, left to right.
+    pub fn keys(&self, side: ScenePaneToolSide) -> Vec<&str> {
+        self.slots.keys(side)
     }
 }
 
@@ -560,9 +632,9 @@ pub(crate) struct EditorStatusSlot(pub(crate) EditorStatusSide);
 #[derive(Component, Clone, Copy, Debug, Default)]
 pub(crate) struct TitleItemSlot;
 
-/// The container of the tools in the scene pane header.
+/// The container of the tools on one side of the scene pane header.
 #[derive(Component, Clone, Copy, Debug, Default)]
-pub(crate) struct ScenePaneToolSlot;
+pub(crate) struct ScenePaneToolSlot(pub(crate) ScenePaneToolSide);
 
 pub(crate) fn build_scene_pane_tools(
     tools: Res<ScenePaneTools>,
@@ -576,7 +648,7 @@ pub(crate) fn build_scene_pane_tools(
             let built = &mut *built;
             rebuild(
                 &tools.slots,
-                (),
+                slot.0,
                 container,
                 built,
                 &mut focus,
@@ -677,7 +749,8 @@ impl core::fmt::Debug for EditorStatusItems {
 impl core::fmt::Debug for ScenePaneTools {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("ScenePaneTools")
-            .field("keys", &self.keys())
+            .field("middle", &self.keys(ScenePaneToolSide::Middle))
+            .field("right", &self.keys(ScenePaneToolSide::Right))
             .finish()
     }
 }

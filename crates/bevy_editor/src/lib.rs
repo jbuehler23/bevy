@@ -66,7 +66,7 @@ pub use menu::*;
 pub use rows::{
     EditorRow, EditorRowPosition, EditorRows, EditorShellAppExt, EditorStatusItem,
     EditorStatusItems, EditorStatusSide, EditorTitleItem, EditorTitleItems, HeaderBreakpoint,
-    ScenePaneTool, ScenePaneTools,
+    ScenePaneTool, ScenePaneToolSide, ScenePaneTools,
 };
 pub use scene::*;
 pub use status::EditorStatusBar;
@@ -475,7 +475,24 @@ fn scene_pane_header() -> impl Scene {
                 column_gap: px(5),
             }
             --
-            ScenePaneToolSlot
+            Node {
+                width: px(1),
+                height: size::HEADER_HEIGHT,
+                flex_shrink: 0.0,
+            }
+            ThemeBackgroundColor(tokens::PANE_HEADER_DIVIDER)
+            --
+            ScenePaneToolSlot(ScenePaneToolSide::Middle)
+            BuiltSlots
+            Node {
+                flex_direction: FlexDirection::Row,
+                align_items: AlignItems::Center,
+                column_gap: px(5),
+                flex_shrink: 0.0,
+            }
+            Pickable::IGNORE
+            --
+            ScenePaneToolSlot(ScenePaneToolSide::Right)
             BuiltSlots
             Node {
                 flex_grow: 1.0,

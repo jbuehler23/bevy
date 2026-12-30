@@ -7,7 +7,7 @@ use bevy_camera::{
     primitives::Aabb, Camera, Camera2d, Camera3d, Projection, RenderTarget, RenderTargetInfo,
 };
 use bevy_ecs::{name::Name, prelude::*, query::QueryFilter, schedule::ScheduleLabel};
-use bevy_feathers::controls::ButtonVariant;
+use bevy_feathers::controls::{ButtonVariant, FeathersButtonGroup};
 use bevy_gizmos::transform_gizmo::{
     TransformGizmoAxis, TransformGizmoCamera, TransformGizmoFocus, TransformGizmoMode,
     TransformGizmoSettings, TransformGizmoState,
@@ -47,8 +47,10 @@ use bevy_window::{PrimaryWindow, RequestRedraw, Window};
 use super::{drag::HandlePivot, *};
 use crate::{
     activate_document,
+    rows::ScenePaneToolSlot,
     tests::{show_editor, single, test_app_of},
-    EditorDocument, EditorScenePlugin, EditorShellAppExt, ScenePaneTool, ScenePaneTools,
+    EditorDocument, EditorScenePlugin, EditorShellAppExt, ScenePaneTool, ScenePaneToolSide,
+    ScenePaneTools,
 };
 
 mod markers;
@@ -635,10 +637,44 @@ fn an_app_can_add_and_remove_tools_of_the_scene_pane() {
     let world = app.world();
     let slot = world.get::<ChildOf>(tool).unwrap().parent();
     let children = world.get::<Children>(slot).unwrap();
-    let keys = world.resource::<ScenePaneTools>().keys();
-    assert_eq!(children.len(), keys.len());
-    assert!(!keys.contains(&ScenePaneTools::GRID));
+    let tools = world.resource::<ScenePaneTools>();
+    assert_eq!(
+        tools.keys(ScenePaneToolSide::Right),
+        [ScenePaneTools::MARKERS]
+    );
+    assert_eq!(tools.keys(ScenePaneToolSide::Middle)[1], "test.measure");
     assert_eq!(children[1], tool);
+}
+
+#[test]
+fn tools_next_to_each_other_in_a_group_are_joined() {
+    let mut app = viewport_app();
+    let sizes = |app: &mut App| {
+        let world = app.world_mut();
+        let mut groups = world.query_filtered::<&Children, With<FeathersButtonGroup>>();
+        let mut slots = world.query::<(&ScenePaneToolSlot, &Children)>();
+        let (_, tools) = slots
+            .iter(world)
+            .find(|(slot, _)| slot.0 == ScenePaneToolSide::Middle)
+            .unwrap();
+        tools
+            .iter()
+            .filter_map(|tool| Some(groups.get(world, tool).ok()?.len()))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(sizes(&mut app), [4, 2]);
+    let world = app.world_mut();
+    let mut tools = world.query::<(Entity, &ToolChoice, &ButtonVariant)>();
+    let kept = tools.iter(world).map(|(tool, ..)| tool).collect::<Vec<_>>();
+    app.add_scene_pane_tool(
+        "test.measure",
+        ScenePaneTool::new(35, || bsn! { Node }).in_group(ScenePaneTools::TOOLS),
+    );
+    app.update();
+    assert_eq!(sizes(&mut app), [5, 2]);
+    assert!(kept
+        .iter()
+        .all(|tool| app.world().get_entity(*tool).is_ok()));
 }
 
 fn press_key(app: &mut App, key: char) {
