@@ -63,6 +63,7 @@ bevy_math = { path = "../bevy_math", version = "0.20.0-dev", features = [
   "bevy_reflect",
 ] }
 bevy_time = { path = "../bevy_time", version = "0.20.0-dev" }
+bevy_window = { path = "../bevy_window", version = "0.20.0-dev" }
 
 [lints]
 workspace = true

@@ -726,7 +726,8 @@ impl ActiveOperationContexts {
 pub struct TextInputFocus(pub bool);
 
 /// The system set in [`PreUpdate`], after [`InputSystems`], that runs the operations of pressed
-/// chords. Systems that change [`TextInputFocus`] for this frame run before it.
+/// chords. Systems that change [`TextInputFocus`] for this frame run before it. With the `ui` feature
+/// it runs before the focused widget gets the key.
 #[derive(SystemSet, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct OperationKeymapSystems;
 
@@ -855,11 +856,14 @@ fn run_first_available(
 
 #[cfg(feature = "ui")]
 pub(crate) fn build_text_focus(app: &mut App) {
-    app.add_systems(
+    app.configure_sets(
+        PreUpdate,
+        OperationKeymapSystems.before(bevy_input_focus::InputFocusSystems::Dispatch),
+    )
+    .add_systems(
         PreUpdate,
         follow_text_input_focus
             .after(InputSystems)
-            .before(bevy_input_focus::InputFocusSystems::Dispatch)
             .before(OperationKeymapSystems),
     );
 }
@@ -1441,6 +1445,31 @@ mod tests {
         focus_text_input(&mut app, false);
         app.update();
         assert!(!app.world().resource::<TextInputFocus>().0);
+    }
+
+    #[cfg(feature = "ui")]
+    #[test]
+    fn a_chord_is_checked_before_the_focused_widget_gets_the_key() {
+        use bevy_input::InputPlugin;
+        use bevy_input_focus::{FocusedInput, InputDispatchPlugin};
+        use bevy_window::PrimaryWindow;
+
+        let mut app = test_app();
+        app.add_plugins((InputPlugin, InputDispatchPlugin))
+            .insert_resource(Allowed(false))
+            .add_observer(
+                |_: On<FocusedInput<KeyboardInput>>, mut allowed: ResMut<Allowed>| {
+                    allowed.0 = true;
+                },
+            )
+            .bind_operation::<Gated>(KeyChord::code(KeyCode::Escape));
+        app.world_mut().spawn(PrimaryWindow);
+        focus_text_input(&mut app, false);
+        press(&mut app, &[KeyCode::Escape]);
+        assert!(app.world().resource::<Allowed>().0);
+        assert!(log(&app).is_empty());
+        press(&mut app, &[KeyCode::Escape]);
+        assert_eq!(log(&app), ["gated"]);
     }
 
     #[test]
