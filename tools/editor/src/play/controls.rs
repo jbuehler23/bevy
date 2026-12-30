@@ -6,13 +6,17 @@ use bevy::{
         EditorTitleItems, HeaderBreakpoint,
     },
     feathers::{
+        constants::size,
         controls::{
-            FeathersButton, FeathersMenu, FeathersMenuButton, FeathersMenuDivider,
-            FeathersMenuItem, FeathersMenuItemCheckbox, FeathersMenuPopup,
+            FeathersButton, FeathersButtonGroup, FeathersIconButton, FeathersMenu,
+            FeathersMenuButton, FeathersMenuDivider, FeathersMenuItem, FeathersMenuItemCheckbox,
+            FeathersMenuPopup,
         },
-        display::{caption, label_dim},
+        display::caption,
+        font_styles::InheritableFont,
     },
     inspector::{
+        icons::{self, panel_icon},
         operation_tooltip::{
             described_tooltip, menu_item_tooltip, operation_tooltip, TooltipParts,
         },
@@ -80,9 +84,11 @@ fn label(start: PlayStart) -> &'static str {
     }
 }
 
-/// A text with the state of the game, after the text it holds.
+/// The text with the state of the game.
 #[derive(Component, Default, Clone)]
-struct StateText(&'static str);
+struct StateText;
+
+const CONTROL_HEIGHT: Val = Val::Px(EditorTitleItems::CONTROL_HEIGHT);
 
 /// The text on the button that opens the choices.
 #[derive(Component, Default, Clone)]
@@ -101,20 +107,22 @@ fn play_controls() -> impl Scene {
     let stop = RunOperation::new::<StopGame>();
     let use_open = RunOperation::new::<SetStartScene>();
     bsn! {
-        Node {
-            flex_direction: FlexDirection::Row,
-            align_items: AlignItems::Center,
-            column_gap: px(4),
-            flex_shrink: 0.0,
-        }
+        @FeathersButtonGroup
         Children [
-            @FeathersButton {
-                @caption: bsn! { @caption("Play") },
+            @FeathersIconButton {
+                @caption: bsn! { @panel_icon(icons::PLAY) },
+            }
+            Node {
+                width: px(24),
+                height: {CONTROL_HEIGHT},
             }
             play
             @operation_tooltip(PopoverSide::Bottom)
             --
             @FeathersMenu
+            Node {
+                height: {CONTROL_HEIGHT},
+            }
             Children [
                 @FeathersMenuButton {
                     @caption: bsn! {
@@ -128,6 +136,11 @@ fn play_controls() -> impl Scene {
                         }
                     },
                 }
+                Node {
+                    height: {CONTROL_HEIGHT},
+                    padding: UiRect::horizontal(px(6)),
+                }
+                @small_text()
                 @described_tooltip(PopoverSide::Bottom, |_, world| TooltipParts {
                     label: Some("What to Play".into()),
                     description: Some(label(current_start(world)).into()),
@@ -155,19 +168,21 @@ fn play_controls() -> impl Scene {
             @FeathersButton {
                 @caption: bsn! { @caption("Stop") },
             }
+            Node {
+                height: {CONTROL_HEIGHT},
+            }
+            @small_text()
             stop
             @operation_tooltip(PopoverSide::Bottom)
-            --
-            StateText("")
-            @label_dim("")
-            Node {
-                min_width: px(64),
-                margin: UiRect::left(px(4)),
-            }
-            HeaderBreakpoint {
-                min: EditorTitleItems::WIDE,
-            }
         ]
+    }
+}
+
+fn small_text() -> impl Scene {
+    bsn! {
+        InheritableFont {
+            font_size: size::SMALL_FONT,
+        }
     }
 }
 
@@ -194,32 +209,28 @@ fn choice(start: PlayStart) -> impl Scene {
 fn state_item() -> impl Scene {
     bsn! {
         @caption("")
-        StateText("Game: ")
+        StateText
     }
 }
 
 fn show_state(
     play: Res<Play>,
     types: Option<Res<ProjectTypes>>,
-    mut texts: Query<(&mut Text, &StateText)>,
+    mut texts: Query<&mut Text, With<StateText>>,
 ) {
     let activity = types.as_ref().map(|types| &types.activity);
     let state = match (play.state, activity) {
-        (PlayState::Stopped, _) => "Stopped".to_owned(),
+        (PlayState::Stopped, _) => "stopped".to_owned(),
         (PlayState::Building, Some(Activity::Building(Some((finished, total))))) => {
-            format!("Building {finished}/{total}")
+            format!("building {finished}/{total}")
         }
-        (PlayState::Building, _) => "Building".to_owned(),
-        (PlayState::Playing, _) => "Playing".to_owned(),
-        (PlayState::Stopping, _) => "Stopping".to_owned(),
-        (PlayState::Crashed, _) => "Crashed".to_owned(),
+        (PlayState::Building, _) => "building".to_owned(),
+        (PlayState::Playing, _) => "playing".to_owned(),
+        (PlayState::Stopping, _) => "stopping".to_owned(),
+        (PlayState::Crashed, _) => "crashed".to_owned(),
     };
-    for (mut text, StateText(before)) in &mut texts {
-        let state = match before.is_empty() {
-            true => state.clone(),
-            false => format!("{before}{}", state.to_lowercase()),
-        };
-        text.set_if_neq(Text(state));
+    for mut text in &mut texts {
+        text.set_if_neq(Text(format!("Game: {state}")));
     }
 }
 
