@@ -20,7 +20,7 @@ use std::{
 
 use super::{
     build::{Built, Problem},
-    process::{end, Processes},
+    process::Processes,
 };
 use crate::project::{forget_own_build, Project};
 
@@ -101,7 +101,8 @@ fn ask_command(
                 thread::sleep(Duration::from_millis(10));
             }
             _ => {
-                end(child.id());
+                processes.end_running();
+                let _ = child.kill();
                 let _ = child.wait();
                 break None;
             }

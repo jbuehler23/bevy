@@ -1,9 +1,8 @@
 //! Runs the program of the project as a process of its own.
 
 use alloc::sync::Arc;
-use bevy::log::warn;
 use std::{
-    io::{self, Write},
+    io,
     process::{Child, Command, ExitStatus, Stdio},
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -14,7 +13,7 @@ use std::{
 };
 
 use super::output::Output;
-use crate::types::{ask_to_end, end, hide_console};
+use crate::types::{hide_console, Group};
 
 const LOOK_INTERVAL: Duration = Duration::from_millis(20);
 /// How long to wait for the last output after the game has ended.
@@ -49,16 +48,12 @@ impl Game {
         patience: Duration,
     ) -> io::Result<Self> {
         hide_console(&mut command);
-        own_group(&mut command);
-        let mut child = command
+        command
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()?;
+            .stderr(Stdio::piped());
+        let (mut child, group) = Group::spawn(&mut command)?;
         let id = child.id();
-        let guard = Guard::new(id)
-            .inspect_err(|error| warn!("the game goes on if the editor crashes: {error}"))
-            .ok();
         let stdout = child.stdout.take().map(|stream| output.read(stream));
         let stderr = child.stderr.take().map(|stream| output.read(stream));
         let stop = Arc::new(AtomicBool::new(false));
@@ -67,8 +62,8 @@ impl Game {
             let stop = Arc::clone(&stop);
             let ended = Arc::clone(&ended);
             move || {
-                let result = wait(&mut child, &stop, patience);
-                drop(guard);
+                let result = wait(&mut child, &group, &stop, patience);
+                drop(group);
                 let started = Instant::now();
                 for reader in stdout.iter().chain(&stderr) {
                     while !reader.is_finished() && started.elapsed() < OUTPUT_LIMIT {
@@ -107,7 +102,7 @@ impl Drop for Game {
 }
 
 /// Waits until the game has ended, and then ends what it has left behind.
-fn wait(child: &mut Child, stop: &AtomicBool, patience: Duration) -> Ended {
+fn wait(child: &mut Child, group: &Group, stop: &AtomicBool, patience: Duration) -> Ended {
     let mut asked: Option<Instant> = None;
     let mut is_killed = false;
     let status = loop {
@@ -119,83 +114,20 @@ fn wait(child: &mut Child, stop: &AtomicBool, patience: Duration) -> Ended {
         match asked {
             None if stop.load(Ordering::Relaxed) => {
                 asked = Some(Instant::now());
-                ask_to_end(child.id());
+                group.ask_to_end();
             }
             Some(asked) if asked.elapsed() > patience && !is_killed => {
                 is_killed = true;
-                end(child.id());
+                group.end();
                 let _ = child.kill();
             }
             _ => thread::sleep(LOOK_INTERVAL),
         }
     };
-    end(child.id());
+    group.end();
     Ended {
         status,
         is_stopped: asked.is_some(),
         is_killed,
-    }
-}
-
-fn own_group(command: &mut Command) {
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::CommandExt;
-        command.process_group(0);
-    }
-    #[cfg(not(unix))]
-    let _ = command;
-}
-
-/// A small process that ends the game when the editor is gone. Its input closes when the editor ends
-/// in any way.
-struct Guard(Child);
-
-impl Guard {
-    fn new(game: u32) -> io::Result<Self> {
-        let mut command = if cfg!(windows) {
-            let mut command = Command::new("cmd");
-            let script = format!("set /p done= & if not defined done taskkill /T /F /PID {game}");
-            command.args(["/D", "/C", &script]);
-            command
-        } else {
-            let mut command = Command::new("sh");
-            let script = format!("read -r done || kill -KILL -- -{game}");
-            command.args(["-c", &script]);
-            command
-        };
-        hide_console(&mut command);
-        own_group(&mut command);
-        command
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .map(Self)
-    }
-}
-
-impl Drop for Guard {
-    fn drop(&mut self) {
-        if let Some(mut input) = self.0.stdin.take() {
-            let _ = input.write_all(b"done\n");
-        }
-        let _ = self.0.wait();
-    }
-}
-
-#[cfg(all(test, unix))]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_game_ends_when_the_editor_is_gone() {
-        let mut command = Command::new("sleep");
-        own_group(&mut command);
-        let mut game = command.arg("60").spawn().unwrap();
-        let mut guard = Guard::new(game.id()).unwrap();
-        assert!(game.try_wait().unwrap().is_none());
-        drop(guard.0.stdin.take());
-        assert!(!game.wait().unwrap().success());
     }
 }
