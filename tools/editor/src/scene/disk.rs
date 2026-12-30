@@ -163,28 +163,9 @@ pub fn reload_scene(world: &mut World, scene: Entity) {
     let Some(content) = change.and_then(|change| change.content.clone()) else {
         return;
     };
-    let selected = world.resource::<InspectorSelection>().0.clone();
-    let selected = selected
-        .filter(|selected| selected.source == InspectorSource::Local)
-        .map(|selected| selected.entity)
-        .filter(|entity| scene_root(world, *entity) == Some(scene));
-    let name = selected
-        .and_then(|entity| world.get::<SceneNode>(entity)?.name())
-        .map(ToOwned::to_owned);
-    let step = SceneEdit::new(format!("Reload {path}"));
-    let updated = edit_scene(world, scene, step, |world| {
-        let text = str::from_utf8(&content)
-            .map_err(|error| Problem::new(format!("{path} is not a scene"), error.to_string()))?;
-        update_scene_text(world, scene, text).map_err(|error| not_a_scene(&path, error))?;
-        if let Some(selected) = selected
-            && scene_root(world, selected).is_none()
-        {
-            let found = name.and_then(|name| find_named(world, scene, &name));
-            let found = found.map(|entity| InspectableEntity::new(entity, InspectorSource::Local));
-            world.resource_mut::<InspectorSelection>().0 = found;
-        }
-        Ok::<(), Problem>(())
-    });
+    let updated = str::from_utf8(&content)
+        .map_err(|error| Problem::new(format!("{path} is not a scene"), error.to_string()))
+        .and_then(|text| replace_scene(world, scene, &path, text, format!("Reload {path}")));
     let mut file = world.get_mut::<SceneFile>(scene).unwrap();
     match updated {
         Ok(()) => {
@@ -201,6 +182,36 @@ pub fn reload_scene(world: &mut World, scene: Entity) {
             show_problem(world, &path, Some(problem));
         }
     }
+}
+
+/// Changes `scene` to the one in `text`, which comes from `path`, as a step called `label`. The entity with
+/// the name of the selected one stays selected.
+pub fn replace_scene(
+    world: &mut World,
+    scene: Entity,
+    path: &str,
+    text: &str,
+    label: String,
+) -> Result<(), Problem> {
+    let selected = world.resource::<InspectorSelection>().0.clone();
+    let selected = selected
+        .filter(|selected| selected.source == InspectorSource::Local)
+        .map(|selected| selected.entity)
+        .filter(|entity| scene_root(world, *entity) == Some(scene));
+    let name = selected
+        .and_then(|entity| world.get::<SceneNode>(entity)?.name())
+        .map(ToOwned::to_owned);
+    edit_scene(world, scene, SceneEdit::new(label), |world| {
+        update_scene_text(world, scene, text).map_err(|error| not_a_scene(path, error))?;
+        if let Some(selected) = selected
+            && scene_root(world, selected).is_none()
+        {
+            let found = name.and_then(|name| find_named(world, scene, &name));
+            let found = found.map(|entity| InspectableEntity::new(entity, InspectorSource::Local));
+            world.resource_mut::<InspectorSelection>().0 = found;
+        }
+        Ok(())
+    })
 }
 
 fn find_named(world: &World, root: Entity, name: &str) -> Option<Entity> {

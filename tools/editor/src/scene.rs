@@ -8,7 +8,7 @@ use bevy::{
             OpenSceneError, SceneDocument, SceneHistory, SceneNode, SceneProblems,
         },
         write_handle_drag, DocumentSave, EditorDocument, EditorDocuments, EditorMenuEntry,
-        EditorMenus, EditorPlugin, EditorScenePlugin, FileTypes, StartScene,
+        EditorMenus, EditorPlugin, EditorScenePlugin, FileTypes, RecoveryAppExt, StartScene,
     },
     inspector::{icons, overlay::InspectorPanels},
     operations::{
@@ -34,6 +34,7 @@ use session::{add_recent, restore_marks, ProjectScenes};
 mod dialogs;
 mod disk;
 mod files;
+mod recovery;
 mod session;
 
 const NO_SCENE: &str = "No scene is open";
@@ -51,6 +52,7 @@ impl Plugin for SceneFilePlugin {
             .init_resource::<DiskCheckInterval>()
             .init_resource::<ProjectScenes>()
             .insert_resource(StartScene(new_scene))
+            .add_document_recovery(recovery::KIND, recovery::SCENES)
             .register_operation::<NewScene>()
             .register_operation::<OpenScene>()
             .register_operation::<SaveSceneAs>();
@@ -62,26 +64,29 @@ impl Plugin for SceneFilePlugin {
         ] {
             app.add_key_binding(binding.in_context(EditorPlugin::KEY_CONTEXT));
         }
-        app.add_systems(Startup, session::restore_scenes)
-            .add_systems(
-                Update,
+        app.add_systems(
+            Startup,
+            (recovery::choose_folder, session::restore_scenes).chain(),
+        )
+        .add_systems(
+            Update,
+            (
+                disk::check_files,
+                list_entry_problems,
                 (
-                    disk::check_files,
-                    list_entry_problems,
-                    (
-                        session::remember_marks,
-                        session::remember_open_scenes,
-                        session::list_recent_scenes,
-                    )
-                        .chain(),
+                    session::remember_marks,
+                    session::remember_open_scenes,
+                    session::list_recent_scenes,
                 )
                     .chain(),
             )
-            .add_systems(
-                PostUpdate,
-                dialogs::fill_path_input.before(EditableTextSystems),
-            )
-            .add_systems(Last, session::save_settings_on_exit);
+                .chain(),
+        )
+        .add_systems(
+            PostUpdate,
+            dialogs::fill_path_input.before(EditableTextSystems),
+        )
+        .add_systems(Last, session::save_settings_on_exit);
         let mut types = app.world_mut().get_resource_or_init::<FileTypes>();
         types.update(FileTypes::SCENE, |scene| {
             scene.on_open(|world, path| {
@@ -289,6 +294,7 @@ fn scene_tab(name: impl Into<String>) -> EditorDocument {
     EditorDocument::new(name)
         .with_icon(icons::SCENE_VIEW)
         .with_save(is_unsaved, save_scene)
+        .with_recovery(recovery::KIND)
 }
 
 /// Lists `problem` for the file at `path` and opens the Problems panel, or removes what was listed for

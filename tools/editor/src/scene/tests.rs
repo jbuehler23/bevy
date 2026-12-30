@@ -1,11 +1,12 @@
 use bevy::{
     editor::{
-        leave_all_documents,
+        leave_all_documents, recovery_copies,
         scene_document::{
             children_list, edit_component, edit_scene, paste_scene_text, preview_of,
             rename_scene_entity, undo_scene_edit, SceneEdit, ScenePlace,
         },
-        CloseDocument, OpenFile, PlaceFile, ProjectFilesPlugin, Quit, SaveDocument, Unattended,
+        CloseDocument, OpenFile, PlaceFile, ProjectFilesPlugin, Quit, RecoverySettings,
+        SaveDocument, Unattended,
     },
     input_focus::InputFocus,
     inspector::{
@@ -23,6 +24,7 @@ use bevy::{
     world_serialization::WorldAsset,
 };
 use core::{any::TypeId, time::Duration};
+use std::path::PathBuf;
 
 use super::{
     dialogs::{accept_path, ChangeDialog, SaveAsDialog, SavePathInput},
@@ -92,7 +94,8 @@ fn app_with(
     scenes: ProjectScenes,
     build: impl FnOnce(&mut App),
 ) -> App {
-    let project = Project::open(&folder.0).unwrap();
+    let mut project = Project::open(&folder.0).unwrap();
+    project.target = folder.0.join("target");
     let mut app = App::new();
     app.insert_resource(UnresolvedEntries::LeaveOut)
         .add_plugins((
@@ -972,4 +975,114 @@ fn a_script_cannot_write_through_a_link_out_of_the_project() {
         "#Old\n"
     );
     assert_eq!(fs::read_dir(&outside.0).unwrap().count(), 1);
+}
+
+fn copying_app(folder: &TestFolder) -> App {
+    let settings = RecoverySettings {
+        enabled: true,
+        interval: 0,
+    };
+    app_with(folder, Duration::MAX, ProjectScenes::default(), |app| {
+        app.insert_resource(settings);
+    })
+}
+
+fn copies(folder: &TestFolder) -> Vec<String> {
+    let below = |folders: Vec<PathBuf>| {
+        let files = folders
+            .into_iter()
+            .filter_map(|path| fs::read_dir(path).ok());
+        let files = files.flatten().flatten().map(|file| file.path());
+        files.collect::<Vec<_>>()
+    };
+    let projects = below(vec![folder.0.join("target/bevy-editor/recovery")]);
+    let files = below(below(projects)).into_iter();
+    files
+        .filter(|file| file.extension().is_some_and(|end| end == "copy"))
+        .map(|file| fs::read_to_string(file).unwrap())
+        .collect()
+}
+
+#[test]
+fn unsaved_changes_of_a_scene_survive_a_crash() {
+    let folder = project_folder();
+    let mut app = copying_app(&folder);
+    open(&mut app, "room.bsn");
+    assert_eq!(copies(&folder).len(), 0);
+    move_to(&mut app, 2.5);
+    update(&mut app);
+    let changed = ROOM.replace("1.0", "2.5");
+    let copy = copies(&folder).concat();
+    let (header, text) = copy.split_once('\n').unwrap();
+    assert!(header.contains("room.bsn"));
+    assert_eq!(text, changed);
+    drop(app);
+    assert_eq!(on_disk(&folder, "assets/room.bsn"), ROOM);
+
+    let mut app = copying_app(&folder);
+    open(&mut app, "room.bsn");
+    let room = scene(&mut app).unwrap();
+    assert_eq!(current_text(&app, room), ROOM);
+    press(&mut app, "Restore");
+    assert_eq!(current_text(&app, room), changed);
+    assert!(is_unsaved(&app, room));
+    assert_eq!(on_disk(&folder, "assets/room.bsn"), ROOM);
+
+    undo(&mut app);
+    assert_eq!(current_text(&app, room), ROOM);
+    assert!(!is_unsaved(&app, room));
+    assert_eq!(copies(&folder).len(), 0);
+}
+
+#[test]
+fn saving_a_restored_scene_removes_its_copy() {
+    let folder = project_folder();
+    let mut app = copying_app(&folder);
+    open(&mut app, "room.bsn");
+    move_to(&mut app, 2.5);
+    drop(app);
+
+    let mut app = copying_app(&folder);
+    open(&mut app, "room.bsn");
+    press(&mut app, "Restore");
+    save(&mut app);
+    let changed = ROOM.replace("1.0", "2.5");
+    assert_eq!(on_disk(&folder, "assets/room.bsn"), changed);
+    assert_eq!(copies(&folder).len(), 0);
+    assert_eq!(recovery_copies(app.world_mut()), []);
+}
+
+#[test]
+fn a_scene_without_a_file_is_restored_at_the_start() {
+    let folder = project_folder();
+    let mut app = copying_app(&folder);
+    app.world_mut().run_operation::<NewScene>().unwrap();
+    move_to(&mut app, 4.0);
+    let lost = scene(&mut app).unwrap();
+    let text = current_text(&app, lost);
+    drop(app);
+
+    let mut app = copying_app(&folder);
+    press(&mut app, "Restore");
+    assert_eq!(documents(&app), ["Untitled"]);
+    let restored = scene(&mut app).unwrap();
+    assert_eq!(current_text(&app, restored), text);
+    assert!(is_unsaved(&app, restored));
+}
+
+#[test]
+fn a_scene_whose_file_is_gone_is_restored_as_a_new_one() {
+    let folder = project_folder();
+    let mut app = copying_app(&folder);
+    open(&mut app, "room.bsn");
+    move_to(&mut app, 4.0);
+    drop(app);
+    fs::remove_file(folder.0.join("assets/room.bsn")).unwrap();
+
+    let mut app = copying_app(&folder);
+    press(&mut app, "Restore");
+    let room = scene(&mut app).unwrap();
+    assert_eq!(current_text(&app, room), ROOM.replace("1.0", "4.0"));
+    assert!(app.world().get::<SceneFile>(room).is_none());
+    assert!(!folder.0.join("assets/room.bsn").exists());
 }
