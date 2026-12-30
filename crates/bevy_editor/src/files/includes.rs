@@ -7,10 +7,9 @@ use alloc::{
 use std::{fs, path::PathBuf};
 
 use bevy_asset::{io::AssetSourceId, AssetPath};
-use bevy_bsn::types::{BsnEntry, BsnScene};
 use bevy_ecs::prelude::*;
 use bevy_platform::collections::HashSet;
-use bevy_scene_document::{spawn_scene_text, SceneDocument, SceneNode};
+use bevy_scene_document::{included_scenes, spawn_scene_text, SceneDocument};
 
 use super::{listing::name_of, ProjectFiles};
 use crate::EditorDocument;
@@ -75,7 +74,7 @@ pub(super) fn include_problem(world: &World, text: &str, scene: Option<Entity>) 
         let open = open_scene_of(world, &file);
         let found = open
             .into_iter()
-            .flat_map(|open| includes_below(world, open));
+            .flat_map(|open| included_scenes(world, open));
         waiting.extend(found.map(|path| (path, start.clone())));
     }
     None
@@ -108,21 +107,5 @@ fn open_scene_of(world: &World, file: &PathBuf) -> Option<Entity> {
 fn includes_of_text(text: &str) -> Result<Vec<String>, String> {
     let mut world = World::new();
     let scene = spawn_scene_text(&mut world, text).map_err(|error| error.to_string())?;
-    Ok(includes_below(&world, scene))
-}
-
-fn includes_below(world: &World, scene: Entity) -> Vec<String> {
-    let mut found = Vec::new();
-    let mut waiting = Vec::from([scene]);
-    while let Some(entity) = waiting.pop() {
-        if let Some(node) = world.get::<SceneNode>(entity) {
-            let paths = node.entries.iter().filter_map(|entry| match &entry.node {
-                BsnEntry::CachedScene(BsnScene::Asset(path)) => Some(path.0.clone()),
-                _ => None,
-            });
-            found.extend(paths);
-            waiting.extend(world.get::<Children>(entity).into_iter().flatten());
-        }
-    }
-    found
+    Ok(included_scenes(&world, scene))
 }

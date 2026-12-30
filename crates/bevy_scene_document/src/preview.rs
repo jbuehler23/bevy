@@ -367,12 +367,28 @@ fn find_include(world: &World, node: &SceneNode, old: Option<&Include>) -> Optio
     Some(include)
 }
 
-/// The included scene that the preview of `scene` was spawned with.
+/// The included scene that the preview of `scene` was spawned with, or the loaded one if it has no
+/// preview yet.
 pub(crate) fn include_of(world: &World, scene: Entity, node: &SceneNode) -> Option<Include> {
     let path = include_path(node)?;
-    let states = world.get_resource::<PreviewStates>()?;
-    let include = states.0.get(&scene)?.include.as_ref()?;
-    (include.path == path).then(|| include.clone())
+    let shown = world
+        .get_resource::<PreviewStates>()
+        .and_then(|states| states.0.get(&scene)?.include.as_ref())
+        .filter(|include| include.path == path);
+    if let Some(include) = shown {
+        return Some(include.clone());
+    }
+    let assets = world.get_resource::<AssetServer>()?;
+    let handle = assets.get_handle(AssetPath::try_parse(path).ok()?)?;
+    let mut include = Include {
+        path: path.to_string(),
+        handle: Some(handle),
+        scene: None,
+        entries: Arc::default(),
+        failure: None,
+    };
+    include.update(assets, world.get_resource::<Assets<ScenePatch>>()?);
+    Some(include)
 }
 
 /// The relationship of each scene list of `scene`, or `None` for one that is not known.

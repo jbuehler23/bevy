@@ -287,6 +287,22 @@ pub fn entities_in_list(world: &World, parent: Entity, list: usize) -> Vec<Entit
         .collect()
 }
 
+/// The paths of the scenes that `entity` and the entities below it include, as they are written.
+pub fn included_scenes(world: &World, entity: Entity) -> Vec<String> {
+    let mut found = Vec::new();
+    let mut waiting = Vec::from([entity]);
+    while let Some(entity) = waiting.pop() {
+        if let Some(node) = world.get::<SceneNode>(entity) {
+            found.extend(node.entries.iter().filter_map(|entry| match &entry.node {
+                BsnEntry::CachedScene(BsnScene::Asset(path)) => Some(path.0.clone()),
+                _ => None,
+            }));
+            waiting.extend(world.get::<Children>(entity).into_iter().flatten());
+        }
+    }
+    found
+}
+
 /// The root of the open scene that `entity` is part of, if it is part of one.
 pub fn scene_root(world: &World, entity: Entity) -> Option<Entity> {
     let mut entity = entity;

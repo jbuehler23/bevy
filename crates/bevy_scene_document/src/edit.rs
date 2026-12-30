@@ -162,6 +162,13 @@ pub fn unwritable_field_reason(
     })
 }
 
+/// Whether `entity` includes a scene that is not loaded, so that the values it gets from there are not
+/// known.
+pub fn is_include_unknown(world: &World, entity: Entity) -> bool {
+    node_of(world, entity)
+        .is_ok_and(|(node, include)| matches!(base_of(&node, include.as_ref()), Base::Unknown))
+}
+
 fn edit_part(
     world: &mut World,
     entity: Entity,

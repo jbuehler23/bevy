@@ -212,25 +212,16 @@ pub(super) fn follow_drag(world: &mut World) {
         }
         _ if problem.is_some() => None,
         Target::Point(point) => {
-            let own = drag.shown.as_ref().and_then(|shown| shown.own);
-            let own = own.map(|(_, own)| own).unwrap_or_default();
-            drag.hide(world);
-            scene_or_new(world).and_then(|scene| {
-                let parent = transform_in_preview(world, scene);
-                let transform = transform_at(point, own, &parent)
-                    .map_err(|error| problem = Some(error))
-                    .ok()?;
-                Some(args.with("parent", scene).with("transform", transform))
-            })
+            scene_or_new(world).map(|scene| args.with("parent", scene).with("point", point))
         }
         Target::Row { entity, .. } => Some(args.with("parent", entity)),
     };
-    drag.end(world);
     if let Some(args) = args
         && let Err(error) = world.run_operation_with::<PlaceFile>(args)
     {
         problem = Some(error.to_string());
     }
+    drag.end(world);
     if let Some(problem) = problem {
         let mut files = world.resource_mut::<ProjectFiles>();
         files.refuse(&path, &problem);

@@ -11,7 +11,7 @@ use core::{
 use std::{env, fs, path::PathBuf, process, thread};
 
 use bevy_app::{App, PreUpdate};
-use bevy_asset::AssetApp;
+use bevy_asset::{AssetApp, AssetPlugin};
 use bevy_ecs::prelude::*;
 use bevy_input::{
     keyboard::{Key, KeyCode, KeyboardInput},
@@ -19,7 +19,7 @@ use bevy_input::{
 };
 use bevy_input_focus::FocusedInput;
 use bevy_inspector::entity_tree::{InspectorEntityRow, TreeReveal};
-use bevy_math::{Quat, Vec2, Vec3};
+use bevy_math::{Affine3A, Quat, Vec2, Vec3};
 use bevy_operations::run::OperationsWorldExt;
 use bevy_picking::{
     backend::{HitData, PointerHits},
@@ -46,7 +46,7 @@ use crate::{
     activate_document,
     scene::active_scene,
     tests::single,
-    viewport::tests::{app_with, cube, point, select, selected, viewport_camera, CENTER},
+    viewport::tests::{app_of, cube, point, select, selected, viewport_camera, CENTER},
     EditorDocument, EditorScenePlugin, EditorViewportCamera, RedoSceneEdit, UndoSceneEdit,
 };
 
@@ -107,7 +107,11 @@ fn size_lists(mut lists: Query<&mut ComputedNode, With<VirtualList>>) {
 const SCENE: &str = "#Room\nTransform\nVisibility::Inherited\n";
 
 fn files_app(folder: &TestFolder, setup: impl FnOnce(&mut App)) -> App {
-    let mut app = app_with(|app| {
+    let assets = AssetPlugin {
+        file_path: folder.0.to_str().unwrap().into(),
+        ..Default::default()
+    };
+    let mut app = app_of(assets, |app| {
         app.add_plugins((
             EditorScenePlugin,
             VirtualListPlugin,
@@ -373,6 +377,100 @@ fn a_model_lands_where_it_was_shown_below_a_turned_and_scaled_parent() {
         let landed = place_of(&app, preview_of(app.world(), entity).unwrap());
         assert!(is_near(&landed, &place), "{file}: {landed:?} {place:?}");
     }
+}
+
+const TREE: &str = "#Tree\nTransform {\n    translation: Vec3 { x: 5.0, y: 1.0 },\n    \
+    rotation: Quat { x: 0.0, y: 0.6, z: 0.0, w: 0.8 },\n    \
+    scale: Vec3 { x: 3.0, y: 3.0, z: 3.0 },\n}\nLamp { power: 4.0 }\n";
+
+fn tree_at(point: Vec3) -> GlobalTransform {
+    Transform::from_translation(point)
+        .with_rotation(Quat::from_xyzw(0.0, 0.6, 0.0, 0.8))
+        .with_scale(Vec3::splat(3.0))
+        .into()
+}
+
+fn is_tree_loaded(app: &App, preview: Option<Entity>) -> bool {
+    preview.is_some_and(|preview| app.world().get::<Lamp>(preview) == Some(&Lamp { power: 4.0 }))
+}
+
+#[test]
+fn a_dragged_scene_lands_where_it_was_shown_as_it_is_in_its_file() {
+    let folder = TestFolder::new(&[]);
+    folder.write("tree.bsn", TREE);
+    let mut app = files_app(&folder, |_| {});
+    let scene = open(&mut app, SCENE, "");
+    start_drag(&mut app, "tree.bsn");
+    drag_over_viewport(&mut app, CENTER + Vec2::new(60.0, 40.0));
+    wait_until(&mut app, |app| {
+        let shown = shown_model(app);
+        is_tree_loaded(app, shown)
+    });
+    let shown = shown_model(&mut app).unwrap();
+    let shown = place_of(&app, shown);
+    assert_eq!(shown.translation().y, 0.0);
+    assert!(is_near(&shown, &tree_at(shown.translation())));
+
+    let viewport = viewport(&mut app);
+    mouse(&mut app, viewport, RELEASE);
+    app.update();
+    let tree = app.world().get::<Children>(scene).unwrap()[0];
+    let preview = preview_of(app.world(), tree);
+    assert!(is_tree_loaded(&app, preview));
+    assert!(is_near(&place_of(&app, preview.unwrap()), &shown));
+    let tree = text(&app, tree);
+    assert!(
+        !tree.contains("scale") && !tree.contains("rotation"),
+        "{tree}"
+    );
+}
+
+#[test]
+fn a_scene_that_is_not_loaded_yet_is_placed_as_it_is_in_its_file() {
+    let folder = TestFolder::new(&[]);
+    folder.write("tree.bsn", TREE);
+    for scale in [1.0, 2.0] {
+        let mut app = files_app(&folder, |_| {});
+        let room = format!(
+            "#Room\nTransform {{ translation: Vec3 {{ y: -1.0 }}, \
+            scale: Vec3 {{ x: {scale:?}, y: {scale:?}, z: {scale:?} }} }}\n"
+        );
+        let scene = open(&mut app, &room, "");
+        app.world_mut()
+            .run_operation_with::<PlaceFile>(PlaceFile::args("tree.bsn"))
+            .unwrap();
+        wait_until(&mut app, |app| {
+            let tree = app.world().get::<Children>(scene);
+            let tree = tree.map(|children| children[0]);
+            is_tree_loaded(app, tree.and_then(|tree| preview_of(app.world(), tree)))
+        });
+        let tree = app.world().get::<Children>(scene).unwrap()[0];
+        let landed = place_of(&app, preview_of(app.world(), tree).unwrap());
+        let expected = tree_at(Vec3::ZERO).affine() * Affine3A::from_scale(Vec3::splat(scale));
+        let expected = GlobalTransform::from(expected);
+        assert!(is_near(&landed, &expected), "{scale}: {landed:?}");
+        assert_eq!(steps(&app, scene), ["Place tree.bsn"]);
+        assert_eq!(selected(&app), Some(tree));
+    }
+}
+
+#[test]
+fn a_given_transform_takes_the_place_of_the_one_in_the_file() {
+    let folder = TestFolder::new(&[]);
+    folder.write("tree.bsn", TREE);
+    let mut app = files_app(&folder, |_| {});
+    let scene = open(&mut app, SCENE, "");
+    let place = Transform::from_xyz(2.0, 0.0, 0.0);
+    let args = PlaceFile::args("tree.bsn").with("transform", place);
+    app.world_mut()
+        .run_operation_with::<PlaceFile>(args)
+        .unwrap();
+    let tree = app.world().get::<Children>(scene).unwrap()[0];
+    wait_until(&mut app, |app| {
+        is_tree_loaded(app, preview_of(app.world(), tree))
+    });
+    let landed = place_of(&app, preview_of(app.world(), tree).unwrap());
+    assert!(is_near(&landed, &place.into()), "{landed:?}");
 }
 
 #[test]

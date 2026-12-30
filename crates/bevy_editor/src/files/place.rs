@@ -13,9 +13,11 @@ use bevy_ecs::{entity::EntityHashSet, prelude::*};
 use bevy_math::{Vec2, Vec3};
 use bevy_operations::prelude::*;
 use bevy_picking::mesh_picking::ray_cast::{MeshRayCast, MeshRayCastSettings};
+use bevy_reflect::PartialReflect;
 use bevy_scene_document::{
-    add_scene_component, children_list, edit_component, free_scene_name, has_scene_component,
-    paste_scene_text, preview_of, rename_scene_entity, SceneComponent, SceneNode, ScenePlace,
+    add_scene_component, children_list, edit_scene_component, free_scene_name, has_scene_component,
+    is_include_unknown, paste_scene_text, preview_of, rename_scene_entity, set_scene_field,
+    SceneComponent, SceneNode, ScenePlace,
 };
 use bevy_transform::components::{GlobalTransform, Transform};
 
@@ -70,6 +72,11 @@ impl Operation for PlaceFile {
              at its origin and one without in front of the camera",
         )
         .optional(),
+        OperationParam::new::<Vec3>(
+            "point",
+            "The point of the world to place it at, in place of a transform",
+        )
+        .optional(),
     ];
 
     fn system() -> OperationSystem {
@@ -79,10 +86,12 @@ impl Operation for PlaceFile {
             };
             let parent = args.get::<Entity>("parent").copied();
             let transform = args.get::<Transform>("transform").copied();
-            let place = match (transform, parent) {
-                (Some(transform), _) => Place::Local(transform),
-                (None, Some(_)) => Place::Origin,
-                (None, None) => Place::Point(point_ahead(world)),
+            let point = args.get::<Vec3>("point").copied();
+            let place = match (transform, point, parent) {
+                (Some(transform), ..) => Place::Local(transform),
+                (None, Some(point), _) => Place::Point(point),
+                (None, None, Some(_)) => Place::Origin,
+                (None, None, None) => Place::Point(point_ahead(world)),
             };
             if let Some(problem) = placing_problem(world, &path, active_scene(world)) {
                 world.resource_mut::<ProjectFiles>().refuse(&path, &problem);
@@ -162,7 +171,8 @@ pub(super) fn scene_or_new(world: &mut World) -> Option<Entity> {
 
 /// Where a file is placed.
 pub(super) enum Place {
-    /// At a point of the world, upright and in its own size.
+    /// At a point of the world, with its own rotation and scale. While its file is not loaded these are
+    /// not known, and it takes on those of the parent too.
     Point(Vec3),
     /// Relative to the parent.
     Local(Transform),
@@ -197,10 +207,22 @@ fn place_file(world: &mut World, path: &str, parent: Entity, place: Place) -> Re
         let text = ty.entity_text(path).ok_or("The type has no entity")?;
         let entity = add_entity(world, &text, path, ty.label(), parent)?;
         match place {
-            Place::Point(point) => set_transform(world, entity, |own| {
+            Place::Point(point) if is_include_unknown(world, entity) => {
+                let place = transform_at(point, Transform::IDENTITY, &parent_transform)?;
+                for field in TRANSLATION {
+                    set_transform(world, entity, Some(field), |own| {
+                        Ok(own.with_translation(place.translation))
+                    })?;
+                }
+            }
+            Place::Point(point) => set_transform(world, entity, None, |own| {
                 transform_at(point, own, &parent_transform)
             })?,
-            Place::Local(transform) => set_transform(world, entity, |_| Ok(transform))?,
+            Place::Local(transform) => {
+                for field in TRANSLATION.into_iter().chain(ROTATION_AND_SCALE) {
+                    set_transform(world, entity, Some(field), |_| Ok(transform))?;
+                }
+            }
             Place::Origin => {}
         }
         Ok(Some(entity))
@@ -268,20 +290,39 @@ fn entity_name(path: &str, type_label: &str) -> String {
     name
 }
 
+const TRANSLATION: [&str; 3] = ["translation.x", "translation.y", "translation.z"];
+const ROTATION_AND_SCALE: [&str; 7] = [
+    "rotation.x",
+    "rotation.y",
+    "rotation.z",
+    "rotation.w",
+    "scale.x",
+    "scale.y",
+    "scale.z",
+];
+
+/// Changes the transform of an entity. `field` is also written if it stays the same while the scene that
+/// the entity includes is not loaded.
 fn set_transform(
     world: &mut World,
     entity: Entity,
+    field: Option<&str>,
     change: impl FnOnce(Transform) -> Result<Transform, String>,
 ) -> Result<(), String> {
+    let transform = SceneComponent::Own(TypeId::of::<Transform>());
     let mut changed = Ok(());
-    edit_component(world, entity, TypeId::of::<Transform>(), |value| {
-        if let Some(value) = value.downcast_mut::<Transform>() {
+    let change = |value: &mut dyn PartialReflect| {
+        if let Some(value) = value.try_downcast_mut::<Transform>() {
             match change(*value) {
                 Ok(transform) => *value = transform,
                 Err(error) => changed = Err(error),
             }
         }
-    })
+    };
+    match field {
+        Some(field) => set_scene_field(world, entity, &transform, field, change),
+        None => edit_scene_component(world, entity, &transform, change),
+    }
     .map_err(|error| error.to_string())?;
     changed
 }
