@@ -38,11 +38,11 @@ use core::{
 use http_body_util::{BodyExt as _, Full, LengthLimitError, Limited};
 use hyper::{
     body::{Body, Bytes, Frame, Incoming},
-    header::{HeaderName, HeaderValue},
+    header::HeaderName,
     server::conn::http1,
     service, Request, Response,
 };
-pub use hyper::{http::request::Parts, StatusCode};
+pub use hyper::{header::HeaderValue, http::request::Parts, StatusCode};
 use serde_json::Value;
 use smol_hyper::rt::{FuturesIo, SmolTimer};
 use std::{
@@ -131,10 +131,6 @@ pub struct RemoteHttpPlugin {
     /// The port that Bevy will listen on.
     port: u16,
     /// The port that Bevy will listen on for render subapp.
-    #[cfg_attr(
-        not(feature = "bevy_render"),
-        expect(dead_code, reason = "only used by the render sub-app")
-    )]
     render_port: Option<u16>,
     /// The headers that Bevy will include in its HTTP responses
     headers: Headers,
