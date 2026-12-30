@@ -10,22 +10,26 @@ use bevy_mesh::{Mesh, Mesh3d};
 use bevy_reflect::prelude::*;
 use bevy_scene_document::{open_scene, preview_of, scene_text};
 use bevy_shape::Cuboid;
+use bevy_transform::components::Transform;
 use bevy_ui_widgets::NumericValue;
 
 use super::*;
 use crate::{
     activate_document,
     operations::run::OperationsWorldExt,
-    viewport::tests::{app_with, click, select, selected, CENTER},
+    viewport::tests::{
+        app_with, click, hold_handles, release_handles, select, selected, AfterDrag, CENTER,
+    },
     DocumentSave, FrameSelection,
 };
-use bevy_gizmos::transform_gizmo::TransformGizmoFocus;
+use bevy_gizmos::transform_gizmo::{TransformGizmoAxis, TransformGizmoFocus};
 
 mod components;
 mod documents;
 mod fields;
 mod light;
 mod operations;
+mod several;
 
 #[derive(Component, Reflect, Default, Clone, PartialEq, Debug)]
 #[reflect(Component, Default)]
@@ -50,6 +54,7 @@ Children [
 fn scene_app() -> (App, Entity, Entity) {
     let mut app = app_with(|app| {
         app.add_plugins(EditorScenePlugin)
+            .add_systems(AfterDrag, write_dragged_transforms)
             .register_type::<Name>()
             .register_type::<Children>()
             .register_type::<Lamp>()
@@ -142,8 +147,10 @@ fn a_click_on_the_preview_selects_the_scene_entity() {
     click(&mut app, CENTER);
     assert_eq!(selected(&app), Some(lamp));
     app.update();
-    assert!(app.world().get::<TransformGizmoFocus>(preview).is_some());
-    assert!(app.world().get::<TransformGizmoFocus>(lamp).is_none());
+    let world = app.world_mut();
+    let mut handles = world.query_filtered::<&Transform, With<TransformGizmoFocus>>();
+    let expected = world.get::<Transform>(preview).unwrap().translation;
+    assert_eq!(handles.single(world).unwrap().translation, expected);
     app.world_mut().run_operation::<FrameSelection>().unwrap();
 }
 
@@ -206,23 +213,17 @@ fn dragging_the_handles_moves_the_scene_entity() {
     let (mut app, room, lamp) = scene_app();
     select(&mut app, lamp);
     let preview = preview_of(app.world(), lamp).unwrap();
-    let mut drag = |active, x| {
-        let mut gizmo = app.world_mut().resource_mut::<TransformGizmoState>();
-        gizmo.active = active;
-        gizmo.entity = active.then_some(preview);
-        app.world_mut()
-            .get_mut::<Transform>(preview)
-            .unwrap()
-            .translation
-            .x = x;
-        app.world_mut()
-            .run_system_cached(write_dragged_transform)
-            .unwrap();
-        text(&app, room)
-    };
-    assert!(drag(true, 1.5).contains("x: 1.5"));
-    assert!(drag(false, 2.5).contains("x: 2.5"));
-    assert!(drag(false, 3.5).contains("x: 2.5"));
+    hold_handles(&mut app, TransformGizmoAxis::X, |at| at.translation.x = 1.5);
+    assert!(text(&app, room).contains("x: 1.5"));
+    hold_handles(&mut app, TransformGizmoAxis::X, |at| at.translation.x = 2.5);
+    release_handles(&mut app);
+    app.world_mut()
+        .get_mut::<Transform>(preview)
+        .unwrap()
+        .translation
+        .x = 3.5;
+    app.update();
+    assert!(text(&app, room).contains("x: 2.5"));
     assert_eq!(preview_of(app.world(), lamp), Some(preview));
 }
 

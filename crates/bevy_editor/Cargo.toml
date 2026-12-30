@@ -48,6 +48,7 @@ bevy_remote = { path = "../bevy_remote", version = "0.20.0-dev", default-feature
 bevy_scene = { path = "../bevy_scene", version = "0.20.0-dev" }
 bevy_scene_document = { path = "../bevy_scene_document", version = "0.20.0-dev" }
 bevy_tasks = { path = "../bevy_tasks", version = "0.20.0-dev" }
+bevy-settings = { path = "../bevy_settings", version = "0.20.0-dev", optional = true }
 bevy_text = { path = "../bevy_text", version = "0.20.0-dev" }
 bevy_time = { path = "../bevy_time", version = "0.20.0-dev" }
 bevy_transform = { path = "../bevy_transform", version = "0.20.0-dev" }
@@ -59,6 +60,8 @@ bevy_window = { path = "../bevy_window", version = "0.20.0-dev" }
 
 [features]
 default = []
+# Save the settings of the editor between runs with `bevy_settings`
+bevy_settings = ["dep:bevy-settings"]
 
 [dev-dependencies]
 bevy_annotations = { path = "../bevy_annotations", version = "0.20.0-dev" }

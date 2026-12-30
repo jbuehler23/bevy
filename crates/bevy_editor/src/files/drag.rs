@@ -40,7 +40,7 @@ use super::{
     },
     FileTypes, PlaceFile, ProjectFiles,
 };
-use crate::scene::active_scene;
+use crate::{scene::active_scene, snap_on_ground};
 
 const LABEL_OFFSET: Vec2 = Vec2::new(14.0, 10.0);
 /// The label is above panels and menus.
@@ -265,7 +265,8 @@ impl FileDrag {
                     continue;
                 };
                 let ignored = self.shown_entities(world);
-                let point = point_in_view(world, camera, Some(position), ignored);
+                let point = point_in_view(world, camera, Some(position), ignored)
+                    .map(|point| snap_on_ground(world, point, true));
                 return point.map(Target::Point).unwrap_or_default();
             }
             if let Some(target) = row_of(world, hit) {

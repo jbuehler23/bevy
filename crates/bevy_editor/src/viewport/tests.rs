@@ -7,11 +7,11 @@ use bevy_camera::{
     primitives::Aabb, Camera, Camera2d, Camera3d, CameraProjection, Projection, RenderTarget,
     RenderTargetInfo,
 };
-use bevy_ecs::{name::Name, prelude::*, query::QueryFilter};
+use bevy_ecs::{name::Name, prelude::*, query::QueryFilter, schedule::ScheduleLabel};
 use bevy_feathers::controls::ButtonVariant;
 use bevy_gizmos::transform_gizmo::{
-    TransformGizmoCamera, TransformGizmoFocus, TransformGizmoMode, TransformGizmoSettings,
-    TransformGizmoState,
+    TransformGizmoAxis, TransformGizmoCamera, TransformGizmoFocus, TransformGizmoMode,
+    TransformGizmoSettings, TransformGizmoState,
 };
 use bevy_input::{
     keyboard::{Key, KeyCode, KeyboardInput, NativeKeyCode},
@@ -24,7 +24,7 @@ use bevy_inspector::{
         InspectorPanel, InspectorPanelAppExt, InspectorPanelPlacement, InspectorPresentation,
     },
     pane_header::CenterBodyNode,
-    InspectableEntity, InspectorMode, InspectorSelection, InspectorSource,
+    InspectableEntity, InspectorAlsoSelected, InspectorMode, InspectorSelection, InspectorSource,
 };
 use bevy_light::DirectionalLight;
 use bevy_math::{UVec2, Vec2, Vec3};
@@ -45,12 +45,15 @@ use bevy_ui::{widget::ViewportNode, UiTargetCamera};
 use bevy_ui_widgets::DockEdge;
 use bevy_window::{PrimaryWindow, RequestRedraw, Window};
 
-use super::*;
+use super::{drag::HandlePivot, *};
 use crate::{
     activate_document,
     tests::{show_editor, single, test_app_of},
-    EditorDocument, EditorScenePlugin,
+    EditorDocument, EditorScenePlugin, EditorShellAppExt, ScenePaneTool, ScenePaneTools,
 };
+
+pub(crate) mod selection;
+mod snapping;
 
 const SIZE: UVec2 = UVec2::new(400, 300);
 pub(crate) const CENTER: Vec2 = Vec2::new(200.0, 150.0);
@@ -85,6 +88,7 @@ fn hidden_app_of(assets: AssetPlugin, setup: impl FnOnce(&mut App)) -> App {
     ))
     .init_asset::<Mesh>()
     .add_message::<RequestRedraw>()
+    .init_schedule(AfterDrag)
     .add_systems(PreUpdate, size_cameras.before(PickingSystems::ProcessInput));
     app.world_mut().spawn((Window::default(), PrimaryWindow));
     setup(&mut app);
@@ -204,6 +208,88 @@ pub(crate) fn select(app: &mut App, entity: Entity) {
     app.update();
 }
 
+/// Moves the handles from where the drag started with `change`, like a drag on `axis` does.
+pub(crate) fn hold_handles(
+    app: &mut App,
+    axis: TransformGizmoAxis,
+    change: impl FnOnce(&mut Transform),
+) {
+    let world = app.world_mut();
+    let mut pivots = world.query_filtered::<(Entity, &Transform), With<HandlePivot>>();
+    let (pivot, at) = pivots.single(world).unwrap();
+    let at = *at;
+    let mut state = world.resource_mut::<TransformGizmoState>();
+    if !state.active {
+        state.active = true;
+        state.axis = Some(axis);
+        state.entity = Some(pivot);
+        state.start_transform = at;
+        world.run_system_cached(drag_selection).unwrap();
+    }
+    let mut at = world.resource::<TransformGizmoState>().start_transform;
+    change(&mut at);
+    world.entity_mut(pivot).insert(at);
+    world.run_system_cached(drag_selection).unwrap();
+    world.run_schedule(AfterDrag);
+}
+
+pub(crate) fn release_handles(app: &mut App) {
+    *app.world_mut().resource_mut::<TransformGizmoState>() = TransformGizmoState::default();
+    app.world_mut().run_system_cached(drag_selection).unwrap();
+    app.world_mut().run_schedule(AfterDrag);
+    app.update();
+    app.update();
+}
+
+/// The systems that see what [`hold_handles`] did.
+#[derive(ScheduleLabel, Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct AfterDrag;
+
+pub(crate) fn drag_handles(
+    app: &mut App,
+    axis: TransformGizmoAxis,
+    change: impl FnOnce(&mut Transform),
+) {
+    hold_handles(app, axis, change);
+    release_handles(app);
+}
+
+pub(crate) fn select_all(app: &mut App, entities: &[Entity]) {
+    let entities = entities.to_vec();
+    app.world_mut()
+        .run_system_cached_with(
+            |In(entities): In<Vec<Entity>>,
+             mut also: ResMut<InspectorAlsoSelected>,
+             mut selection: ResMut<InspectorSelection>| {
+                let entities = entities.into_iter();
+                also.select(
+                    &mut selection,
+                    entities.map(|entity| InspectableEntity::new(entity, InspectorSource::Local)),
+                );
+            },
+            entities,
+        )
+        .unwrap();
+    app.update();
+    app.update();
+}
+
+pub(crate) fn all_selected(app: &App) -> Vec<Entity> {
+    let world = app.world();
+    world
+        .resource::<InspectorAlsoSelected>()
+        .all(world.resource::<InspectorSelection>())
+        .map(|selected| selected.entity)
+        .collect()
+}
+
+fn handles(app: &mut App) -> Option<Transform> {
+    let world = app.world_mut();
+    let mut pivots =
+        world.query_filtered::<&Transform, (With<HandlePivot>, With<TransformGizmoFocus>)>();
+    pivots.iter(world).next().copied()
+}
+
 fn assert_nothing_left(app: &mut App) {
     assert_eq!(count::<With<EditorViewportCamera>>(app), 0);
     assert_eq!(count::<With<ViewportNode>>(app), 0);
@@ -235,7 +321,7 @@ fn the_viewport_comes_and_goes_with_the_presentation_and_the_mode() {
         let world = app.world();
         assert_eq!(world.resource::<PausedCameras>().0, [app_camera]);
         assert!(world.get::<Camera>(app_camera).unwrap().is_active);
-        assert!(world.get::<TransformGizmoFocus>(subject).is_some());
+        assert!(handles(app).is_some());
     };
     shown(&mut app);
 
@@ -407,11 +493,10 @@ fn the_handles_follow_the_selection_and_move_it() {
     let mut app = viewport_app();
     let first = cube(&mut app, Vec3::ZERO);
     let second = cube(&mut app, Vec3::new(1.5, 0.0, 0.0));
-    let focused = |app: &App, entity| app.world().get::<TransformGizmoFocus>(entity).is_some();
     select(&mut app, second);
-    assert!(focused(&app, second));
+    assert_eq!(handles(&mut app).unwrap().translation.x, 1.5);
     select(&mut app, first);
-    assert!(focused(&app, first) && !focused(&app, second));
+    assert_eq!(handles(&mut app).unwrap().translation.x, 0.0);
 
     let camera = viewport_camera(&mut app);
     let world = app.world();
@@ -468,6 +553,7 @@ fn the_apps_own_gizmo_comes_back_after_editing() {
     assert!(app.world().get::<TransformGizmoFocus>(own).is_none());
 
     app.world_mut().run_operation::<ScaleTool>().unwrap();
+    app.update();
     assert_eq!(mode(&app), TransformGizmoMode::Scale);
     set_mode(&mut app, InspectorMode::Preview);
     assert_eq!(mode(&app), TransformGizmoMode::Rotate);
@@ -522,24 +608,18 @@ fn the_tool_buttons_show_the_current_tool() {
     let variants = |app: &mut App| {
         let world = app.world_mut();
         world
-            .query::<(&ToolButton, &ButtonVariant)>()
+            .query::<(&ToolChoice, &ButtonVariant)>()
             .iter(world)
-            .filter(|(button, _)| matches!(button, ToolButton::Mode(_)))
             .filter(|(_, variant)| **variant == ButtonVariant::Primary)
-            .map(|(button, _)| *button)
+            .map(|(choice, _)| *choice)
+            .filter(|choice| matches!(choice, ToolChoice::Tool(_)))
             .collect::<Vec<_>>()
     };
     app.update();
-    assert_eq!(
-        variants(&mut app),
-        [ToolButton::Mode(TransformGizmoMode::Translate)]
-    );
+    assert_eq!(variants(&mut app), [ToolChoice::Tool(EditorTool::Move)]);
     app.world_mut().run_operation::<RotateTool>().unwrap();
     app.update();
-    assert_eq!(
-        variants(&mut app),
-        [ToolButton::Mode(TransformGizmoMode::Rotate)]
-    );
+    assert_eq!(variants(&mut app), [ToolChoice::Tool(EditorTool::Rotate)]);
 }
 
 #[test]
@@ -558,7 +638,9 @@ fn an_app_can_add_and_remove_tools_of_the_scene_pane() {
     let world = app.world();
     let slot = world.get::<ChildOf>(tool).unwrap().parent();
     let children = world.get::<Children>(slot).unwrap();
-    assert_eq!(children.len(), 4);
+    let keys = world.resource::<ScenePaneTools>().keys();
+    assert_eq!(children.len(), keys.len());
+    assert!(!keys.contains(&ScenePaneTools::GRID));
     assert_eq!(children[1], tool);
 }
 
@@ -582,14 +664,16 @@ fn keys_choose_a_tool_and_hide_the_grid_only_while_the_viewport_is_shown() {
     let state = |app: &App| {
         let world = app.world();
         (
-            world.resource::<TransformGizmoSettings>().mode,
+            world.resource::<EditorHandles>().tool,
             world.resource::<EditorGrid>().shown,
         )
     };
     press_key(&mut app, 'g');
-    assert_eq!(state(&app), (TransformGizmoMode::Translate, false));
+    assert_eq!(state(&app), (EditorTool::Move, false));
     press_key(&mut app, 'e');
-    assert_eq!(state(&app), (TransformGizmoMode::Rotate, false));
+    assert_eq!(state(&app), (EditorTool::Rotate, false));
+    press_key(&mut app, 'q');
+    assert_eq!(state(&app), (EditorTool::Select, false));
 
     set_mode(&mut app, InspectorMode::Preview);
     let before = state(&app);

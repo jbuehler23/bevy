@@ -1,5 +1,3 @@
-use core::{any::TypeId, mem};
-
 use alloc::{
     format,
     string::{String, ToString},
@@ -18,12 +16,10 @@ use bevy_ecs::{
     query::{Changed, Or, With},
     reflect::AppTypeRegistry,
     schedule::{common_conditions::resource_exists, IntoScheduleConfigs},
-    system::{Commands, Local, Query, Res, ResMut},
+    system::{Commands, Query, Res, ResMut},
     world::World,
 };
-use bevy_gizmos::transform_gizmo::{
-    TransformGizmoMode, TransformGizmoSettings, TransformGizmoState, TransformGizmoSystems,
-};
+use bevy_gizmos::transform_gizmo::TransformGizmoSystems;
 use bevy_input::{
     keyboard::{KeyCode, KeyboardInput},
     ButtonState,
@@ -32,21 +28,22 @@ use bevy_input_focus::{FocusLost, FocusedInput, InputFocus};
 use bevy_inspector::{
     details_panel::{sync_details_panel, FieldEdit, FieldMarkEdit, FieldValue, InspectorField},
     entity_tree::{sync_entity_tree, EntityTreeSync},
-    InspectableEntity, InspectorDetails, InspectorSelection, InspectorSource, InspectorStandIn,
-    InspectorTreeRoots,
+    InspectorDetails, InspectorSelection, InspectorSource, InspectorStandIn, InspectorTreeRoots,
 };
 use bevy_log::warn;
 use bevy_reflect::TypePath;
 use bevy_scene_document::{
-    edit_component, edit_scene, end_scene_gesture, rename_scene_entity, reset_scene_field,
-    scene_root, start_scene_field, PreviewOf, PreviewScene, SceneDocument, SceneDocumentPlugin,
-    SceneEdit, SceneNode, ScenePreviews, SceneProblems, SceneSelection, SceneTypes,
+    edit_scene, end_scene_gesture, rename_scene_entity, reset_scene_field, scene_root,
+    start_scene_field, PreviewOf, PreviewScene, SceneDocument, SceneDocumentPlugin, SceneEdit,
+    SceneNode, ScenePreviews, SceneProblems, SceneSelection, SceneTypes,
 };
 use bevy_text::EditableTextSystems;
-use bevy_transform::components::Transform;
 
-use crate::{DocumentActivated, EditorDocument, EditorDocuments, EditorDocumentsPlugin};
-use operations::label_of;
+use crate::{
+    DocumentActivated, EditorDocument, EditorDocuments, EditorDocumentsPlugin, HandleDrag,
+};
+use drag::{finish_drag, write_dragged_transforms, WrittenDrag};
+use operations::{label_of, select_entities, selected_entities};
 
 /// Shows and edits the open scenes of [`bevy_scene_document`] in the panels of the inspector.
 ///
@@ -55,8 +52,8 @@ use operations::label_of;
 ///
 /// The entity tree shows only the entities of the scene, below a row with the name of the document. The
 /// details panel shows what an entity is written with, and an edit is written into the scene. A click
-/// on the preview in the viewport selects the entity it was spawned for, and moving it with the
-/// handles changes its [`Transform`] in the scene.
+/// on the preview in the viewport selects the entity it was spawned for, and moving the selected
+/// entities with the handles changes their [`Transform`](bevy_transform::components::Transform) in the scene.
 ///
 /// All changes are steps of the [`SceneHistory`](bevy_scene_document::SceneHistory). A plugin adds its
 /// own with [`edit_scene`]. The operations for undo, redo and the entities of the scene are in the
@@ -67,21 +64,22 @@ use operations::label_of;
 pub struct EditorScenePlugin;
 
 mod components;
+mod drag;
 mod fields;
 mod operations;
 mod rename;
 
 pub use components::{AddComponent, RemoveComponent};
 pub use operations::{
-    AddEntity, CopyEntity, DeleteEntity, DuplicateEntity, MoveEntity, PasteEntity, RedoSceneEdit,
-    RenameEntity, UndoSceneEdit,
+    AddEntity, ClearSelection, CopyEntity, DeleteEntity, DuplicateEntity, MoveEntity, PasteEntity,
+    RedoSceneEdit, RenameEntity, SelectSiblings, UndoSceneEdit,
 };
 
 pub(crate) use operations::{try_edit, NO_OPEN_SCENE};
 
-/// The entity of a scene that is selected again when its tab is.
+/// The entities of a scene that are selected again when its tab is.
 #[derive(Component)]
-struct LastSelected(Option<Entity>);
+struct LastSelected(Vec<Entity>);
 
 const NO_SCENE: &str = "No scene open";
 
@@ -98,6 +96,7 @@ impl Plugin for EditorScenePlugin {
             label: NO_SCENE.into(),
         })
         .insert_resource(SceneSelection(selected_in_scene))
+        .init_resource::<WrittenDrag>()
         .add_observer(stand_in_for_scene)
         .add_observer(show_active_scene)
         .add_observer(edit_field)
@@ -119,8 +118,8 @@ impl Plugin for EditorScenePlugin {
                 show_scene_in_tree.before(sync_entity_tree),
                 show_scene_details.before(sync_details_panel),
                 components::show_add_button,
-                write_dragged_transform
-                    .run_if(resource_exists::<TransformGizmoState>)
+                write_dragged_transforms
+                    .run_if(resource_exists::<HandleDrag>)
                     .after(TransformGizmoSystems),
             ),
         );
@@ -129,11 +128,9 @@ impl Plugin for EditorScenePlugin {
     }
 }
 
+/// The selected entities that are in an open scene, in the order they were chosen.
 fn selected_in_scene(world: &World) -> Vec<Entity> {
-    let selection = world.resource::<InspectorSelection>().0.iter();
-    selection
-        .filter(|selection| selection.source == InspectorSource::Local)
-        .map(|selection| selection.entity)
+    selected_entities(world)
         .filter(|entity| scene_root(world, *entity).is_some())
         .collect()
 }
@@ -162,24 +159,22 @@ fn show_active_scene(activated: On<DocumentActivated>, mut commands: Commands) {
     commands.queue(move |world: &mut World| {
         let is_scene =
             |world: &World, document: &Entity| world.get::<SceneDocument>(*document).is_some();
-        let selected = world.resource::<InspectorSelection>().0.clone();
-        let selected = selected
-            .filter(|selected| selected.source == InspectorSource::Local)
-            .map(|selected| selected.entity);
         if let Some(old) = old.filter(|old| is_scene(world, old)) {
+            finish_drag(world);
             end_scene_gesture(world, old);
-            let selected = selected.filter(|entity| scene_root(world, *entity) == Some(old));
+            let mut selected = selected_in_scene(world);
+            selected.retain(|entity| scene_root(world, *entity) == Some(old));
             world
                 .entity_mut(old)
                 .insert(LastSelected(selected))
                 .remove::<PreviewScene>();
         }
         let new = new.filter(|new| is_scene(world, new));
-        let selected = new
-            .and_then(|new| world.get::<LastSelected>(new)?.0)
-            .filter(|entity| scene_root(world, *entity) == new)
-            .map(|entity| InspectableEntity::new(entity, InspectorSource::Local));
-        world.resource_mut::<InspectorSelection>().0 = selected;
+        let mut selected = new
+            .and_then(|new| world.get::<LastSelected>(new))
+            .map_or_else(Vec::new, |last| last.0.clone());
+        selected.retain(|entity| scene_root(world, *entity) == new);
+        select_entities(world, selected);
         if let Some(new) = new {
             world.entity_mut(new).insert(PreviewScene);
         }
@@ -363,66 +358,6 @@ fn write_edit(world: &mut World, edit: &FieldEdit) -> Result<(), String> {
     written
         .then_some(())
         .ok_or_else(|| format!("the value does not fit `{}`", edit.path))
-}
-
-/// An entity of a scene that is dragged by the handles.
-#[derive(Clone, Copy, PartialEq)]
-struct HandleDrag {
-    preview: Entity,
-    entity: Entity,
-    root: Entity,
-}
-
-/// Writes the [`Transform`] of an entity in the preview into the scene while it is dragged by the
-/// handles, and once more when that ends. The whole drag is one step.
-fn write_dragged_transform(
-    gizmo: Res<TransformGizmoState>,
-    settings: Option<Res<TransformGizmoSettings>>,
-    previews: Query<(&PreviewOf, &Transform)>,
-    world: &World,
-    mut dragged: Local<Option<HandleDrag>>,
-    mut commands: Commands,
-) {
-    let action = match settings.map(|settings| settings.mode) {
-        Some(TransformGizmoMode::Rotate) => "Rotate",
-        Some(TransformGizmoMode::Scale) => "Scale",
-        _ => "Move",
-    };
-    let current = gizmo.entity.filter(|_| gizmo.active).and_then(|preview| {
-        let entity = previews.get(preview).ok()?.0 .0;
-        Some(HandleDrag {
-            preview,
-            entity,
-            root: scene_root(world, entity)?,
-        })
-    });
-    let ended = mem::replace(&mut *dragged, current).filter(|last| Some(*last) != current);
-    for drag in ended.into_iter().chain(current) {
-        let transform = previews.get(drag.preview).map(|(_, transform)| *transform);
-        commands.queue(move |world: &mut World| {
-            if let Ok(transform) = transform {
-                write_transform(world, drag.entity, action, transform);
-            }
-            if Some(drag) == ended {
-                end_scene_gesture(world, drag.root);
-            }
-        });
-    }
-}
-
-fn write_transform(world: &mut World, entity: Entity, action: &str, transform: Transform) {
-    let label = format!("{action} {}", label_of(world, entity));
-    let step = SceneEdit::new(label).in_gesture(entity, "handles");
-    let result = edit_scene(world, entity, step, |world| {
-        edit_component(world, entity, TypeId::of::<Transform>(), |value| {
-            if let Some(value) = value.downcast_mut::<Transform>() {
-                *value = transform;
-            }
-        })
-    });
-    if let Err(error) = result {
-        warn!("The entity was not moved: {error}");
-    }
 }
 
 #[cfg(test)]

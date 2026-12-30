@@ -57,8 +57,8 @@ pub use files::*;
 pub use menu::*;
 pub use rows::{
     EditorRow, EditorRowPosition, EditorRows, EditorShellAppExt, EditorStatusItem,
-    EditorStatusItems, EditorStatusSide, EditorTitleItem, EditorTitleItems, ScenePaneTool,
-    ScenePaneTools,
+    EditorStatusItems, EditorStatusSide, EditorTitleItem, EditorTitleItems, HeaderBreakpoint,
+    ScenePaneTool, ScenePaneTools,
 };
 pub use scene::*;
 pub use status::EditorStatusBar;
@@ -66,8 +66,8 @@ pub use viewport::*;
 
 use menu::{build_menu_row, EditorMenuBar, ScenePaneMenuBar};
 use rows::{
-    build_rows, build_scene_pane_tools, build_status_items, build_title_items, BuiltSlots,
-    EditorRowSlot, ScenePaneToolSlot, TitleItemSlot,
+    build_rows, build_scene_pane_tools, build_status_items, build_title_items, fit_headers,
+    BuiltSlots, EditorRowSlot, HeaderRow, ScenePaneToolSlot, TitleItemSlot,
 };
 
 use bevy_app::{App, AppExit, Plugin, PostUpdate, PreUpdate, Update};
@@ -224,6 +224,7 @@ impl Plugin for EditorPlugin {
                     build_scene_pane_tools.run_if(any_with_component::<ScenePaneToolSlot>),
                     build_menu_row::<EditorMenuBar>,
                     build_menu_row::<ScenePaneMenuBar>,
+                    fit_headers,
                 )
                     .chain()
                     .after(DockSystems::Panels)
@@ -243,9 +244,11 @@ impl Plugin for EditorPlugin {
 fn activate_key_context(
     presentation: Res<InspectorPresentation>,
     overlays: Query<&Visibility, With<InspectorOverlay>>,
+    moved_cameras: Query<(), With<CameraDrag>>,
     mut contexts: ResMut<ActiveOperationContexts>,
 ) {
     let shown = *presentation == EditorPlugin::PRESENTATION
+        && moved_cameras.is_empty()
         && overlays
             .iter()
             .any(|visibility| *visibility != Visibility::Hidden);
@@ -304,6 +307,7 @@ fn row_slot(position: EditorRowPosition) -> impl Scene {
 fn menu_bar() -> impl Scene {
     bsn! {
         EditorMenuBarRow
+        HeaderRow
         Node {
             flex_direction: FlexDirection::Row,
             align_items: AlignItems::Center,
@@ -402,6 +406,7 @@ fn title_time_controls() -> impl Scene {
 
 fn scene_pane_header() -> impl Scene {
     bsn! {
+        HeaderRow
         Node {
             flex_grow: 1.0,
             flex_direction: FlexDirection::Row,

@@ -2,18 +2,30 @@
 //!
 //! See [`EditorViewportPlugin`].
 
+mod bounds;
+mod box_select;
 mod camera;
+mod drag;
 mod gizmo;
 mod light;
 mod operations;
+mod snapping;
+mod tools;
 
 #[cfg(test)]
 pub(crate) mod tests;
 
 pub use camera::EditorViewportControls;
-pub use operations::{
-    EditorGrid, FrameSelection, MoveTool, RotateTool, ScaleTool, ToggleGrid, NO_VIEWPORT,
+pub use operations::{EditorGrid, FrameSelection, ToggleGrid, NO_VIEWPORT};
+pub use snapping::{EditorSnapping, SetMoveStep, SetScaleStep, SetTurnStep, ToggleSnapping};
+pub use tools::{
+    EditorHandles, EditorPivot, EditorTool, MoveTool, RotateTool, ScaleTool, SelectTool, SetPivot,
+    SetTransformSpace,
 };
+
+pub(crate) use camera::CameraDrag;
+pub(crate) use drag::HandleDrag;
+pub(crate) use snapping::snap_on_ground;
 
 use alloc::{string::String, vec::Vec};
 use core::mem;
@@ -36,22 +48,24 @@ use bevy_ecs::{
     hierarchy::ChildOf,
     query::{Has, With, Without},
     resource::Resource,
-    schedule::{common_conditions::any_with_component, IntoScheduleConfigs},
+    schedule::{
+        common_conditions::{any_with_component, resource_exists},
+        IntoScheduleConfigs,
+    },
     system::{Commands, Query, Res, ResMut, SystemParam},
     world::World,
 };
 use bevy_gizmos::transform_gizmo::{
-    TransformGizmoFocus, TransformGizmoMode, TransformGizmoOverlayCamera, TransformGizmoPlugin,
-    TransformGizmoSystems,
+    TransformGizmoDragSystems, TransformGizmoOverlayCamera, TransformGizmoPlugin,
+    TransformGizmoState, TransformGizmoSystems,
 };
 use bevy_image::Image;
 use bevy_input::InputSystems;
 use bevy_inspector::{
-    details_panel::InspectorHiddenComponents,
     entity_tree::InspectorUi,
     overlay::{InspectorOverlay, InspectorPresentation, InspectorPresentations},
     pane_header::InspectorCenterBody,
-    InspectorMode, InspectorSource, InspectorSources,
+    InspectorKeyboardSystems, InspectorMode, InspectorSource, InspectorSources,
 };
 use bevy_math::Vec3;
 use bevy_operations::{
@@ -68,21 +82,22 @@ use bevy_picking::{
 use bevy_platform::collections::HashMap;
 use bevy_render::{render_resource::TextureFormat, view::Msaa, RenderApp};
 use bevy_scene::prelude::*;
-use bevy_transform::{components::Transform, helper::TransformHelper};
+use bevy_transform::{components::Transform, helper::TransformHelper, TransformSystems};
 use bevy_ui::{
     px, widget::ViewportNode, Display, NeverDefaultUiCamera, Node, UiSystems, UiTargetCamera,
 };
 use bevy_ui_widgets::DockSystems;
 use bevy_window::{PrimaryWindow, Window, WindowRef};
 
-use crate::{
-    EditorDocuments, EditorMenuAppExt, EditorMenuEntry, EditorPlugin, EditorShellAppExt,
-    ScenePaneMenus, ScenePaneTool, ScenePaneTools,
-};
-use camera::{control_cameras, hide_pointer_from_app, CameraDrag};
+use crate::{EditorDocuments, EditorMenuAppExt, EditorMenuEntry, EditorPlugin, ScenePaneMenus};
+use box_select::{draw_selection_box, BoxSelect};
+use camera::{control_cameras, hide_pointer_from_app};
+use drag::drag_selection;
 use gizmo::{hide_gizmo_entities, keep_handles_from_picking, sync_gizmo, EditorGizmo};
 use light::light_unlit_scene;
-use operations::{sync_grid, sync_tool_buttons, tool_button, ToolButton};
+use operations::sync_grid;
+use snapping::{add_snapping, read_modifiers};
+use tools::{add_tools, sync_tool_buttons, ToolChoice};
 
 /// Shows the scene in the scene pane through a camera of the editor.
 ///
@@ -102,15 +117,16 @@ use operations::{sync_grid, sync_tool_buttons, tool_button, ToolButton};
 /// other camera sees.
 ///
 /// The camera moves with a [`PanOrbitCamera`] and the buttons in [`EditorViewportControls`]. A
-/// click selects an entity for the inspector and a click on nothing clears the selection. The
-/// selected entity gets the handles of
-/// [`TransformGizmoPlugin`](bevy_gizmos::transform_gizmo::TransformGizmoPlugin). The pointer over a
-/// viewport is hidden from the app's `ButtonInput<MouseButton>` and accumulated mouse motion and
+/// click selects an entity for the inspector and a click on nothing clears the selection. A drag
+/// that starts on nothing selects everything in a box. With Ctrl or Shift both add to the selection.
+///
+/// The handles of [`TransformGizmoPlugin`](bevy_gizmos::transform_gizmo::TransformGizmoPlugin) move
+/// all selected entities, see [`EditorHandles`] and [`EditorSnapping`]. The pointer over a viewport is hidden from the app's `ButtonInput<MouseButton>` and accumulated mouse motion and
 /// scroll.
 ///
-/// [`FrameSelection`] and [`ToggleGrid`] are in the View menu of the scene pane, and
-/// [`MoveTool`], [`RotateTool`] and [`ScaleTool`] are in its [`ScenePaneTools`]. Their key bindings
-/// are active in [`KEY_CONTEXT`](Self::KEY_CONTEXT).
+/// [`FrameSelection`], [`ToggleGrid`] and [`ToggleSnapping`] are in the View menu of the scene pane,
+/// and the tools are in its [`ScenePaneTools`](crate::ScenePaneTools). Their key bindings are active in
+/// [`KEY_CONTEXT`](Self::KEY_CONTEXT), but not while a button that moves the camera is held.
 ///
 /// `DefaultPlugins` adds this plugin after [`EditorPlugin`]. Disable it to leave the viewport out,
 /// and put [`editor_viewport`] in an inspector panel to add another one.
@@ -210,25 +226,25 @@ impl Plugin for EditorViewportPlugin {
             .update(EditorPlugin::KEY, |editor| {
                 editor.with_center_body(InspectorCenterBody::new(|| editor_viewport("scene")))
             });
-        app.world_mut()
-            .get_resource_or_init::<InspectorHiddenComponents>()
-            .hide::<TransformGizmoFocus>();
         app.init_resource::<EditorViews>()
             .init_resource::<PausedCameras>()
             .init_resource::<EditorViewportControls>()
             .init_resource::<EditorGrid>()
             .init_resource::<EditorGizmo>()
+            .init_resource::<HandleDrag>()
+            .init_resource::<BoxSelect>()
             .register_operation::<FrameSelection>()
             .register_operation::<ToggleGrid>()
-            .register_operation::<MoveTool>()
-            .register_operation::<RotateTool>()
-            .register_operation::<ScaleTool>()
             .add_key_binding(
                 KeyBinding::of::<FrameSelection>(KeyChord::character('f'))
                     .in_context(Self::KEY_CONTEXT),
             )
             .add_key_binding(
                 KeyBinding::of::<ToggleGrid>(KeyChord::character('g'))
+                    .in_context(Self::KEY_CONTEXT),
+            )
+            .add_key_binding(
+                KeyBinding::of::<SelectTool>(KeyChord::character('q'))
                     .in_context(Self::KEY_CONTEXT),
             )
             .add_key_binding(
@@ -249,34 +265,18 @@ impl Plugin for EditorViewportPlugin {
                 ScenePaneMenus::VIEW,
                 EditorMenuEntry::operation::<ToggleGrid>(),
             )
-            .add_scene_pane_tool(
-                ScenePaneTools::MOVE,
-                ScenePaneTool::new(0, || {
-                    tool_button::<MoveTool>(ToolButton::Mode(TransformGizmoMode::Translate))
-                }),
-            )
-            .add_scene_pane_tool(
-                ScenePaneTools::ROTATE,
-                ScenePaneTool::new(10, || {
-                    tool_button::<RotateTool>(ToolButton::Mode(TransformGizmoMode::Rotate))
-                }),
-            )
-            .add_scene_pane_tool(
-                ScenePaneTools::SCALE,
-                ScenePaneTool::new(20, || {
-                    tool_button::<ScaleTool>(ToolButton::Mode(TransformGizmoMode::Scale))
-                }),
-            )
-            .add_scene_pane_tool(
-                ScenePaneTools::GRID,
-                ScenePaneTool::new(30, || tool_button::<ToggleGrid>(ToolButton::Grid)),
-            )
             .add_systems(
                 PreUpdate,
                 (
                     activate_key_context.in_set(OperationContextSystems),
-                    (control_cameras, hide_pointer_from_app)
-                        .run_if(any_with_component::<EditorViewportCamera>)
+                    read_modifiers
+                        .after(InputSystems)
+                        .before(InspectorKeyboardSystems),
+                    (
+                        (control_cameras, hide_pointer_from_app)
+                            .run_if(any_with_component::<EditorViewportCamera>),
+                        draw_selection_box,
+                    )
                         .after(InputSystems)
                         .after(PickingSystems::Last)
                         .before(SyncCameraPosition),
@@ -284,7 +284,7 @@ impl Plugin for EditorViewportPlugin {
             )
             .add_systems(
                 Update,
-                sync_tool_buttons.run_if(any_with_component::<ToolButton>),
+                sync_tool_buttons.run_if(any_with_component::<ToolChoice>),
             )
             .add_systems(
                 PostUpdate,
@@ -302,9 +302,16 @@ impl Plugin for EditorViewportPlugin {
                         .after(DockSystems::Panels)
                         .before(UiSystems::Prepare)
                         .before(TransformGizmoSystems),
+                    drag_selection
+                        .run_if(resource_exists::<TransformGizmoState>)
+                        .in_set(TransformGizmoSystems)
+                        .after(TransformGizmoDragSystems)
+                        .before(TransformSystems::Propagate),
                     keep_handles_from_picking.after(TransformGizmoSystems),
                 ),
             );
+        add_tools(app);
+        add_snapping(app);
     }
 
     fn finish(&self, app: &mut App) {
@@ -686,9 +693,10 @@ fn with_paused_cameras(main_world: &mut World, extract: impl FnOnce(&mut World))
 
 fn activate_key_context(
     cameras: Query<(), With<EditorViewportCamera>>,
+    dragged: Query<(), With<CameraDrag>>,
     mut contexts: ResMut<ActiveOperationContexts>,
 ) {
-    let shown = !cameras.is_empty();
+    let shown = !cameras.is_empty() && dragged.is_empty();
     if contexts.is_active(EditorViewportPlugin::KEY_CONTEXT) != shown {
         contexts.set(EditorViewportPlugin::KEY_CONTEXT, shown);
     }

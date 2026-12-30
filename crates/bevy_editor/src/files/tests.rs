@@ -47,7 +47,8 @@ use crate::{
     scene::active_scene,
     tests::single,
     viewport::tests::{app_of, cube, point, select, selected, viewport_camera, CENTER},
-    EditorDocument, EditorScenePlugin, EditorViewportCamera, RedoSceneEdit, UndoSceneEdit,
+    EditorDocument, EditorScenePlugin, EditorSnapping, EditorViewportCamera, RedoSceneEdit,
+    UndoSceneEdit,
 };
 
 /// A folder that is removed when the test ends.
@@ -325,6 +326,41 @@ fn a_dragged_model_is_shown_and_lands_under_the_pointer() {
     app.world_mut().run_operation::<RedoSceneEdit>().unwrap();
     app.update();
     assert_eq!(text(&app, scene), after);
+}
+
+#[test]
+fn a_dragged_model_snaps_on_the_ground_and_keeps_its_height() {
+    let folder = TestFolder::new(&["rock.glb"]);
+    let mut app = files_app(&folder, |_| {});
+    let scene = open(&mut app, SCENE, "");
+    let ground = cube(&mut app, Vec3::ZERO);
+    let flat = Transform::from_xyz(0.0, 0.3, 0.0).with_scale(Vec3::new(20.0, 0.1, 20.0));
+    app.world_mut().entity_mut(ground).insert(flat);
+    app.world_mut().resource_mut::<EditorSnapping>().enabled = true;
+    app.update();
+    start_drag(&mut app, "rock.glb");
+    for position in [
+        CENTER,
+        CENTER + Vec2::new(70.0, 30.0),
+        CENTER - Vec2::new(90.0, 20.0),
+    ] {
+        drag_over_viewport(&mut app, position);
+        let shown = shown_model(&mut app).unwrap();
+        let place = place_of(&app, shown).translation();
+        assert!((place.y - 0.35).abs() < 0.01, "{place}");
+        assert_eq!(place.x, (place.x * 2.0).round() / 2.0);
+        assert_eq!(place.z, (place.z * 2.0).round() / 2.0);
+    }
+    let viewport = viewport(&mut app);
+    let shown = shown_model(&mut app).unwrap();
+    let place = place_of(&app, shown);
+    mouse(&mut app, viewport, RELEASE);
+    app.update();
+    let rock = app.world().get::<Children>(scene).unwrap()[0];
+    assert!(is_near(
+        &place_of(&app, preview_of(app.world(), rock).unwrap()),
+        &place
+    ));
 }
 
 #[test]

@@ -10,7 +10,7 @@ use bevy::{
     input_focus::InputFocus,
     inspector::{
         overlay::{InspectorPanel, InspectorPanelAppExt, InspectorPanelPlacement},
-        InspectableEntity, InspectorSelection, InspectorSource,
+        InspectableEntity, InspectorAlsoSelected, InspectorSelection, InspectorSource,
     },
     operations::OperationsPlugin,
     scene::UnresolvedEntries,
@@ -113,6 +113,7 @@ fn app_with(
             ),
         )
         .init_resource::<InspectorSelection>()
+        .init_resource::<InspectorAlsoSelected>()
         .init_resource::<InputFocus>()
         .insert_resource(scenes)
         .insert_resource(project);

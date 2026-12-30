@@ -28,7 +28,7 @@ use super::{
 use crate::{
     keep_view,
     scene::{active_scene, try_edit, NO_OPEN_SCENE},
-    EditorViewport, EditorViewportCamera,
+    snap_on_ground, EditorViewport, EditorViewportCamera,
 };
 
 /// How far from the camera a file can be placed on the grid.
@@ -91,7 +91,7 @@ impl Operation for PlaceFile {
                 (Some(transform), ..) => Place::Local(transform),
                 (None, Some(point), _) => Place::Point(point),
                 (None, None, Some(_)) => Place::Origin,
-                (None, None, None) => Place::Point(point_ahead(world)),
+                (None, None, None) => Place::Point(point_ahead(world).unwrap_or_default()),
             };
             if let Some(problem) = placing_problem(world, &path, active_scene(world)) {
                 world.resource_mut::<ProjectFiles>().refuse(&path, &problem);
@@ -353,13 +353,30 @@ pub(super) fn transform_at(
     }
 }
 
-/// What the middle of the first viewport shows, or the origin if there is no viewport.
-fn point_ahead(world: &mut World) -> Vec3 {
+/// What the middle of the first viewport shows, on the grid if snapping is on.
+fn point_ahead(world: &mut World) -> Option<Vec3> {
     let mut cameras = world.query_filtered::<Entity, With<EditorViewportCamera>>();
-    let camera = cameras.iter(world).next();
-    let point =
-        camera.and_then(|camera| point_in_view(world, camera, None, EntityHashSet::default()));
-    point.unwrap_or_default()
+    let camera = cameras.iter(world).next()?;
+    let point = point_in_view(world, camera, None, EntityHashSet::default())?;
+    Some(snap_on_ground(world, point, false))
+}
+
+/// Moves an entity with a [`Transform`] to what the middle of the first viewport shows.
+pub(crate) fn place_ahead(world: &mut World, entity: Entity) -> Result<(), String> {
+    let transform = SceneComponent::Own(TypeId::of::<Transform>());
+    if !has_scene_component(world, entity, &transform) {
+        return Ok(());
+    }
+    let Some(point) = point_ahead(world) else {
+        return Ok(());
+    };
+    let parent = world.get::<ChildOf>(entity).map(ChildOf::parent);
+    let parent = parent.map_or_else(Default::default, |parent| {
+        transform_in_preview(world, parent)
+    });
+    set_transform(world, entity, None, |own| {
+        Ok(own.with_translation(transform_at(point, own, &parent)?.translation))
+    })
 }
 
 /// The point that is seen at `position` of a viewport, or in its middle: on a drawn mesh, on the

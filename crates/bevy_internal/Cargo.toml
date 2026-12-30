@@ -538,6 +538,7 @@ schedule_data = ["bevy_dev_tools/schedule_data"]
 # Keep feature for bevy-settings as bevy_settings
 bevy_settings = [
   "bevy-settings",
+  "bevy_editor?/bevy_settings",
   "bevy_feathers?/bevy_settings",
   "bevy_inspector?/bevy_settings",
   "bevy_operations?/settings",

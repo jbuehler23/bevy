@@ -47,7 +47,7 @@ impl Default for EditorViewportControls {
 
 /// The button that moves an editor camera, while it is held.
 #[derive(Component, Clone, Copy, Debug)]
-pub(super) struct CameraDrag(PointerButton);
+pub(crate) struct CameraDrag(pub(crate) PointerButton);
 
 pub(super) fn control_cameras(
     controls: Res<EditorViewportControls>,

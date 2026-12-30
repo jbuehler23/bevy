@@ -23,37 +23,39 @@ use super::*;
 use crate::{
     scene::rename::{RenameDialog, RenameInput},
     tests::{key_on_focus, menu_item, shortcut_of},
+    viewport::tests::{all_selected, hold_handles, release_handles},
     EditorMenuEntry,
 };
+use bevy_gizmos::transform_gizmo::{TransformGizmoAxis, TransformGizmoState};
 
-fn run<O: Operation>(app: &mut App, args: OperationArgs) -> OperationOutcome {
+pub(super) fn run<O: Operation>(app: &mut App, args: OperationArgs) -> OperationOutcome {
     let outcome = app.world_mut().run_operation_with::<O>(args).unwrap();
     app.update();
     app.update();
     outcome
 }
 
-fn undo(app: &mut App) {
+pub(super) fn undo(app: &mut App) {
     let outcome = run::<UndoSceneEdit>(app, OperationArgs::new());
     assert_eq!(outcome, OperationOutcome::Finished);
 }
 
-fn redo(app: &mut App) {
+pub(super) fn redo(app: &mut App) {
     let outcome = run::<RedoSceneEdit>(app, OperationArgs::new());
     assert_eq!(outcome, OperationOutcome::Finished);
 }
 
-fn is_available<O: Operation>(app: &mut App) -> bool {
+pub(super) fn is_available<O: Operation>(app: &mut App) -> bool {
     app.world_mut()
         .run_operation_with::<O>(OperationArgs::new())
         .is_ok()
 }
 
-fn of(entity: Entity) -> OperationArgs {
+pub(super) fn of(entity: Entity) -> OperationArgs {
     OperationArgs::new().with("entity", entity)
 }
 
-fn steps(app: &App, root: Entity) -> Vec<String> {
+pub(super) fn steps(app: &App, root: Entity) -> Vec<String> {
     let history = app.world().get::<SceneHistory>(root).unwrap();
     history.steps().0.map(ToString::to_string).collect()
 }
@@ -62,7 +64,7 @@ fn child(app: &App, parent: Entity, index: usize) -> Entity {
     app.world().get::<Children>(parent).unwrap()[index]
 }
 
-fn send(app: &mut App, key_code: KeyCode, logical_key: Key, state: ButtonState) {
+pub(super) fn send(app: &mut App, key_code: KeyCode, logical_key: Key, state: ButtonState) {
     app.world_mut().write_message(KeyboardInput {
         key_code,
         logical_key,
@@ -74,7 +76,7 @@ fn send(app: &mut App, key_code: KeyCode, logical_key: Key, state: ButtonState) 
     });
 }
 
-fn press(app: &mut App, modifiers: &[KeyCode], key_code: KeyCode, logical_key: Key) {
+pub(super) fn press(app: &mut App, modifiers: &[KeyCode], key_code: KeyCode, logical_key: Key) {
     for state in [ButtonState::Pressed, ButtonState::Released] {
         for modifier in modifiers {
             let key = match modifier {
@@ -89,10 +91,10 @@ fn press(app: &mut App, modifiers: &[KeyCode], key_code: KeyCode, logical_key: K
     app.update();
 }
 
-const CTRL: &[KeyCode] = &[KeyCode::ControlLeft];
+pub(super) const CTRL: &[KeyCode] = &[KeyCode::ControlLeft];
 const CTRL_SHIFT: &[KeyCode] = &[KeyCode::ControlLeft, KeyCode::ShiftLeft];
 
-fn letter(app: &mut App, modifiers: &[KeyCode], key_code: KeyCode, letter: &str) {
+pub(super) fn letter(app: &mut App, modifiers: &[KeyCode], key_code: KeyCode, letter: &str) {
     press(app, modifiers, key_code, Key::Character(letter.into()));
 }
 
@@ -135,7 +137,7 @@ fn a_field_edit_a_component_a_drag_and_a_delete_can_be_undone_and_redone() {
     app.update();
     texts.push(text(&app, room));
 
-    drag_handles(&mut app, lamp, &[1.0, 2.0, 3.0]);
+    drag(&mut app, lamp, &[1.0, 2.0, 3.0]);
     texts.push(text(&app, room));
     run::<DeleteEntity>(&mut app, OperationArgs::new());
     texts.push(text(&app, room));
@@ -170,19 +172,18 @@ fn a_field_edit_a_component_a_drag_and_a_delete_can_be_undone_and_redone() {
     assert!(!is_available::<RedoSceneEdit>(&mut app));
 }
 
-fn drag_handles(app: &mut App, entity: Entity, positions: &[f32]) {
-    let preview = preview_of(app.world(), entity).unwrap();
-    for (index, x) in positions.iter().enumerate() {
-        let active = index + 1 < positions.len();
-        let world = app.world_mut();
-        let mut gizmo = world.resource_mut::<TransformGizmoState>();
-        gizmo.active = active;
-        gizmo.entity = active.then_some(preview);
-        world.get_mut::<Transform>(preview).unwrap().translation.x = *x;
-        world.run_system_cached(write_dragged_transform).unwrap();
-        world.flush();
+fn drag(app: &mut App, entity: Entity, positions: &[f32]) {
+    for x in positions {
+        hold(app, entity, *x);
     }
-    app.update();
+    release_handles(app);
+}
+
+fn hold(app: &mut App, entity: Entity, x: f32) {
+    if all_selected(app) != [entity] {
+        select(app, entity);
+    }
+    hold_handles(app, TransformGizmoAxis::X, |at| at.translation.x = x);
 }
 
 #[test]
@@ -191,8 +192,8 @@ fn a_drag_of_the_handles_is_one_step() {
     select(&mut app, lamp);
     let preview = preview_of(app.world(), lamp).unwrap();
     let positions: Vec<f32> = (1..60).map(|x| x as f32).collect();
-    drag_handles(&mut app, lamp, &positions);
-    drag_handles(&mut app, lamp, &[1.0, 0.5]);
+    drag(&mut app, lamp, &positions);
+    drag(&mut app, lamp, &[1.0, 0.5]);
     assert_eq!(steps(&app, room), ["Move Lamp", "Move Lamp"]);
     undo(&mut app);
     assert!(text(&app, room).contains("x: 59.0"));
@@ -203,35 +204,14 @@ fn a_drag_of_the_handles_is_one_step() {
     assert_eq!(transform.translation, Vec3::new(0.0, 0.25, 0.0));
 }
 
-/// Moves the preview of `entity` like the handles do and does not let go of them.
-fn hold_handles(app: &mut App, entity: Entity, x: f32) {
-    let preview = preview_of(app.world(), entity).unwrap();
-    let world = app.world_mut();
-    let mut gizmo = world.resource_mut::<TransformGizmoState>();
-    gizmo.active = true;
-    gizmo.entity = Some(preview);
-    world.get_mut::<Transform>(preview).unwrap().translation.x = x;
-    world.run_system_cached(write_dragged_transform).unwrap();
-}
-
-fn release_handles(app: &mut App) {
-    let world = app.world_mut();
-    let mut gizmo = world.resource_mut::<TransformGizmoState>();
-    gizmo.active = false;
-    gizmo.entity = None;
-    world.run_system_cached(write_dragged_transform).unwrap();
-    app.update();
-    app.update();
-}
-
 #[test]
 fn a_drag_ends_its_step_when_the_preview_is_replaced() {
     let (mut app, room, lamp) = scene_app();
-    hold_handles(&mut app, lamp, 1.0);
+    hold(&mut app, lamp, 1.0);
     let preview = preview_of(app.world(), lamp).unwrap();
     app.world_mut().despawn(preview);
     release_handles(&mut app);
-    drag_handles(&mut app, lamp, &[4.0, 5.0]);
+    drag(&mut app, lamp, &[4.0, 5.0]);
     assert_eq!(steps(&app, room), ["Move Lamp", "Move Lamp"]);
     undo(&mut app);
     assert!(text(&app, room).contains("x: 1.0"));
@@ -244,13 +224,13 @@ fn a_drag_ends_its_step_when_another_tab_is_shown() {
     let document = EditorDocument::new("other.bsn");
     app.world_mut().entity_mut(other).insert(document);
     let text_of_other = text(&app, other);
-    hold_handles(&mut app, lamp, 1.0);
+    hold(&mut app, lamp, 1.0);
     activate_document(app.world_mut(), other);
     release_handles(&mut app);
     activate_document(app.world_mut(), room);
     app.update();
     app.update();
-    drag_handles(&mut app, lamp, &[4.0, 5.0]);
+    drag(&mut app, lamp, &[4.0, 5.0]);
     assert_eq!(steps(&app, room), ["Move Lamp", "Move Lamp"]);
     assert_eq!(text(&app, other), text_of_other);
     undo(&mut app);
@@ -260,14 +240,15 @@ fn a_drag_ends_its_step_when_another_tab_is_shown() {
 #[test]
 fn a_drag_ends_when_its_entity_is_deleted_or_its_scene_is_closed() {
     let (mut app, room, lamp) = scene_app();
-    hold_handles(&mut app, lamp, 1.0);
-    run::<DeleteEntity>(&mut app, of(lamp));
+    hold(&mut app, lamp, 1.0);
+    let outcome = app.world_mut().run_operation::<DeleteEntity>();
+    assert_eq!(outcome.unwrap(), OperationOutcome::Finished);
     release_handles(&mut app);
     undo(&mut app);
-    drag_handles(&mut app, lamp, &[4.0, 5.0]);
+    drag(&mut app, lamp, &[4.0, 5.0]);
     assert_eq!(steps(&app, room), ["Move Lamp", "Move Lamp"]);
 
-    hold_handles(&mut app, lamp, 6.0);
+    hold(&mut app, lamp, 6.0);
     app.world_mut().despawn(room);
     release_handles(&mut app);
     assert!(active_scene(app.world()).is_none());
@@ -315,7 +296,7 @@ fn the_edit_menu_names_the_step() {
     menu_item(&mut app, "Undo");
     let name = FieldValue::Text("Guest".into());
     edit(&mut app, lamp, Name::type_path(), "", name);
-    drag_handles(&mut app, lamp, &[1.0, 2.0]);
+    drag(&mut app, lamp, &[1.0, 2.0]);
     app.update();
     let item = menu_item(&mut app, "Undo Move Guest");
     assert_eq!(
@@ -372,9 +353,8 @@ fn an_entity_can_be_added_renamed_moved_duplicated_and_deleted() {
     assert!(problems.is_none_or(|problems| problems.0.is_empty()));
     assert_eq!(selected(&app), Some(added));
     texts.push(text(&app, room));
-    assert!(
-        texts[1].ends_with("\n    --\n    #Entity\n    Transform\n    Visibility::Inherited\n]\n")
-    );
+    assert!(texts[1].contains("\n    --\n    #Entity\n    Transform {"));
+    assert!(texts[1].ends_with("\n    Visibility::Inherited\n]\n"));
 
     let name = OperationArgs::new().with("name", String::from("Shade"));
     run::<RenameEntity>(&mut app, name);
@@ -532,7 +512,7 @@ fn a_dropped_row_moves_its_entity() {
 #[test]
 fn a_row_offers_the_operations_for_its_entity() {
     let (mut app, _, lamp) = scene_app();
-    crate::scene::operations::select(app.world_mut(), Some(lamp));
+    select_entities(app.world_mut(), Some(lamp));
     for _ in 0..3 {
         std::thread::sleep(core::time::Duration::from_millis(300));
         app.update();

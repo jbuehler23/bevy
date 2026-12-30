@@ -14,6 +14,7 @@ mod types;
 mod tests;
 
 pub use listing::ProjectFile;
+pub(crate) use place::place_ahead;
 pub use place::{PlaceFile, StartScene};
 pub use thumbnail::{image_thumbnail, ImageThumbnail};
 pub use types::{FileDrop, FileType, FileTypeAppExt, FileTypes};

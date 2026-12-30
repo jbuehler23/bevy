@@ -6,11 +6,13 @@ use bevy_ecs::{
     component::Component,
     entity::Entity,
     hierarchy::ChildOf,
+    query::With,
     resource::Resource,
     system::{Commands, Query, Res, ResMut},
 };
 use bevy_input_focus::InputFocus;
 use bevy_scene::prelude::*;
+use bevy_ui::{ComputedNode, Display, Node};
 
 type SceneFn = Box<dyn Fn() -> Box<dyn Scene> + Send + Sync>;
 
@@ -340,22 +342,31 @@ impl ScenePaneTool {
 /// The tools at the right of the scene pane header by key.
 ///
 /// They are shown left to right by ascending order, and tools of equal order in registration
-/// order. [`EditorViewportPlugin`](crate::EditorViewportPlugin) registers buttons under
-/// [`MOVE`](Self::MOVE), [`ROTATE`](Self::ROTATE), [`SCALE`](Self::SCALE) and
-/// [`GRID`](Self::GRID) with the orders 0, 10, 20 and 30. A tool whose registration did not change
-/// keeps its entities when this changes.
+/// order. [`EditorViewportPlugin`](crate::EditorViewportPlugin) registers those with a key below, in
+/// the order of the keys and with the orders 0, 10, 20 and so on. A tool whose registration did not
+/// change keeps its entities when this changes.
 #[derive(Resource, Default)]
 pub struct ScenePaneTools {
     slots: Slots<()>,
 }
 
 impl ScenePaneTools {
+    /// The key of the button that hides the handles.
+    pub const SELECT: &'static str = "editor.tool.select";
     /// The key of the button that shows the handles for moving.
     pub const MOVE: &'static str = "editor.tool.move";
     /// The key of the button that shows the handles for rotating.
     pub const ROTATE: &'static str = "editor.tool.rotate";
     /// The key of the button that shows the handles for scaling.
     pub const SCALE: &'static str = "editor.tool.scale";
+    /// The key of the menu that takes the place of the buttons above in a narrow header.
+    pub const TOOL_MENU: &'static str = "editor.tool.menu";
+    /// The key of the menu with the axes and the pivot of the handles.
+    pub const SPACE: &'static str = "editor.tool.space";
+    /// The key of the button that turns snapping on and off.
+    pub const SNAPPING: &'static str = "editor.snapping";
+    /// The key of the menu with the steps of the snapping.
+    pub const STEPS: &'static str = "editor.snapping.steps";
     /// The key of the button that shows and hides the grid.
     pub const GRID: &'static str = "editor.viewport.grid";
 
@@ -399,13 +410,17 @@ impl EditorTitleItem {
 /// [`MODE`](Self::MODE), the dropdown with the presentation under
 /// [`PRESENTATION`](Self::PRESENTATION) and the time controls under
 /// [`TIME_CONTROLS`](Self::TIME_CONTROLS) with the orders 0, 10 and 20. An item whose registration did
-/// not change keeps its entities when this changes.
+/// not change keeps its entities when this changes. The dropdown is hidden in a title bar that is not
+/// [`WIDE`](Self::WIDE).
 #[derive(Resource, Default)]
 pub struct EditorTitleItems {
     slots: Slots<()>,
 }
 
 impl EditorTitleItems {
+    /// The width of the title bar from which on there is room for everything. In a narrower one,
+    /// items use a [`HeaderBreakpoint`] to leave the space to the tabs of the documents.
+    pub const WIDE: f32 = 1200.0;
     /// The key of the Edit and Preview toggle.
     pub const MODE: &'static str = "editor.title.mode";
     /// The key of the dropdown with the presentation.
@@ -668,5 +683,51 @@ impl core::fmt::Debug for EditorTitleItems {
         f.debug_struct("EditorTitleItems")
             .field("keys", &self.keys())
             .finish()
+    }
+}
+
+/// Shows a node only while the title bar or the scene pane header it is in has a width in this range,
+/// in logical pixels. It is shown from `min` on and hidden from `max` on.
+#[derive(Component, Clone, Copy, Debug, PartialEq)]
+pub struct HeaderBreakpoint {
+    /// The smallest width at which the node is shown.
+    pub min: f32,
+    /// The width from which on the node is hidden.
+    pub max: f32,
+}
+
+impl Default for HeaderBreakpoint {
+    fn default() -> Self {
+        Self {
+            min: 0.0,
+            max: f32::INFINITY,
+        }
+    }
+}
+
+/// Marker for the row whose width counts for each [`HeaderBreakpoint`] in it.
+#[derive(Component, Clone, Copy, Debug, Default)]
+pub(crate) struct HeaderRow;
+
+pub(crate) fn fit_headers(
+    mut nodes: Query<(Entity, &HeaderBreakpoint, &mut Node)>,
+    headers: Query<&ComputedNode, With<HeaderRow>>,
+    parents: Query<&ChildOf>,
+) {
+    for (entity, breakpoint, mut node) in &mut nodes {
+        let header = parents
+            .iter_ancestors(entity)
+            .find_map(|parent| headers.get(parent).ok());
+        let Some(header) = header.filter(|header| !header.is_empty()) else {
+            continue;
+        };
+        let width = header.size().x * header.inverse_scale_factor;
+        let display = match (breakpoint.min..breakpoint.max).contains(&width) {
+            true => Display::Flex,
+            false => Display::None,
+        };
+        if node.display != display {
+            node.display = display;
+        }
     }
 }

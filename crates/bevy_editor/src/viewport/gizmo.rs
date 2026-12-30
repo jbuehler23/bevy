@@ -4,7 +4,7 @@ use alloc::vec::Vec;
 
 use bevy_ecs::{
     entity::Entity,
-    hierarchy::ChildOf,
+    name::Name,
     query::{Has, Or, With, Without},
     resource::Resource,
     system::{Commands, Query, Res, ResMut, SystemParam},
@@ -13,13 +13,17 @@ use bevy_gizmos::transform_gizmo::{
     TransformGizmoCamera, TransformGizmoFocus, TransformGizmoOverlayCamera, TransformGizmoRoot,
     TransformGizmoSettings, TransformGizmoState,
 };
-use bevy_inspector::{
-    entity_tree::InspectorUi, InspectorSelection, InspectorSource, NoInspectorPick, StandIns,
-};
+use bevy_inspector::{entity_tree::InspectorUi, NoInspectorPick};
 use bevy_picking::pointer::PointerLocation;
 use bevy_transform::components::{GlobalTransform, Transform};
 
-use super::{camera::CameraDrag, EditorViewport, EditorViewportCamera};
+use super::{
+    camera::CameraDrag,
+    drag::{HandlePivot, MovableSelection},
+    snapping::Snapping,
+    tools::EditorHandles,
+    EditorViewport, EditorViewportCamera,
+};
 
 /// How near the pointer has to be to a handle, in logical pixels.
 const HANDLE_DISTANCE: f32 = 10.0;
@@ -60,18 +64,17 @@ pub(super) struct ViewportGizmo<'w, 's> {
     cameras: Query<'w, 's, Entity, With<TransformGizmoCamera>>,
 }
 
-/// Puts the gizmo on the selected entity while a viewport is shown, and gives it back to the app
+/// Puts the gizmo on the selected entities while a viewport is shown, and gives it back to the app
 /// afterwards.
 pub(super) fn sync_gizmo(
     mut editor: ResMut<EditorGizmo>,
     gizmo: ViewportGizmo,
     viewport_cameras: Query<(Entity, &EditorViewportCamera, Has<CameraDrag>)>,
     pointers: Query<&PointerLocation, With<EditorViewport>>,
-    selection: Res<InspectorSelection>,
-    stand_ins: StandIns,
-    movable: Query<(), (With<Transform>, With<GlobalTransform>)>,
-    inspector_ui: Query<(), With<InspectorUi>>,
-    parents: Query<&ChildOf>,
+    handles: Res<EditorHandles>,
+    snapping: Snapping,
+    selection: MovableSelection,
+    pivots: Query<(Entity, &Transform), With<HandlePivot>>,
     mut commands: Commands,
 ) {
     let (Some(mut settings), Some(mut state)) = (gizmo.settings, gizmo.state) else {
@@ -86,8 +89,8 @@ pub(super) fn sync_gizmo(
             editor.app_focus = gizmo.focus.iter().collect();
             editor.app_cameras = gizmo.cameras.iter().collect();
         } else {
-            for entity in &gizmo.focus {
-                commands.entity(entity).try_remove::<TransformGizmoFocus>();
+            for (pivot, _) in &pivots {
+                commands.entity(pivot).despawn();
             }
             for entity in mem::take(&mut editor.app_focus) {
                 if let Ok(mut entity) = commands.get_entity(entity) {
@@ -133,26 +136,47 @@ pub(super) fn sync_gizmo(
         commands.entity(camera).insert(TransformGizmoCamera);
     }
 
-    let selected = selection
-        .0
-        .as_ref()
-        .filter(|selection| selection.source == InspectorSource::Local)
-        .map(|selection| stand_ins.in_app(selection.entity))
-        .filter(|entity| {
-            movable.contains(*entity)
-                && !core::iter::once(*entity)
-                    .chain(parents.iter_ancestors(*entity))
-                    .any(|entity| inspector_ui.contains(entity))
-        });
+    if state.active {
+        return;
+    }
+    if let Some(mode) = handles.tool.mode()
+        && settings.mode != mode
+    {
+        settings.mode = mode;
+    }
+    if settings.space != handles.space {
+        settings.space = handles.space;
+    }
+    let turn_step = snapping.turn_step().map(f32::to_radians);
+    if settings.snap_rotate != turn_step {
+        settings.snap_rotate = turn_step;
+    }
+    let place = handles
+        .tool
+        .mode()
+        .and_then(|_| selection.pivot(handles.pivot));
     for focused in &gizmo.focus {
-        if Some(focused) != selected {
+        if !pivots.contains(focused) {
             commands.entity(focused).try_remove::<TransformGizmoFocus>();
         }
     }
-    if let Some(selected) = selected
-        && !gizmo.focus.contains(selected)
-    {
-        commands.entity(selected).insert(TransformGizmoFocus);
+    match (place, pivots.iter().next()) {
+        (Some(place), None) => {
+            commands.spawn((
+                Name::new("Handles"),
+                HandlePivot,
+                InspectorUi,
+                TransformGizmoFocus,
+                place,
+                GlobalTransform::from(place),
+            ));
+        }
+        (Some(place), Some((pivot, transform))) if *transform != place => {
+            let global = GlobalTransform::from(place);
+            commands.entity(pivot).insert((place, global));
+        }
+        (None, Some((pivot, _))) => commands.entity(pivot).despawn(),
+        _ => {}
     }
 }
 
