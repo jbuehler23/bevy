@@ -12,6 +12,7 @@ use bevy_gizmos::transform_gizmo::TransformGizmoState;
 use bevy_input::keyboard::KeyCode;
 use bevy_input_focus::InputFocus;
 use bevy_inspector::{
+    details_panel::InspectorField,
     entity_tree::{TreeReveal, ENTITY_CONTEXT_MENU},
     overlay::InspectorOverlay,
     row_drag::{DraggableEntityRows, EntityRowDropped, EntityRowPlace},
@@ -35,7 +36,10 @@ use bevy_scene_document::{
 use bevy_ui_widgets::{MenuPopup, ModalDialog, TextInput};
 
 use super::{
-    active_scene, drag::write_handle_drag, marks::locked_problem, rename::open_rename_dialog,
+    active_scene,
+    drag::write_handle_drag,
+    marks::{locked_problem, with_ancestors},
+    rename::open_rename_dialog,
 };
 use crate::{
     cancel_with, is_unattended, place_ahead, EditorMenuAppExt, EditorMenuEntry, EditorMenus,
@@ -497,15 +501,32 @@ impl Operation for RedoSceneEdit {
     }
 }
 
-fn is_dragging(world: &World) -> bool {
+fn drag_problem(world: &World) -> Option<&'static str> {
     let gizmo = world.get_resource::<TransformGizmoState>();
-    gizmo.is_some_and(|gizmo| gizmo.active)
+    if gizmo.is_some_and(|gizmo| gizmo.active) {
+        return Some("The handles are being dragged");
+    }
+    is_dragging_field(world).then_some("A value is being dragged")
+}
+
+/// Whether a pointer drags in a field of the details panel that still exists.
+fn is_dragging_field(world: &World) -> bool {
+    let Some(pointers) = world.get_resource::<PointerState>() else {
+        return false;
+    };
+    let mut dragged = pointers
+        .pointer_buttons
+        .values()
+        .flat_map(|button| button.dragging.keys());
+    dragged.any(|entity| {
+        with_ancestors(world, *entity).any(|entity| world.get::<InspectorField>(entity).is_some())
+    })
 }
 
 fn can_travel(label: fn(&SceneHistory) -> Option<&str>) -> AvailabilitySystem {
     AvailabilitySystem::new(move |_: InRef<OperationArgs>, world: &World| {
         let history = active_scene(world).and_then(|root| world.get::<SceneHistory>(root));
-        !is_dragging(world) && history.and_then(label).is_some()
+        drag_problem(world).is_none() && history.and_then(label).is_some()
     })
 }
 
@@ -513,8 +534,7 @@ fn cannot_travel(no_step: &'static str) -> ReasonSystem {
     ReasonSystem::new(move |_: InRef<OperationArgs>, world: &World| {
         let reason = match active_scene(world) {
             None => NO_OPEN_SCENE,
-            Some(_) if is_dragging(world) => "The handles are being dragged",
-            Some(_) => no_step,
+            Some(_) => drag_problem(world).unwrap_or(no_step),
         };
         Some(reason.to_string())
     })

@@ -1,10 +1,11 @@
 use alloc::string::{String, ToString};
 
 use bevy_camera::visibility::Visibility;
+use bevy_feathers::controls::NumberInputShift;
 use bevy_input::keyboard::Key;
 use bevy_input_focus::{FocusCause, InputFocus};
 use bevy_inspector::{
-    details_panel::InspectorField,
+    details_panel::{ComponentKey, InspectorField},
     row_drag::{EntityRowDropped, EntityRowPlace},
 };
 use bevy_operations::{
@@ -12,6 +13,10 @@ use bevy_operations::{
     menu::{OperationContextMenu, OperationContextMenus},
     operation::{Operation, OperationOutcome},
     registry::Operations,
+};
+use bevy_picking::{
+    events::{DragEntry, PointerState},
+    pointer::{PointerButton, PointerId},
 };
 use bevy_scene_document::{
     insert_entry, mark_scene_saved, scene_place, undo_scene_edit, SceneHistory,
@@ -104,6 +109,10 @@ fn number(value: f32) -> FieldValue {
 }
 
 fn type_number(app: &mut App, entity: Entity, value: f32, is_final: bool) {
+    send_number(app, entity, value, false, is_final);
+}
+
+fn send_number(app: &mut App, entity: Entity, value: f32, is_at_start: bool, is_final: bool) {
     app.world_mut().trigger(FieldEdit {
         entity,
         source: InspectorSource::Local,
@@ -111,7 +120,7 @@ fn type_number(app: &mut App, entity: Entity, value: f32, is_final: bool) {
         path: "power".into(),
         value: number(value),
         others: Vec::new(),
-        is_at_start: false,
+        is_at_start,
         is_final,
     });
     app.world_mut().flush();
@@ -637,4 +646,96 @@ fn a_move_within_another_list_adds_no_children() {
     let moved = text(&app, panel);
     assert!(!moved.contains("Children"), "{moved}");
     assert!(moved.find("#Second") < moved.find("#First"), "{moved}");
+}
+
+#[test]
+fn a_number_dragged_back_to_its_start_after_a_save_has_its_value_again() {
+    let (mut app, room, lamp) = scene_app();
+    type_number(&mut app, lamp, 0.7, false);
+    mark_scene_saved(app.world_mut(), room);
+    send_number(&mut app, lamp, 0.5, true, true);
+    assert_eq!(text(&app, room), SCENE);
+    undo(&mut app);
+    assert!(text(&app, room).contains("power: 0.7"));
+
+    type_number(&mut app, lamp, 0.8, false);
+    mark_scene_saved(app.world_mut(), room);
+    type_number(&mut app, lamp, 0.9, false);
+    send_number(&mut app, lamp, 0.7, true, true);
+    assert!(text(&app, room).contains("power: 0.7"));
+}
+
+#[test]
+fn a_number_dragged_back_to_its_start_after_undo_has_its_value_again() {
+    let (mut app, room, lamp) = scene_app();
+    type_number(&mut app, lamp, 0.6, true);
+    type_number(&mut app, lamp, 0.7, false);
+    undo(&mut app);
+    undo(&mut app);
+    assert_eq!(text(&app, room), SCENE);
+    type_number(&mut app, lamp, 0.8, false);
+    send_number(&mut app, lamp, 0.6, true, true);
+    assert!(text(&app, room).contains("power: 0.6"));
+}
+
+#[test]
+fn a_number_that_is_already_at_its_start_adds_no_step() {
+    let (mut app, room, lamp) = scene_app();
+    send_number(&mut app, lamp, 0.5, true, true);
+    assert_eq!(text(&app, room), SCENE);
+    assert!(steps(&app, room).is_empty());
+}
+
+#[test]
+fn undo_and_redo_wait_for_the_drag_of_a_field() {
+    let (mut app, _, lamp) = scene_app();
+    type_number(&mut app, lamp, 0.6, true);
+    type_number(&mut app, lamp, 0.7, true);
+    undo(&mut app);
+    let world = app.world_mut();
+    let field = InspectorField {
+        component: ComponentKey::from(Lamp::type_path()),
+        path: "power".into(),
+    };
+    let input = world.spawn(field).id();
+    let scrubber = world.spawn(ChildOf(input)).id();
+    let mut pointers = world.get_resource_or_init::<PointerState>();
+    let button = pointers.get_mut(PointerId::Mouse, PointerButton::Primary);
+    let entry = DragEntry {
+        start_pos: bevy_math::Vec2::ZERO,
+        latest_pos: bevy_math::Vec2::ZERO,
+    };
+    button.dragging.insert(scrubber, entry);
+    for id in [UndoSceneEdit::ID, RedoSceneEdit::ID] {
+        let world = app.world_mut();
+        let reason = world.operation_unavailable_reason(id, OperationArgs::new());
+        assert_eq!(reason.unwrap().as_deref(), Some("A value is being dragged"));
+    }
+    app.world_mut().despawn(input);
+    assert!(is_available::<UndoSceneEdit>(&mut app));
+    assert!(is_available::<RedoSceneEdit>(&mut app));
+}
+
+#[test]
+fn a_number_input_that_goes_away_ends_the_step_of_its_drag() {
+    let (mut app, room, lamp) = scene_app();
+    let field = InspectorField {
+        component: ComponentKey::from(Lamp::type_path()),
+        path: "power".into(),
+    };
+    let value = NumericValue::F32(0.5);
+    let shift = NumberInputShift {
+        from: value,
+        by: 0.0,
+        is_at_start: true,
+    };
+    let input = app.world_mut().spawn((field, shift)).id();
+    type_number(&mut app, lamp, 0.6, false);
+    type_number(&mut app, lamp, 0.7, false);
+    app.world_mut().despawn(input);
+    app.update();
+    type_number(&mut app, lamp, 0.8, true);
+    assert_eq!(steps(&app, room).len(), 2);
+    undo(&mut app);
+    assert!(text(&app, room).contains("power: 0.7"));
 }

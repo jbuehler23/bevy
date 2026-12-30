@@ -12,7 +12,7 @@ use bevy_ecs::{
     component::Component,
     entity::{Entity, EntityHashSet, EntityIndexSet},
     event::EntityEvent,
-    lifecycle::Insert,
+    lifecycle::{Insert, Remove},
     name::Name,
     observer::On,
     query::{Changed, Or, With},
@@ -22,6 +22,7 @@ use bevy_ecs::{
     system::{Commands, Local, Query, Res, ResMut},
     world::World,
 };
+use bevy_feathers::controls::NumberInputShift;
 use bevy_gizmos::transform_gizmo::TransformGizmoSystems;
 use bevy_input::{
     keyboard::{KeyCode, KeyboardInput},
@@ -98,8 +99,8 @@ pub use operations::{
 
 #[cfg(feature = "remote")]
 pub(crate) use components::addable_components;
-use fields::have_same_items;
 pub(crate) use fields::{component_of_key, details_groups, has_component, write};
+use fields::{has_value, have_same_items};
 pub(crate) use marks::{hide_previews, HiddenPreviews, ShowHidden};
 pub(crate) use operations::{
     change_each, changed_entities, edit, label_of_all, no_target, reply_with, select_entities,
@@ -173,6 +174,7 @@ impl Plugin for EditorScenePlugin {
         .add_observer(change_field_mark)
         .add_observer(end_typing_on_focus_lost)
         .add_observer(end_typing_on_enter)
+        .add_observer(end_drag_of_field)
         .add_systems(
             PostUpdate,
             (
@@ -374,25 +376,29 @@ fn edit_field(edit: On<FieldEdit>, nodes: Query<(), With<SceneNode>>, mut comman
         let entities = edited_entities(world, edit.entity, others, &edit.component);
         let label = field_label(world, &edit, &entities);
         let gesture = format!("{}.{}", edit.component, edit.path);
+        let entities = entities.into_iter().collect::<EntityHashSet>();
+        let mut values = edit
+            .values()
+            .filter(|(entity, _)| entities.contains(entity))
+            .collect::<Vec<_>>();
         if edit.is_at_start {
             restore_scene_gesture(world, edit.entity, &gesture);
-            if edit.is_final {
-                end_gesture(world);
+            if let Ok(component) = component_of_key(world, &edit.component) {
+                values.retain(|(entity, value)| {
+                    !has_value(world, *entity, &component, &edit.path, value)
+                });
             }
-            return;
         }
-        let step = SceneEdit::new(label).in_gesture(edit.entity, gesture);
-        let result = edit_scene(world, edit.entity, step, |world| {
-            let entities = entities.into_iter().collect::<EntityHashSet>();
-            let values = edit
-                .values()
-                .filter(|(entity, _)| entities.contains(entity));
-            change_each(world, values, |world, entity, value| {
-                write_edit(world, &edit, entity, value)
-            })
-        });
-        if let Err(error) = result {
-            warn!("`{}` was not changed: {error}", edit.component);
+        if !values.is_empty() {
+            let step = SceneEdit::new(label).in_gesture(edit.entity, gesture);
+            let result = edit_scene(world, edit.entity, step, |world| {
+                change_each(world, values, |world, entity, value| {
+                    write_edit(world, &edit, entity, value)
+                })
+            });
+            if let Err(error) = result {
+                warn!("`{}` was not changed: {error}", edit.component);
+            }
         }
         if edit.is_final {
             end_gesture(world);
@@ -548,6 +554,17 @@ fn end_typing_on_focus_lost(
     mut commands: Commands,
 ) {
     if fields.contains(lost.event_target()) {
+        commands.queue(end_gesture);
+    }
+}
+
+/// Ends the step of a dragged number when the drag ends, is canceled or its input goes away.
+fn end_drag_of_field(
+    shift: On<Remove<NumberInputShift>>,
+    fields: Query<(), With<InspectorField>>,
+    mut commands: Commands,
+) {
+    if fields.contains(shift.entity) {
         commands.queue(end_gesture);
     }
 }

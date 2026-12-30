@@ -20,9 +20,9 @@ use bevy_ecs::{
 };
 use bevy_inspector::{
     details_panel::{
-        change_described_items, change_items, default_item, field_entries, has_same_items,
-        write_described_field, write_field, ComponentKey, DetailsShownItems, FieldEntry, FieldMark,
-        FieldValue, ItemChange, ItemKey,
+        change_described_items, change_items, default_item, described_field_entries, field_entries,
+        has_same_items, write_described_field, write_field, ComponentKey, DetailsShownItems,
+        FieldEntry, FieldMark, FieldMixed, FieldValue, ItemChange, ItemKey,
     },
     DetailsGroup,
 };
@@ -298,6 +298,34 @@ fn value_of(part: &ScenePart) -> Option<&dyn PartialReflect> {
         ScenePart::Described(part) => Some(part.value()),
         _ => None,
     }
+}
+
+/// Whether the field at `path` of a component is known to have `value`.
+pub(crate) fn has_value(
+    world: &World,
+    entity: Entity,
+    component: &SceneComponent,
+    path: &str,
+    value: &FieldValue,
+) -> bool {
+    let part = part_of(world, entity, component);
+    let Some(field) = part.as_ref().and_then(value_of) else {
+        return false;
+    };
+    let row = match component {
+        SceneComponent::Own(_) => {
+            let registry = world.resource::<AppTypeRegistry>().read();
+            let rows = field_at(field, path).map(|field| field_entries(field, &registry));
+            rows.and_then(|rows| rows.into_iter().next())
+        }
+        SceneComponent::Described(type_path) => {
+            let types = world.get_resource::<SceneTypes>();
+            let ty = types.and_then(|types| types.get(type_path));
+            let rows = ty.map(|ty| described_field_entries(field, ty));
+            rows.and_then(|rows| rows.into_iter().find(|row| row.path == path))
+        }
+    };
+    row.is_some_and(|row| FieldMixed::of(&row.value, value).is_same())
 }
 
 /// Writes `value` into the field at `path` of a component. Returns whether the value fits the field.
