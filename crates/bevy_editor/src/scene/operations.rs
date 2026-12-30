@@ -26,7 +26,7 @@ use bevy_operations::{
 };
 use bevy_picking::events::PointerState;
 use bevy_scene_document::{
-    children_list, duplicate_scene_entity, edit_scene, entities_in_list, move_scene_entity,
+    children_list, duplicate_scene_entities, edit_scene, entities_in_list, move_scene_entity,
     paste_scene_text, redo_scene_edit, remove_empty_list, remove_scene_entity, rename_scene_entity,
     scene_bsn, scene_place, scene_root, scene_text, spawn_scene_text, undo_scene_edit, InSceneList,
     SceneEdit, SceneHistory, SceneNode, ScenePlace, SceneTravel,
@@ -650,19 +650,7 @@ fn duplicate(world: &mut World, entities: &[Entity]) -> Result<Vec<Entity>, Stri
     }
     let mut copies = Vec::with_capacity(entities.len());
     for (_, together) in lists {
-        let last = together.last().and_then(|last| scene_place(world, *last));
-        let last = last.ok_or(NO_ENTITY)?;
-        for (index, entity) in together.iter().enumerate() {
-            let copy = duplicate_scene_entity(world, *entity).ok_or(NO_ENTITY)?;
-            if together.len() > 1 {
-                let place = ScenePlace {
-                    index: last.index + 1 + index,
-                    ..last
-                };
-                move_scene_entity(world, copy, place).map_err(|error| error.to_string())?;
-            }
-            copies.push(copy);
-        }
+        copies.extend(duplicate_scene_entities(world, &together).ok_or(NO_ENTITY)?);
     }
     Ok(copies)
 }
