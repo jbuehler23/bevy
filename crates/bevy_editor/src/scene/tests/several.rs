@@ -36,7 +36,7 @@ use crate::{
     EditorHandles, EditorPivot, EditorSnapping, RotateTool, ScaleTool,
 };
 
-const ROOM: &str = "#Room
+pub(super) const ROOM: &str = "#Room
 Transform
 Children [
     #A
@@ -68,7 +68,7 @@ Children [
 ]
 ";
 
-fn open_room(app: &mut App, text: &str, location: &str) -> Entity {
+pub(super) fn open_room(app: &mut App, text: &str, location: &str) -> Entity {
     let world = app.world_mut();
     let room = open_scene(world, text).unwrap();
     let document = EditorDocument::new(location);
@@ -80,7 +80,7 @@ fn open_room(app: &mut App, text: &str, location: &str) -> Entity {
     room
 }
 
-fn room_app() -> (App, Entity) {
+pub(super) fn room_app() -> (App, Entity) {
     let mut app = app_with(|app| {
         app.add_plugins(EditorScenePlugin)
             .add_systems(AfterDrag, write_dragged_transforms)
@@ -92,11 +92,11 @@ fn room_app() -> (App, Entity) {
     (app, room)
 }
 
-fn named<const N: usize>(app: &App, root: Entity, names: [&str; N]) -> [Entity; N] {
+pub(super) fn named<const N: usize>(app: &App, root: Entity, names: [&str; N]) -> [Entity; N] {
     names.map(|name| find(app, root, name).unwrap())
 }
 
-fn find(app: &App, root: Entity, name: &str) -> Option<Entity> {
+pub(super) fn find(app: &App, root: Entity, name: &str) -> Option<Entity> {
     let world = app.world();
     let children = world.get::<Children>(root).into_iter().flatten();
     if label_of(world, root) == name {
@@ -105,14 +105,14 @@ fn find(app: &App, root: Entity, name: &str) -> Option<Entity> {
     children.copied().find_map(|child| find(app, child, name))
 }
 
-fn names(app: &App, entities: impl IntoIterator<Item = Entity>) -> Vec<String> {
+pub(super) fn names(app: &App, entities: impl IntoIterator<Item = Entity>) -> Vec<String> {
     let entities = entities.into_iter();
     entities
         .map(|entity| label_of(app.world(), entity))
         .collect()
 }
 
-fn names_below(app: &App, parent: Entity) -> Vec<String> {
+pub(super) fn names_below(app: &App, parent: Entity) -> Vec<String> {
     let children = app.world().get::<Children>(parent);
     names(app, children.into_iter().flatten().copied())
 }

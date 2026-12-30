@@ -12,7 +12,7 @@ use super::{
     leave::{is_asking, leave_documents, save_documents},
     EditorDocuments,
 };
-use crate::{EditorMenuEntry, EditorMenus, EditorPlugin};
+use crate::{write_handle_drag, EditorMenuEntry, EditorMenus, EditorPlugin};
 
 const NO_DOCUMENT: &str = "Nothing is open";
 
@@ -88,6 +88,7 @@ impl Operation for SaveAllDocuments {
             if is_asking(world) {
                 return OperationOutcome::Canceled;
             }
+            write_handle_drag(world);
             let open = world.resource::<EditorDocuments>().iter();
             let unsaved = open.filter(|document| is_document_unsaved(world, *document));
             let unsaved = unsaved.collect();

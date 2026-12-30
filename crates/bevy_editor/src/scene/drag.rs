@@ -2,11 +2,7 @@
 
 use core::any::TypeId;
 
-use alloc::{
-    format,
-    string::{String, ToString},
-    vec::Vec,
-};
+use alloc::{format, string::String, vec::Vec};
 
 use bevy_ecs::{
     entity::Entity,
@@ -17,11 +13,11 @@ use bevy_ecs::{
 use bevy_gizmos::transform_gizmo::TransformGizmoMode;
 use bevy_log::warn;
 use bevy_scene_document::{
-    edit_component, edit_scene, end_scene_gesture, scene_root, PreviewOf, SceneEdit, SceneNode,
+    edit_component, edit_scene, end_scene_gesture, scene_root, PreviewOf, SceneEdit,
 };
 use bevy_transform::components::Transform;
 
-use super::operations::label_of_all;
+use super::operations::{label_of, label_of_all};
 use crate::HandleDrag;
 
 /// What the handles drag now and what of it is in the scene already.
@@ -38,8 +34,20 @@ struct DraggedNode {
     entity: Entity,
     preview: Entity,
     is_primary: bool,
+    start: Transform,
     now: Transform,
     written: Transform,
+}
+
+impl DraggedNode {
+    /// Whether the scene can have another place for it than the preview. If `all` is not set, only the
+    /// primary entity counts, and only what the drag did since it was written.
+    fn is_outdated(&self, all: bool) -> bool {
+        match all {
+            true => self.now != self.start || self.written != self.start,
+            false => self.is_primary && self.now != self.written,
+        }
+    }
 }
 
 /// Follows the entities in the preview that are dragged by the handles. The [`Transform`] of the
@@ -65,6 +73,7 @@ pub(super) fn write_dragged_transforms(
                 entity: preview.0,
                 preview: dragged.entity,
                 is_primary: dragged.entity == drag.primary,
+                start: dragged.start,
                 now: dragged.start,
                 written: dragged.start,
             })
@@ -80,68 +89,84 @@ pub(super) fn write_dragged_transforms(
             node.now = *transform;
         }
     }
-    let is_moved = |node: &DraggedNode| node.is_primary && node.now != node.written;
-    if dragged.entities.iter().any(is_moved) {
-        commands.queue(|world: &mut World| write(world, |node| node.is_primary));
+    if dragged.entities.iter().any(|node| node.is_outdated(false)) {
+        commands.queue(|world: &mut World| write(world, false));
     }
+}
+
+/// Writes where everything is that the handles drag now into the scene. Something that reads the scene
+/// calls this before, because during a drag only the primary entity is written at once.
+pub fn write_handle_drag(world: &mut World) {
+    write(world, true);
 }
 
 /// Writes what is not in the scene yet and ends the step.
 pub(super) fn finish_drag(world: &mut World) {
-    write(world, |_| true);
+    write_handle_drag(world);
     let dragged = world.resource_mut::<WrittenDrag>().0.take();
     if let Some(root) = dragged.and_then(|dragged| dragged.root) {
         end_scene_gesture(world, root);
     }
 }
 
-fn write(world: &mut World, is_written: fn(&DraggedNode) -> bool) {
-    let Some(mut dragged) = world.resource_mut::<WrittenDrag>().0.take() else {
+/// Writes the entities that are not in the scene as they are seen, only the primary one unless `all` is
+/// set.
+fn write(world: &mut World, all: bool) {
+    let written = world.get_resource_mut::<WrittenDrag>();
+    let Some(mut dragged) = written.and_then(|mut written| written.0.take()) else {
         return;
     };
-    let entities = dragged.entities.iter().map(|node| node.entity);
-    if dragged.root.is_none() {
-        dragged.root = entities
-            .clone()
-            .find_map(|entity| scene_root(world, entity));
+    if let Some(root) = write_nodes(world, &mut dragged, all) {
+        dragged.root = Some(root);
     }
-    let entities = entities
-        .filter(|entity| world.get::<SceneNode>(*entity).is_some())
-        .collect::<Vec<_>>();
+    world.resource_mut::<WrittenDrag>().0 = Some(dragged);
+}
+
+fn write_nodes(world: &mut World, dragged: &mut Dragged, all: bool) -> Option<Entity> {
+    if !dragged.entities.iter().any(|node| node.is_outdated(all)) {
+        return None;
+    }
+    let root = dragged
+        .entities
+        .iter()
+        .find_map(|node| scene_root(world, node.entity))?;
+    let mut entities = Vec::with_capacity(dragged.entities.len());
+    let mut changed = Vec::new();
+    for node in &mut dragged.entities {
+        if scene_root(world, node.entity) != Some(root) {
+            continue;
+        }
+        entities.push(node.entity);
+        if node.is_outdated(all) {
+            node.written = node.now;
+            changed.push((node.entity, node.preview, node.start, node.now));
+        }
+    }
     let action = match dragged.mode {
         TransformGizmoMode::Translate => "Move",
         TransformGizmoMode::Rotate => "Rotate",
         TransformGizmoMode::Scale => "Scale",
     };
-    let changed = dragged
-        .entities
-        .iter_mut()
-        .filter(|node| is_written(node) && node.now != node.written)
-        .filter_map(|node| {
-            node.written = node.now;
-            world.get::<SceneNode>(node.entity)?;
-            Some((node.entity, node.now))
-        })
-        .collect::<Vec<_>>();
-    if let Some(root) = dragged.root
-        && !changed.is_empty()
-    {
-        let label = format!("{action} {}", label_of_all(world, &entities));
-        let step = SceneEdit::new(label).in_gesture(root, "handles");
-        let result = edit_scene(world, root, step, |world| {
-            for (entity, transform) in changed {
-                edit_component(world, entity, TypeId::of::<Transform>(), |value| {
-                    if let Some(value) = value.downcast_mut::<Transform>() {
-                        *value = transform;
-                    }
-                })
-                .map_err(|error| error.to_string())?;
+    let label = format!("{action} {}", label_of_all(world, &entities));
+    let step = SceneEdit::new(label).in_gesture(root, "handles");
+    let result = edit_scene(world, root, step, |world| {
+        for (entity, preview, start, now) in changed {
+            let written = edit_component(world, entity, TypeId::of::<Transform>(), |value| {
+                if let Some(value) = value.downcast_mut::<Transform>() {
+                    *value = now;
+                }
+            });
+            if all && let Err(error) = written {
+                warn!("{} was not moved: {error}", label_of(world, entity));
+                if let Some(mut transform) = world.get_mut::<Transform>(preview) {
+                    *transform = start;
+                }
             }
-            Ok::<_, String>(())
-        });
-        if let Err(error) = result {
-            warn!("The entities were not moved: {error}");
         }
+        Ok::<_, String>(())
+    });
+    if let Err(error) = result {
+        warn!("The entities were not moved: {error}");
     }
-    world.resource_mut::<WrittenDrag>().0 = Some(dragged);
+    Some(root)
 }

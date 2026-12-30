@@ -27,6 +27,7 @@ use bevy_gizmos::transform_gizmo::{TransformGizmoAxis, TransformGizmoFocus};
 mod components;
 mod documents;
 mod fields;
+mod held;
 mod light;
 mod operations;
 mod several;

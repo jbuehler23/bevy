@@ -7,8 +7,8 @@ use bevy::{
             mark_scene_saved, open_scene, scene_bsn, scene_root, scene_text, spawn_scene_text,
             OpenSceneError, SceneDocument, SceneHistory, SceneNode, SceneProblems,
         },
-        DocumentSave, EditorDocument, EditorDocuments, EditorMenuEntry, EditorMenus, EditorPlugin,
-        EditorScenePlugin, FileTypes, StartScene,
+        write_handle_drag, DocumentSave, EditorDocument, EditorDocuments, EditorMenuEntry,
+        EditorMenus, EditorPlugin, EditorScenePlugin, FileTypes, StartScene,
     },
     inspector::overlay::{InspectorOverlay, InspectorPanels},
     operations::{
@@ -438,6 +438,7 @@ pub fn edited_scenes(world: &World) -> Vec<EditedScene> {
 fn write_scene(world: &mut World, scene: Entity, path: &str) -> Result<(), Problem> {
     let (path, file) = asset_file(world, path)?;
     let failed = |details: String| Problem::new(format!("{path} cannot be saved"), details);
+    write_handle_drag(world);
     let text = checked_text(world, scene).map_err(failed)?;
     replace_file(&file, &text).map_err(|error| failed(error.to_string()))?;
     let stamp = Stamp::of(&file);

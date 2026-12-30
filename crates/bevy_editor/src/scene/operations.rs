@@ -34,7 +34,7 @@ use bevy_scene_document::{
 
 use bevy_ui_widgets::{MenuPopup, ModalDialog, TextInput};
 
-use super::{active_scene, rename::open_rename_dialog};
+use super::{active_scene, drag::write_handle_drag, rename::open_rename_dialog};
 use crate::{
     place_ahead, EditorMenuAppExt, EditorMenuEntry, EditorMenus, EditorPlugin, ScenePaneMenus,
 };
@@ -280,6 +280,7 @@ pub(crate) fn try_edit<S: IntoIterator<Item = Entity>>(
     label: String,
     change: impl FnOnce(&mut World) -> Result<S, String>,
 ) -> Result<(), String> {
+    write_handle_drag(world);
     edit_scene(world, entity, SceneEdit::new(label), |world| {
         let changed = change(world)?.into_iter().collect::<Vec<_>>();
         if changed.len() != 1 || changed.first().copied() != selected_in(world) {
@@ -840,6 +841,7 @@ impl Operation for CopyEntity {
 
     fn system() -> OperationSystem {
         OperationSystem::new(|InRef(args): InRef<OperationArgs>, world: &mut World| {
+            write_handle_drag(world);
             let text = copied_text(world, &targets(world, args));
             let clipboard = world.get_resource_mut::<Clipboard>();
             let (Some(text), Some(mut clipboard)) = (text, clipboard) else {

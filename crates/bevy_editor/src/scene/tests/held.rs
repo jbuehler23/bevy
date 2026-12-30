@@ -1,0 +1,177 @@
+use bevy_clipboard::Clipboard;
+use bevy_operations::args::OperationArgs;
+use bevy_scene_document::{mark_scene_saved, SceneHistory};
+
+use super::{
+    operations::{run, steps, undo},
+    several::{find, named, open_room, room_app, ROOM},
+    *,
+};
+use crate::{
+    is_document_unsaved,
+    viewport::tests::{hold_handles, release_handles, select_all},
+    CloseDocument, SaveAllDocuments, SaveDocument,
+};
+
+#[derive(Resource, Default)]
+struct Saved(Vec<String>);
+
+fn save_in_memory(app: &mut App, room: Entity) {
+    let is_unsaved = |world: &World, scene: Entity| {
+        world
+            .get::<SceneHistory>(scene)
+            .is_some_and(SceneHistory::is_unsaved)
+    };
+    let document = EditorDocument::new("room.bsn").with_save(is_unsaved, |world, scene| {
+        let text = scene_text(world, scene).unwrap().unwrap();
+        world.resource_mut::<Saved>().0.push(text);
+        mark_scene_saved(world, scene);
+        DocumentSave::Saved
+    });
+    app.init_resource::<Saved>();
+    *app.world_mut().get_mut::<EditorDocument>(room).unwrap() = document;
+}
+
+fn hold(app: &mut App, entities: &[Entity], x: f32) {
+    select_all(app, entities);
+    hold_handles(app, TransformGizmoAxis::X, |at| at.translation.x += x);
+}
+
+#[test]
+fn a_scene_saved_during_a_drag_has_every_entity_where_it_is_seen() {
+    let (mut app, room) = room_app();
+    save_in_memory(&mut app, room);
+    let [a, b, below, c] = named(&app, room, ["A", "B", "Below", "C"]);
+    for selected in [vec![a, c], vec![c, b, below]] {
+        for saves_all in [false, true] {
+            hold(&mut app, &selected, 1.0);
+            match saves_all {
+                true => run::<SaveAllDocuments>(&mut app, OperationArgs::new()),
+                false => run::<SaveDocument>(&mut app, OperationArgs::new()),
+            };
+            release_handles(&mut app);
+            let saved = app.world_mut().resource_mut::<Saved>().0.pop().unwrap();
+            assert!(saved.contains("x: 6.0"));
+            assert_eq!(saved, text(&app, room));
+            assert!(!is_document_unsaved(app.world(), room));
+            assert_eq!(steps(&app, room), ["Move 2 Entities"]);
+            undo(&mut app);
+            assert_eq!(text(&app, room), ROOM);
+        }
+    }
+}
+
+#[test]
+fn a_scene_closed_during_a_drag_is_unsaved() {
+    let (mut app, room) = room_app();
+    save_in_memory(&mut app, room);
+    let [b, below] = named(&app, room, ["B", "Below"]);
+    hold(&mut app, &[b, below], 1.0);
+    run::<CloseDocument>(&mut app, OperationArgs::new());
+    assert!(app.world().get_entity(room).is_ok());
+    assert!(is_document_unsaved(app.world(), room));
+}
+
+#[test]
+fn an_operation_during_a_drag_sees_every_entity_where_it_is() {
+    let (mut app, room) = room_app();
+    app.init_resource::<Clipboard>();
+    let [a, c] = named(&app, room, ["A", "C"]);
+    hold(&mut app, &[a, c], 1.5);
+    run::<DeleteEntity>(&mut app, OperationArgs::new());
+    release_handles(&mut app);
+    assert!(find(&app, room, "A").is_none());
+    undo(&mut app);
+    let moved = text(&app, room);
+    assert!(moved.contains("x: 1.5") && moved.contains("x: 6.5"));
+    undo(&mut app);
+    assert_eq!(text(&app, room), ROOM);
+
+    hold(&mut app, &[a, c], 1.5);
+    run::<DuplicateEntity>(&mut app, OperationArgs::new());
+    release_handles(&mut app);
+    assert_eq!(text(&app, room).matches("x: 1.5").count(), 2);
+    undo(&mut app);
+    undo(&mut app);
+    assert_eq!(text(&app, room), ROOM);
+
+    hold(&mut app, &[a, c], 1.5);
+    run::<CopyEntity>(&mut app, OperationArgs::new());
+    release_handles(&mut app);
+    let mut clipboard = app.world_mut().resource_mut::<Clipboard>();
+    let copied = clipboard.fetch_text().poll_result().unwrap().unwrap();
+    assert!(copied.contains("x: 1.5") && copied.contains("x: 6.5"));
+}
+
+#[test]
+fn a_drag_ends_the_same_way_after_a_step_was_undone_during_it() {
+    let (mut app, room) = room_app();
+    let [a, c] = named(&app, room, ["A", "C"]);
+    hold(&mut app, &[a, c], 1.5);
+    bevy_scene_document::undo_scene_edit(app.world_mut(), room).unwrap();
+    assert_eq!(text(&app, room), ROOM);
+    release_handles(&mut app);
+    let moved = text(&app, room);
+    assert!(
+        moved.contains("x: 1.5") && moved.contains("x: 6.5"),
+        "{moved}"
+    );
+}
+
+#[test]
+fn an_entity_taken_out_of_the_scene_during_a_drag_is_not_counted() {
+    let (mut app, room) = room_app();
+    let [a, b, c] = named(&app, room, ["A", "B", "C"]);
+    select_all(&mut app, &[a, b, c]);
+    hold_handles(&mut app, TransformGizmoAxis::X, |_| {});
+    let taken = SceneEdit::new("Take");
+    edit_scene(app.world_mut(), room, taken, |world| {
+        bevy_scene_document::remove_scene_entity(world, b);
+        Ok::<_, String>(())
+    })
+    .unwrap();
+    hold_handles(&mut app, TransformGizmoAxis::X, |at| {
+        at.translation.x += 1.0
+    });
+    release_handles(&mut app);
+    assert_eq!(steps(&app, room), ["Take", "Move 2 Entities"]);
+    undo(&mut app);
+    undo(&mut app);
+    assert_eq!(text(&app, room), ROOM);
+}
+
+#[test]
+fn an_entity_that_cannot_be_written_does_not_keep_the_others_back() {
+    let (mut app, _) = room_app();
+    app.register_type::<bevy_light::PointLight>();
+    let broken = "#Room
+Transform
+Children [
+    #A
+    Transform
+    --
+    #Broken
+    PointLight
+    Transform { wrong: 1.0 }
+    --
+    #C
+    Transform { translation: Vec3 { x: 5.0 } }
+]
+";
+    let room = open_room(&mut app, broken, "broken.bsn");
+    let [a, lamp, c] = named(&app, room, ["A", "Broken", "C"]);
+    for selected in [[a, lamp, c], [a, c, lamp]] {
+        select_all(&mut app, &selected);
+        hold_handles(&mut app, TransformGizmoAxis::X, |at| {
+            at.translation.x += 1.5
+        });
+        release_handles(&mut app);
+        let moved = text(&app, room);
+        assert!(moved.contains("x: 1.5") && moved.contains("x: 6.5"));
+        let preview = preview_of(app.world(), lamp).unwrap();
+        let shown = app.world().get::<Transform>(preview).unwrap();
+        assert_eq!(*shown, Transform::IDENTITY);
+        undo(&mut app);
+        assert_eq!(text(&app, room), broken);
+    }
+}

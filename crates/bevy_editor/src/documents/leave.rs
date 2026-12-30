@@ -20,6 +20,7 @@ use super::{
     activate_document, is_document_unsaved, tabs::tab_name, DocumentSave, EditorDocument,
     EditorDocuments,
 };
+use crate::write_handle_drag;
 
 type Then = Box<dyn FnOnce(&mut World) + Send + Sync>;
 
@@ -51,6 +52,7 @@ pub fn leave_documents(
     then: impl FnOnce(&mut World) + Send + Sync + 'static,
 ) {
     cancel_leaving(world);
+    write_handle_drag(world);
     let mut unsaved = documents.into_iter().collect::<Vec<_>>();
     unsaved.retain(|document| is_document_unsaved(world, *document));
     if unsaved.is_empty() {
@@ -129,6 +131,7 @@ pub(super) fn save_documents(
     then: impl FnOnce(&mut World) + Send + Sync + 'static,
 ) {
     cancel_leaving(world);
+    write_handle_drag(world);
     world.insert_resource(Saving {
         left: documents.iter().copied().collect(),
         documents,

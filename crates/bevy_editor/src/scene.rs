@@ -70,6 +70,7 @@ mod operations;
 mod rename;
 
 pub use components::{AddComponent, RemoveComponent};
+pub use drag::write_handle_drag;
 pub use operations::{
     AddEntity, ClearSelection, CopyEntity, DeleteEntity, DuplicateEntity, MoveEntity, PasteEntity,
     RedoSceneEdit, RenameEntity, SelectSiblings, UndoSceneEdit,

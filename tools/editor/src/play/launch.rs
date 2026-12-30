@@ -2,7 +2,10 @@
 
 use bevy::{
     asset::AssetPath,
-    editor::scene_document::{included_scenes, spawn_scene_text},
+    editor::{
+        scene_document::{included_scenes, spawn_scene_text},
+        write_handle_drag,
+    },
     platform::collections::HashSet,
     prelude::*,
 };
@@ -42,6 +45,7 @@ pub struct Launch {
 impl Launch {
     /// Copies the open scenes that are not in the project's files as they are in the editor.
     pub fn new(world: &mut World) -> Result<Self, Problem> {
+        write_handle_drag(world);
         let project = world.resource::<Project>().clone();
         let settings = world.resource::<PlaySettings>().of(&project.folder);
         let active = active_scene(world);
