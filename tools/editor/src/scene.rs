@@ -10,7 +10,7 @@ use bevy::{
         write_handle_drag, DocumentSave, EditorDocument, EditorDocuments, EditorMenuEntry,
         EditorMenus, EditorPlugin, EditorScenePlugin, FileTypes, StartScene,
     },
-    inspector::overlay::InspectorPanels,
+    inspector::{icons, overlay::InspectorPanels},
     operations::{
         keys::{KeyBinding, KeyChord, OperationKeymapAppExt},
         operation::{AvailabilitySystem, ReasonSystem},
@@ -281,7 +281,9 @@ fn scene_tab(name: impl Into<String>) -> EditorDocument {
             .get::<SceneHistory>(scene)
             .is_some_and(SceneHistory::is_unsaved)
     };
-    EditorDocument::new(name).with_save(is_unsaved, save_scene)
+    EditorDocument::new(name)
+        .with_icon(icons::SCENE_VIEW)
+        .with_save(is_unsaved, save_scene)
 }
 
 /// Lists `problem` for the file at `path` and opens the Problems panel, or removes what was listed for

@@ -57,6 +57,8 @@ pub struct EditorDocument {
     /// Where the document is kept, such as the path of its file, or an empty text. The tab shows it in
     /// place of the name while another document has the same name.
     pub location: String,
+    /// The path of the SVG document with the icon in the tab, if it has one.
+    pub icon: Option<String>,
     /// A remark in the tab, such as that the file was changed by another program.
     pub note: String,
     is_unsaved: fn(&World, Entity) -> bool,
@@ -81,6 +83,7 @@ impl EditorDocument {
         Self {
             name: name.into(),
             location: String::new(),
+            icon: None,
             note: String::new(),
             is_unsaved: |_, _| false,
             save: |_, _| DocumentSave::Saved,
@@ -90,6 +93,13 @@ impl EditorDocument {
     /// Sets where the document is kept.
     pub fn with_location(mut self, location: impl Into<String>) -> Self {
         self.location = location.into();
+        self
+    }
+
+    /// Sets the icon in the tab, as the path of an SVG document such as one of
+    /// [`icons`](bevy_inspector::icons).
+    pub fn with_icon(mut self, icon: impl Into<String>) -> Self {
+        self.icon = Some(icon.into());
         self
     }
 

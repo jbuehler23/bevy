@@ -1,27 +1,32 @@
 use alloc::{string::String, vec::Vec};
 
+use bevy_asset::AssetServer;
 use bevy_ecs::prelude::*;
 use bevy_feathers::{
     constants::{icons, size},
-    controls::{ButtonVariant, FeathersTab, FeathersTabList, FeathersToolButton},
-    display::{caption, icon},
-    font_styles::InheritableFont,
+    containers::flex_spacer,
+    controls::{ButtonVariant, FeathersIconButton, FeathersTab, FeathersTabList, TabLook},
+    display::{caption, icon, SvgIcon, ThemedIcon},
     theme::{ThemeBackgroundColor, ThemeTextColor},
     tokens,
 };
 use bevy_input::mouse::MouseScrollPixelsPerLine;
-use bevy_inspector::operation_tooltip::{described_tooltip, TooltipParts};
+use bevy_inspector::{
+    icons::ICON_SIZE,
+    operation_tooltip::{described_tooltip, TooltipParts},
+};
 use bevy_log::warn;
 use bevy_math::Vec2;
 use bevy_operations::run::OperationsCommandsExt;
 use bevy_picking::{
     events::{PointerClick, PointerScroll},
+    hover::Hovered,
     pointer::PointerButton,
     Pickable,
 };
 use bevy_scene::prelude::*;
 use bevy_ui::{
-    px, widget::Text, AlignItems, AlignSelf, BorderRadius, ComputedNode, Display, FlexDirection,
+    px, widget::Text, AlignItems, AlignSelf, BorderRadius, ComputedNode, Display, JustifyContent,
     Node, Overflow, ScrollIntoView, ScrollIntoViewContainer, ScrollPosition, UiRect,
 };
 use bevy_ui_widgets::{popover::PopoverSide, Activate, SelectedTab, ValueChange};
@@ -32,6 +37,10 @@ use super::{
 
 /// The width that is left to the strip when the title bar is too narrow for everything in it.
 const SMALLEST_STRIP: f32 = 130.0;
+
+const TAB_HEIGHT: f32 = 26.0;
+/// The width of a tab with a short name.
+const TAB_WIDTH: f32 = 164.0;
 
 /// Marker for the strip in the title bar with the tabs of the open documents.
 #[derive(Component, Clone, Debug, Default)]
@@ -44,17 +53,20 @@ pub struct DocumentTab(pub Entity);
 /// What the strip shows now, and the tab of each document.
 #[derive(Component, Clone, Debug, Default)]
 pub(super) struct ShownTabs {
-    looks: Vec<TabLook>,
+    looks: Vec<ShownTab>,
     tabs: Vec<Entity>,
     selected: Option<Entity>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
-struct TabLook {
+struct ShownTab {
     document: Entity,
     name: String,
+    icon: Option<String>,
     note: String,
     is_unsaved: bool,
+    /// Whether the cross is shown in place of the dot.
+    is_hovered: bool,
 }
 
 /// The selected tab that was scrolled into view last, with its size and the size of the strip.
@@ -69,26 +81,37 @@ struct TabName;
 #[derive(Component, Clone, Debug, Default)]
 struct TabNote;
 
+/// Marker for the [`EditorDocument::icon`] in the tab.
+#[derive(Component, Clone, Debug, Default)]
+struct TabIcon;
+
+/// Marker for the button in the tab that closes the document.
+#[derive(Component, Clone, Debug, Default)]
+pub(crate) struct CloseButton;
+
 /// Marker for the dot in the tab of a document with unsaved changes.
 #[derive(Component, Clone, Debug, Default)]
 pub(crate) struct UnsavedDot;
 
 pub(crate) fn document_tabs() -> impl Scene {
     bsn! {
-        @FeathersTabList
+        @FeathersTabList {
+            @look: TabLook::Separate,
+        }
         EditorDocumentTabs
         ShownTabs
         TabInView
         ScrollPosition
         Node {
             display: Display::None,
-            align_self: AlignSelf::End,
+            align_self: AlignSelf::Center,
             min_width: px(SMALLEST_STRIP),
             min_height: px(0),
             flex_shrink: 1.0,
             margin: UiRect::left(px(8)),
-            padding: UiRect::horizontal(px(8)),
+            padding: UiRect::ZERO,
             border: UiRect::ZERO,
+            column_gap: px(4),
             overflow: Overflow::scroll_x(),
         }
         ThemeBackgroundColor(tokens::PANE_HEADER_BG)
@@ -122,6 +145,25 @@ fn document_tab(document: Entity) -> impl Scene {
     bsn! {
         @FeathersTab {
             @caption: bsn_list! {
+                Node {
+                    width: px(3),
+                    height: px(14),
+                    flex_shrink: 0.0,
+                }
+                ThemeBackgroundColor(tokens::TAB_STRIPE_SELECTED)
+                Pickable::IGNORE
+                --
+                TabIcon
+                Node {
+                    display: Display::None,
+                    width: px(ICON_SIZE),
+                    height: px(ICON_SIZE),
+                    flex_shrink: 0.0,
+                }
+                SvgIcon
+                ThemedIcon
+                Pickable::IGNORE
+                --
                 @caption("")
                 TabName
                 --
@@ -129,30 +171,34 @@ fn document_tab(document: Entity) -> impl Scene {
                 TabNote
                 ThemeTextColor(tokens::TEXT_ACCENT)
                 --
+                @flex_spacer()
+                Pickable::IGNORE
+                --
                 UnsavedDot
                 Node {
                     display: Display::None,
-                    width: px(6),
-                    height: px(6),
+                    width: size::ICON_BUTTON,
+                    height: size::ICON_BUTTON,
                     flex_shrink: 0.0,
-                    border_radius: BorderRadius::all(px(3)),
+                    align_items: AlignItems::Center,
+                    justify_content: JustifyContent::Center,
                 }
-                ThemeBackgroundColor(tokens::TEXT_MAIN)
                 Pickable::IGNORE
+                Children [
+                    Node {
+                        width: px(6),
+                        height: px(6),
+                        border_radius: BorderRadius::all(px(3)),
+                    }
+                    ThemeBackgroundColor(tokens::TEXT_MAIN)
+                    Pickable::IGNORE
+                ]
                 --
-                @FeathersToolButton {
+                @FeathersIconButton {
                     @variant: ButtonVariant::Plain,
                     @caption: bsn! { @icon(icons::X) },
                 }
-                Node {
-                    flex_direction: FlexDirection::Row,
-                    align_items: AlignItems::Center,
-                    flex_grow: 0.0,
-                    flex_shrink: 0.0,
-                    height: px(18),
-                    min_width: px(18),
-                    padding: UiRect::ZERO,
-                }
+                CloseButton
                 on(move |_: On<Activate>, mut commands: Commands| {
                     commands.run_operation_with::<CloseDocument>(CloseDocument::args(document));
                 })
@@ -160,13 +206,14 @@ fn document_tab(document: Entity) -> impl Scene {
         }
         Node {
             flex_shrink: 0.0,
+            height: px(TAB_HEIGHT),
+            min_height: px(TAB_HEIGHT),
+            min_width: px(TAB_WIDTH),
             padding: UiRect {
-                left: px(10),
+                left: px(8),
                 right: px(4),
             },
-        }
-        InheritableFont {
-            font_size: size::COMPACT_FONT,
+            column_gap: px(6),
         }
         @described_tooltip(PopoverSide::Bottom, move |_, world| tooltip(world, document))
         on(move |mut click: On<PointerClick>, mut commands: Commands| {
@@ -217,16 +264,21 @@ pub(super) fn sync_tabs(
     world: &World,
     documents: Res<EditorDocuments>,
     strips: Query<(Entity, &ShownTabs)>,
+    tabs: Query<(&DocumentTab, &Hovered)>,
     mut commands: Commands,
 ) {
     let looks = documents
         .iter()
         .filter_map(|document| {
-            Some(TabLook {
+            Some(ShownTab {
                 document,
                 name: tab_name(world, document),
+                icon: world.get::<EditorDocument>(document)?.icon.clone(),
                 note: world.get::<EditorDocument>(document)?.note.clone(),
                 is_unsaved: is_document_unsaved(world, document),
+                is_hovered: tabs
+                    .iter()
+                    .any(|(tab, hovered)| tab.0 == document && hovered.0),
             })
         })
         .collect::<Vec<_>>();
@@ -260,7 +312,7 @@ pub(super) fn show_selected_tab(
     }
 }
 
-fn show_tabs(world: &mut World, strip: Entity, looks: Vec<TabLook>, selected: Option<Entity>) {
+fn show_tabs(world: &mut World, strip: Entity, looks: Vec<ShownTab>, selected: Option<Entity>) {
     let Some(shown) = world.get::<ShownTabs>(strip) else {
         return;
     };
@@ -310,7 +362,7 @@ fn show_tabs(world: &mut World, strip: Entity, looks: Vec<TabLook>, selected: Op
         .replace_children(&tabs);
 }
 
-fn show_look(world: &mut World, tab: Entity, look: &TabLook) {
+fn show_look(world: &mut World, tab: Entity, look: &ShownTab) {
     let mut parts = Vec::from([tab]);
     let mut index = 0;
     while let Some(part) = parts.get(index) {
@@ -324,7 +376,15 @@ fn show_look(world: &mut World, tab: Entity, look: &TabLook) {
         } else if part.contains::<TabNote>() {
             (Some(&look.note), !look.note.is_empty())
         } else if part.contains::<UnsavedDot>() {
-            (None, look.is_unsaved)
+            (None, look.is_unsaved && !look.is_hovered)
+        } else if part.contains::<CloseButton>() {
+            (None, !look.is_unsaved || look.is_hovered)
+        } else if part.contains::<TabIcon>() {
+            if let Some(icon) = &look.icon {
+                let svg = part.resource::<AssetServer>().load(icon.clone());
+                part.insert(SvgIcon { svg });
+            }
+            (None, look.icon.is_some())
         } else {
             continue;
         };

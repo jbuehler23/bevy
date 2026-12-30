@@ -9,10 +9,15 @@ use bevy_camera::visibility::Visibility;
 use bevy_ecs::{message::Messages, prelude::*};
 use bevy_inspector::{operations::ToggleInspector, overlay::InspectorOverlay};
 use bevy_operations::prelude::*;
+use bevy_picking::hover::Hovered;
 use bevy_ui::{widget::Text, Display, Node};
 use bevy_ui_widgets::{Activate, RequestClose, SelectedTab, ValueChange};
 
-use super::{leave::LeaveDialog, tabs::UnsavedDot, *};
+use super::{
+    leave::LeaveDialog,
+    tabs::{CloseButton, UnsavedDot},
+    *,
+};
 use crate::{
     tests::{show_editor, single, test_app_with},
     Quit, Unattended,
@@ -148,6 +153,26 @@ fn open_documents(app: &App) -> Vec<Entity> {
 
 fn active(app: &App) -> Option<Entity> {
     app.world().resource::<EditorDocuments>().active()
+}
+
+#[test]
+fn the_cross_of_an_unsaved_document_is_shown_in_place_of_the_dot_under_the_pointer() {
+    let mut app = app();
+    open(&mut app, "first", changed());
+    app.update();
+    let tab = tabs(&mut app)[0];
+    let cross = below(&app, tab)
+        .into_iter()
+        .find(|part| app.world().get::<CloseButton>(*part).is_some())
+        .unwrap();
+    let display = |app: &App| app.world().get::<Node>(cross).unwrap().display;
+    assert_eq!((dots(&mut app), display(&app)), (vec![true], Display::None));
+    app.world_mut().entity_mut(tab).insert(Hovered(true));
+    app.update();
+    assert_eq!(
+        (dots(&mut app), display(&app)),
+        (vec![false], Display::Flex)
+    );
 }
 
 #[test]
