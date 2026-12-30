@@ -123,6 +123,10 @@ struct SaveAsProblem;
 #[derive(Component, Default, Clone)]
 struct SaveAsCaption;
 
+/// The path a scene without a file had in the asset folder, where it can be saved again.
+#[derive(Component)]
+pub struct LostPath(pub String);
+
 /// Asks for the path of `scene` in the asset folder and saves it there. Returns the dialog.
 pub fn ask_for_path(world: &mut World, scene: Entity) -> Option<Entity> {
     let mut dialogs = world.query::<(Entity, &SaveAsDialog)>();
@@ -132,8 +136,10 @@ pub fn ask_for_path(world: &mut World, scene: Entity) -> Option<Entity> {
     if let Some((dialog, _)) = known {
         return Some(dialog);
     }
-    let path = match world.get::<SceneFile>(scene) {
-        Some(file) => file.path.clone(),
+    let known = world.get::<SceneFile>(scene).map(|file| &file.path);
+    let lost = world.get::<LostPath>(scene).map(|lost| &lost.0);
+    let path = match known.or(lost) {
+        Some(path) => path.clone(),
         None if world.resource::<Project>().assets().join("scenes").is_dir() => {
             "scenes/untitled.bsn".to_owned()
         }

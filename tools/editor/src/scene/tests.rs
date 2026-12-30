@@ -1111,3 +1111,30 @@ fn a_scene_whose_file_is_gone_is_restored_as_a_new_one() {
     assert!(app.world().get::<SceneFile>(room).is_none());
     assert!(!folder.0.join("assets/room.bsn").exists());
 }
+
+#[test]
+fn a_restored_scene_whose_file_is_gone_is_saved_where_it_was() {
+    let folder = project_folder();
+    let hall = folder.0.join("assets/halls/hall.bsn");
+    folder.write("assets/halls/hall.bsn", ROOM);
+    let mut app = copying_app(&folder);
+    open(&mut app, "halls/hall.bsn");
+    move_to(&mut app, 4.0);
+    drop(app);
+    fs::remove_dir_all(hall.parent().unwrap()).unwrap();
+
+    let mut app = copying_app(&folder);
+    press(&mut app, "Restore");
+    app.world_mut().run_operation::<SaveDocument>().unwrap();
+    update(&mut app);
+    let world = app.world_mut();
+    let mut inputs = world.query::<&SavePathInput>();
+    let path = inputs.single(world).unwrap().0.clone();
+    assert_eq!(path, "halls/hall.bsn");
+    enter_path(&mut app, &path);
+    assert_eq!(documents(&app), ["hall.bsn"]);
+    assert_eq!(
+        fs::read_to_string(hall).unwrap(),
+        ROOM.replace("1.0", "4.0")
+    );
+}

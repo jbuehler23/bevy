@@ -11,7 +11,9 @@ use bevy::{
 };
 use std::fs;
 
-use super::{asset_file, disk::replace_scene, new_scene, open_file, SceneFile, NO_SCENE};
+use super::{
+    asset_file, dialogs::LostPath, disk::replace_scene, new_scene, open_file, SceneFile, NO_SCENE,
+};
 use crate::{project::Project, types::Problem};
 
 pub const KIND: &str = "scene";
@@ -89,6 +91,8 @@ fn restore(world: &mut World, copy: &RecoveryCopy, text: &str) -> Result<Entity,
         && let Some(mut document) = world.get_mut::<EditorDocument>(scene)
     {
         document.name.clone_from(&copy.name);
+        let lost = LostPath(copy.location.clone());
+        world.entity_mut(scene).insert(lost);
     }
     activate_document(world, scene);
     Ok(scene)
