@@ -738,3 +738,133 @@ fn numbers_are_written_with_their_own_text() {
     assert_eq!(value_text(&BsnValue::Float(1.0)), "1.0");
     assert!(value_to_bsn(&(1, 2), &registry).is_err());
 }
+
+const TWINS: &str = "#A
+Stats {
+    path: [
+        // First.
+        Spot { x: 1.0 },
+        // Second.
+        Spot { x: 1.0 },
+        Spot { y: 2.0 },
+    ],
+}
+";
+
+fn change_path(
+    fixture: &mut Fixture,
+    change: ListChange,
+    edit: impl FnOnce(&mut Vec<Spot>),
+) -> Result<bool, EditSceneError> {
+    let entity = fixture.scene("A");
+    let stats = SceneComponent::Own(TypeId::of::<Stats>());
+    edit_scene_items(fixture.world(), entity, &stats, "path", |value| {
+        edit(&mut value.try_downcast_mut::<Stats>().unwrap().path);
+        Some(change)
+    })
+}
+
+#[test]
+fn equal_items_keep_their_own_comments_when_one_is_removed_or_moved() {
+    let mut fixture = Fixture::new(&[]);
+    let root = fixture.open(TWINS);
+    let swap = ListChange::Move { from: 0, to: 1 };
+    assert_eq!(
+        change_path(&mut fixture, swap, |path| path.swap(0, 1)),
+        Ok(true)
+    );
+    let swapped = TWINS
+        .replace("First", "1")
+        .replace("Second", "First")
+        .replace('1', "Second")
+        .replace("x: Second.0", "x: 1.0");
+    assert_eq!(fixture.text(root), swapped);
+    let back = change_path(&mut fixture, swap, |path| path.swap(0, 1));
+    assert_eq!(back, Ok(true));
+    assert_eq!(fixture.text(root), TWINS);
+
+    let remove = ListChange::Remove(0);
+    change_path(&mut fixture, remove, |path| {
+        path.remove(0);
+    })
+    .unwrap();
+    let left = TWINS.replace("        // First.\n        Spot { x: 1.0 },\n", "");
+    assert_eq!(fixture.text(root), left);
+
+    let twin = Spot { x: 1.0, y: 0.0 };
+    let add = ListChange::Add(0);
+    change_path(&mut fixture, add, |path| path.insert(0, twin)).unwrap();
+    let added = left.replacen("[\n", "[\n        Spot { x: 1.0, y: 0.0 },\n", 1);
+    assert_eq!(fixture.text(root), added);
+}
+
+#[test]
+fn moving_equal_items_without_comments_changes_nothing() {
+    for text in [
+        "#A\nStats { path: [Spot { x: 1.0 }, Spot { x: 1.0 }] }\n",
+        "#A\nStats\n",
+    ] {
+        let mut fixture = Fixture::new(&[]);
+        let root = fixture.open(text);
+        let moved = change_path(&mut fixture, ListChange::Move { from: 0, to: 1 }, |_| {});
+        assert_eq!(moved, Ok(false));
+        assert_eq!(fixture.text(root), text);
+    }
+}
+
+#[derive(Component, Reflect, Default)]
+#[reflect(Component, Default)]
+struct Readings(Vec<Reading>);
+
+#[derive(Reflect)]
+#[reflect(Default)]
+struct Reading {
+    value: f32,
+    ranges: [f32; 2],
+    day: u32,
+}
+
+impl Default for Reading {
+    fn default() -> Self {
+        Self {
+            value: f32::NAN,
+            ranges: [f32::NAN, 1.0],
+            day: 0,
+        }
+    }
+}
+
+#[test]
+fn items_that_are_not_equal_to_themselves_keep_their_text() {
+    let text = |items: &[&str]| {
+        let items = items.iter().map(|item| format!("        {item},\n"));
+        format!(
+            "#A\nReadings(\n    [\n{}    ],\n)\n",
+            items.collect::<String>()
+        )
+    };
+    let first = "// First.\n        Reading { day: 1 }";
+    let second = "// Second.\n        Reading { day: 2 }";
+    let mut app = App::new();
+    app.register_type::<Readings>();
+    let mut fixture = Fixture::from_app(app, &[]);
+    let root = fixture.open(&text(&[first, second]));
+    fixture
+        .edit::<Readings>("A", |readings| {
+            assert!(readings.0[0].value.is_nan());
+            readings.0.remove(0);
+        })
+        .unwrap();
+    assert_eq!(fixture.text(root), text(&[second]));
+
+    let root = fixture.open(&text(&[first, second]).replace("#A", "#B"));
+    let entity = fixture.scene("B");
+    let readings = SceneComponent::Own(TypeId::of::<Readings>());
+    edit_scene_items(fixture.world(), entity, &readings, "0", |value| {
+        value.try_downcast_mut::<Readings>().unwrap().0.swap(0, 1);
+        Some(ListChange::Move { from: 0, to: 1 })
+    })
+    .unwrap();
+    let moved = text(&[second, first]).replace("#A", "#B");
+    assert_eq!(fixture.text(root), moved);
+}

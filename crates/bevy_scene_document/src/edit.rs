@@ -74,6 +74,42 @@ pub enum SceneComponent {
     Described(String),
 }
 
+/// How the items of a list change, for [`edit_scene_items`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ListChange {
+    /// There is a new item at this index.
+    Add(usize),
+    /// The item at this index is gone.
+    Remove(usize),
+    /// An item is at another index.
+    Move {
+        /// The index it had.
+        from: usize,
+        /// The index it has now.
+        to: usize,
+    },
+}
+
+impl ListChange {
+    /// The old index of each item in a list that had `len` items, or `None` for a new item. Returns
+    /// `None` if the list did not have the item.
+    fn old_indices(self, len: usize) -> Option<Vec<Option<usize>>> {
+        let mut indices = (0..len).map(Some).collect::<Vec<_>>();
+        match self {
+            Self::Add(index) if index <= len => indices.insert(index, None),
+            Self::Remove(index) if index < len => {
+                indices.remove(index);
+            }
+            Self::Move { from, to } if from.max(to) < len => {
+                let item = indices.remove(from);
+                indices.insert(to, item);
+            }
+            _ => return None,
+        }
+        Some(indices)
+    }
+}
+
 /// Changes the value that a scene gives to a component of `entity`. Only the fields that `change`
 /// changes are written. An entry is added if there is none for the component. Returns whether
 /// anything was written.
@@ -101,6 +137,7 @@ pub fn edit_scene_component(
 ) -> Result<bool, EditSceneError> {
     edit_part(world, entity, component, None, |part| {
         change(part.value_mut());
+        None
     })
 }
 
@@ -116,6 +153,21 @@ pub fn set_scene_field(
 ) -> Result<bool, EditSceneError> {
     edit_part(world, entity, component, Some(path), |part| {
         change(part.value_mut());
+        None
+    })
+}
+
+/// Like [`set_scene_field`], for a `change` of the items of the list at `path`. It returns what it did, so
+/// that each item keeps its own text and comments even if others are equal to it.
+pub fn edit_scene_items(
+    world: &mut World,
+    entity: Entity,
+    component: &SceneComponent,
+    path: &str,
+    change: impl FnOnce(&mut dyn PartialReflect) -> Option<ListChange>,
+) -> Result<bool, EditSceneError> {
+    edit_part(world, entity, component, Some(path), |part| {
+        change(part.value_mut())
     })
 }
 
@@ -133,6 +185,7 @@ pub fn replace_described_field(
         if let FoundPart::Described(part) = &mut part.part {
             part.value = change(&*part.value);
         }
+        None
     })
 }
 
@@ -159,6 +212,7 @@ pub fn start_scene_field(
         if let FoundPart::Described(part) = &mut part.part {
             part.value = replace_dynamic(&*part.value, &accesses, &*start);
         }
+        None
     })
 }
 
@@ -191,7 +245,7 @@ fn edit_part(
     entity: Entity,
     component: &SceneComponent,
     path: Option<&str>,
-    change: impl FnOnce(&mut Found),
+    change: impl FnOnce(&mut Found) -> Option<ListChange>,
 ) -> Result<bool, EditSceneError> {
     let (mut node, include) = node_of(world, entity)?;
     let type_path = component_path(world, component)?;
@@ -208,14 +262,19 @@ fn edit_part(
         }
     };
     let mut new = old.duplicate();
-    change(&mut new);
+    let list_change = change(&mut new);
     let is_base_unknown = matches!(base_of(&node, include.as_ref()), Base::Unknown);
     let forced = path
         .filter(|path| {
             is_base_unknown && !is_field_written(&node, old.entries(), old.value(), path)
         })
         .map(parse);
-    if forced.is_none() && is_same(old.value(), new.value()) {
+    let is_changed = !is_same(old.value(), new.value());
+    let items = path
+        .zip(list_change)
+        .filter(|(path, _)| is_changed || is_field_written(&node, old.entries(), old.value(), path))
+        .map(|(path, change)| (parse(path), change));
+    if forced.is_none() && items.is_none() && !is_changed {
         return match old.value().reflect_partial_eq(new.value()) {
             Some(_) => Ok(false),
             None => Err(EditSceneError::NotKept(type_name)),
@@ -231,6 +290,7 @@ fn edit_part(
                 new: new.value(),
                 ty,
                 forced: forced.as_deref(),
+                items: items.as_ref().map(|(path, change)| (&**path, *change)),
             };
             Writer { missing }.component(&mut edited, old.entries(), change, is_variant)
         })?;
@@ -238,6 +298,9 @@ fn edit_part(
         if kept
             .is_some_and(|kept| kept.mistakes <= old.mistakes && is_same(kept.value(), new.value()))
         {
+            if edited == node {
+                return Ok(false);
+            }
             set_node(world, entity, edited);
             return Ok(true);
         }
@@ -839,8 +902,19 @@ fn is_empty_struct(written: &BsnValue, value: Option<&dyn PartialReflect>) -> bo
 
 /// Fields that cannot be compared count as the same, and do not hide a change in other fields.
 fn is_same(old: &dyn PartialReflect, new: &dyn PartialReflect) -> bool {
+    compare(old, new, true)
+}
+
+/// Like [`is_same`], but fields that cannot be compared count as different.
+fn is_equal(old: &dyn PartialReflect, new: &dyn PartialReflect) -> bool {
+    compare(old, new, false)
+}
+
+/// Compares two values. `unknown` is the result for fields that cannot be compared.
+fn compare(old: &dyn PartialReflect, new: &dyn PartialReflect, unknown: bool) -> bool {
+    let is_same = |old, new| compare(old, new, unknown);
     if is_handle(old) {
-        return old.reflect_partial_eq(new) != Some(false);
+        return old.reflect_partial_eq(new).unwrap_or(unknown);
     }
     match (old.reflect_ref(), new.reflect_ref()) {
         (ReflectRef::Struct(old), ReflectRef::Struct(new)) => {
@@ -863,7 +937,14 @@ fn is_same(old: &dyn PartialReflect, new: &dyn PartialReflect) -> bool {
                     .zip(new.iter())
                     .all(|(old, new)| is_same(old, new))
         }
-        _ => old.reflect_partial_eq(new) != Some(false) || (is_nan(old) && is_nan(new)),
+        (ReflectRef::Array(old), ReflectRef::Array(new)) => {
+            old.len() == new.len()
+                && old
+                    .iter()
+                    .zip(new.iter())
+                    .all(|(old, new)| is_same(old, new))
+        }
+        _ => old.reflect_partial_eq(new).unwrap_or(unknown) || (is_nan(old) && is_nan(new)),
     }
 }
 
@@ -892,6 +973,8 @@ struct Change<'v> {
     ty: ValueType<'v>,
     /// The path below the field to one that is written even if it stays the same.
     forced: Option<&'v [Access<'static>]>,
+    /// The path below the field to a list, and what is known about the change of its items.
+    items: Option<(&'v [Access<'static>], ListChange)>,
 }
 
 impl Writer {
@@ -1049,12 +1132,12 @@ impl Writer {
             (BsnValue::List(items), ReflectRef::List(old), ReflectRef::List(new))
                 if items.len() == old.len() =>
             {
-                self.items(items, old.iter().collect(), new.iter().collect(), ty.item())?;
+                self.items(items, old.iter().collect(), new.iter().collect(), change)?;
             }
             (BsnValue::List(items), ReflectRef::Array(old), ReflectRef::Array(new))
                 if items.len() == old.len() =>
             {
-                self.items(items, old.iter().collect(), new.iter().collect(), ty.item())?;
+                self.items(items, old.iter().collect(), new.iter().collect(), change)?;
             }
             (value, ..) => *value = ty.write(new)?,
         }
@@ -1067,28 +1150,49 @@ impl Writer {
         written: &mut Vec<Commented<BsnValue>>,
         old: Vec<&'v dyn PartialReflect>,
         new: Vec<&'v dyn PartialReflect>,
-        ty: ValueType<'v>,
+        list: Change<'v>,
     ) -> Result<(), EditSceneError> {
+        let ty = list.ty.item();
         let is_resized = old.len() != new.len();
         let mut texts = written.drain(..).map(Some).collect::<Vec<_>>();
+        if let Some(([], change)) = list.items
+            && let Some(indices) = change.old_indices(old.len())
+            && indices.len() == new.len()
+        {
+            for (index, new) in indices.into_iter().zip(new) {
+                let text = index.and_then(|index| texts[index].take().zip(Some(old[index])));
+                let Some((mut text, old)) = text else {
+                    written.push(ty.write(new)?.into());
+                    continue;
+                };
+                if !is_same(old, new) {
+                    self.value(&mut text, Change::new(old, new, ty))?;
+                }
+                written.push(text);
+            }
+            return Ok(());
+        }
+        let below = |index: usize| {
+            let (path, change) = list.items?;
+            let (first, path) = path.split_first()?;
+            (*first == Access::ListIndex(index)).then_some((path, change))
+        };
         let mut items = new
             .iter()
             .enumerate()
             .map(|(index, new)| {
                 let is_kept = old.get(index).is_some_and(|old| match is_resized {
-                    true => old.reflect_partial_eq(*new) == Some(true),
-                    false => is_same(*old, *new),
+                    true => is_equal(*old, *new),
+                    false => is_same(*old, *new) && below(index).is_none(),
                 });
                 texts.get_mut(index).filter(|_| is_kept)?.take()
             })
             .collect::<Vec<_>>();
-        for (item, new) in items.iter_mut().zip(&new) {
-            if item.is_none() {
+        for (index, (item, new)) in items.iter_mut().zip(&new).enumerate() {
+            if item.is_none() && below(index).is_none() {
                 let mut unused = texts.iter_mut().zip(&old);
                 *item = unused
-                    .find(|(text, old)| {
-                        text.is_some() && old.reflect_partial_eq(*new) == Some(true)
-                    })
+                    .find(|(text, old)| text.is_some() && is_equal(**old, *new))
                     .and_then(|(text, _)| text.take());
             }
         }
@@ -1098,10 +1202,8 @@ impl Writer {
                 (Some(kept), _) => kept,
                 (None, Some(mut text)) if !is_resized => {
                     let change = Change {
-                        old: old[index],
-                        new,
-                        ty,
-                        forced: None,
+                        items: below(index),
+                        ..Change::new(old[index], new, ty)
                     };
                     self.value(&mut text, change)?;
                     text
@@ -1115,6 +1217,16 @@ impl Writer {
 }
 
 impl<'v> Change<'v> {
+    fn new(old: &'v dyn PartialReflect, new: &'v dyn PartialReflect, ty: ValueType<'v>) -> Self {
+        Self {
+            old,
+            new,
+            ty,
+            forced: None,
+            items: None,
+        }
+    }
+
     /// The fields that are written, of a struct or of two enums with the same variant.
     fn fields(self) -> Result<Vec<(Access<'v>, Change<'v>)>, UnwritableValue> {
         let (ty, new) = (self.ty, self.new);
@@ -1141,8 +1253,13 @@ impl<'v> Change<'v> {
                 new: child(Some(new), &access)?,
                 ty: ty.field(new, index),
                 forced: forced.map(|(_, path)| path),
+                items: self.items.and_then(|(path, change)| {
+                    let (first, path) = path.split_first()?;
+                    (*first == access).then_some((path, change))
+                }),
             };
-            let is_changed = field.forced.is_some() || !is_same(field.old, field.new);
+            let is_changed =
+                field.forced.is_some() || field.items.is_some() || !is_same(field.old, field.new);
             is_changed.then_some((access, field))
         };
         Ok((0..len).filter_map(field).collect())
