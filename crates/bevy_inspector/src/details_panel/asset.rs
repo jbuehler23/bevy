@@ -19,6 +19,7 @@ use bevy_reflect::{
     convert::ReflectConvert, enums::DynamicEnum, prelude::ReflectDefault, tuple::DynamicTuple,
     PartialReflect, Reflect, ReflectFromReflect, ReflectRef, TypeRegistry,
 };
+use bevy_remote::schemas::index::TypeSchema;
 use bevy_text::EditableText;
 use bevy_utils::prelude::ShortName;
 
@@ -67,7 +68,7 @@ pub(super) fn asset_of(value: &dyn PartialReflect, ty: FieldType<'_>) -> Option<
     let path = match ty {
         FieldType::Reflected(registry) => held_path(value, registry)?,
         FieldType::Described(ty) => {
-            ty.filter(|ty| ty.is_asset_handle())?;
+            ty.filter(TypeSchema::is_asset_handle)?;
             let path = value.try_downcast_ref::<String>()?;
             (!path.is_empty()).then(|| path.clone())
         }
