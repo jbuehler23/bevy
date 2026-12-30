@@ -1,9 +1,13 @@
-use core::{cmp::Reverse, marker::PhantomData};
+use alloc::vec::Vec;
+use core::cmp::Reverse;
 
 use bevy_app::{App, Plugin, PostUpdate};
 use bevy_camera::{ClearColor, Exposure, GlobalExposure};
 use bevy_ecs::{
-    change_detection::DetectChangesMut, component::Mutable, prelude::*, system::SystemChangeTick,
+    change_detection::{DetectChanges, DetectChangesMut, Tick},
+    component::Mutable,
+    prelude::*,
+    system::SystemChangeTick,
 };
 use bevy_reflect::prelude::*;
 
@@ -77,6 +81,9 @@ pub struct SceneSettingSystems;
 /// the one with the fewest ancestors, and of those the one that got it first. So a scene goes before
 /// the scenes it includes, and a scene that is added to another one does not change it.
 ///
+/// Components of several types can have a value for `R`. The same order then decides between those
+/// that have one, and on the same entity the plugin that was added first goes first.
+///
 /// ```
 /// # use bevy_app::App;
 /// # use bevy_ecs::prelude::*;
@@ -111,23 +118,82 @@ where
     R: Resource<Mutability = Mutable> + Clone + PartialEq,
 {
     fn build(&self, app: &mut App) {
-        app.insert_resource(SceneSetting::<S, R> {
-            value: self.value,
-            replaced: None,
-            component: PhantomData,
-        })
-        .add_systems(
+        let mut setting = app.world_mut().get_resource_or_init::<SceneSetting<R>>();
+        let index = setting.offers.len();
+        setting.offers.push(None);
+        if index == 0 {
+            app.allow_ambiguous_resource::<SceneSetting<R>>()
+                .add_systems(
+                    PostUpdate,
+                    apply_scene_setting::<R>.in_set(SceneSettingSystems),
+                );
+        }
+        let value = self.value;
+        app.add_systems(
             PostUpdate,
-            apply_scene_setting::<S, R>.in_set(SceneSettingSystems),
+            (move |scenes: Query<(Entity, Ref<S>)>,
+                   parents: Query<&ChildOf>,
+                   ticks: SystemChangeTick,
+                   mut setting: ResMut<SceneSetting<R>>| {
+                let scene = scenes
+                    .iter()
+                    .map(|(entity, settings)| {
+                        let rank = SceneRank {
+                            ancestors: parents.iter_ancestors(entity).count(),
+                            added: settings.added(),
+                            entity,
+                        };
+                        (rank, settings)
+                    })
+                    .min_by_key(|(rank, _)| rank.key(ticks.this_run()));
+                setting.offers[index] = scene.and_then(|(rank, settings)| {
+                    Some(Offer {
+                        rank,
+                        changed: settings.last_changed(),
+                        value: value(&settings)?,
+                    })
+                });
+            })
+            .in_set(SceneSettingSystems)
+            .before(apply_scene_setting::<R>),
         );
     }
 }
 
+/// What decides about a resource. There is an offer for each type of component.
 #[derive(Resource)]
-struct SceneSetting<S: Component, R: Resource> {
-    value: fn(&S) -> Option<R>,
+struct SceneSetting<R: Resource> {
+    offers: Vec<Option<Offer<R>>>,
     replaced: Option<Replaced<R>>,
-    component: PhantomData<S>,
+}
+
+impl<R: Resource> Default for SceneSetting<R> {
+    fn default() -> Self {
+        Self {
+            offers: Vec::new(),
+            replaced: None,
+        }
+    }
+}
+
+struct Offer<R> {
+    rank: SceneRank,
+    /// When the component changed.
+    changed: Tick,
+    value: R,
+}
+
+struct SceneRank {
+    ancestors: usize,
+    added: Tick,
+    entity: Entity,
+}
+
+impl SceneRank {
+    fn key(&self, now: Tick) -> (usize, Reverse<u32>, Entity) {
+        let age = now.get().wrapping_sub(self.added.get());
+        (self.ancestors, Reverse(age), self.entity)
+    }
 }
 
 struct Replaced<R> {
@@ -135,37 +201,53 @@ struct Replaced<R> {
     own: R,
     /// The value that the scene gave the resource.
     given: R,
+    /// When the resource changed last.
+    written: Tick,
+    /// The position of the offer with `given`, its entity and when its component changed.
+    source: (usize, Entity, Tick),
 }
 
-fn apply_scene_setting<S, R>(
-    scenes: Query<(Entity, Ref<S>)>,
-    parents: Query<&ChildOf>,
+fn apply_scene_setting<R>(
     ticks: SystemChangeTick,
-    mut setting: ResMut<SceneSetting<S, R>>,
+    mut setting: ResMut<SceneSetting<R>>,
     resource: Option<ResMut<R>>,
 ) where
-    S: Component,
     R: Resource<Mutability = Mutable> + Clone + PartialEq,
 {
     let Some(mut resource) = resource else {
         return;
     };
-    let scene = scenes.iter().min_by_key(|(entity, settings)| {
-        let age = ticks.this_run().get().wrapping_sub(settings.added().get());
-        let ancestors = parents.iter_ancestors(*entity).count();
-        (ancestors, Reverse(age), *entity)
-    });
-    let given = scene.and_then(|(_, settings)| (setting.value)(&settings));
-    let replaced = setting.replaced.take();
-    let own = match replaced {
-        Some(replaced) if replaced.given == *resource => replaced.own,
-        _ if given.is_none() => return,
+    let SceneSetting { offers, replaced } = &mut *setting;
+    let offer = offers
+        .iter()
+        .enumerate()
+        .filter_map(|(index, offer)| Some((index, offer.as_ref()?)))
+        .min_by_key(|(_, offer)| offer.rank.key(ticks.this_run()))
+        .map(|(index, offer)| ((index, offer.rank.entity, offer.changed), &offer.value));
+    if let (Some(replaced), Some((source, _))) = (&*replaced, offer)
+        && replaced.source == source
+        && replaced.written == resource.last_changed()
+    {
+        return;
+    }
+    let own = match replaced.take() {
+        Some(replaced)
+            if replaced.written == resource.last_changed() || replaced.given == *resource =>
+        {
+            replaced.own
+        }
+        _ if offer.is_none() => return,
         _ => resource.clone(),
     };
-    match given {
-        Some(given) => {
+    match offer {
+        Some((source, given)) => {
             resource.set_if_neq(given.clone());
-            setting.replaced = Some(Replaced { own, given });
+            *replaced = Some(Replaced {
+                own,
+                given: given.clone(),
+                written: resource.last_changed(),
+                source,
+            });
         }
         None => *resource = own,
     }
@@ -304,5 +386,51 @@ mod tests {
         app.update();
         let resource = app.world().resource_ref::<GlobalExposure>();
         assert_eq!(resource.last_changed(), changed);
+    }
+
+    #[test]
+    fn a_value_that_is_not_equal_to_itself_does_not_replace_that_of_the_app() {
+        let mut app = app();
+        let scene = app.world_mut().spawn(exposure(f32::NAN)).id();
+        assert!(shown(&mut app).0.is_nan());
+        let changed = app.world().resource_ref::<GlobalExposure>().last_changed();
+        app.update();
+        let resource = app.world().resource_ref::<GlobalExposure>();
+        assert_eq!(resource.last_changed(), changed);
+        app.world_mut().despawn(scene);
+        assert_eq!(shown(&mut app).0, 5.0);
+    }
+
+    #[test]
+    fn components_of_several_types_can_decide_about_one_resource() {
+        #[derive(Component)]
+        struct Night(Option<f32>);
+
+        let mut app = app();
+        app.add_plugins(SceneSettingPlugin::new(|night: &Night| {
+            Some(GlobalExposure(Exposure { ev100: night.0? }))
+        }));
+        let scene = app
+            .world_mut()
+            .spawn((SceneRenderSettings::default(), Night(Some(2.0))))
+            .id();
+        assert_eq!(shown(&mut app).0, 2.0);
+        app.world_mut().entity_mut(scene).insert(exposure(3.0));
+        assert_eq!(shown(&mut app).0, 3.0);
+        let changed = app.world().resource_ref::<GlobalExposure>().last_changed();
+        app.update();
+        let resource = app.world().resource_ref::<GlobalExposure>();
+        assert_eq!(resource.last_changed(), changed);
+
+        app.world_mut()
+            .entity_mut(scene)
+            .remove::<SceneRenderSettings>();
+        assert_eq!(shown(&mut app).0, 2.0);
+        app.world_mut().entity_mut(scene).insert(Night(None));
+        assert_eq!(shown(&mut app).0, 5.0);
+        app.world_mut().entity_mut(scene).insert(Night(Some(2.0)));
+        app.update();
+        app.world_mut().despawn(scene);
+        assert_eq!(shown(&mut app).0, 5.0);
     }
 }
