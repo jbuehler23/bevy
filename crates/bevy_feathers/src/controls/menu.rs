@@ -21,9 +21,9 @@ use bevy_reflect::Reflect;
 use bevy_scene::prelude::*;
 use bevy_text::{FontSourceTemplate, FontWeight};
 use bevy_ui::{
-    px, AlignItems, AlignSelf, BoxShadow, Checked, Display, Expanded, FlexDirection, GlobalZIndex,
-    InteractionDisabled, JustifyContent, Node, OverrideClip, PositionType, Pressed, UiRect,
-    UiTargetCamera,
+    auto, px, AlignItems, AlignSelf, BoxShadow, Checked, Display, Expanded, FlexDirection,
+    GlobalZIndex, InteractionDisabled, JustifyContent, Node, OverrideClip, PositionType, Pressed,
+    UiRect, UiTargetCamera,
 };
 use bevy_ui_widgets::{
     popover::{Popover, PopoverAlign, PopoverAnchor, PopoverPlacement, PopoverSide},
@@ -33,7 +33,7 @@ use bevy_ui_widgets::{
 
 use crate::{
     constants::{fonts, icons, size},
-    controls::{check_mark, ButtonVariant, FeathersButton, FeathersToolButton},
+    controls::{check_mark, ButtonVariant, FeathersButton, FeathersIconButton, FeathersToolButton},
     display::icon,
     font_styles::InheritableFont,
     rounded_corners::RoundedCorners,
@@ -339,6 +339,60 @@ impl FeathersMenuToolButton {
                 }
             ]
         }
+    }
+}
+
+/// A button for a single icon that opens a menu, with a small chevron at its end.
+///
+/// This is spawnable by inheriting it as a "scene component" with optional [`FeathersMenuButtonProps`].
+#[derive(SceneComponent, Default, Clone)]
+#[scene(FeathersMenuButtonProps)]
+#[derive(Reflect)]
+#[reflect(Component, Default, Clone)]
+pub struct FeathersMenuIconButton;
+
+impl FeathersMenuIconButton {
+    fn scene(props: FeathersMenuButtonProps) -> impl Scene {
+        bsn! {
+            @FeathersIconButton {
+                @caption: {props.caption},
+                @variant: ButtonVariant::Normal,
+                @corners: {props.corners},
+            }
+            Node {
+                width: auto(),
+                min_width: size::ICON_BUTTON,
+                padding: UiRect::horizontal(px(2)),
+                column_gap: px(2),
+            }
+            ActivateOnPress
+            MenuButton
+            FeathersMenuButton
+            Children [
+                {
+                    props.arrow.then(|| bsn_list! { @small_chevron() })
+                }
+            ]
+        }
+    }
+}
+
+fn small_chevron() -> impl Scene {
+    bsn! {
+        Node {
+            width: px(6),
+            justify_content: JustifyContent::Center,
+            align_items: AlignItems::Center,
+            flex_shrink: 0.0,
+        }
+        Children [
+            @icon(icons::CHEVRON_DOWN)
+            Node {
+                width: px(9),
+                height: px(9),
+                flex_shrink: 0.0,
+            }
+        ]
     }
 }
 

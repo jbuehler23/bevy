@@ -67,6 +67,21 @@ pub const BUTTON_PLAIN_BG_DISABLED: ThemeToken =
 pub const BUTTON_PLAIN_BG_PRESSED: ThemeToken =
     ThemeToken::new_static("feathers.button.plain.bg.pressed");
 
+// Buttons for something that is turned off or not chosen
+
+/// Unselected button background
+pub const BUTTON_UNSELECTED_BG: ThemeToken =
+    ThemeToken::new_static("feathers.button.unselected.bg");
+/// Unselected button background (hovered)
+pub const BUTTON_UNSELECTED_BG_HOVER: ThemeToken =
+    ThemeToken::new_static("feathers.button.unselected.bg.hover");
+/// Unselected button background (disabled)
+pub const BUTTON_UNSELECTED_BG_DISABLED: ThemeToken =
+    ThemeToken::new_static("feathers.button.unselected.bg.disabled");
+/// Unselected button background (pressed)
+pub const BUTTON_UNSELECTED_BG_PRESSED: ThemeToken =
+    ThemeToken::new_static("feathers.button.unselected.bg.pressed");
+
 // Slider
 
 /// Background for slider
@@ -553,7 +568,7 @@ pub mod semantic {
     pub const FILL_ACCENT_DISABLED: SemanticToken =
         SemanticToken::new_static("fill.accent.disabled");
 
-    /// Default fill - buttons
+    /// Default fill - checkboxes, switches
     pub const FILL_SOLID_DEFAULT: SemanticToken = SemanticToken::new_static("fill.solid.default");
     /// Fill when hovered
     pub const FILL_SOLID_HOVER: SemanticToken = SemanticToken::new_static("fill.solid.hover");
@@ -561,6 +576,26 @@ pub mod semantic {
     pub const FILL_SOLID_PRESSED: SemanticToken = SemanticToken::new_static("fill.solid.pressed");
     /// Fill when disabled
     pub const FILL_SOLID_DISABLED: SemanticToken = SemanticToken::new_static("fill.solid.disabled");
+
+    /// Button fill, which is darker than the solid fill on the window color
+    pub const FILL_BUTTON_DEFAULT: SemanticToken = SemanticToken::new_static("fill.button.default");
+    /// Fill when hovered
+    pub const FILL_BUTTON_HOVER: SemanticToken = SemanticToken::new_static("fill.button.hover");
+    /// Fill when pressed
+    pub const FILL_BUTTON_PRESSED: SemanticToken = SemanticToken::new_static("fill.button.pressed");
+
+    /// Unselected fill - toggles that are off, choices that are not the chosen one
+    pub const FILL_UNSELECTED_DEFAULT: SemanticToken =
+        SemanticToken::new_static("fill.unselected.default");
+    /// Fill when hovered
+    pub const FILL_UNSELECTED_HOVER: SemanticToken =
+        SemanticToken::new_static("fill.unselected.hover");
+    /// Fill when pressed
+    pub const FILL_UNSELECTED_PRESSED: SemanticToken =
+        SemanticToken::new_static("fill.unselected.pressed");
+    /// Fill when disabled
+    pub const FILL_UNSELECTED_DISABLED: SemanticToken =
+        SemanticToken::new_static("fill.unselected.disabled");
 
     /// Item fill - list items, menus, plain buttons. This is normally transparent (which also
     /// means no disabled color).

@@ -44,6 +44,22 @@ pub fn create_dark_theme() -> ThemeProps {
                 semantic::FILL_SOLID_DISABLED,
                 palette::GRAY_2.with_alpha(0.7),
             ),
+            (semantic::FILL_BUTTON_DEFAULT, palette::GRAY_2),
+            (semantic::FILL_BUTTON_HOVER, palette::GRAY_2.lighter(0.05)),
+            (semantic::FILL_BUTTON_PRESSED, palette::GRAY_2.lighter(0.1)),
+            (semantic::FILL_UNSELECTED_DEFAULT, palette::LIGHT_GRAY_2),
+            (
+                semantic::FILL_UNSELECTED_HOVER,
+                palette::LIGHT_GRAY_2.lighter(0.05),
+            ),
+            (
+                semantic::FILL_UNSELECTED_PRESSED,
+                palette::LIGHT_GRAY_2.lighter(0.1),
+            ),
+            (
+                semantic::FILL_UNSELECTED_DISABLED,
+                palette::LIGHT_GRAY_2.with_alpha(0.3),
+            ),
             (semantic::FILL_ITEM_DEFAULT, Color::NONE),
             (semantic::FILL_ITEM_HOVER, palette::GRAY_1.lighter(0.05)),
             (semantic::FILL_ITEM_PRESSED, palette::GRAY_1.lighter(0.1)),
@@ -68,6 +84,9 @@ pub fn create_dark_theme() -> ThemeProps {
                 // the additional contrast is insufficient to need correction.
                 SurfaceLevel::Highest,
                 HashMap::from([
+                    (semantic::FILL_BUTTON_DEFAULT, palette::GRAY_3.lighter(0.05)),
+                    (semantic::FILL_BUTTON_HOVER, palette::GRAY_3.lighter(0.1)),
+                    (semantic::FILL_BUTTON_PRESSED, palette::GRAY_3.lighter(0.15)),
                     (semantic::FILL_SOLID_DEFAULT, palette::GRAY_3.lighter(0.05)), // We don't have a GRAY_4
                     (semantic::FILL_SOLID_HOVER, palette::GRAY_3.lighter(0.1)),
                     (semantic::FILL_SOLID_PRESSED, palette::GRAY_3.lighter(0.15)),
@@ -85,6 +104,9 @@ pub fn create_dark_theme() -> ThemeProps {
             (
                 SurfaceLevel::Higher,
                 HashMap::from([
+                    (semantic::FILL_BUTTON_DEFAULT, palette::GRAY_3),
+                    (semantic::FILL_BUTTON_HOVER, palette::GRAY_3.lighter(0.05)),
+                    (semantic::FILL_BUTTON_PRESSED, palette::GRAY_3.lighter(0.1)),
                     (semantic::FILL_FIELD_DEFAULT, palette::GRAY_3),
                     (semantic::FILL_ITEM_HOVER, palette::GRAY_2.lighter(0.02)), // Field hover is subtle
                     (semantic::FILL_ITEM_PRESSED, palette::GRAY_2.lighter(0.05)),
@@ -93,6 +115,9 @@ pub fn create_dark_theme() -> ThemeProps {
             (
                 SurfaceLevel::Floating,
                 HashMap::from([
+                    (semantic::FILL_BUTTON_DEFAULT, palette::GRAY_3),
+                    (semantic::FILL_BUTTON_HOVER, palette::GRAY_3.lighter(0.05)),
+                    (semantic::FILL_BUTTON_PRESSED, palette::GRAY_3.lighter(0.1)),
                     (semantic::FILL_SOLID_DEFAULT, palette::GRAY_3),
                     (semantic::FILL_FIELD_DEFAULT, palette::GRAY_3),
                     (semantic::FILL_ITEM_HOVER, palette::GRAY_2.lighter(0.02)), // Field hover is subtle
@@ -107,9 +132,9 @@ pub fn create_dark_theme() -> ThemeProps {
             (tokens::TEXT_DIM, semantic::TEXT_DIM),
             (tokens::TEXT_ACCENT, semantic::TEXT_ACCENT),
             // Button (normal)
-            (tokens::BUTTON_BG, semantic::FILL_SOLID_DEFAULT),
-            (tokens::BUTTON_BG_HOVER, semantic::FILL_SOLID_HOVER),
-            (tokens::BUTTON_BG_PRESSED, semantic::FILL_SOLID_PRESSED),
+            (tokens::BUTTON_BG, semantic::FILL_BUTTON_DEFAULT),
+            (tokens::BUTTON_BG_HOVER, semantic::FILL_BUTTON_HOVER),
+            (tokens::BUTTON_BG_PRESSED, semantic::FILL_BUTTON_PRESSED),
             (tokens::BUTTON_BG_DISABLED, semantic::FILL_SOLID_DISABLED),
             // Button (primary)
             (tokens::BUTTON_PRIMARY_BG, semantic::FILL_ACCENT_DEFAULT),
@@ -127,6 +152,23 @@ pub fn create_dark_theme() -> ThemeProps {
             (tokens::BUTTON_PLAIN_BG_HOVER, semantic::FILL_ITEM_HOVER),
             (tokens::BUTTON_PLAIN_BG_PRESSED, semantic::FILL_ITEM_PRESSED),
             (tokens::BUTTON_PLAIN_BG_DISABLED, semantic::FILL_NONE),
+            // Button (unselected)
+            (
+                tokens::BUTTON_UNSELECTED_BG,
+                semantic::FILL_UNSELECTED_DEFAULT,
+            ),
+            (
+                tokens::BUTTON_UNSELECTED_BG_HOVER,
+                semantic::FILL_UNSELECTED_HOVER,
+            ),
+            (
+                tokens::BUTTON_UNSELECTED_BG_PRESSED,
+                semantic::FILL_UNSELECTED_PRESSED,
+            ),
+            (
+                tokens::BUTTON_UNSELECTED_BG_DISABLED,
+                semantic::FILL_UNSELECTED_DISABLED,
+            ),
             // Button text
             (tokens::BUTTON_TEXT, semantic::TEXT_ON_ACCENT),
             (tokens::BUTTON_TEXT_DISABLED, semantic::TEXT_DISABLED),

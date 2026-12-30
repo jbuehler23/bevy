@@ -135,6 +135,9 @@ pub mod size {
     /// Common row size for buttons, sliders, spinners, etc.
     pub const ROW_HEIGHT: Val = Val::Px(24.0);
 
+    /// Width and height of a button that shows only an icon
+    pub const ICON_BUTTON: Val = Val::Px(18.0);
+
     /// Width and height of a checkbox
     pub const CHECKBOX_SIZE: Val = Val::Px(18.0);
 
