@@ -346,7 +346,7 @@ fn the_keys_of_the_operations_belong_to_a_focused_text_input() {
 fn an_entity_can_be_added_renamed_moved_duplicated_and_deleted() {
     let (mut app, room, lamp) = scene_app();
     let mut texts = vec![text(&app, room)];
-    app.register_type::<bevy_camera::visibility::Visibility>();
+    app.register_type::<Visibility>();
     run::<AddEntity>(&mut app, OperationArgs::new());
     let added = child(&app, room, 1);
     let problems = app.world().get::<SceneProblems>(added);

@@ -33,6 +33,7 @@ mod operations;
 mod replies;
 mod settings;
 mod several;
+mod tree;
 
 #[derive(Component, Reflect, Default, Clone, PartialEq, Debug)]
 #[reflect(Component, Default)]

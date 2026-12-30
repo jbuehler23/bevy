@@ -6,6 +6,8 @@ use alloc::{
 };
 
 use bevy_app::{App, Plugin, PostUpdate};
+use bevy_bsn::types::BsnEntry;
+use bevy_camera::visibility::Visibility;
 use bevy_ecs::{
     change_detection::{DetectChanges, DetectChangesMut},
     component::Component,
@@ -29,18 +31,22 @@ use bevy_input::{
 use bevy_input_focus::{FocusLost, FocusedInput, InputFocus};
 use bevy_inspector::{
     details_panel::{sync_details_panel, FieldEdit, FieldMarkEdit, FieldValue, InspectorField},
-    entity_tree::{sync_entity_tree, EntityTreeSync},
-    InspectorDetails, InspectorSelection, InspectorSource, InspectorStandIn, InspectorTreeRoots,
+    entity_tree::{sync_entity_tree, EntityTreeSync, VisibilityEdit},
+    icons, ComponentIcon, ComponentIconsAppExt, InspectorComponents, InspectorDetails,
+    InspectorSelection, InspectorSource, InspectorStandIn, InspectorTreeRoots,
 };
 use bevy_log::warn;
 use bevy_operations::operation::Operation;
 use bevy_reflect::TypePath;
 use bevy_scene_document::{
-    edit_scene, end_scene_gesture, rename_scene_entity, reset_scene_field, scene_root,
-    start_scene_field, PreviewOf, PreviewScene, SceneComponent, SceneDocument, SceneDocumentPlugin,
-    SceneEdit, SceneNode, ScenePreviews, SceneProblems, SceneSelection, SceneTypes,
+    add_scene_component, component_of, edit_component, edit_scene, end_scene_gesture,
+    rename_scene_entity, reset_scene_field, scene_root, start_scene_field, PreviewOf, PreviewScene,
+    SceneComponent, SceneDocument, SceneDocumentPlugin, SceneEdit, SceneNode, ScenePreviews,
+    SceneProblems, SceneSelection, SceneTypes,
 };
 use bevy_text::EditableTextSystems;
+use bevy_world_serialization::WorldAssetRoot;
+use core::any::TypeId;
 
 use crate::{
     DocumentActivated, EditorDocument, EditorDocuments, EditorDocumentsPlugin, HandleDrag,
@@ -125,6 +131,8 @@ impl EditorSceneAppExt for App {
 struct LastSelected(Vec<Entity>);
 
 const NO_SCENE: &str = "No scene open";
+/// Below that of all components with an icon in every inspector.
+const ASSET_ROOT_PRIORITY: i32 = -100;
 
 impl Plugin for EditorScenePlugin {
     fn build(&self, app: &mut App) {
@@ -143,6 +151,10 @@ impl Plugin for EditorScenePlugin {
         .add_observer(stand_in_for_scene)
         .add_observer(show_active_scene)
         .add_observer(edit_field)
+        .add_observer(edit_visibility)
+        .register_component_icon::<WorldAssetRoot>(
+            ComponentIcon::new(icons::MESH).for_entities(ASSET_ROOT_PRIORITY),
+        )
         .add_observer(change_field_mark)
         .add_observer(end_typing_on_focus_lost)
         .add_observer(end_typing_on_enter)
@@ -158,7 +170,7 @@ impl Plugin for EditorScenePlugin {
         .add_systems(
             PostUpdate,
             (
-                show_scene_in_tree.before(sync_entity_tree),
+                (show_scene_in_tree, describe_entities).before(sync_entity_tree),
                 show_scene_details.before(sync_details_panel),
                 components::show_add_button,
                 write_dragged_transforms
@@ -246,6 +258,79 @@ fn show_scene_in_tree(
     {
         sync.set_dirty();
     }
+}
+
+/// Lists the components that each entity of a scene is written with, for its icon in the tree.
+fn describe_entities(
+    world: &World,
+    changed: Query<Entity, Changed<SceneNode>>,
+    nodes: Query<Entity, With<SceneNode>>,
+    types: Option<Res<SceneTypes>>,
+    mut commands: Commands,
+) {
+    let types_changed = types.is_some_and(|types| types.is_changed());
+    let entities = match types_changed {
+        true => nodes.iter().collect::<Vec<_>>(),
+        false => changed.iter().collect(),
+    };
+    for entity in entities {
+        let components = written_components(world, entity);
+        if world.get::<InspectorComponents>(entity) != Some(&components) {
+            commands.entity(entity).insert(components);
+        }
+    }
+}
+
+fn written_components(world: &World, entity: Entity) -> InspectorComponents {
+    let entries = world.get::<SceneNode>(entity).map(|node| &node.entries);
+    let type_path = |component| match component {
+        SceneComponent::Own(id) => {
+            let registry = world.resource::<AppTypeRegistry>().read();
+            let registration = registry.get(id)?;
+            Some(registration.type_info().type_path().to_string())
+        }
+        SceneComponent::Described(type_path) => Some(type_path),
+    };
+    let components = entries
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| match &entry.node {
+            BsnEntry::FromTemplatePatch(patch) => type_path(component_of(world, patch)?),
+            _ => None,
+        });
+    InspectorComponents(components.collect())
+}
+
+/// Writes the change of the eye in the entity tree into the scene.
+fn edit_visibility(
+    edit: On<VisibilityEdit>,
+    nodes: Query<(), With<SceneNode>>,
+    mut commands: Commands,
+) {
+    if !nodes.contains(edit.entity) {
+        return;
+    }
+    let VisibilityEdit { entity, visibility } = *edit.event();
+    commands.queue(move |world: &mut World| {
+        let action = match visibility {
+            Visibility::Hidden => "Hide",
+            _ => "Show",
+        };
+        let label = format!("{action} {}", label_of(world, entity));
+        end_gesture(world);
+        let result = edit_scene(world, entity, SceneEdit::new(label), |world| {
+            let component = TypeId::of::<Visibility>();
+            add_scene_component(world, entity, &SceneComponent::Own(component))?;
+            edit_component(world, entity, component, |value| {
+                if let Some(value) = value.downcast_mut::<Visibility>() {
+                    *value = visibility;
+                }
+            })
+        });
+        if let Err(error) = result {
+            warn!("the visibility was not changed: {error}");
+        }
+    });
 }
 
 type SceneChanged = Or<(
