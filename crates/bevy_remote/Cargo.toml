@@ -28,6 +28,8 @@ client = [
 bevy_asset = ["dep:bevy_asset"]
 bevy_debug_stepping = ["bevy_ecs/bevy_debug_stepping"]
 bevy_render = ["dep:bevy_render", "bevy_dev_tools/render"]
+# Describe types with their doc comments
+reflect_documentation = ["bevy_reflect/reflect_documentation"]
 
 [dependencies]
 # bevy

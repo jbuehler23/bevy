@@ -388,7 +388,11 @@ bevy_remote_client = [
 ]
 
 # Adds `SchemaExportPlugin` to `DefaultPlugins` and `MinimalPlugins`
-schema_export = ["bevy_remote", "reflect_auto_register"]
+schema_export = [
+  "bevy_remote",
+  "reflect_auto_register",
+  "reflect_documentation",
+]
 
 # Adds `LaunchScenePlugin` to `DefaultPlugins` and `MinimalPlugins`
 launch_scene = ["bevy_scene"]
@@ -443,7 +447,10 @@ reflect_auto_register_static = [
 ]
 
 # Enables bevy_reflect to access documentation comments of Rust code at runtime
-reflect_documentation = ["bevy_reflect/reflect_documentation"]
+reflect_documentation = [
+  "bevy_reflect/reflect_documentation",
+  "bevy_remote?/reflect_documentation",
+]
 
 # Enable custom cursor support
 custom_cursor = [

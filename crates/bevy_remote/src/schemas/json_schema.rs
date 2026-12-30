@@ -17,7 +17,7 @@ use core::any::TypeId;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 
-use crate::schemas::SchemaTypesMetadata;
+use crate::schemas::{docs::type_description, SchemaTypesMetadata};
 
 /// Helper trait for converting `TypeRegistration` to `JsonSchemaBevyType`
 pub trait TypeRegistrySchemaReader {
@@ -233,6 +233,9 @@ impl
             TypeInfo::Enum(info) => SchemaAnnotations::from_attributes(info.custom_attributes()),
             _ => None,
         });
+        if typed_schema.description.is_none() {
+            typed_schema.description = type_description(t);
+        }
         match t {
             TypeInfo::Struct(info) => {
                 typed_schema.properties = info
@@ -524,7 +527,8 @@ pub struct JsonSchemaBevyType {
     /// Display name of the type, from [`SchemaAnnotations::display_name`].
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub title: Option<String>,
-    /// Help text for the type, from [`SchemaAnnotations::tooltip`].
+    /// Help text for the type, from [`SchemaAnnotations::tooltip`] or else from its doc comment, see
+    /// [`type_description`].
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub description: Option<String>,
     /// Inclusive lower bound, from [`SchemaAnnotations::range`].

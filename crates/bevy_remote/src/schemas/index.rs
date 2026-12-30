@@ -260,6 +260,11 @@ impl<'a> TypeSchema<'a> {
         self.schema.default.as_ref()
     }
 
+    /// Help text for the type, from its `Tooltip` annotation or its doc comment.
+    pub fn description(&self) -> Option<&'a str> {
+        self.schema.description.as_deref()
+    }
+
     /// The type's annotations, such as `tooltip` or `readOnly`.
     pub fn annotations(&self) -> Option<&'a SchemaAnnotations> {
         self.schema.annotations.as_ref()
@@ -576,6 +581,7 @@ mod tests {
             inner.annotations().and_then(|a| a.tooltip.as_deref()),
             Some("Inner settings")
         );
+        assert_eq!(inner.description(), Some("Inner settings"));
         let value = inner.fields().next().unwrap();
         assert_eq!(value.annotations.and_then(|a| a.unit), Some("m".to_owned()));
 
