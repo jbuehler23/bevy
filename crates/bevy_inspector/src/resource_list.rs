@@ -6,7 +6,7 @@ use alloc::{
     vec::Vec,
 };
 
-use bevy_app::{Propagate, PropagateOver};
+use bevy_app::PropagateOver;
 use bevy_ecs::{
     change_detection::{DetectChanges, Ref},
     component::{Component, ComponentId, ComponentInfo},
@@ -24,9 +24,8 @@ use bevy_ecs::{
 use bevy_feathers::{
     constants::{fonts, size},
     containers::subpane_body,
-    controls::{FeathersTextInput, FeathersTextInputContainer, FeathersTreeItem, FeathersTreeView},
-    display::icon,
-    theme::{SurfaceLevel, ThemeContext, ThemeTextColor},
+    controls::{FeathersTextInput, FeathersTreeItem, FeathersTreeView},
+    theme::ThemeTextColor,
     tokens,
 };
 use bevy_fuzzy::FuzzyPattern;
@@ -43,7 +42,8 @@ use bevy_ui_widgets::{tree_view_self_update, ValueChange};
 
 use crate::{
     entity_tree::{row_label, row_label_entity, rows_container, write_label, InspectorRowLabel},
-    icons, InspectableEntity, InspectorSelection, InspectorSource, InspectorSources, PanelSync,
+    list_helpers::filter_field,
+    InspectableEntity, InspectorSelection, InspectorSource, InspectorSources, PanelSync,
 };
 
 /// The default number of rows a resource list shows before summarizing the rest in one row.
@@ -114,29 +114,17 @@ pub fn resource_list_body() -> impl Scene {
             min_height: px(0),
         }
         Children [
-            @FeathersTextInputContainer
-            Node {
-                flex_grow: 0.0,
-                flex_shrink: 0.0,
-                padding: UiRect {
-                    left: px(8.0),
-                },
-            }
-            Propagate::<ThemeContext>(ThemeContext(SurfaceLevel::Base))
-            Children [
-                @icon(icons::FILTER)
-                --
+            @filter_field(bsn! {
                 ResourceListFilterInput
                 @FeathersTextInput
-                TextFont {
-                    font_size: size::SMALL_FONT,
-                }
                 template(|_| Ok(Placeholder::new("Filter...")))
                 on(inspector_resource_filter_changed)
-            ]
+            })
             --
             InspectorResourceList
-            @FeathersTreeView
+            @FeathersTreeView {
+                @scrollbar_outside: true,
+            }
             Node {
                 flex_grow: 1.0,
                 min_height: px(0),

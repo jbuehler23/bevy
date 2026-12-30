@@ -18,7 +18,7 @@ use alloc::{
     vec::Vec,
 };
 
-use bevy_app::{App, Plugin, PostUpdate, Propagate};
+use bevy_app::{App, Plugin, PostUpdate};
 use bevy_camera::visibility::VisibilitySystems;
 use bevy_ecs::{
     change_detection::DetectChanges,
@@ -38,14 +38,10 @@ use bevy_ecs::{
     world::World,
 };
 use bevy_feathers::{
-    constants::size,
     containers::subpane_body,
-    controls::{
-        FeathersCheckbox, FeathersTextInput, FeathersTextInputContainer, FeathersTreeItem,
-        FeathersTreeView,
-    },
-    display::{caption, icon},
-    theme::{SurfaceLevel, ThemeContext, ThemeTextColor, ThemedText},
+    controls::{FeathersCheckbox, FeathersTextInput, FeathersTreeItem, FeathersTreeView},
+    display::caption,
+    theme::{ThemeTextColor, ThemedText},
     tokens,
 };
 use bevy_fuzzy::FuzzyPattern;
@@ -53,7 +49,7 @@ use bevy_log::warn;
 use bevy_platform::collections::HashMap;
 use bevy_reflect::{prelude::ReflectDefault, Reflect};
 use bevy_scene::{bsn, bsn_list, on, Scene, WorldSceneExt};
-use bevy_text::{EditableText, LineBreak, Placeholder, TextEditChange, TextFont, TextLayout};
+use bevy_text::{EditableText, LineBreak, Placeholder, TextEditChange, TextLayout};
 use bevy_ui::{
     percent, px, AlignItems, Checked, Display, FlexDirection, FlexWrap, Node, UiRect, UiSystems,
 };
@@ -64,8 +60,7 @@ use bevy_utils::DebugName;
 
 use crate::{
     entity_tree::{row_label, rows_container, write_label, InspectorRowLabel},
-    icons,
-    list_helpers::{find_with, show_text, status_text},
+    list_helpers::{filter_field, find_with, show_text, status_text},
     observers::{observer_records, ObserverOrigin, ObserverRecord},
     overlay::{InspectorPanel, InspectorPanelAppExt, InspectorPanelPlacement, InspectorPanels},
     panel_visible, sync_when_shown, InspectableEntity, InspectorPlugin, InspectorSelection,
@@ -196,26 +191,12 @@ pub fn observer_list_body() -> impl Scene {
             min_height: px(0),
         }
         Children [
-            @FeathersTextInputContainer
-            Node {
-                flex_grow: 0.0,
-                flex_shrink: 0.0,
-                padding: UiRect {
-                    left: px(8.0),
-                },
-            }
-            Propagate::<ThemeContext>(ThemeContext(SurfaceLevel::Base))
-            Children [
-                @icon(icons::FILTER)
-                --
+            @filter_field(bsn! {
                 ObserverListFilterInput
                 @FeathersTextInput
-                TextFont {
-                    font_size: size::SMALL_FONT,
-                }
                 template(|_| Ok(Placeholder::new("Filter...")))
                 on(inspector_observer_filter_changed)
-            ]
+            })
             --
             Node {
                 flex_grow: 0.0,
@@ -254,7 +235,9 @@ pub fn observer_list_body() -> impl Scene {
             }
             --
             InspectorObserverList
-            @FeathersTreeView
+            @FeathersTreeView {
+                @scrollbar_outside: true,
+            }
             Node {
                 flex_grow: 1.0,
                 min_height: px(0),

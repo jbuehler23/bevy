@@ -28,7 +28,7 @@ use alloc::{
     vec::Vec,
 };
 
-use bevy_app::{App, Plugin, PostUpdate, Propagate};
+use bevy_app::{App, Plugin, PostUpdate};
 use bevy_camera::visibility::VisibilitySystems;
 use bevy_dev_tools::inspection::label_resolution::LabelResolutionRegistry;
 use bevy_ecs::{
@@ -49,18 +49,16 @@ use bevy_ecs::{
     world::World,
 };
 use bevy_feathers::{
-    constants::size,
     containers::subpane_body,
-    controls::{FeathersTextInput, FeathersTextInputContainer, FeathersTreeItem, FeathersTreeView},
-    display::icon,
-    theme::{SurfaceLevel, ThemeContext, ThemeTextColor},
+    controls::{FeathersTextInput, FeathersTreeItem, FeathersTreeView},
+    theme::ThemeTextColor,
     tokens,
 };
 use bevy_log::warn;
 use bevy_platform::collections::HashMap;
 use bevy_reflect::{prelude::ReflectDefault, Reflect};
 use bevy_scene::{bsn, bsn_list, on, Scene, WorldSceneExt};
-use bevy_text::{EditableText, Placeholder, TextEditChange, TextFont};
+use bevy_text::{EditableText, Placeholder, TextEditChange};
 use bevy_ui::{px, Display, Node, UiRect, UiSystems};
 use bevy_ui_widgets::{tree_view_self_update, DockSystems, SelectedTreeItem, ValueChange};
 use bevy_utils::DebugName;
@@ -71,8 +69,7 @@ use crate::{
         resolved_entity_label, row_label, row_label_entity, rows_container, write_label,
         InspectorRowLabel,
     },
-    icons,
-    list_helpers::{show_text, status_text},
+    list_helpers::{filter_field, show_text, status_text},
     overlay::{InspectorPanel, InspectorPanelAppExt, InspectorPanelPlacement, InspectorPanels},
     panel_visible, sync_when_shown, InspectableEntity, InspectorPlugin, InspectorSelection,
     InspectorSource, InspectorSources, PanelSync,
@@ -176,26 +173,12 @@ pub fn query_list_body() -> impl Scene {
             min_height: px(0),
         }
         Children [
-            @FeathersTextInputContainer
-            Node {
-                flex_grow: 0.0,
-                flex_shrink: 0.0,
-                padding: UiRect {
-                    left: px(8.0),
-                },
-            }
-            Propagate::<ThemeContext>(ThemeContext(SurfaceLevel::Base))
-            Children [
-                @icon(icons::FILTER)
-                --
+            @filter_field(bsn! {
                 QueryListInput
                 @FeathersTextInput
-                TextFont {
-                    font_size: size::SMALL_FONT,
-                }
                 template(|_| Ok(Placeholder::new("Components...")))
                 on(inspector_query_text_changed)
-            ]
+            })
             --
             QueryListStatus
             @status_text()
@@ -211,7 +194,9 @@ pub fn query_list_body() -> impl Scene {
             }
             --
             InspectorQueryList
-            @FeathersTreeView
+            @FeathersTreeView {
+                @scrollbar_outside: true,
+            }
             Node {
                 flex_grow: 1.0,
                 min_height: px(0),

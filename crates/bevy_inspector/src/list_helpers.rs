@@ -2,17 +2,54 @@
 
 use alloc::string::{String, ToString};
 
-use bevy_app::PropagateOver;
+use bevy_app::{Propagate, PropagateOver};
 use bevy_ecs::{
     component::Component,
     entity::Entity,
     hierarchy::{ChildOf, Children},
     world::World,
 };
-use bevy_feathers::{constants::fonts, theme::ThemeTextColor, tokens};
+use bevy_feathers::{
+    constants::{fonts, size},
+    controls::FeathersTextInputContainer,
+    display::icon,
+    theme::{SurfaceLevel, ThemeContext, ThemeTextColor},
+    tokens,
+};
+use bevy_picking::Pickable;
 use bevy_scene::{bsn, Scene};
 use bevy_text::{FontSize, FontSourceTemplate, FontWeight, TextFont};
-use bevy_ui::{widget::Text, Display, Node};
+use bevy_ui::{px, widget::Text, Display, Node, UiRect};
+
+use crate::icons;
+
+/// The row of a list panel that `input`, a text input, filters the list with.
+pub(crate) fn filter_field(input: impl Scene) -> impl Scene {
+    bsn! {
+        @FeathersTextInputContainer
+        Node {
+            flex_grow: 0.0,
+            flex_shrink: 0.0,
+            padding: UiRect {
+                left: px(8),
+                right: px(6),
+            },
+        }
+        Propagate::<ThemeContext>(ThemeContext(SurfaceLevel::Base))
+        Children [
+            @{input}
+            TextFont {
+                font_size: size::SMALL_FONT,
+            }
+            --
+            @icon(icons::FILTER)
+            Node {
+                flex_shrink: 0.0,
+            }
+            Pickable::IGNORE
+        ]
+    }
+}
 
 pub(crate) fn status_text() -> impl Scene {
     bsn! {
