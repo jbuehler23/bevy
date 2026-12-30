@@ -47,13 +47,12 @@ use crate::{
     tokens, FeathersSystems,
 };
 
-const TAB_PADDING: f32 = 10.0;
+const TAB_PADDING: f32 = 8.0;
 const TAB_GAP: f32 = 6.0;
 const TAB_MIN_WIDTH: f32 = TAB_PADDING * 2.0 + 24.0;
-const TAB_RADIUS: f32 = 4.0;
+const SEPARATE_TAB_RADIUS: f32 = 5.0;
 const STRIPE_SIZE: f32 = 2.0;
 const FILLET_SIZE: f32 = 8.0;
-const STRIP_INSET: f32 = 3.0;
 const STRIP_BORDER: f32 = 1.0;
 const INDICATOR_SIZE: f32 = 2.0;
 const DRAG_PROXY_OFFSET: Vec2 = Vec2::new(10.0, 10.0);
@@ -91,6 +90,8 @@ pub struct FeathersTabListProps {
     pub selected: OptionTemplate<EntityTemplate>,
     /// Where the selected tab may flare into the body at the ends of the list.
     pub fillets: TabFillets,
+    /// The shape of the tabs.
+    pub look: TabLook,
 }
 
 impl Default for FeathersTabListProps {
@@ -101,8 +102,20 @@ impl Default for FeathersTabListProps {
             drag: TabDragMode::Disabled,
             selected: OptionTemplate::None,
             fillets: TabFillets::default(),
+            look: TabLook::default(),
         }
     }
+}
+
+/// The shape of the tabs in a [`FeathersTabList`].
+#[derive(Component, Debug, Default, Clone, Copy, PartialEq, Eq, Reflect)]
+#[reflect(Component, Default, Clone, PartialEq)]
+pub enum TabLook {
+    /// The selected tab has a stripe and flows into the body next to the list.
+    #[default]
+    Attached,
+    /// Each tab has round corners and stands for itself, for lists that are not next to a body.
+    Separate,
 }
 
 impl FeathersTabList {
@@ -111,19 +124,19 @@ impl FeathersTabList {
         let (flex_direction, padding, border, overflow) = match props.orientation {
             ControlOrientation::Horizontal => (
                 FlexDirection::Row,
-                UiRect::new(px(FILLET_SIZE), px(FILLET_SIZE), px(STRIP_INSET), px(0)),
+                UiRect::horizontal(px(FILLET_SIZE)),
                 UiRect::new(px(STRIP_BORDER), px(STRIP_BORDER), px(STRIP_BORDER), px(0)),
                 Overflow::clip_x(),
             ),
             ControlOrientation::Vertical => (
                 FlexDirection::Column,
-                UiRect::new(px(STRIP_INSET), px(0), px(FILLET_SIZE), px(FILLET_SIZE)),
+                UiRect::vertical(px(FILLET_SIZE)),
                 UiRect::new(px(STRIP_BORDER), px(0), px(STRIP_BORDER), px(STRIP_BORDER)),
                 Overflow::clip_y(),
             ),
         };
         let min_height = match props.orientation {
-            ControlOrientation::Horizontal => strip_min_height(),
+            ControlOrientation::Horizontal => size::HEADER_HEIGHT,
             ControlOrientation::Vertical => size::ROW_HEIGHT,
         };
         bsn! {
@@ -146,6 +159,7 @@ impl FeathersTabList {
                 start: {props.fillets.start},
                 end: {props.fillets.end},
             }
+            props.look
             ThemeBackgroundColor(tokens::TAB_STRIP_BG)
             ThemeBorderColor(tokens::TAB_STRIP_BORDER)
             Propagate::<ThemeContext>(ThemeContext(SurfaceLevel::Base))
@@ -271,7 +285,7 @@ impl Default for FeathersTabProps {
 impl FeathersTab {
     /// Scene function for a tab.
     pub fn scene(props: FeathersTabProps) -> impl Scene {
-        let (border, border_radius) = tab_shape(ControlOrientation::Horizontal);
+        let (border, border_radius) = tab_shape(TabLook::Attached, ControlOrientation::Horizontal);
         bsn! {
             Node {
                 display: Display::Flex,
@@ -292,7 +306,7 @@ impl FeathersTab {
             InheritableThemeTextColor(tokens::TAB_TEXT)
             InheritableFont {
                 font: FontSourceTemplate::Families(fonts::SANS),
-                font_size: size::MEDIUM_FONT,
+                font_size: size::SMALL_FONT,
                 weight: FontWeight::NORMAL,
             }
             Children [
@@ -303,6 +317,7 @@ impl FeathersTab {
                     align_items: AlignItems::Center,
                     column_gap: px(TAB_GAP),
                     min_width: px(0),
+                    flex_grow: 1.0,
                     flex_shrink: 1.0,
                     overflow: Overflow::clip_x(),
                 }
@@ -368,25 +383,16 @@ pub struct FeathersTabInsertionIndicator {
 #[reflect(Component, Clone, Default)]
 pub struct FeathersTabDragProxy;
 
-/// Returns the height of a horizontal strip holding one row of tabs, so an empty strip matches.
-fn strip_min_height() -> Val {
-    match size::ROW_HEIGHT {
-        Val::Px(row) => px(STRIP_INSET + STRIP_BORDER + row),
-        other => other,
-    }
-}
-
 /// Returns a tab's border, which holds the selection stripe, and its corner radii.
-fn tab_shape(orientation: ControlOrientation) -> (UiRect, BorderRadius) {
-    match orientation {
-        ControlOrientation::Horizontal => (
-            UiRect::top(px(STRIPE_SIZE)),
-            BorderRadius::top(px(TAB_RADIUS)),
-        ),
-        ControlOrientation::Vertical => (
-            UiRect::left(px(STRIPE_SIZE)),
-            BorderRadius::left(px(TAB_RADIUS)),
-        ),
+fn tab_shape(look: TabLook, orientation: ControlOrientation) -> (UiRect, BorderRadius) {
+    match (look, orientation) {
+        (TabLook::Attached, ControlOrientation::Horizontal) => {
+            (UiRect::top(px(STRIPE_SIZE)), BorderRadius::ZERO)
+        }
+        (TabLook::Attached, ControlOrientation::Vertical) => {
+            (UiRect::left(px(STRIPE_SIZE)), BorderRadius::ZERO)
+        }
+        (TabLook::Separate, _) => (UiRect::ZERO, BorderRadius::all(px(SEPARATE_TAB_RADIUS))),
     }
 }
 
@@ -414,6 +420,7 @@ fn update_tab_styles(
             Has<InteractionDisabled>,
             Has<TabInsertionPreview>,
             &ThemeBorderColor,
+            Option<&TabLook>,
         ),
         With<FeathersTabList>,
     >,
@@ -434,14 +441,22 @@ fn update_tab_styles(
     ) in &mut tabs
     {
         let list = parent.and_then(|parent| lists.get(parent.parent()).ok());
-        let disabled = tab_disabled || list.is_some_and(|(_, _, disabled, _, _)| disabled);
+        let disabled = tab_disabled || list.is_some_and(|(_, _, disabled, ..)| disabled);
         let orientation = list.map_or(ControlOrientation::Horizontal, |(_, tablist, ..)| {
             tablist.orientation
         });
 
+        let look = list
+            .and_then(|(.., look)| look.copied())
+            .unwrap_or_default();
+        let selected_bg = match look {
+            TabLook::Attached => tokens::TAB_BG_SELECTED,
+            TabLook::Separate => tokens::TAB_BG_SELECTED_SEPARATE,
+        };
+
         let bg_token = match (disabled, dragging, selected, hovered.0) {
             (false, true, _, _) => tokens::TAB_BG_DRAGGING,
-            (false, false, true, _) => tokens::TAB_BG_SELECTED,
+            (false, false, true, _) => selected_bg,
             (false, false, false, true) => tokens::TAB_BG_HOVER,
             _ => tokens::TAB_BG,
         };
@@ -459,7 +474,7 @@ fn update_tab_styles(
             true => SystemCursorIcon::NotAllowed,
             false => SystemCursorIcon::Pointer,
         });
-        let (border, border_radius) = tab_shape(orientation);
+        let (border, border_radius) = tab_shape(look, orientation);
 
         if bg.0 != bg_token {
             commands.entity(tab).insert(ThemeBackgroundColor(bg_token));
@@ -481,7 +496,7 @@ fn update_tab_styles(
         }
     }
 
-    for (list, _, _, preview, border) in &lists {
+    for (list, _, _, preview, border, _) in &lists {
         let border_token = match preview {
             true => tokens::TAB_STRIP_BORDER_PREVIEW,
             false => tokens::TAB_STRIP_BORDER,
@@ -569,7 +584,13 @@ fn keep_captions_on_one_line(
 
 fn update_tab_fillets(
     lists: Query<
-        (&Node, &Children, &SelectedTab, Option<&TabFillets>),
+        (
+            &Node,
+            &Children,
+            &SelectedTab,
+            Option<&TabFillets>,
+            Option<&TabLook>,
+        ),
         (With<FeathersTabList>, Without<TabFilletEdge>),
     >,
     tabs: Query<(Has<InteractionDisabled>, Has<TabDragging>, &Children), With<FeathersTab>>,
@@ -582,7 +603,7 @@ fn update_tab_fillets(
     )>,
     theme: Option<Res<UiTheme>>,
 ) {
-    for (list_node, children, selection, options) in &lists {
+    for (list_node, children, selection, options, look) in &lists {
         let options = options.copied().unwrap_or_default();
         let selected = selection.0.filter(|selected| {
             children.contains(selected)
@@ -622,6 +643,7 @@ fn update_tab_fillets(
                     continue;
                 };
                 let visible = selected == Some(tab)
+                    && look != Some(&TabLook::Separate)
                     && match edge {
                         TabFilletEdge::Start => start_space || options.start,
                         TabFilletEdge::End => end_space || options.end,
@@ -1406,7 +1428,7 @@ mod tests {
         );
         let node = app.world().entity(tabs[1]).get::<Node>().unwrap();
         assert_eq!(node.border, UiRect::top(px(STRIPE_SIZE)));
-        assert_eq!(node.border_radius, BorderRadius::top(px(TAB_RADIUS)));
+        assert_eq!(node.border_radius, BorderRadius::ZERO);
 
         app.world_mut().entity_mut(tabs[1]).remove::<Selected>();
         app.world_mut().entity_mut(tabs[2]).insert(Selected);
@@ -1768,7 +1790,7 @@ mod tests {
     }
 
     #[test]
-    fn empty_horizontal_strip_is_as_tall_as_one_with_tabs() {
+    fn tabs_do_not_make_a_horizontal_strip_taller() {
         let mut app = scene_app();
         let list = app
             .world_mut()
@@ -1788,13 +1810,11 @@ mod tests {
         let (Val::Px(tab_height), Val::Px(min_height)) = (tab.min_height, list.min_height) else {
             panic!("expected pixel heights");
         };
-        let Val::Px(top) = list.padding.top else {
-            panic!("expected pixel padding");
-        };
         let Val::Px(border) = list.border.top else {
             panic!("expected pixel border");
         };
-        assert_eq!(min_height, top + border + tab_height);
+        assert_eq!(min_height, 30.0);
+        assert!(border + tab_height <= min_height);
     }
 
     #[test]

@@ -216,10 +216,14 @@ pub fn create_dark_theme() -> ThemeProps {
             (tokens::TAB_BG_HOVER, semantic::FILL_ITEM_HOVER),
             (tokens::TAB_BG_SELECTED, semantic::SURFACE_PANE_BODY),
             (tokens::TAB_BG_DRAGGING, semantic::FILL_ITEM_DEFAULT),
+            (
+                tokens::TAB_BG_SELECTED_SEPARATE,
+                semantic::FILL_SOLID_DEFAULT,
+            ),
             (tokens::TAB_STRIPE, semantic::FILL_NONE),
             (tokens::TAB_STRIPE_SELECTED, semantic::FILL_ACCENT_DEFAULT),
             (tokens::TAB_TEXT, semantic::TEXT_DIM),
-            (tokens::TAB_TEXT_SELECTED, semantic::TEXT_DEFAULT),
+            (tokens::TAB_TEXT_SELECTED, semantic::TEXT_ON_ACCENT),
             (tokens::TAB_TEXT_DRAGGING, semantic::TEXT_DISABLED),
             (tokens::TAB_TEXT_DISABLED, semantic::TEXT_DISABLED),
             (

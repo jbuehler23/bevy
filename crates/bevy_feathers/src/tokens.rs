@@ -145,6 +145,9 @@ pub const TAB_BG_HOVER: ThemeToken = ThemeToken::new_static("feathers.tab.bg.hov
 pub const TAB_BG_SELECTED: ThemeToken = ThemeToken::new_static("feathers.tab.bg.selected");
 /// Tab background (being dragged)
 pub const TAB_BG_DRAGGING: ThemeToken = ThemeToken::new_static("feathers.tab.bg.dragging");
+/// Selected tab background in a list of [separate](crate::controls::TabLook::Separate) tabs
+pub const TAB_BG_SELECTED_SEPARATE: ThemeToken =
+    ThemeToken::new_static("feathers.tab.bg.selected.separate");
 /// Tab selection stripe
 pub const TAB_STRIPE: ThemeToken = ThemeToken::new_static("feathers.tab.stripe");
 /// Tab selection stripe (selected)
