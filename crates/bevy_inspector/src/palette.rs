@@ -33,6 +33,7 @@ use bevy_ecs::{
     world::World,
 };
 use bevy_feathers::{
+    constants::{fonts, size},
     controls::{FeathersListRow, FeathersListView, FeathersTextInput, FeathersTextInputContainer},
     display::caption,
     theme::{
@@ -54,7 +55,10 @@ use bevy_operations::{
 };
 use bevy_picking::{events::PointerPress, Pickable};
 use bevy_scene::prelude::*;
-use bevy_text::{EditableText, EditableTextSystems, LineBreak, Placeholder, TextLayout};
+use bevy_text::{
+    EditableText, EditableTextSystems, FontSourceTemplate, LineBreak, Placeholder, TextFont,
+    TextLayout,
+};
 use bevy_ui::{
     percent, px, vh, widget::Text, AlignItems, BorderRadius, BoxShadow, Display, FlexDirection,
     GlobalZIndex, InteractionDisabled, JustifyContent, Node, Overflow, PositionType,
@@ -466,8 +470,12 @@ fn palette_scene(placeholder: String) -> impl Scene {
                 on(run_reselected_row)
                 --
                 PaletteNote
-                Text("")
+                @caption("")
                 ThemeTextColor(tokens::TEXT_DIM)
+                TextFont {
+                    font: FontSourceTemplate::Families(fonts::SANS),
+                    font_size: size::SMALL_FONT,
+                }
                 Node {
                     display: Display::None,
                     padding: UiRect::horizontal(px(8)),
@@ -662,7 +670,7 @@ fn sync_palette_rows(
                 0 => Display::None,
                 _ => Display::Flex,
             };
-            text.0 = format!("{} more", palette.more);
+            text.0 = format!("{} more, type to find them", palette.more);
         }
         return;
     }
@@ -1062,7 +1070,10 @@ mod tests {
             let (text, node) = notes.single(app.world()).unwrap();
             (text.0.clone(), node.display)
         };
-        assert_eq!(note(&mut app), ("7 more".into(), Display::Flex));
+        assert_eq!(
+            note(&mut app),
+            ("7 more, type to find them".into(), Display::Flex)
+        );
         type_query(&mut app, "Fruit 106");
         app.update();
         assert_eq!(labels(&mut app), ["Fruit 106"]);
