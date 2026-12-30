@@ -220,6 +220,12 @@ fn what_is_drawn_is_cut_out_and_fitted() {
     assert_eq!(alpha, 128);
     assert!((198..204).contains(&red), "{red}");
     assert_eq!(cut_out(drawn(|_| [0; 4])), None);
+    let points = drawn(|at| match at % 100 {
+        UVec2::ZERO => [255; 4],
+        _ => [0; 4],
+    });
+    assert_eq!(cut_out(points), None);
+    assert!(cut_out(drawn(|at| [u8::from(at.y == 90) * 255; 4])).is_some());
 }
 
 #[test]

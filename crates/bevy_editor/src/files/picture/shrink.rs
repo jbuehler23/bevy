@@ -12,18 +12,23 @@ pub(super) const SIZE: UVec2 = UVec2::new(176, 128);
 pub(super) const DRAWN_SIZE: UVec2 = UVec2::new(528, 384);
 /// The free pixels on each side.
 const MARGIN: u32 = 4;
+/// A drawing with fewer pixels cannot be seen in a picture.
+const LEAST_DRAWN: usize = 64;
 
-/// Cuts out what is drawn in `drawn` and fits it into a picture. `None` if nothing is drawn.
+/// Cuts out what is drawn in `drawn` and fits it into a picture. `None` if next to nothing is
+/// drawn.
 pub(super) fn cut_out(drawn: Image) -> Option<RgbaImage> {
     let drawn = drawn.try_into_dynamic().ok()?.into_rgba8();
     let (mut from, mut to) = (UVec2::MAX, UVec2::ZERO);
+    let mut count = 0;
     for (x, y, pixel) in drawn.enumerate_pixels() {
         if pixel.0[3] > 0 {
+            count += 1;
             from = from.min(UVec2::new(x, y));
             to = to.max(UVec2::new(x + 1, y + 1));
         }
     }
-    if from.x >= to.x {
+    if count < LEAST_DRAWN {
         return None;
     }
     let size = to - from;
