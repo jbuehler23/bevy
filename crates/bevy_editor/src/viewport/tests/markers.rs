@@ -1,9 +1,9 @@
 use core::any::TypeId;
 
-use bevy_camera::visibility::VisibilityClass;
+use bevy_camera::{visibility::VisibilityClass, OrthographicProjection};
 use bevy_color::Color;
 use bevy_gizmos::{retained::Gizmo, GizmoAsset};
-use bevy_light::PointLight;
+use bevy_light::{PointLight, SpotLight};
 use bevy_reflect::{std_traits::ReflectDefault, Reflect};
 use bevy_scene_document::{preview_of, SceneDocument, SceneNode};
 
@@ -49,6 +49,7 @@ fn marker_app(scene: &str) -> (App, Entity) {
             .register_type::<Name>()
             .register_type::<Children>()
             .register_type::<PointLight>()
+            .register_type::<SpotLight>()
             .register_type::<Torch>()
             .register_type::<Transform>();
     });
@@ -298,6 +299,49 @@ Children [
     settle(&mut app);
     let far = width(&mut app);
     assert!((near - far).abs() < 0.1, "{near} {far}");
+}
+
+#[test]
+fn an_entity_without_a_size_has_a_marker() {
+    let (mut app, _) = marker_app(
+        "#Room
+Transform
+Children [
+    #Spot
+    SpotLight
+    Transform { scale: Vec3 { x: 0.0, y: 0.0, z: 0.0 } }
+]
+",
+    );
+    let spot = find(&mut app, "Spot").unwrap();
+    click(&mut app, CENTER);
+    assert_eq!(selected(&app), Some(spot));
+    assert!(!lines(&mut app).is_empty());
+}
+
+#[test]
+fn an_orthographic_camera_shows_markers_between_its_planes() {
+    let (mut app, _) = marker_app(SCENE);
+    let light = find(&mut app, "Light").unwrap();
+    let camera = viewport_camera(&mut app);
+    app.world_mut()
+        .entity_mut(camera)
+        .insert(Projection::Orthographic(OrthographicProjection {
+            scale: 0.02,
+            ..OrthographicProjection::default_3d()
+        }));
+    settle(&mut app);
+    let at = screen(&mut app, Vec3::new(-1.5, 0.0, 0.0));
+    click(&mut app, at + Vec2::X * 8.0);
+    assert_eq!(selected(&app), Some(light));
+
+    let preview = preview_of(app.world(), light).unwrap();
+    app.world_mut()
+        .entity_mut(preview)
+        .insert(Transform::from_xyz(-1.5, 0.0, 30_000.0));
+    settle(&mut app);
+    click(&mut app, at);
+    assert_eq!(selected(&app), None);
 }
 
 #[test]

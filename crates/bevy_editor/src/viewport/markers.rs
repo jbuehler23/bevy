@@ -739,8 +739,11 @@ fn draw_markers(
             for [from, to] in &shape.lines {
                 asset.line(point(*from), point(*to), color);
             }
-            if shape.has_direction {
-                let ahead = *transform.forward() * size;
+            let ahead = transform.affine().transform_vector3(Vec3::NEG_Z);
+            if shape.has_direction
+                && let Some(ahead) = ahead.try_normalize()
+            {
+                let ahead = ahead * size;
                 asset.line(place + ahead, place + ahead * LONGEST_LINE, color);
             }
             if is_selected {
