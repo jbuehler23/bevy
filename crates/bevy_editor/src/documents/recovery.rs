@@ -17,7 +17,11 @@ use alloc::{
     vec::Vec,
 };
 use core::{cmp::Reverse, time::Duration};
-use std::{fs, path::PathBuf, time::Instant};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    time::Instant,
+};
 
 use bevy_app::{App, AppExit, Last, PostStartup, PostUpdate, Update};
 use bevy_ecs::{
@@ -45,6 +49,15 @@ const PAUSE: Duration = Duration::from_secs(3);
 /// part with [`EditorDocument::with_recovery`].
 #[derive(Resource, Clone, Debug)]
 pub struct RecoveryFolder(pub PathBuf);
+
+impl RecoveryFolder {
+    /// A folder in `parent` for the project in the folder `project` alone.
+    pub fn of_project(parent: &Path, project: &Path) -> Self {
+        let name = project.file_name().unwrap_or_default().to_string_lossy();
+        let id = hash(project.as_os_str().as_encoded_bytes());
+        Self(parent.join(format!("{name}-{id:016x}")))
+    }
+}
 
 /// Whether and how often copies of unsaved changes are written. It is saved between runs with the
 /// `bevy_settings` feature and `SettingsPlugin`.

@@ -5,7 +5,7 @@ use alloc::{
     vec::Vec,
 };
 use core::time::Duration;
-use std::{env, fs, path::PathBuf, time::Instant};
+use std::env;
 
 use bevy_app::{App, AppExit};
 use bevy_asset::uuid::Uuid;
@@ -485,6 +485,17 @@ fn a_removed_folder_is_made_again() {
     write(&mut app, draft, "newer");
     assert_eq!(folder.copies(), 1);
     assert_eq!(app.world().resource::<RecoveryProblem>().0, None);
+}
+
+#[test]
+fn projects_that_share_a_folder_do_not_share_copies() {
+    let of = |project: &str| {
+        let folder = RecoveryFolder::of_project(Path::new("target"), Path::new(project));
+        folder.0.to_string_lossy().replace('\\', "/")
+    };
+    assert!(of("/one/game").starts_with("target/game-"));
+    assert_eq!(of("/one/game"), of("/one/game"));
+    assert_ne!(of("/one/game"), of("/two/game"));
 }
 
 #[test]
