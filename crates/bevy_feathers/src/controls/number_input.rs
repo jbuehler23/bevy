@@ -41,7 +41,7 @@ use bevy_reflect::Reflect;
 use bevy_scene::prelude::*;
 use bevy_text::{
     EditableText, EditableTextSystems, FontCx, FontSourceTemplate, Justify, LayoutCx, LineHeight,
-    TextEdit, TextFont, TextLayout, TextReadWriteMode,
+    Placeholder, TextEdit, TextFont, TextLayout, TextReadWriteMode,
 };
 use bevy_ui::{
     percent, px, widget::Text, AlignItems, AlignSelf, BackgroundGradient, ColorStop, ComputedNode,
@@ -68,6 +68,9 @@ use crate::{
 const DRAG_THRESHOLD_DISTANCE: f32 = 0.5;
 
 const BASE_DRAG_SPEED: f64 = 0.01f64;
+
+/// What is shown for values that differ.
+const MIXED_TEXT: &str = "--";
 
 /// Pixels of drag needed to move the value by one [`NumberInputStep`].
 const PIXELS_PER_STEP: f64 = 10.0;
@@ -176,6 +179,8 @@ impl FeathersNumberInput {
             ThemeBorderColor({props.sigil_color})
             FeathersNumberInput
             on(number_input_on_insert_value)
+            on(number_input_on_insert_mixed)
+            on(number_input_on_remove_mixed)
             on(number_input_on_insert_disabled)
             on(number_input_on_remove_disabled)
             Children [
@@ -522,6 +527,14 @@ pub enum NumberInputWrap {
     Wrap,
 }
 
+/// Marks a number input that stands for several values that differ, such as those of all selected
+/// objects. It shows a dash in place of its [`NumericValue`], which dragging still starts from.
+///
+/// Remove it when a [`ValueChange`] event gives all of them the same value.
+#[derive(Component, Default, Debug, Clone, Copy, Reflect)]
+#[reflect(Component, Default)]
+pub struct NumberInputMixed;
+
 /// Indicates the type of quantity (length, angle, time, etc.) being edited, as
 /// well as the preferred unit (meters, degrees, seconds, etc.).
 ///
@@ -638,6 +651,7 @@ fn number_input_on_insert_value(
             Option<&SoftLimit>,
             Option<&HardLimit>,
             Option<&NumberInputUnits>,
+            Has<NumberInputMixed>,
         ),
         With<FeathersNumberInput>,
     >,
@@ -653,7 +667,7 @@ fn number_input_on_insert_value(
         .iter_descendants(update.event_target())
         .find(|e| q_text_input.contains(*e));
 
-    if let Ok((&input_value, soft_limit, hard_limit, units)) =
+    if let Ok((&input_value, soft_limit, hard_limit, units, mixed)) =
         q_number_input.get(update.event_target())
         && let Some(text_id) = text_input_id
     {
@@ -664,7 +678,8 @@ fn number_input_on_insert_value(
         let (mut editable_text, mut gradient, drag_state, fit) =
             q_text_input.get_mut(text_id).unwrap();
         let editing = drag_state.mode == EditMode::Editing;
-        let new_digits = format_value(units_registry.resolve(units), clamped_value, editing);
+        let units = units_registry.resolve(units);
+        let new_digits = shown_value(units, clamped_value, editing, mixed);
         let already_shown = {
             let shown = editable_text.value();
             shown == new_digits
@@ -688,6 +703,50 @@ fn number_input_on_insert_value(
         }
 
         update_slider_pos(&clamped_value, soft_limit, &mut gradient);
+    }
+}
+
+/// Observer which shows a dash while the values the input stands for differ.
+fn number_input_on_insert_mixed(
+    insert: On<Insert<NumberInputMixed>>,
+    q_children: Query<&Children>,
+    mut q_text_input: Query<&mut EditableText, With<DragState>>,
+    mut commands: Commands,
+) {
+    for text_id in q_children.iter_descendants(insert.event_target()) {
+        if let Ok(mut editable_text) = q_text_input.get_mut(text_id) {
+            editable_text.queue_edit(TextEdit::SelectAll);
+            editable_text.queue_edit(TextEdit::Insert("".into()));
+            commands
+                .entity(text_id)
+                .try_insert(Placeholder::new(MIXED_TEXT));
+        }
+    }
+}
+
+/// Observer which shows the value again once the input stands for one value.
+fn number_input_on_remove_mixed(
+    remove: On<Remove<NumberInputMixed>>,
+    q_children: Query<&Children>,
+    q_number_input: Query<(&NumericValue, Option<&NumberInputUnits>), With<FeathersNumberInput>>,
+    mut q_text_input: Query<(&mut EditableText, &DragState)>,
+    units_registry: Res<UnitsRegistry>,
+    mut commands: Commands,
+) {
+    let root = remove.event_target();
+    let Ok((&value, units)) = q_number_input.get(root) else {
+        return;
+    };
+    for text_id in q_children.iter_descendants(root) {
+        if let Ok((mut editable_text, drag_state)) = q_text_input.get_mut(text_id) {
+            if drag_state.mode != EditMode::Editing {
+                let text = format_value(units_registry.resolve(units), value, false);
+                editable_text.queue_edit(TextEdit::SelectAll);
+                editable_text.queue_edit(TextEdit::Insert(text.into()));
+                editable_text.queue_edit(TextEdit::TextStart(false));
+            }
+            commands.entity(text_id).try_remove::<Placeholder>();
+        }
     }
 }
 
@@ -772,6 +831,7 @@ fn number_input_init(
             Has<InteractionDisabled>,
             Option<&ThemeContext>,
             Option<&NumberInputUnits>,
+            Has<NumberInputMixed>,
         ),
         With<FeathersNumberInput>,
     >,
@@ -790,11 +850,11 @@ fn number_input_init(
     if let Ok((mut editable_text, &Hovered(hovered), mut gradient, drag_state)) =
         q_text_input.get_mut(text_id)
         && let Ok(&ChildOf(root_id)) = q_parent.get(text_id)
-        && let Ok((input_value, limit, is_disabled, theme_context, units)) =
+        && let Ok((input_value, limit, is_disabled, theme_context, units, mixed)) =
             q_number_input.get(root_id)
     {
         let editing = drag_state.mode == EditMode::Editing;
-        let new_digits = format_value(units_registry.resolve(units), *input_value, editing);
+        let new_digits = shown_value(units_registry.resolve(units), *input_value, editing, mixed);
         if editable_text.value() != new_digits {
             editable_text.queue_edit(TextEdit::SelectAll);
             editable_text.queue_edit(TextEdit::Insert(new_digits.into()));
@@ -862,6 +922,7 @@ fn number_input_on_enter_key(
             Option<&HardLimit>,
             Option<&NumberInputWrap>,
             Option<&NumberInputUnits>,
+            Has<NumberInputMixed>,
         ),
         With<FeathersNumberInput>,
     >,
@@ -886,7 +947,7 @@ fn number_input_on_enter_key(
 
     let text_id = key_input.event_target();
     if let Ok(&ChildOf(root)) = q_parent.get(text_id)
-        && let Ok((input_value, hard_limit, wrap, units)) = q_number_input.get(root)
+        && let Ok((input_value, hard_limit, wrap, units, mixed)) = q_number_input.get(root)
         && let Ok((mut editable_text, mut drag_state, fit)) = q_text_input.get_mut(text_id)
     {
         let text_value = editable_text.value().into_owned();
@@ -914,7 +975,7 @@ fn number_input_on_enter_key(
         }
         // The value observer only rewrites the field when NumericValue changes.
         // Leaving edit mode without a change must still restore the display form.
-        write_display_text(&mut editable_text, units, *input_value);
+        write_display_text(&mut editable_text, units, *input_value, mixed);
     }
 }
 
@@ -944,6 +1005,7 @@ fn number_input_on_focus_gained(
             &NumericValue,
             Has<InteractionDisabled>,
             Option<&NumberInputUnits>,
+            Has<NumberInputMixed>,
         ),
         With<FeathersNumberInput>,
     >,
@@ -964,7 +1026,7 @@ fn number_input_on_focus_gained(
     let Ok(&ChildOf(root)) = q_parent.get(text_id) else {
         return;
     };
-    let Ok((&value, disabled, units)) = q_number_input.get(root) else {
+    let Ok((&value, disabled, units, mixed)) = q_number_input.get(root) else {
         return;
     };
     let Ok((mut editable_text, mut drag_state)) = q_text_input.get_mut(text_id) else {
@@ -975,14 +1037,14 @@ fn number_input_on_focus_gained(
     }
     let units = units_registry.resolve(units);
     if disabled {
-        write_display_text(&mut editable_text, units, value);
+        write_display_text(&mut editable_text, units, value, mixed);
         return;
     }
 
     drag_state.mode = EditMode::Editing;
     show_interior_label(text_id, false, &q_children, &mut q_label);
     commands.entity(text_id).insert(TextReadWriteMode::Editable);
-    let editable_digits = format_value(units, value, true);
+    let editable_digits = shown_value(units, value, true, mixed);
     if editable_text.value() != editable_digits {
         editable_text.queue_edit(TextEdit::SelectAll);
         editable_text.queue_edit(TextEdit::Insert(editable_digits.into()));
@@ -1000,6 +1062,7 @@ fn number_input_on_focus_lost(
             Option<&HardLimit>,
             Option<&NumberInputWrap>,
             Option<&NumberInputUnits>,
+            Has<NumberInputMixed>,
         ),
         With<FeathersNumberInput>,
     >,
@@ -1016,7 +1079,8 @@ fn number_input_on_focus_lost(
     let editable_text_id = focus_lost.event_target();
 
     if let Ok(&ChildOf(root)) = q_parent.get(editable_text_id)
-        && let Ok((input_value, disabled, hard_limit, wrap, units)) = q_number_input.get(root)
+        && let Ok((input_value, disabled, hard_limit, wrap, units, mixed)) =
+            q_number_input.get(root)
         && let Ok((mut editable_text, mut drag_state, fit)) = q_text_input.get_mut(editable_text_id)
     {
         let text_value = editable_text.value().into_owned();
@@ -1035,7 +1099,7 @@ fn number_input_on_focus_lost(
         }
 
         drag_state.mode = EditMode::Idle;
-        write_display_text(&mut editable_text, units, *input_value);
+        write_display_text(&mut editable_text, units, *input_value, mixed);
         show_interior_label(editable_text_id, true, &q_children, &mut q_label);
 
         // Restore cursor and rwmode back to normal.
@@ -1090,7 +1154,14 @@ fn scrubber_on_release(
         &UiGlobalTransform,
     )>,
     q_parent: Query<&ChildOf>,
-    q_units: Query<(&NumericValue, Option<&NumberInputUnits>), Without<InteractionDisabled>>,
+    q_units: Query<
+        (
+            &NumericValue,
+            Option<&NumberInputUnits>,
+            Has<NumberInputMixed>,
+        ),
+        Without<InteractionDisabled>,
+    >,
     q_children: Query<&Children>,
     mut q_label: Query<&mut Node, With<NumberInputInteriorLabel>>,
     ui_scale: Res<UiScale>,
@@ -1101,7 +1172,7 @@ fn scrubber_on_release(
         && let Ok((mut editable_text, mut drag_state, node, target, transform)) =
             q_text.get_mut(text_id)
         && let Ok(&ChildOf(root_id)) = q_parent.get(text_id)
-        && let Ok((value, units)) = q_units.get(root_id)
+        && let Ok((value, units, mixed)) = q_units.get(root_id)
     {
         // If we're in editing mode, let event propagate so that text input can handle it.
         if drag_state.mode == EditMode::Editing {
@@ -1139,7 +1210,7 @@ fn scrubber_on_release(
 
             // Replace the text before editing; this lets us change the degree symbol (°), which
             // is hard to type, into `d`, which is easier.
-            let editable_digits = format_value(units_registry.resolve(units), *value, true);
+            let editable_digits = shown_value(units_registry.resolve(units), *value, true, mixed);
             if editable_text.value() != editable_digits {
                 editable_text.queue_edit(TextEdit::SelectAll);
                 editable_text.queue_edit(TextEdit::Insert(editable_digits.into()));
@@ -2127,13 +2198,22 @@ fn write_display_text(
     editable_text: &mut EditableText,
     units: &dyn UnitsFormat,
     value: NumericValue,
+    mixed: bool,
 ) {
-    let display = format_value(units, value, false);
+    let display = shown_value(units, value, false, mixed);
     if editable_text.value() != display {
         editable_text.queue_edit(TextEdit::SelectAll);
         editable_text.queue_edit(TextEdit::Insert(display.into()));
     }
     editable_text.queue_edit(TextEdit::TextStart(false));
+}
+
+/// The text of the field, which is empty while the input stands for values that differ.
+fn shown_value(units: &dyn UnitsFormat, value: NumericValue, editing: bool, mixed: bool) -> String {
+    match mixed {
+        true => String::new(),
+        false => format_value(units, value, editing),
+    }
 }
 
 /// Converts a value to display units and formats it.
@@ -2156,7 +2236,7 @@ fn is_shortened_display(
 fn fit_number_input_text(
     q_number_input: Query<
         (&NumericValue, Option<&HardLimit>, Option<&NumberInputUnits>),
-        With<FeathersNumberInput>,
+        (With<FeathersNumberInput>, Without<NumberInputMixed>),
     >,
     mut q_text_input: Query<
         (
@@ -4018,7 +4098,7 @@ mod tests {
 
         let mut editable_text = EditableText::default();
         editable_text.viewport.size.x = width;
-        write_display_text(&mut editable_text, units, value);
+        write_display_text(&mut editable_text, units, value, false);
         let text_id = app
             .world_mut()
             .spawn((
@@ -4036,6 +4116,8 @@ mod tests {
             .spawn((FeathersNumberInput, value, NumberInputUnits::new(units)))
             .add_child(text_id)
             .observe(number_input_on_insert_value)
+            .observe(number_input_on_insert_mixed)
+            .observe(number_input_on_remove_mixed)
             .observe(
                 |change: On<ValueChange<f64>>, mut changes: ResMut<ValueChanges>| {
                     changes.0.push(change.value);
@@ -4191,6 +4273,39 @@ mod tests {
             app.world().resource::<ValueChanges>().0,
             [-1234567900000009.0]
         );
+    }
+
+    #[test]
+    fn an_input_for_different_values_shows_a_dash_and_changes_nothing_until_typed_into() {
+        let (mut app, root, text_id) = fitting_app(NumericValue::F64(2.5), &Dimensionless, 400.0);
+        app.world_mut().entity_mut(root).insert(NumberInputMixed);
+        app.update();
+        assert_stable(&mut app, text_id, "");
+        let hint = |app: &App| {
+            let hint = app.world().get::<Placeholder>(text_id);
+            hint.map(|hint| hint.text.clone())
+        };
+        assert_eq!(hint(&app).as_deref(), Some(MIXED_TEXT));
+
+        tab_focus(&mut app, text_id);
+        app.update();
+        lose_focus(&mut app, text_id);
+        app.update();
+        assert!(app.world().resource::<ValueChanges>().0.is_empty());
+        assert_stable(&mut app, text_id, "");
+
+        tab_focus(&mut app, text_id);
+        app.update();
+        type_text(&mut app, text_id, "2.5");
+        app.update();
+        press_enter(&mut app, text_id);
+        app.world_mut()
+            .entity_mut(root)
+            .remove::<NumberInputMixed>();
+        app.update();
+        assert_eq!(app.world().resource::<ValueChanges>().0, [2.5]);
+        assert_stable(&mut app, text_id, "2.5");
+        assert_eq!(hint(&app), None);
     }
 
     #[test]
