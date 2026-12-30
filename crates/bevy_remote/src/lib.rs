@@ -653,6 +653,24 @@
 //!
 //! `result`: null, once the app has run the frame that receives the last key event.
 //!
+//! ### `time.status`
+//!
+//! Read the state of the app's `Time<Virtual>`.
+//!
+//! This method takes no parameters.
+//!
+//! `result`: An object containing:
+//! - `paused`: Whether virtual time stands still, because it is paused or its speed is zero.
+//! - `relative_speed`: How fast it runs compared to real time while it is not paused.
+//! - `elapsed`: How long it has run, in seconds.
+//!
+//! ### `time.pause`, `time.resume` and `time.step`
+//!
+//! Pause virtual time, let it run again, or let it run for a single frame while it is paused.
+//! Systems keep running while virtual time is paused, and see that no time passes.
+//!
+//! These methods take no parameters, and the `result` is that of `time.status`.
+//!
 //! ### `rpc.discover`
 //!
 //! Discover available remote methods and server information. This follows the [`OpenRPC` specification for service discovery](https://spec.open-rpc.org/#service-discovery-method).
@@ -744,6 +762,7 @@ pub mod input_methods;
 pub mod inspection_methods;
 pub mod schemas;
 pub mod stepping_methods;
+pub mod time_methods;
 
 const CHANNEL_SIZE: usize = 16;
 
@@ -1039,6 +1058,19 @@ impl RemotePlugin {
         .add_stepping_methods(to_main)
         .add_inspection_methods(to_main)
         .add_input_methods(to_main)
+        .add_time_methods(to_main)
+    }
+
+    /// Add the `time.*` BRP methods, which act on the main world only.
+    fn add_time_methods(self, to_main: bool) -> Self {
+        if !to_main {
+            return self;
+        }
+        time_methods::TIME_METHODS
+            .into_iter()
+            .fold(self, |plugin, (name, method)| {
+                plugin.with_method(name, method, to_main)
+            })
     }
 
     /// Add the `input.*` BRP methods, which act on the main world only.
@@ -1188,6 +1220,9 @@ impl Plugin for RemotePlugin {
                         .chain()
                         .in_set(RemoteSystems::ProcessRequests),
                     remove_closed_watching_requests.in_set(RemoteSystems::Cleanup),
+                    time_methods::end_time_step
+                        .run_if(resource_exists::<time_methods::TimeStep>)
+                        .before(RemoteSystems::ProcessRequests),
                 ),
             );
 
