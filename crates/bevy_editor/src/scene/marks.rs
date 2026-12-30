@@ -39,7 +39,9 @@ pub(super) fn add_marks(app: &mut App) {
         .add_systems(
             PostUpdate,
             (
-                find_hidden_previews.before(VisibilitySystems::VisibilityPropagate),
+                find_hidden_previews
+                    .run_if(are_hidden_previews_changed)
+                    .before(VisibilitySystems::VisibilityPropagate),
                 hide_previews
                     .after(find_hidden_previews)
                     .after(VisibilitySystems::VisibilityPropagate)
@@ -92,6 +94,31 @@ pub(crate) struct ShowHidden;
 #[derive(Resource, Default, PartialEq)]
 pub(crate) struct HiddenPreviews(pub(crate) EntityHashSet);
 
+/// Whether [`HiddenPreviews`] may be other entities than in the last frame.
+fn are_hidden_previews_changed(
+    marked: Query<(), (With<InspectorHidden>, NewlyHidden)>,
+    children: Query<Entity, Changed<Children>>,
+    shown: Query<(), With<ShowHidden>>,
+    hidden: Res<HiddenPreviews>,
+    mut unmarked: RemovedComponents<InspectorHidden>,
+    mut without_previews: RemovedComponents<ScenePreviews>,
+    mut without_children: RemovedComponents<Children>,
+    mut was_shown: Local<bool>,
+) -> bool {
+    let is_shown = !shown.is_empty();
+    let is_hidden = |entity: Entity| hidden.0.contains(&entity);
+    let removed = unmarked.read().count() + without_previews.read().count();
+    let has_lost_children = without_children.read().any(is_hidden);
+    without_children.clear();
+    core::mem::replace(&mut *was_shown, is_shown) != is_shown
+        || removed > 0
+        || has_lost_children
+        || !marked.is_empty()
+        || (!hidden.0.is_empty() && children.iter().any(is_hidden))
+}
+
+type NewlyHidden = Or<(Added<InspectorHidden>, Changed<ScenePreviews>)>;
+
 fn find_hidden_previews(
     marked: Query<&ScenePreviews, With<InspectorHidden>>,
     children: Query<&Children>,
@@ -114,13 +141,26 @@ fn find_hidden_previews(
     hidden.set_if_neq(HiddenPreviews(found));
 }
 
+type ChangedVisibility = Changed<InheritedVisibility>;
+
 pub(crate) fn hide_previews(
     hidden: Res<HiddenPreviews>,
-    mut visibilities: Query<&mut InheritedVisibility>,
+    mut visibilities: ParamSet<(
+        Query<&mut InheritedVisibility>,
+        Query<(Entity, &mut InheritedVisibility), ChangedVisibility>,
+    )>,
 ) {
-    for entity in &hidden.0 {
-        if let Ok(mut visibility) = visibilities.get_mut(*entity) {
-            visibility.set_if_neq(InheritedVisibility::HIDDEN);
+    if hidden.is_changed() {
+        for entity in &hidden.0 {
+            if let Ok(mut visibility) = visibilities.p0().get_mut(*entity) {
+                visibility.set_if_neq(InheritedVisibility::HIDDEN);
+            }
+        }
+    } else if !hidden.0.is_empty() {
+        for (entity, mut visibility) in &mut visibilities.p1() {
+            if hidden.0.contains(&entity) {
+                visibility.set_if_neq(InheritedVisibility::HIDDEN);
+            }
         }
     }
 }

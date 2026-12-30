@@ -386,3 +386,50 @@ fn a_scene_whose_lights_are_all_hidden_is_lit_for_the_editor_camera() {
     settle(&mut app);
     assert_eq!(lights(&mut app), 2);
 }
+
+#[test]
+fn what_changes_below_a_hidden_entity_stays_hidden() {
+    let (mut app, room) = room_app();
+    let [wall, picture, lamp] = named(&app, room, ["Wall", "Picture", "Lamp"]);
+    let [wall_preview, picture_preview, lamp_preview] =
+        [wall, picture, lamp].map(|entity| preview_of(app.world(), entity).unwrap());
+    run::<HideEntity>(&mut app, of(wall));
+    settle(&mut app);
+    let is_shown = |app: &App, entity: Entity| {
+        app.world()
+            .get::<InheritedVisibility>(entity)
+            .unwrap()
+            .get()
+    };
+
+    app.world_mut()
+        .entity_mut(picture_preview)
+        .insert(Visibility::Hidden);
+    app.update();
+    app.world_mut()
+        .entity_mut(picture_preview)
+        .insert(Visibility::Visible);
+    app.update();
+    assert!(!is_shown(&app, picture_preview));
+
+    let parent = ChildOf(picture_preview);
+    let added = app.world_mut().spawn((Visibility::Visible, parent)).id();
+    app.update();
+    assert!(!is_shown(&app, added));
+
+    app.world_mut()
+        .entity_mut(added)
+        .insert(ChildOf(lamp_preview));
+    settle(&mut app);
+    assert!(is_shown(&app, added));
+
+    app.world_mut()
+        .entity_mut(added)
+        .insert(ChildOf(wall_preview));
+    app.update();
+    assert!(!is_shown(&app, added));
+
+    app.world_mut().entity_mut(added).remove::<ChildOf>();
+    settle(&mut app);
+    assert!(is_shown(&app, added));
+}
