@@ -161,8 +161,9 @@ pub fn run_for_reply(
     }
 }
 
-/// Describes an operation and its parameters, and whether it can run now. That is left out if it
-/// depends on a parameter that is required.
+/// Describes an operation and its parameters, and whether it can run now as `available`, with the
+/// `reason` if not. That is left out if it depends on the parameters. `without_parameters` then says why
+/// it cannot run without them.
 pub fn describe_operation(world: &mut World, info: &OperationInfo) -> Value {
     let parameters = {
         let registry = world.resource::<AppTypeRegistry>().read();
@@ -190,12 +191,19 @@ pub fn describe_operation(world: &mut World, info: &OperationInfo) -> Value {
         "parameters": parameters,
     });
     if let Ok(available) = world.is_operation_available(info.id()) {
-        described["available"] = available.into();
+        let takes_parameters = !info.parameters().is_empty();
+        if available || !takes_parameters {
+            described["available"] = available.into();
+        }
         if !available
             && let Ok(Some(reason)) =
                 world.operation_unavailable_reason(info.id(), OperationArgs::new())
         {
-            described["reason"] = reason.into();
+            let key = match takes_parameters {
+                true => "without_parameters",
+                false => "reason",
+            };
+            described[key] = reason.into();
         }
     }
     described
@@ -374,6 +382,41 @@ mod tests {
 
         let found = list_operations(app.world_mut(), Some(json!({ "search": "NEV" })));
         assert_eq!(found.unwrap()["operations"].as_array().unwrap().len(), 1);
+    }
+
+    struct Open;
+
+    impl Operation for Open {
+        const ID: &'static str = "test.open";
+        const LABEL: &'static str = "Open";
+        const PARAMETERS: &'static [OperationParam] =
+            &[OperationParam::new::<String>("path", "What to open").optional()];
+
+        fn system() -> OperationSystem {
+            OperationSystem::new(|_: InRef<OperationArgs>| OperationOutcome::Finished)
+        }
+
+        fn run_if() -> Option<AvailabilitySystem> {
+            Some(AvailabilitySystem::new(|args: InRef<OperationArgs>| {
+                args.get_reflect("path").is_some()
+            }))
+        }
+
+        fn unavailable_reason() -> Option<ReasonSystem> {
+            Some(ReasonSystem::new(|_: InRef<OperationArgs>| {
+                Some("Nothing is selected".into())
+            }))
+        }
+    }
+
+    #[test]
+    fn an_operation_that_needs_an_optional_parameter_is_not_listed_as_unavailable() {
+        let mut app = app();
+        app.register_operation::<Open>();
+        let listed = list_operations(app.world_mut(), Some(json!({ "search": "test.open" })));
+        let open = &listed.unwrap()["operations"][0];
+        assert_eq!(open.get("available"), None);
+        assert_eq!(open["without_parameters"], "Nothing is selected");
     }
 
     #[test]
