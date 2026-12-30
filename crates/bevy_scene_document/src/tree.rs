@@ -14,8 +14,8 @@ use bevy_bsn::{
     },
 };
 use bevy_derive::{Deref, DerefMut};
-use bevy_ecs::prelude::*;
-use bevy_platform::collections::HashSet;
+use bevy_ecs::{entity::EntityHashSet, prelude::*};
+use bevy_platform::collections::{HashMap, HashSet};
 use core::mem;
 use thiserror::Error;
 
@@ -414,15 +414,77 @@ pub fn remove_empty_list(world: &mut World, parent: Entity, list: usize) -> bool
 /// Places a copy of `entity`, with everything below it, behind it in its scene. If it has a name, the
 /// copy gets a [`free_scene_name`]. Returns `None` for an entity without a place.
 pub fn duplicate_scene_entity(world: &mut World, entity: Entity) -> Option<Entity> {
-    let root = scene_root(world, entity)?;
-    let mut place = scene_place(world, entity)?;
-    place.index += 1;
-    let mut bsn = scene_bsn(world, entity)?;
-    use_free_name(world, root, &mut bsn);
-    clear_locations(&mut bsn);
-    let copy = spawn_scene_entity(world, bsn);
-    move_scene_entity(world, copy, place).ok()?;
-    Some(copy)
+    duplicate_scene_entities(world, &[entity])?.pop()
+}
+
+/// Places copies of `entities`, which are in one list, behind the last of them like
+/// [`duplicate_scene_entity`]. Returns `None` if they are not in one list.
+pub fn duplicate_scene_entities(world: &mut World, entities: &[Entity]) -> Option<Vec<Entity>> {
+    let last = *entities.last()?;
+    let root = scene_root(world, last)?;
+    let ScenePlace { parent, list, .. } = scene_place(world, last)?;
+    let siblings = entities_in_list(world, parent, list);
+    let in_list = siblings.iter().copied().collect::<EntityHashSet>();
+    if !entities.iter().all(|entity| in_list.contains(entity)) {
+        return None;
+    }
+    let mut names = UsedNames::of(world, root);
+    let mut copies = Vec::with_capacity(entities.len());
+    for entity in entities {
+        let mut bsn = scene_bsn(world, *entity)?;
+        for entry in &mut bsn.entries {
+            if let BsnEntry::Name(name) = &mut entry.node {
+                name.0 = names.free(&name.0);
+            }
+        }
+        clear_locations(&mut bsn);
+        let copy = spawn_scene_entity(world, bsn);
+        world.entity_mut(copy).insert(InSceneList(list));
+        copies.push(copy);
+    }
+    let children = world.get::<Children>(parent)?;
+    let behind = 1 + children.iter().position(|child| child == last)?;
+    world.entity_mut(parent).insert_children(behind, &copies);
+    Some(copies)
+}
+
+/// The names of a scene.
+struct UsedNames {
+    names: HashSet<String>,
+    /// The number that comes after the last one that was given out, for names without their number.
+    next: HashMap<String, u32>,
+}
+
+impl UsedNames {
+    fn of(world: &World, root: Entity) -> Self {
+        let mut names = HashSet::default();
+        let mut open = Vec::from([root]);
+        while let Some(entity) = open.pop() {
+            let name = world.get::<SceneNode>(entity).and_then(SceneNode::name);
+            names.extend(name.map(ToString::to_string));
+            open.extend(world.get::<Children>(entity).into_iter().flatten());
+        }
+        Self {
+            names,
+            next: HashMap::default(),
+        }
+    }
+
+    /// Returns `name`, or else the name with the lowest free number. It is not free afterwards.
+    fn free(&mut self, name: &str) -> String {
+        if self.names.insert(name.to_string()) {
+            return name.to_string();
+        }
+        let base = name.trim_end_matches(|digit: char| digit.is_ascii_digit());
+        let next = self.next.entry(base.to_string()).or_insert(2);
+        loop {
+            let free = format!("{base}{next}");
+            *next += 1;
+            if self.names.insert(free.clone()) {
+                return free;
+            }
+        }
+    }
 }
 
 /// Places the entities of the scene in `text` at `place`. If the first one has a name, it gets a
@@ -464,20 +526,7 @@ fn use_free_name(world: &World, root: Entity, bsn: &mut Commented<Bsn>) {
 
 /// Returns `name` if no entity of the scene has it, or else the name with the lowest free number.
 pub fn free_scene_name(world: &World, root: Entity, name: &str) -> String {
-    let mut used = HashSet::<&str>::default();
-    let mut open = Vec::from([root]);
-    while let Some(entity) = open.pop() {
-        used.extend(world.get::<SceneNode>(entity).and_then(SceneNode::name));
-        open.extend(world.get::<Children>(entity).into_iter().flatten());
-    }
-    if !used.contains(name) {
-        return name.to_string();
-    }
-    let base = name.trim_end_matches(|digit: char| digit.is_ascii_digit());
-    (2..)
-        .map(|number: u32| format!("{base}{number}"))
-        .find(|name| !used.contains(name.as_str()))
-        .unwrap_or_else(|| name.to_string())
+    UsedNames::of(world, root).free(name)
 }
 
 /// Gives `entity` another name in its scene. Fails if the name is not an identifier or `entity` is not

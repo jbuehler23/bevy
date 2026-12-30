@@ -317,6 +317,23 @@ fn closing_a_scene_despawns_what_was_deleted() {
 }
 
 #[test]
+fn copies_of_several_entities_are_placed_behind_the_last_one() {
+    let mut fixture = Fixture::new(&[]);
+    let text = |names: &[&str]| {
+        let names = names.join("\n    --\n    #");
+        format!("Children [\n    #{names}\n]\n")
+    };
+    let root = fixture.open(&text(&["Door", "Door3", "Well", "Bridge"]));
+    let entities = ["Door", "Well"].map(|name| fixture.scene(name));
+    let copies = duplicate_scene_entities(fixture.world(), &entities).unwrap();
+    let expected = ["Door", "Door3", "Well", "Door2", "Well2", "Bridge"];
+    assert_eq!(fixture.text(root), text(&expected));
+    assert_eq!(copies, ["Door2", "Well2"].map(|name| fixture.scene(name)));
+    duplicate_scene_entities(fixture.world(), &entities[..1]).unwrap();
+    assert!(fixture.text(root).contains("#Door4"));
+}
+
+#[test]
 fn copies_keep_comments_and_unknown_types_and_get_a_free_name() {
     let mut fixture = Fixture::new(&[]);
     let text = "#Shop
@@ -351,6 +368,10 @@ Children [
     assert_eq!(node.name(), Some("Door4"));
     assert_eq!(fixture.text(pasted), copied.replace("#Door", "#Door4"));
     assert_eq!(duplicate_scene_entity(fixture.world(), root), None);
+    assert_eq!(
+        duplicate_scene_entities(fixture.world(), &[door, root]),
+        None
+    );
     let nodes = fixture.count::<SceneNode>();
     assert!(matches!(
         paste_scene_text(fixture.world(), "no {", place),
