@@ -113,8 +113,8 @@ fn wait(child: &mut Child, group: &Group, stop: &AtomicBool, patience: Duration)
         }
         match asked {
             None if stop.load(Ordering::Relaxed) => {
-                asked = Some(Instant::now());
                 group.ask_to_end();
+                asked = Some(Instant::now());
             }
             Some(asked) if asked.elapsed() > patience && !is_killed => {
                 is_killed = true;
