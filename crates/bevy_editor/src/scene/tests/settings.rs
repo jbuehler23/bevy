@@ -1,7 +1,7 @@
 use bevy_camera::{ClearColor, Exposure, GlobalExposure};
 use bevy_color::Color;
 use bevy_inspector::InspectorDetails;
-use bevy_light::{DirectionalLightShadowMap, SceneRenderSettings};
+use bevy_light::{DirectionalLightShadowMap, GlobalAmbientLight, SceneRenderSettings};
 use bevy_operations::prelude::*;
 use bevy_remote::schemas::dynamic::OpaqueJson;
 use serde_json::json;
@@ -17,6 +17,7 @@ fn settings_app() -> (App, Entity) {
     let (mut app, room, _) = scene_app();
     app.init_resource::<GlobalExposure>()
         .init_resource::<ClearColor>()
+        .init_resource::<GlobalAmbientLight>()
         .init_resource::<DirectionalLightShadowMap>()
         .register_type::<SceneRenderSettings>();
     (app, room)
@@ -121,4 +122,45 @@ fn the_settings_of_a_scene_follow_scripts_undo_and_the_active_tab() {
     show(&mut app, room);
     run::<RemoveComponent>(&mut app, component(room));
     assert_eq!(exposure(&app), 4.0);
+}
+
+#[test]
+fn the_ambient_light_of_a_scene_is_edited_and_kept() {
+    let (mut app, room) = settings_app();
+    app.insert_resource(GlobalAmbientLight::NONE);
+    let ambient_light = |app: &App| app.world().resource::<GlobalAmbientLight>().clone();
+    select(&mut app, room);
+    run::<AddComponent>(&mut app, component(room));
+    assert_eq!(ambient_light(&app), GlobalAmbientLight::NONE);
+    turn_on(&mut app, room, "ambient_light");
+    assert_eq!(ambient_light(&app), GlobalAmbientLight::default());
+
+    let color = Color::srgb(1.0, 0.0, 0.0);
+    for (path, value) in [
+        ("color", FieldValue::Color(color)),
+        ("brightness", FieldValue::Number(NumericValue::F32(500.0))),
+        ("affects_lightmapped_meshes", FieldValue::Bool(false)),
+    ] {
+        let path = format!("ambient_light.0.{path}");
+        edit(&mut app, room, SETTINGS, &path, value);
+    }
+    let edited = ambient_light(&app);
+    assert_eq!(edited.color.to_linear(), color.to_linear());
+    assert_eq!(edited.brightness, 500.0);
+    assert!(!edited.affects_lightmapped_meshes);
+
+    let written = json!({ "ambient_light": { "brightness": 40.0 } });
+    let args = component(room).with("value", OpaqueJson(Some(written)));
+    run::<SetComponent>(&mut app, args);
+    assert_eq!(ambient_light(&app).brightness, 40.0);
+    run::<UndoSceneEdit>(&mut app, OperationArgs::new());
+    assert_eq!(ambient_light(&app), edited);
+
+    let written = text(&app, room);
+    app.world_mut().despawn(room);
+    app.update();
+    assert_eq!(ambient_light(&app), GlobalAmbientLight::NONE);
+    open(&mut app, "again.bsn", &written);
+    app.update();
+    assert_eq!(ambient_light(&app), edited);
 }
