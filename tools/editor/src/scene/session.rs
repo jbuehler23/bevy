@@ -1,7 +1,12 @@
-//! Remembers which scenes of each project are open and which were opened last.
+//! Remembers which scenes of each project are open, which were opened last and what is hidden and
+//! locked in them.
 
 use bevy::{
-    editor::{activate_document, EditorDocuments, EditorMenuEntry, EditorMenus},
+    editor::{
+        activate_document, scene_document::SceneNode, EditorDocuments, EditorMenuEntry,
+        EditorMenus, SceneMarks,
+    },
+    inspector::{InspectorHidden, InspectorLocked},
     prelude::*,
     settings::{ReflectSettingsGroup, SaveSettingsDeferred, SaveSettingsSync, SettingsGroup},
 };
@@ -37,6 +42,20 @@ pub struct ScenesOfProject {
     pub open: Vec<String>,
     /// The scene in the active tab, or an empty text.
     pub active: String,
+    /// The scenes with hidden or locked entities.
+    pub marks: Vec<MarksOfScene>,
+}
+
+/// What is hidden and locked in a scene, see [`SceneMarks`].
+#[derive(Reflect, Default, Clone, Debug, PartialEq)]
+#[reflect(Default)]
+pub struct MarksOfScene {
+    /// The path of the scene file.
+    pub scene: String,
+    /// The paths of the hidden entities in the scene.
+    pub hidden: Vec<String>,
+    /// The paths of the locked entities in the scene.
+    pub locked: Vec<String>,
 }
 
 impl ProjectScenes {
@@ -68,6 +87,66 @@ pub fn add_recent(world: &mut World, path: &str) {
             scenes.recent.insert(0, path.to_owned());
             scenes.recent.truncate(MOST_RECENT);
         });
+}
+
+/// Hides and locks what was hidden and locked in the scene when it was last open.
+pub fn restore_marks(world: &mut World, scene: Entity, path: &str) {
+    let folder = &world.resource::<Project>().folder;
+    let known = world.resource::<ProjectScenes>().of(folder);
+    let mut marks = known.into_iter().flat_map(|scenes| &scenes.marks);
+    if let Some(marks) = marks.find(|marks| marks.scene == path) {
+        let marks = SceneMarks {
+            hidden: marks.hidden.clone(),
+            locked: marks.locked.clone(),
+        };
+        marks.apply(world, scene);
+    }
+}
+
+type MarkChanged = Or<(
+    Changed<SceneFile>,
+    Changed<SceneNode>,
+    Changed<Children>,
+    Added<InspectorHidden>,
+    Added<InspectorLocked>,
+)>;
+
+pub fn remember_marks(
+    world: &World,
+    files: Query<(Entity, &SceneFile)>,
+    changed: Query<(), (With<SceneNode>, MarkChanged)>,
+    mut shown: RemovedComponents<InspectorHidden>,
+    mut unlocked: RemovedComponents<InspectorLocked>,
+    mut commands: Commands,
+) {
+    if changed.is_empty() && shown.read().count() + unlocked.read().count() == 0 {
+        return;
+    }
+    let folder = &world.resource::<Project>().folder;
+    let known = world.resource::<ProjectScenes>().of(folder);
+    let mut all = known.map(|scenes| scenes.marks.clone()).unwrap_or_default();
+    for (scene, file) in &files {
+        let SceneMarks { hidden, locked } = SceneMarks::of(world, scene);
+        let place = all.iter().position(|marks| marks.scene == file.path);
+        let marks = MarksOfScene {
+            scene: file.path.clone(),
+            hidden,
+            locked,
+        };
+        match (place, marks.hidden.is_empty() && marks.locked.is_empty()) {
+            (Some(index), true) => drop(all.remove(index)),
+            (Some(index), false) => all[index] = marks,
+            (None, true) => {}
+            (None, false) => all.push(marks),
+        }
+    }
+    if known.map_or(!all.is_empty(), |known| known.marks != all) {
+        let folder = folder.clone();
+        commands.queue(move |world: &mut World| {
+            let mut scenes = world.resource_mut::<ProjectScenes>();
+            scenes.change(&folder, |scenes| scenes.marks = all);
+        });
+    }
 }
 
 /// Opens the scenes that were open when the project was last closed. Those that cannot be opened are

@@ -18,6 +18,7 @@ use bevy_operations::{
     menu::OperationContextMenuAppExt,
     prelude::*,
 };
+use bevy_platform::collections::HashMap;
 use bevy_scene_document::{scene_root, SceneNode, ScenePreviews};
 
 use super::{
@@ -148,6 +149,12 @@ impl SceneMarks {
     /// The marks of the scene with the root `scene`.
     pub fn of(world: &World, scene: Entity) -> Self {
         let mut marks = Self::default();
+        let marked = marked_in::<InspectorHidden>(world, scene)
+            .into_iter()
+            .chain(marked_in::<InspectorLocked>(world, scene));
+        let passed = marked
+            .flat_map(|entity| with_ancestors(world, entity))
+            .collect::<EntityHashSet>();
         let mut open = Vec::from([(scene, String::new())]);
         while let Some((entity, path)) = open.pop() {
             let written = || match path.as_str() {
@@ -160,7 +167,9 @@ impl SceneMarks {
             if world.get::<InspectorLocked>(entity).is_some() {
                 marks.locked.push(written());
             }
-            let below = named_below(world, entity).into_iter().rev();
+            let mut below = named_below(world, entity);
+            below.retain(|(child, _)| passed.contains(child));
+            let below = below.into_iter().rev();
             open.extend(below.map(|(child, name)| (child, format!("{path}/{name}"))));
         }
         marks
@@ -184,28 +193,26 @@ impl SceneMarks {
     }
 }
 
+fn with_ancestors(world: &World, entity: Entity) -> impl Iterator<Item = Entity> + '_ {
+    core::iter::successors(Some(entity), |entity| {
+        world.get::<ChildOf>(*entity).map(ChildOf::parent)
+    })
+}
+
 /// The entities directly below `parent` with a text for each that no other one of them has.
 fn named_below(world: &World, parent: Entity) -> Vec<(Entity, String)> {
-    let mut known = Vec::<(&str, usize)>::new();
+    let mut known = HashMap::<&str, usize>::default();
     let mut named = Vec::new();
     for child in placed_below(world, parent) {
         let name = world.get::<SceneNode>(child).and_then(SceneNode::name);
         let name = name.filter(|name| !name.contains(['/', ':']));
         let name = name.unwrap_or_default();
-        let before = match known.iter_mut().find(|(known, _)| *known == name) {
-            Some((_, count)) => {
-                *count += 1;
-                *count
-            }
-            None => {
-                known.push((name, 0));
-                0
-            }
-        };
-        let text = match before {
+        let count = known.entry(name).or_default();
+        let text = match *count {
             0 if !name.is_empty() => name.to_string(),
-            _ => format!("{name}:{before}"),
+            before => format!("{name}:{before}"),
         };
+        *count += 1;
         named.push((child, text));
     }
     named
@@ -249,12 +256,7 @@ pub(super) fn locked_problem(world: &World, entities: &[Entity]) -> Option<Strin
     let root = scene_root(world, *entities.first()?)?;
     marked_in::<InspectorLocked>(world, root)
         .into_iter()
-        .find(|locked| {
-            let mut above = core::iter::successors(Some(*locked), |entity| {
-                world.get::<ChildOf>(*entity).map(ChildOf::parent)
-            });
-            above.any(|entity| entities.contains(&entity))
-        })
+        .find(|locked| with_ancestors(world, *locked).any(|entity| entities.contains(&entity)))
         .map(|locked| format!("{} is locked", label_of(world, locked)))
 }
 
@@ -300,10 +302,7 @@ fn no_marked_target<C: Component>(state: &'static str) -> ReasonSystem {
             let reason = active_scene(world).map_or(NO_OPEN_SCENE, |_| "No entity is selected");
             return Some(reason.to_string());
         };
-        let above = core::iter::successors(Some(entity), |entity| {
-            world.get::<ChildOf>(*entity).map(ChildOf::parent)
-        })
-        .find(|entity| world.get::<C>(*entity).is_some());
+        let above = with_ancestors(world, entity).find(|entity| world.get::<C>(*entity).is_some());
         let label = label_of(world, entity);
         Some(match above {
             Some(above) => format!(
@@ -458,12 +457,10 @@ fn hide_others(world: &mut World, args: &OperationArgs) -> OperationOutcome {
         return OperationOutcome::Canceled;
     };
     clear::<InspectorHidden>(world, scene);
-    let above = shown.iter().flat_map(|entity| {
-        core::iter::successors(Some(*entity), |entity| {
-            world.get::<ChildOf>(*entity).map(ChildOf::parent)
-        })
-    });
-    let above = above.collect::<EntityHashSet>();
+    let above = shown
+        .iter()
+        .flat_map(|entity| with_ancestors(world, *entity))
+        .collect::<EntityHashSet>();
     let mut open = Vec::from([scene]);
     let mut others = Vec::new();
     while let Some(entity) = open.pop() {

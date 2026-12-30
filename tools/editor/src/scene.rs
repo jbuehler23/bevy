@@ -29,7 +29,7 @@ use dialogs::{ask_about_change, ask_for_path, OpenSceneDialog};
 use disk::{look_at_file, DiskChange, DiskCheckInterval};
 pub use files::asset_file;
 use files::{is_inside, is_same_file, replace_file, scene_files, Stamp};
-use session::{add_recent, ProjectScenes};
+use session::{add_recent, restore_marks, ProjectScenes};
 
 mod dialogs;
 mod disk;
@@ -68,7 +68,12 @@ impl Plugin for SceneFilePlugin {
                 (
                     disk::check_files,
                     list_entry_problems,
-                    (session::remember_open_scenes, session::list_recent_scenes).chain(),
+                    (
+                        session::remember_marks,
+                        session::remember_open_scenes,
+                        session::list_recent_scenes,
+                    )
+                        .chain(),
                 )
                     .chain(),
             )
@@ -364,6 +369,7 @@ fn open_file(world: &mut World, path: &str) -> Result<Entity, Problem> {
                 change: None,
             };
             world.entity_mut(scene).insert((file, document));
+            restore_marks(world, scene, &path);
             scene
         }
     };

@@ -3,7 +3,7 @@ use bevy::{
         leave_all_documents,
         scene_document::{
             children_list, edit_component, edit_scene, paste_scene_text, preview_of,
-            undo_scene_edit, SceneEdit, ScenePlace,
+            rename_scene_entity, undo_scene_edit, SceneEdit, ScenePlace,
         },
         CloseDocument, OpenFile, PlaceFile, ProjectFilesPlugin, Quit, SaveDocument, Unattended,
     },
@@ -12,7 +12,8 @@ use bevy::{
         overlay::{
             InspectorOverlay, InspectorPanel, InspectorPanelAppExt, InspectorPanelPlacement,
         },
-        InspectableEntity, InspectorAlsoSelected, InspectorSelection, InspectorSource,
+        InspectableEntity, InspectorAlsoSelected, InspectorHidden, InspectorLocked,
+        InspectorSelection, InspectorSource,
     },
     operations::OperationsPlugin,
     scene::UnresolvedEntries,
@@ -668,6 +669,49 @@ fn an_open_scene_whose_file_is_gone_is_skipped_at_the_next_start() {
     let known = scenes.of(&folder.0).unwrap();
     assert_eq!(known.open, ["room.bsn"]);
     assert_eq!(known.active, "room.bsn");
+}
+
+#[test]
+fn hidden_and_locked_entities_are_remembered_for_each_scene() {
+    let (mut app, folder) = scene_app();
+    open(&mut app, "room.bsn");
+    let room = scene(&mut app).unwrap();
+    let lamp = app.world().get::<Children>(room).unwrap()[0];
+    app.world_mut()
+        .entity_mut(lamp)
+        .insert((InspectorHidden, InspectorLocked));
+    update(&mut app);
+    let marks = |app: &App| {
+        let scenes = app.world().resource::<ProjectScenes>();
+        scenes.of(&folder.0).unwrap().marks.clone()
+    };
+    let [remembered] = &marks(&app)[..] else {
+        panic!("{:?}", marks(&app));
+    };
+    assert_eq!(remembered.scene, "room.bsn");
+    assert_eq!(remembered.hidden, ["/Lamp"]);
+    assert_eq!(remembered.locked, ["/Lamp"]);
+    assert_eq!(on_disk(&folder, "assets/room.bsn"), ROOM);
+
+    rename_scene_entity(app.world_mut(), lamp, "Lantern").unwrap();
+    app.world_mut().entity_mut(lamp).remove::<InspectorLocked>();
+    update(&mut app);
+    assert_eq!(marks(&app)[0].hidden, ["/Lantern"]);
+    assert!(marks(&app)[0].locked.is_empty());
+    app.world_mut()
+        .run_operation_with::<SaveDocument>(OperationArgs::new())
+        .unwrap();
+
+    let scenes = app.world().resource::<ProjectScenes>().clone();
+    let mut app = app_in(&folder, Duration::MAX, scenes);
+    let room = scene(&mut app).unwrap();
+    let lamp = app.world().get::<Children>(room).unwrap()[0];
+    assert!(app.world().get::<InspectorHidden>(lamp).is_some());
+    assert!(app.world().get::<InspectorLocked>(lamp).is_none());
+    assert_eq!(marks(&app)[0].hidden, ["/Lantern"]);
+    app.world_mut().entity_mut(lamp).remove::<InspectorHidden>();
+    update(&mut app);
+    assert!(marks(&app).is_empty());
 }
 
 #[test]
