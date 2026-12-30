@@ -13,6 +13,7 @@ use bevy_ecs::{
     hierarchy::{ChildOf, Children},
     name::Name,
     query::{With, Without},
+    reflect::ReflectResource,
     resource::Resource,
     system::{Commands, InRef, Query, Res, ResMut, SystemParam},
 };
@@ -24,6 +25,9 @@ use bevy_operations::{
     args::OperationArgs,
     operation::{AvailabilitySystem, Operation, OperationOutcome, OperationSystem, ReasonSystem},
 };
+use bevy_reflect::{std_traits::ReflectDefault, Reflect};
+#[cfg(feature = "bevy_settings")]
+use bevy_settings::{ReflectSettingsGroup, SettingsGroup};
 use bevy_transform::components::{GlobalTransform, Transform};
 
 use super::{
@@ -220,7 +224,16 @@ fn frame_selection(
 }
 
 /// Whether the viewports show a grid on the ground.
-#[derive(Resource, Clone, Copy, Debug, PartialEq, Eq)]
+///
+/// It is saved between runs with the `bevy_settings` feature and `SettingsPlugin`.
+#[derive(Resource, Reflect, Clone, Copy, Debug, PartialEq, Eq)]
+#[reflect(Resource, Default, Clone, Debug, PartialEq)]
+#[cfg_attr(feature = "bevy_settings", derive(SettingsGroup))]
+#[cfg_attr(feature = "bevy_settings", reflect(SettingsGroup))]
+#[cfg_attr(
+    feature = "bevy_settings",
+    settings_group(group = "grid", file = "editor")
+)]
 pub struct EditorGrid {
     /// Shows the grid when `true`, the default.
     pub shown: bool,

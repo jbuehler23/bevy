@@ -9,14 +9,6 @@ use bevy_ecs::{
     system::{InRef, Res, ResMut, SystemParam},
     world::World,
 };
-#[cfg(feature = "bevy_settings")]
-use bevy_ecs::{
-    schedule::{
-        common_conditions::{not, resource_added, resource_changed},
-        IntoScheduleConfigs, SystemCondition,
-    },
-    system::Commands,
-};
 use bevy_input::{keyboard::KeyCode, ButtonInput};
 use bevy_math::Vec3;
 use bevy_operations::{
@@ -278,15 +270,5 @@ pub(super) fn add_snapping(app: &mut App) {
         );
     }
     #[cfg(feature = "bevy_settings")]
-    app.add_systems(
-        bevy_app::PostUpdate,
-        save_snapping.run_if(
-            resource_changed::<EditorSnapping>.and_eager(not(resource_added::<EditorSnapping>)),
-        ),
-    );
-}
-
-#[cfg(feature = "bevy_settings")]
-fn save_snapping(mut commands: Commands) {
-    commands.queue(bevy_settings::SaveSettingsDeferred::default());
+    super::save_on_change::<EditorSnapping>(app);
 }

@@ -238,6 +238,7 @@ impl Plugin for EditorViewportPlugin {
             .init_resource::<PausedCameras>()
             .init_resource::<EditorViewportControls>()
             .init_resource::<EditorGrid>()
+            .register_type::<EditorGrid>()
             .init_resource::<EditorGizmo>()
             .init_resource::<HandleDrag>()
             .init_resource::<BoxSelect>()
@@ -321,6 +322,8 @@ impl Plugin for EditorViewportPlugin {
             );
         add_tools(app);
         add_snapping(app);
+        #[cfg(feature = "bevy_settings")]
+        save_on_change::<EditorGrid>(app);
     }
 
     fn finish(&self, app: &mut App) {
@@ -342,6 +345,16 @@ impl Plugin for EditorViewportPlugin {
             });
         }
     }
+}
+
+/// Saves the settings of the editor when `R` changes.
+#[cfg(feature = "bevy_settings")]
+fn save_on_change<R: Resource>(app: &mut App) {
+    app.add_systems(PostUpdate, |resource: Res<R>, mut commands: Commands| {
+        if resource.is_changed() && !resource.is_added() {
+            commands.queue(bevy_settings::SaveSettingsDeferred::default());
+        }
+    });
 }
 
 /// A viewport for the scene pane or for an inspector panel, which shows the scene through an
