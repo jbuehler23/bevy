@@ -18,7 +18,9 @@ use bevy_inspector::InspectorMode;
 use bevy_scene::prelude::*;
 use bevy_text::{FontSourceTemplate, FontWeight};
 use bevy_time::{Real, Time};
-use bevy_ui::{px, widget::Text, AlignItems, Display, FlexDirection, Node, UiRect};
+use bevy_ui::{
+    auto, px, widget::Text, AlignItems, Display, FlexDirection, JustifyContent, Node, UiRect,
+};
 
 use crate::rows::{BuiltSlots, EditorStatusSide, EditorStatusSlot};
 
@@ -36,8 +38,8 @@ const FRAME_RATE_INTERVAL: f32 = 0.5;
 #[derive(Component, Clone, Copy, Debug, Default)]
 pub struct EditorStatusBar;
 
-/// The status bar row: the items of [`EditorStatusItems`](crate::EditorStatusItems) on its left
-/// and right.
+/// The status bar row: the items of [`EditorStatusItems`](crate::EditorStatusItems) on its left, in
+/// its middle and on its right.
 pub(crate) fn status_bar() -> impl Scene {
     bsn! {
         EditorStatusBar
@@ -45,39 +47,46 @@ pub(crate) fn status_bar() -> impl Scene {
             flex_direction: FlexDirection::Row,
             align_items: AlignItems::Center,
             flex_shrink: 0.0,
-            min_height: size::ROW_HEIGHT,
+            height: size::ROW_HEIGHT,
             padding: UiRect::axes(px(8), px(0)),
             column_gap: px(16),
             border: UiRect::top(px(1)),
         }
         ThemeBackgroundColor(tokens::PANE_HEADER_BG)
         ThemeBorderColor(tokens::PANE_HEADER_BORDER)
-        InheritableThemeTextColor(tokens::TEXT_DIM)
+        InheritableThemeTextColor(tokens::TEXT_MAIN)
         InheritableFont {
             font: FontSourceTemplate::Families(fonts::SANS),
             font_size: size::SMALL_FONT,
             weight: FontWeight::NORMAL,
         }
         Children [
-            EditorStatusSlot(EditorStatusSide::Left)
-            BuiltSlots
-            ThemedText
+            @status_slot(EditorStatusSide::Left, JustifyContent::Start)
+            --
+            @status_slot(EditorStatusSide::Middle, JustifyContent::Center)
             Node {
-                flex_direction: FlexDirection::Row,
-                align_items: AlignItems::Center,
-                flex_grow: 1.0,
-                column_gap: px(16),
+                flex_grow: 0.0,
+                flex_basis: auto(),
             }
             --
-            EditorStatusSlot(EditorStatusSide::Right)
-            BuiltSlots
-            ThemedText
-            Node {
-                flex_direction: FlexDirection::Row,
-                align_items: AlignItems::Center,
-                column_gap: px(16),
-            }
+            @status_slot(EditorStatusSide::Right, JustifyContent::End)
         ]
+    }
+}
+
+fn status_slot(side: EditorStatusSide, justify_content: JustifyContent) -> impl Scene {
+    bsn! {
+        EditorStatusSlot(side)
+        BuiltSlots
+        ThemedText
+        Node {
+            flex_direction: FlexDirection::Row,
+            align_items: AlignItems::Center,
+            justify_content: {justify_content},
+            flex_grow: 1.0,
+            flex_basis: px(0),
+            column_gap: px(16),
+        }
     }
 }
 

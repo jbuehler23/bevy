@@ -268,12 +268,14 @@ impl EditorRows {
     }
 }
 
-/// The side of the status bar an [`EditorStatusItem`] sits on.
+/// The part of the status bar an [`EditorStatusItem`] sits in.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum EditorStatusSide {
     /// The left end.
     #[default]
     Left,
+    /// The middle.
+    Middle,
     /// The right end.
     Right,
 }
@@ -302,6 +304,11 @@ impl EditorStatusItem {
     /// An item on the left side.
     pub fn left<S: Scene>(order: i32, scene: impl Fn() -> S + Send + Sync + 'static) -> Self {
         Self::new(EditorStatusSide::Left, order, scene)
+    }
+
+    /// An item in the middle.
+    pub fn middle<S: Scene>(order: i32, scene: impl Fn() -> S + Send + Sync + 'static) -> Self {
+        Self::new(EditorStatusSide::Middle, order, scene)
     }
 
     /// An item on the right side.
@@ -741,6 +748,7 @@ impl core::fmt::Debug for EditorStatusItems {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("EditorStatusItems")
             .field("left", &self.keys(EditorStatusSide::Left))
+            .field("middle", &self.keys(EditorStatusSide::Middle))
             .field("right", &self.keys(EditorStatusSide::Right))
             .finish()
     }

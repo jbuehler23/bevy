@@ -2,25 +2,28 @@
 
 use bevy::{
     app::PropagateOver,
+    editor::{EditorShellAppExt, EditorStatusItem},
     feathers::{
         constants::{fonts, size},
         containers::subpane_body,
-        controls::FeathersScrollbar,
-        display::{label, label_dim},
+        controls::{ButtonVariant, FeathersButton, FeathersScrollbar},
+        display::{caption, label, label_dim},
+        font_styles::InheritableFont,
         theme::ThemeTextColor,
         tokens,
     },
     inspector::{
-        icons,
+        icons::{self, panel_icon},
+        operation_tooltip::{described_tooltip, TooltipParts},
         overlay::{InspectorPanel, InspectorPanelAppExt, InspectorPanelPlacement, InspectorPanels},
     },
     prelude::*,
     text::FontSourceTemplate,
-    ui_widgets::{ControlOrientation, DockEdge, ScrollArea},
+    ui_widgets::{popover::PopoverSide, Activate, ControlOrientation, DockEdge, ScrollArea},
 };
 
 use super::{build::Problem, Activity, ProjectTypes};
-use crate::scene::SceneFileProblems;
+use crate::{scene::SceneFileProblems, shell::show_panel};
 
 /// The key of the Problems panel.
 pub const PROBLEMS_PANEL: &str = "project.problems";
@@ -39,9 +42,89 @@ pub fn build(app: &mut App) {
         )
         .with_icon(icons::TRIANGLE_ALERT),
     )
+    .add_editor_status_item(PROBLEMS_PANEL, EditorStatusItem::right(0, problem_counts))
     .init_resource::<SceneFileProblems>()
     .init_resource::<GameProblem>()
-    .add_systems(Update, (open_panel, show_problems).chain());
+    .add_systems(Update, (open_panel, show_problems, show_counts).chain());
+}
+
+/// The number of errors or of warnings in the status bar.
+#[derive(Component, Clone, Copy, Default, PartialEq)]
+enum ProblemCount {
+    #[default]
+    Errors,
+    Warnings,
+}
+
+fn problem_counts() -> impl Scene {
+    bsn! {
+        @FeathersButton {
+            @variant: ButtonVariant::Plain,
+            @caption: bsn_list! {
+                @panel_icon(icons::CIRCLE_X)
+                --
+                @caption("0")
+                ProblemCount::Errors
+                Node {
+                    margin: UiRect::right(px(6)),
+                }
+                --
+                @panel_icon(icons::TRIANGLE_ALERT)
+                --
+                @caption("0")
+                ProblemCount::Warnings
+            },
+        }
+        Node {
+            height: size::ICON_BUTTON,
+            padding: UiRect::horizontal(px(4)),
+            column_gap: px(4),
+        }
+        InheritableFont {
+            font_size: size::SMALL_FONT,
+        }
+        @described_tooltip(PopoverSide::Top, |_, world| {
+            let [errors, warnings] = count_problems(
+                world.resource::<ProjectTypes>(),
+                world.resource::<SceneFileProblems>(),
+                world.resource::<GameProblem>(),
+            );
+            TooltipParts {
+                label: Some("Show Problems".into()),
+                description: Some(format!("Errors: {errors}, warnings: {warnings}")),
+                ..Default::default()
+            }
+        })
+        on(|_: On<Activate>, mut commands: Commands| {
+            commands.queue(|world: &mut World| show_panel(world, PROBLEMS_PANEL));
+        })
+    }
+}
+
+/// How many errors and warnings there are. A wrong entry of a scene that is open is a warning.
+fn count_problems(
+    types: &ProjectTypes,
+    scene: &SceneFileProblems,
+    game: &GameProblem,
+) -> [usize; 2] {
+    let errors = scene.files.len() + usize::from(game.0.is_some()) + types.problems.len();
+    [errors, scene.entries.len()]
+}
+
+fn show_counts(
+    types: Res<ProjectTypes>,
+    scene: Res<SceneFileProblems>,
+    game: Res<GameProblem>,
+    mut texts: Query<(&mut Text, &ProblemCount)>,
+) {
+    let [errors, warnings] = count_problems(&types, &scene, &game);
+    for (mut text, count) in &mut texts {
+        let shown = match count {
+            ProblemCount::Errors => errors,
+            ProblemCount::Warnings => warnings,
+        };
+        text.set_if_neq(Text(shown.to_string()));
+    }
 }
 
 /// The list in the panel, with the problems it shows.
@@ -200,5 +283,47 @@ mod tests {
             app.update();
         }
         assert_eq!(app.world().get::<Children>(list).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn the_counts_in_the_status_bar_open_the_panel() {
+        let mut app = App::new();
+        app.add_plugins((
+            TaskPoolPlugin::default(),
+            AssetPlugin::default(),
+            bevy::scene::ScenePlugin,
+        ))
+        .init_asset::<Font>()
+        .init_asset::<Image>()
+        .init_asset::<bevy::image::Svg>()
+        .init_resource::<InspectorPanels>();
+        build(&mut app);
+        app.init_resource::<ProjectTypes>();
+        let counts = app.world_mut().spawn_scene(problem_counts()).unwrap().id();
+        app.update();
+        let is_open = |app: &App| {
+            app.world()
+                .resource::<InspectorPanels>()
+                .is_open(PROBLEMS_PANEL)
+        };
+        assert!(!is_open(&app));
+        app.world_mut().trigger(Activate { entity: counts });
+        app.world_mut().flush();
+        assert!(is_open(&app));
+    }
+
+    #[test]
+    fn entries_of_a_scene_count_as_warnings_and_all_else_as_errors() {
+        let problem = || Problem::new("wrong", "");
+        let types = ProjectTypes {
+            problems: vec![problem()],
+            ..Default::default()
+        };
+        let scene = SceneFileProblems {
+            files: vec![(String::new(), problem())],
+            entries: vec![problem()],
+        };
+        let game = GameProblem(Some(problem()));
+        assert_eq!(count_problems(&types, &scene, &game), [3, 1]);
     }
 }

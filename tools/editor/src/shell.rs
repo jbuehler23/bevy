@@ -34,8 +34,12 @@ impl Plugin for ProjectShellPlugin {
             .init_resource::<VersionMismatch>()
             .add_editor_status_item("project.name", EditorStatusItem::left(-20, project_name))
             .add_editor_status_item(
+                "editor.bevy_version",
+                EditorStatusItem::middle(0, editor_version),
+            )
+            .add_editor_status_item(
                 "project.bevy_version",
-                EditorStatusItem::left(-10, version_status),
+                EditorStatusItem::middle(10, version_status),
             )
             .add_systems(Startup, remember_project)
             .add_systems(
@@ -95,6 +99,11 @@ fn project_name() -> impl Scene {
         @caption("")
         ProjectName
     }
+}
+
+fn editor_version() -> impl Scene {
+    let version = format!("Bevy {}", BevyVersion::of_editor().version);
+    bsn! { @caption(version) }
 }
 
 fn version_status() -> impl Scene {
@@ -281,7 +290,7 @@ fn show_version_status(
     mut texts: Query<(&mut Text, &mut Node), With<VersionStatus>>,
 ) {
     let (status, display) = match &mismatch.0 {
-        Some(version) => (format!("Other Bevy version: {version}"), Display::Flex),
+        Some(version) => (format!("The project uses {version}"), Display::Flex),
         None => (String::new(), Display::None),
     };
     for (mut text, mut node) in &mut texts {
