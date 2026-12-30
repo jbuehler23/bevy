@@ -95,6 +95,7 @@ impl Plugin for ProjectFilesPlugin {
         .init_resource::<FileTypes>()
         .init_resource::<FolderReader>()
         .init_resource::<panel::ShownFiles>()
+        .init_resource::<thumbnail::ThumbnailReads>()
         .register_operation::<OpenFile>()
         .register_operation::<PlaceFile>()
         .register_operation::<SetFilesView>()

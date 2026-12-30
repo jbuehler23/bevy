@@ -1,5 +1,6 @@
 use alloc::{
     borrow::ToOwned,
+    collections::VecDeque,
     format,
     string::{String, ToString},
     vec::Vec,
@@ -15,6 +16,8 @@ use bevy_platform::collections::HashMap;
 
 /// More files than this are not listed.
 const MOST_FILES: usize = 200_000;
+/// More folders than this are not read.
+pub(super) const MOST_FOLDERS: usize = 20_000;
 
 /// A file in the folder of [`ProjectFiles`](super::ProjectFiles).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -112,11 +115,11 @@ impl Listing {
     /// they are in are left out.
     pub fn read(root: &Path) -> Self {
         let mut listing = Self::default();
-        let mut count = 0;
+        let (mut files, mut folders) = (0, 0);
         let above = fs::canonicalize(root).into_iter().collect();
-        let mut waiting: Vec<(String, PathBuf, Vec<PathBuf>)> =
-            Vec::from([(String::new(), root.to_owned(), above)]);
-        while let Some((path, folder, above)) = waiting.pop() {
+        let mut waiting: VecDeque<(String, PathBuf, Vec<PathBuf>)> =
+            VecDeque::from([(String::new(), root.to_owned(), above)]);
+        while let Some((path, folder, above)) = waiting.pop_front() {
             let mut listed = ListedFolder {
                 path: path.clone(),
                 ..Default::default()
@@ -129,9 +132,8 @@ impl Listing {
                             path => format!("{path}/{}", entry.name),
                         };
                         if !entry.is_folder {
-                            count += 1;
-                            listing.is_cut_off |= count > MOST_FILES;
-                            if !listing.is_cut_off {
+                            files += 1;
+                            if files <= MOST_FILES {
                                 listed.files.push(ProjectFile::new(inside, entry.modified));
                             }
                             continue;
@@ -144,9 +146,10 @@ impl Listing {
                             }
                             above.push(real);
                         }
-                        listed.folders.push(inside.clone());
-                        if !listing.is_cut_off {
-                            waiting.push((inside, entry_folder, above));
+                        folders += 1;
+                        if folders < MOST_FOLDERS {
+                            listed.folders.push(inside.clone());
+                            waiting.push_back((inside, entry_folder, above));
                         }
                     }
                 }
@@ -156,6 +159,7 @@ impl Listing {
             listed.files.sort_by(|a, b| by_name(&a.path, &b.path));
             listing.folders.insert(path, listed);
         }
+        listing.is_cut_off = files > MOST_FILES || folders >= MOST_FOLDERS;
         listing
     }
 }

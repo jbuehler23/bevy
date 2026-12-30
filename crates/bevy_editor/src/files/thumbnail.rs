@@ -1,4 +1,4 @@
-use alloc::string::String;
+use alloc::{string::String, sync::Arc};
 use std::{fs, path::Path};
 
 use bevy_asset::{Assets, RenderAssetUsages};
@@ -15,6 +15,8 @@ use super::{FileTypes, ProjectFiles};
 const SIZE: u32 = 128;
 /// Files with more bytes get no thumbnail.
 const LARGEST_FILE: u64 = 64 * 1024 * 1024;
+/// Images with more pixels get no thumbnail.
+const MOST_PIXELS: u64 = 4096 * 4096;
 /// How many images are read at the same time.
 const MOST_READ: usize = 2;
 
@@ -34,6 +36,10 @@ pub(super) enum ThumbnailState {
     Reading(Task<Option<Image>>),
     Done,
 }
+
+/// The images that are read now. A task keeps a clone until it ends, also when its thumbnail is gone.
+#[derive(Resource, Default)]
+pub(super) struct ThumbnailReads(pub(super) Arc<()>);
 
 /// A scene with an [`ImageThumbnail`] that fills the node it is in. It is the preview of the built-in
 /// type for images.
@@ -66,16 +72,15 @@ pub(super) fn show_badges(
 pub(super) fn read_thumbnails(
     mut thumbnails: Query<(Entity, &ImageThumbnail, &mut ThumbnailState)>,
     files: Res<ProjectFiles>,
+    reads: Res<ThumbnailReads>,
     mut images: ResMut<Assets<Image>>,
     mut commands: Commands,
 ) {
-    let mut reading = 0;
     for (entity, _, mut state) in &mut thumbnails {
         let ThumbnailState::Reading(task) = state.bypass_change_detection() else {
             continue;
         };
         let Some(image) = check_ready(task) else {
-            reading += 1;
             continue;
         };
         *state = ThumbnailState::Done;
@@ -87,25 +92,33 @@ pub(super) fn read_thumbnails(
         }
     }
     for (_, thumbnail, mut state) in &mut thumbnails {
-        if reading >= MOST_READ {
+        if Arc::strong_count(&reads.0) > MOST_READ {
             break;
         }
         if matches!(*state, ThumbnailState::Waiting) {
-            reading += 1;
+            let read = reads.0.clone();
             let file = files.folder().join(&thumbnail.path);
-            let task = AsyncComputeTaskPool::get().spawn(async move { read_small(&file) });
+            let task = AsyncComputeTaskPool::get().spawn(async move {
+                let image = read_small(&file);
+                drop(read);
+                image
+            });
             *state = ThumbnailState::Reading(task);
         }
     }
 }
 
-fn read_small(file: &Path) -> Option<Image> {
+pub(super) fn read_small(file: &Path) -> Option<Image> {
     let extension = file.extension()?.to_str()?;
     let format = ImageFormat::from_extension(extension)?;
     if fs::metadata(file).ok()?.len() > LARGEST_FILE {
         return None;
     }
     let bytes = fs::read(file).ok()?;
+    let size = format.read_dimensions(&bytes).ok()?;
+    if u64::from(size.x) * u64::from(size.y) > MOST_PIXELS {
+        return None;
+    }
     let image = Image::from_buffer(
         &bytes,
         ImageType::Format(format),

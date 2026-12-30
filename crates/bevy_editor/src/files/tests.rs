@@ -861,6 +861,24 @@ fn a_folder_that_cannot_be_read_says_so() {
 }
 
 #[test]
+#[cfg(unix)]
+fn folders_that_link_to_each_other_are_not_read_without_end() {
+    let folder = TestFolder::new(&["rock.glb"]);
+    for own in 0..8 {
+        let own_folder = folder.0.join(format!("folder{own}"));
+        fs::create_dir(&own_folder).unwrap();
+        for other in (0..8).filter(|other| *other != own) {
+            let target = format!("../folder{other}");
+            std::os::unix::fs::symlink(target, own_folder.join(format!("to{other}"))).unwrap();
+        }
+    }
+    let listing = Listing::read(&folder.0);
+    assert!(listing.is_cut_off);
+    assert!(listing.open_folders(|_| true).len() <= listing::MOST_FOLDERS);
+    assert!(listing.file("rock.glb").is_some());
+}
+
+#[test]
 fn only_the_files_in_view_have_tiles() {
     let names = (0..3000).map(|number| format!("rock{number}.glb"));
     let names = names.collect::<Vec<_>>();
@@ -932,4 +950,52 @@ fn images_are_loaded_only_while_they_can_be_seen() {
 
     change_files(&mut app, |files| files.open_folder(""));
     wait_until(&mut app, |app| images(app) == before);
+}
+
+#[test]
+fn thumbnails_wait_for_images_that_are_still_read() {
+    let folder = TestFolder::new(&["images/notes.md"]);
+    let image = bevy_image::Image::default().try_into_dynamic().unwrap();
+    image.save(folder.0.join("images/small.png")).unwrap();
+    let mut app = files_app(&folder, |_| {});
+    let reads = app
+        .world()
+        .resource::<thumbnail::ThumbnailReads>()
+        .0
+        .clone();
+    let others = [reads.clone(), reads];
+    change_files(&mut app, |files| files.open_folder("images"));
+    let is_shown = |app: &mut App| {
+        let world = app.world_mut();
+        let mut shown = world.query::<(&ImageThumbnail, &bevy_ui::widget::ImageNode)>();
+        shown.iter(world).next().is_some()
+    };
+    for _ in 0..50 {
+        app.update();
+        thread::sleep(Duration::from_millis(2));
+    }
+    assert!(!is_shown(&mut app));
+    drop(others);
+    wait_until(&mut app, is_shown);
+}
+
+#[test]
+fn an_image_with_too_many_pixels_has_no_thumbnail() {
+    let folder = TestFolder::new(&[]);
+    for (width, is_shown) in [(4096, true), (4097, false)] {
+        let image = bevy_image::Image::new_fill(
+            bevy_render::render_resource::Extent3d {
+                width,
+                height: 4096,
+                depth_or_array_layers: 1,
+            },
+            bevy_render::render_resource::TextureDimension::D2,
+            &[90],
+            bevy_render::render_resource::TextureFormat::R8Unorm,
+            bevy_asset::RenderAssetUsages::MAIN_WORLD,
+        );
+        let file = folder.0.join(format!("{width}.png"));
+        image.try_into_dynamic().unwrap().save(&file).unwrap();
+        assert_eq!(thumbnail::read_small(&file).is_some(), is_shown);
+    }
 }
