@@ -8,7 +8,7 @@ fn is_unsaved(world: &World, scene: Entity) -> bool {
     world.get::<SceneHistory>(scene).unwrap().is_unsaved()
 }
 
-fn open(app: &mut App, name: &str, text: &str) -> Entity {
+pub(super) fn open(app: &mut App, name: &str, text: &str) -> Entity {
     let world = app.world_mut();
     let scene = open_scene(world, text).unwrap();
     let document = EditorDocument::new(name).with_save(is_unsaved, |_, _| DocumentSave::Failed);
@@ -17,7 +17,7 @@ fn open(app: &mut App, name: &str, text: &str) -> Entity {
     scene
 }
 
-fn show(app: &mut App, scene: Entity) {
+pub(super) fn show(app: &mut App, scene: Entity) {
     assert!(activate_document(app.world_mut(), scene));
     app.update();
     app.update();

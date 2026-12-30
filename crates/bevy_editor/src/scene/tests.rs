@@ -31,6 +31,7 @@ mod held;
 mod light;
 mod operations;
 mod replies;
+mod settings;
 mod several;
 
 #[derive(Component, Reflect, Default, Clone, PartialEq, Debug)]
@@ -55,7 +56,7 @@ Children [
 
 fn scene_app() -> (App, Entity, Entity) {
     let mut app = app_with(|app| {
-        app.add_plugins(EditorScenePlugin)
+        app.add_plugins((EditorScenePlugin, bevy_light::SceneRenderSettingsPlugin))
             .add_systems(AfterDrag, write_dragged_transforms)
             .register_type::<Name>()
             .register_type::<Children>()

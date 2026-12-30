@@ -39,7 +39,7 @@ use bevy_asset::{Assets, Handle};
 use bevy_camera::Projection;
 use bevy_camera::{
     visibility::{RenderLayers, Visibility},
-    Camera, Camera2d, Camera3d, ImageRenderTarget, RenderTarget,
+    Camera, Camera2d, Camera3d, ClearColor, ClearColorConfig, ImageRenderTarget, RenderTarget,
 };
 use bevy_camera_controller::pan_orbit_camera::{
     prelude::{MinimalPanOrbitCameraPlugin, PanOrbitCamera},
@@ -711,6 +711,7 @@ fn sync_ui_camera(
                 Camera2d,
                 Camera {
                     order: UI_ORDER,
+                    clear_color: ClearColorConfig::Custom(ClearColor::default().0),
                     ..Default::default()
                 },
                 RenderLayers::none(),
