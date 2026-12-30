@@ -24,7 +24,7 @@ type AnyLight = Or<(
 
 pub(super) fn light_unlit_scene(
     scenes: Query<(), With<PreviewScene>>,
-    lights: Query<(), (AnyLight, Without<ViewportLight>)>,
+    lights: Query<(), (AnyLight, Without<InspectorUi>)>,
     cameras: Query<(Entity, &LightLayer)>,
     carried: Query<(Entity, &ChildOf), With<ViewportLight>>,
     mut commands: Commands,
