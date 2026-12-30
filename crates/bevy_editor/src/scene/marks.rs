@@ -10,7 +10,7 @@ use bevy_app::{App, PostUpdate};
 use bevy_camera::visibility::{InheritedVisibility, Visibility, VisibilitySystems};
 use bevy_ecs::{entity::EntityHashSet, prelude::*};
 use bevy_inspector::{
-    entity_tree::{HiddenEdit, ENTITY_CONTEXT_MENU},
+    entity_tree::{HiddenEdit, HideInViewLabel, ENTITY_CONTEXT_MENU},
     is_marked, InspectorHidden, InspectorLocked,
 };
 use bevy_operations::{
@@ -32,6 +32,9 @@ use crate::{EditorMenuAppExt, EditorMenuEntry, EditorPlugin, ScenePaneMenus};
 
 pub(super) fn add_marks(app: &mut App) {
     app.init_resource::<HiddenPreviews>()
+        .insert_resource(HideInViewLabel(
+            "Hide in the view. This is not saved in the scene".into(),
+        ))
         .add_observer(mark_hidden)
         .add_systems(
             PostUpdate,
@@ -193,7 +196,7 @@ impl SceneMarks {
     }
 }
 
-fn with_ancestors(world: &World, entity: Entity) -> impl Iterator<Item = Entity> + '_ {
+pub(super) fn with_ancestors(world: &World, entity: Entity) -> impl Iterator<Item = Entity> + '_ {
     core::iter::successors(Some(entity), |entity| {
         world.get::<ChildOf>(*entity).map(ChildOf::parent)
     })
