@@ -570,6 +570,8 @@ fn a_saved_scene_is_read_from_its_file() {
     assert!(editor.line("room.bsn =").unwrap().contains("3.5"));
 }
 
+const NO_FEATURES: &str = "[package]\nname = \"bevy\"\nversion = \"0.1.0\"\nedition = \"2024\"\n";
+
 #[test]
 fn a_library_that_a_build_script_made_is_found() {
     let mut editor = editor_with("end", |folder| {
@@ -679,6 +681,27 @@ fn the_program_can_be_built_again_while_it_runs() {
     editor.wait_for(PlayState::Stopped);
     editor.play();
     editor.wait_for_text("version 2");
+}
+
+#[test]
+fn play_works_right_after_a_build_was_stopped() {
+    let mut editor = editor_with("end", |folder| {
+        folder.write("bevy/Cargo.toml", NO_FEATURES).write(
+            "game/build.rs",
+            "fn main() { std::thread::sleep(std::time::Duration::from_secs(3)); }",
+        );
+    });
+    editor.play();
+    let started = Instant::now();
+    while started.elapsed() < Duration::from_millis(1500) {
+        editor.app.update();
+        thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(editor.state(), PlayState::Building);
+    editor.stop();
+    editor.play();
+    editor.wait_for(PlayState::Stopped);
+    assert!(editor.line("version 1").is_some());
 }
 
 #[test]

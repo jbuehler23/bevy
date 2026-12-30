@@ -64,6 +64,8 @@ struct Requests {
     program: AtomicBool,
     /// Whether the running build is only for playing.
     is_only_for_playing: AtomicBool,
+    /// Whether that build was ended.
+    is_canceled: AtomicBool,
 }
 
 /// Runs the worker thread. Dropping it ends the running build and the thread.
@@ -112,6 +114,7 @@ impl Worker {
     pub fn cancel_program(&self) {
         self.requests.program.store(false, Ordering::Relaxed);
         if self.requests.is_only_for_playing.load(Ordering::Relaxed) {
+            self.requests.is_canceled.store(true, Ordering::Relaxed);
             self.processes.end_running();
         }
     }
@@ -239,14 +242,16 @@ impl Building<'_> {
             return None;
         }
         let requests = self.requests;
+        requests.is_canceled.store(false, Ordering::Relaxed);
         requests.is_only_for_playing.store(true, Ordering::Relaxed);
         let progress = |finished, total| self.report(Report::Progress(finished, total));
         let result = build_plain(self.project, self.processes, progress);
         requests.is_only_for_playing.store(false, Ordering::Relaxed);
         self.watch(result.packages);
         let is_awaited = requests.program.load(Ordering::Relaxed);
+        let is_canceled = requests.is_canceled.load(Ordering::Relaxed);
         match result.built {
-            Err(problems) if is_awaited => {
+            Err(problems) if is_awaited && !is_canceled => {
                 self.report(Report::Failed(problems));
                 self.report_no_program();
                 None
