@@ -5,7 +5,7 @@ use bevy_ecs::{
     change_detection::{DetectChanges, Ref, Tick},
     component::Component,
     entity::Entity,
-    hierarchy::Children,
+    hierarchy::{ChildOf, Children},
     lifecycle::RemovedComponents,
     observer::On,
     query::With,
@@ -15,8 +15,10 @@ use bevy_ecs::{
 };
 use bevy_log::warn;
 use bevy_scene::{prelude::*, CommandsSceneExt, WorldSceneExt};
-use bevy_ui::{prelude::AccessibleLabel, UiSystems, UiTargetCamera};
-use bevy_ui_widgets::{popover::PopoverArrow, HideTooltip, ShowTooltip, Tooltip, TooltipPopup};
+use bevy_ui::{prelude::AccessibleLabel, GlobalZIndex, UiLayer, UiSystems, UiTargetCamera};
+use bevy_ui_widgets::{
+    popover::PopoverArrow, HideTooltip, ShowTooltip, Tooltip, TooltipPopup, TOOLTIP_Z_INDEX,
+};
 
 use crate::{controls::FeathersTooltip, display::caption};
 
@@ -91,6 +93,16 @@ fn spawn_feathers_tooltip(
     if let Some(camera) = show.camera {
         popup.insert(UiTargetCamera(camera));
     }
+    let above = |entity: &Entity| world.get::<ChildOf>(*entity).map(ChildOf::parent);
+    let mut layer = None;
+    let mut z_index = TOOLTIP_Z_INDEX;
+    for entity in core::iter::successors(Some(owner), above) {
+        layer = layer.or(world.get::<UiLayer>(entity).copied());
+        if let Some(z) = world.get::<GlobalZIndex>(entity) {
+            z_index = z_index.max(z.0.saturating_add(1));
+        }
+    }
+    popup.insert((layer.unwrap_or_default(), GlobalZIndex(z_index)));
 }
 
 fn despawn_feathers_tooltip(
@@ -424,6 +436,30 @@ mod tests {
             .id();
         show(&mut app, owner);
         assert_eq!(shown_texts(&mut app), vec!["Save".to_string()]);
+    }
+
+    #[test]
+    fn a_popup_is_drawn_above_the_layer_that_its_owner_is_in() {
+        let mut app = app();
+        let window = app
+            .world_mut()
+            .spawn((UiLayer::DEV_TOOLS, GlobalZIndex(5000)))
+            .id();
+        let owner = app
+            .world_mut()
+            .spawn((Tooltip::new("Save"), ChildOf(window)))
+            .id();
+        show(&mut app, owner);
+        let shown = popup(&mut app);
+        assert_eq!(app.world().get(shown), Some(&UiLayer::DEV_TOOLS));
+        assert_eq!(app.world().get(shown), Some(&GlobalZIndex(5001)));
+
+        let owner = app.world_mut().spawn(Tooltip::new("Load")).id();
+        show(&mut app, owner);
+        let shown = popup(&mut app);
+        assert_eq!(app.world().get(shown), Some(&UiLayer::DEFAULT));
+        let z_index = GlobalZIndex(TOOLTIP_Z_INDEX);
+        assert_eq!(app.world().get(shown), Some(&z_index));
     }
 
     #[test]
