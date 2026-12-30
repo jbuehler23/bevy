@@ -18,7 +18,9 @@ use bevy_ui::{px, Node};
 use bevy_ui_widgets::{Activate, RequestClose};
 
 use super::{
-    activate_document, is_document_unsaved, recovery::discard_changes, tabs::tab_name,
+    activate_document, is_document_unsaved,
+    recovery::{discard_changes, document_saved},
+    tabs::tab_name,
     DocumentSave, EditorDocument, EditorDocuments,
 };
 use crate::{cancel_with, is_unattended, write_handle_drag, Unattended};
@@ -145,6 +147,7 @@ pub(crate) fn leave_or_discard(
 ) -> OperationOutcome {
     if *args.required::<bool>("discard") {
         cancel_leaving(world);
+        write_handle_drag(world);
         discard_changes(world, &documents);
         then(world);
         return OperationOutcome::Finished;
@@ -194,7 +197,7 @@ fn continue_saving(world: &mut World) -> bool {
             continue;
         };
         match (open.save)(world, document) {
-            DocumentSave::Saved => {}
+            DocumentSave::Saved => document_saved(world, document),
             DocumentSave::Failed => is_saved = false,
             DocumentSave::Asking(dialog) => {
                 activate_document(world, document);

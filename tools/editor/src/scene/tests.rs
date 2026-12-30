@@ -156,6 +156,11 @@ fn scene(app: &mut App) -> Option<Entity> {
 }
 
 fn move_to(app: &mut App, x: f32) {
+    write_position(app, x);
+    update(app);
+}
+
+fn write_position(app: &mut App, x: f32) {
     let scene = scene(app).unwrap();
     edit_scene(app.world_mut(), scene, SceneEdit::new("Move"), |world| {
         edit_component(world, scene, TypeId::of::<Transform>(), |value| {
@@ -163,7 +168,6 @@ fn move_to(app: &mut App, x: f32) {
         })
     })
     .unwrap();
-    update(app);
 }
 
 fn undo(app: &mut App) {
@@ -1031,6 +1035,27 @@ fn unsaved_changes_of_a_scene_survive_a_crash() {
     undo(&mut app);
     assert_eq!(current_text(&app, room), ROOM);
     assert!(!is_unsaved(&app, room));
+    update(&mut app);
+    assert_eq!(copies(&folder), [copy]);
+    drop(app);
+
+    let mut app = copying_app(&folder);
+    open(&mut app, "room.bsn");
+    press(&mut app, "Restore");
+    let room = scene(&mut app).unwrap();
+    assert_eq!(current_text(&app, room), changed);
+}
+
+#[test]
+fn a_move_right_before_a_discarding_quit_leaves_no_copy() {
+    let folder = project_folder();
+    let mut app = copying_app(&folder);
+    app.register_operation::<Quit>();
+    open(&mut app, "room.bsn");
+    write_position(&mut app, 2.5);
+    let discard = OperationArgs::new().with("discard", true);
+    app.world_mut().run_operation_with::<Quit>(discard).unwrap();
+    app.update();
     assert_eq!(copies(&folder).len(), 0);
 }
 

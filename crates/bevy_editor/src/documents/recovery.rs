@@ -200,8 +200,10 @@ struct OpenDocument {
     not_before: Option<Instant>,
     file: Option<PathBuf>,
     writing: Option<Task<Result<(), String>>>,
-    /// The copies it was restored from. They stay until it has its own.
+    /// The copies it was restored from. They stay until it is saved or its changes are discarded.
     restored: Vec<PathBuf>,
+    /// The version that is the same as the last of those copies.
+    restored_version: Option<u64>,
     /// Whether the user did not want its changes saved.
     is_discarded: bool,
 }
@@ -217,6 +219,7 @@ impl OpenDocument {
             file: None,
             writing: None,
             restored: Vec::new(),
+            restored_version: None,
             is_discarded: false,
         }
     }
@@ -230,6 +233,21 @@ impl OpenDocument {
             })
     }
 
+    /// Whether a file has its changes, or those from a moment ago.
+    fn has_copy(&self) -> bool {
+        self.file.is_some() || self.restored_version == Some(self.version)
+    }
+
+    /// Notes that `file` was opened as the changes of the document, which now has `version`.
+    fn restored_from(&mut self, file: PathBuf, version: u64) {
+        self.restored.push(file);
+        if self.file.is_none() {
+            self.version = version;
+            self.restored_version = Some(version);
+            self.waiting = None;
+        }
+    }
+
     /// Removes its own copy.
     fn remove_file(&mut self) {
         if let Some(writing) = self.writing.take() {
@@ -241,14 +259,9 @@ impl OpenDocument {
     }
 
     /// Removes its own copy and those it was restored from.
-    fn remove_all(&mut self) -> bool {
-        let is_empty = self.file.is_none() && self.restored.is_empty() && self.writing.is_none();
+    fn remove_all(&mut self) {
         self.remove_file();
-        self.remove_restored();
-        !is_empty
-    }
-
-    fn remove_restored(&mut self) {
+        self.restored_version = None;
         for file in self.restored.drain(..) {
             remove(&file);
         }
@@ -260,7 +273,6 @@ impl OpenDocument {
         match result {
             Ok(()) => {
                 self.not_before = None;
-                self.remove_restored();
                 None
             }
             Err(reason) => {
@@ -333,20 +345,51 @@ fn add_document(
 
 fn remove_document(remove: On<Remove<EditorDocument>>, mut recovery: ResMut<Recovery>) {
     if let Some(mut document) = recovery.documents.remove(&remove.entity) {
-        document.remove_all();
+        document.remove_file();
+        if document.is_discarded {
+            document.remove_all();
+        }
+        recovery.left += document.restored.len();
         recovery.remove_empty_runs();
     }
 }
 
-/// Notes that the user does not want the changes of `documents` saved.
+/// Notes that the user does not want the unsaved changes of `documents` saved.
 pub(super) fn discard_changes(world: &mut World, documents: &[Entity]) {
-    let Some(mut recovery) = world.get_resource_mut::<Recovery>() else {
+    if !world.contains_resource::<Recovery>() {
         return;
-    };
-    for document in documents {
-        if let Some(document) = recovery.documents.get_mut(document) {
-            document.is_discarded = true;
+    }
+    world.resource_scope(|world, mut recovery: Mut<Recovery>| {
+        let Recovery {
+            kinds,
+            documents: all,
+            ..
+        } = &mut *recovery;
+        for document in documents {
+            if let Some(open) = all.get_mut(document)
+                && is_document_unsaved(world, *document)
+            {
+                open.is_discarded = true;
+                if let Some(kind) = kinds.get(open.kind) {
+                    open.version = (kind.version)(world, *document);
+                }
+            }
         }
+    });
+}
+
+/// Removes the recovery copies of `document`, which was saved.
+///
+/// A document that is saved by its [`EditorDocument::with_save`] needs this only if that function returns
+/// [`DocumentSave::Asking`](super::DocumentSave::Asking).
+pub fn document_saved(world: &mut World, document: Entity) {
+    if !world.contains_resource::<Recovery>() || is_document_unsaved(world, document) {
+        return;
+    }
+    let mut recovery = world.resource_mut::<Recovery>();
+    if let Some(open) = recovery.documents.get_mut(&document) {
+        open.remove_all();
+        recovery.remove_empty_runs();
     }
 }
 
@@ -429,16 +472,14 @@ fn update_copies(world: &mut World) {
             }
             if !is_document_unsaved(world, document) {
                 open.waiting = None;
-                if open.remove_all() {
-                    recovery.remove_empty_runs();
-                }
+                open.remove_file();
                 continue;
             }
             if !settings.enabled {
                 open.remove_file();
                 continue;
             }
-            if open.file.is_none() {
+            if !open.has_copy() {
                 open.waiting.get_or_insert(now);
             }
             if open.is_due(now, interval)
@@ -447,9 +488,6 @@ fn update_copies(world: &mut World) {
             {
                 problem = open.finish(Err(reason), now + interval).or(problem);
             }
-        }
-        if is_written {
-            recovery.remove_empty_runs();
         }
         (problem, is_written)
     });
@@ -485,14 +523,18 @@ fn finish_copies(world: &mut World, mut exits: Local<MessageCursor<AppExit>>) {
             let Some(open) = recovery.documents.get_mut(&document) else {
                 continue;
             };
-            if open.is_discarded || !is_document_unsaved(world, document) {
+            if open.is_discarded {
                 open.remove_all();
+                continue;
+            }
+            if !is_document_unsaved(world, document) {
+                open.remove_file();
                 continue;
             }
             if let Some(writing) = open.writing.take() {
                 open.finish(block_on(writing), Instant::now());
             }
-            if !is_enabled || (open.waiting.is_none() && open.file.is_some()) {
+            if !is_enabled || (open.waiting.is_none() && open.has_copy()) {
                 continue;
             }
             let written = recovery.write(world, document);
@@ -573,7 +615,7 @@ fn find_copy(world: &mut World, id: &str) -> Result<StoredCopy, String> {
 }
 
 /// Opens the copy `id` as unsaved changes of its document, which is opened if it is not yet, and returns
-/// the document. The copy goes away once the document is saved, or has a new copy.
+/// the document. The copy goes away once the document is saved or its unsaved changes are discarded.
 pub fn restore_recovery_copy(world: &mut World, id: &str) -> Result<Entity, String> {
     let found = find_copy(world, id)?;
     let text = found.text().map_err(|error| error.to_string())?;
@@ -583,10 +625,11 @@ pub fn restore_recovery_copy(world: &mut World, id: &str) -> Result<Entity, Stri
     };
     let document = (kind.restore)(world, &found.copy, &text)?;
     world.flush();
+    let version = (kind.version)(world, document);
     let mut recovery = world.resource_mut::<Recovery>();
     recovery.left -= 1;
     if let Some(open) = recovery.documents.get_mut(&document) {
-        open.restored.push(found.file);
+        open.restored_from(found.file, version);
     }
     question::close_question(world, id);
     activate_document(world, document);

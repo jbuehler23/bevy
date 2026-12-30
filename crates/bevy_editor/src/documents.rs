@@ -11,10 +11,10 @@ mod tests;
 pub use leave::{cancel_leaving, leave_all_documents, leave_documents, open_editor_dialog};
 pub use operations::{CloseDocument, SaveAllDocuments, SaveDocument, ShowDocument};
 pub use recovery::{
-    discard_recovery_copy, recovery_copies, restore_recovery_copy, DiscardRecoveryCopy,
-    DocumentRecovery, ListRecoveryCopies, RecoveryAppExt, RecoveryBase, RecoveryContent,
-    RecoveryCopy, RecoveryFolder, RecoveryProblem, RecoveryProblemText, RecoverySettings,
-    RestoreRecoveryCopy, ToggleRecoveryCopies,
+    discard_recovery_copy, document_saved, recovery_copies, restore_recovery_copy,
+    DiscardRecoveryCopy, DocumentRecovery, ListRecoveryCopies, RecoveryAppExt, RecoveryBase,
+    RecoveryContent, RecoveryCopy, RecoveryFolder, RecoveryProblem, RecoveryProblemText,
+    RecoverySettings, RestoreRecoveryCopy, ToggleRecoveryCopies,
 };
 pub use tabs::{DocumentTab, EditorDocumentTabs};
 

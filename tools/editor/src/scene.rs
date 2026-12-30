@@ -2,7 +2,8 @@
 
 use bevy::{
     editor::{
-        activate_document, cancel_with, is_document_unsaved, is_unattended, open_editor_dialog,
+        activate_document, cancel_with, document_saved, is_document_unsaved, is_unattended,
+        open_editor_dialog,
         scene_document::{
             mark_scene_saved, open_scene, scene_bsn, scene_root, scene_text, spawn_scene_text,
             OpenSceneError, SceneDocument, SceneHistory, SceneNode, SceneProblems,
@@ -509,6 +510,7 @@ fn write_scene(world: &mut World, scene: Entity, path: &str) -> Result<(), Probl
         change: None,
     };
     world.entity_mut(scene).insert(file);
+    document_saved(world, scene);
     Ok(())
 }
 

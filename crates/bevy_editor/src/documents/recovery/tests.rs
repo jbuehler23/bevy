@@ -190,6 +190,15 @@ fn crashed(text: &str) -> Folder {
     folder
 }
 
+/// An editor in which the copy in the draft `a` was restored.
+fn restored(folder: &Folder) -> (App, Entity) {
+    let mut app = editor(folder, &[("a", "old")]);
+    let draft = open_draft(&mut app, "a");
+    answer(&mut app, "Restore");
+    settle(&mut app);
+    (app, draft)
+}
+
 #[test]
 fn a_pause_or_the_interval_ends_the_wait_for_a_copy() {
     let start = Instant::now();
@@ -303,19 +312,86 @@ fn the_changes_of_a_crashed_editor_can_be_restored() {
 }
 
 #[test]
-fn a_restored_copy_stays_until_there_is_a_new_one() {
+fn a_restored_copy_stays_until_the_document_is_saved() {
     let folder = crashed("new");
-    let mut app = editor(&folder, &[("a", "old")]);
-    app.insert_resource(RecoverySettings::default());
-    open_draft(&mut app, "a");
-    answer(&mut app, "Restore");
-    settle(&mut app);
+    let (mut app, draft) = restored(&folder);
     assert_eq!(folder.copies(), 1);
     assert_eq!(recovery_copies(app.world_mut()), []);
+    write(&mut app, draft, "newer");
+    assert_eq!(folder.copies(), 2);
     drop(app);
 
-    let mut app = editor(&folder, &[("a", "old")]);
+    let (mut app, _) = restored(&folder);
     assert_eq!(recovery_copies(app.world_mut()).len(), 1);
+    app.world_mut().run_operation::<SaveDocument>().unwrap();
+    assert_eq!(folder.copies(), 1);
+}
+
+#[test]
+fn undo_after_restoring_keeps_the_copy() {
+    let folder = crashed("new");
+    let (mut app, draft) = restored(&folder);
+    write(&mut app, draft, "newer");
+    write(&mut app, draft, "old");
+    assert!(!is_document_unsaved(app.world(), draft));
+    assert_eq!(folder.copies(), 1);
+    drop(app);
+
+    let (mut app, draft) = restored(&folder);
+    write(&mut app, draft, "old");
+    app.world_mut().run_operation::<CloseDocument>().unwrap();
+    update(&mut app);
+    assert!(app.world().get_entity(draft).is_err());
+    assert_eq!(folder.copies(), 1);
+    assert_eq!(recovery_copies(app.world_mut()).len(), 1);
+    drop(app);
+
+    let (mut app, draft) = restored(&folder);
+    write(&mut app, draft, "old");
+    app.world_mut().run_operation::<Quit>().unwrap();
+    app.update();
+    assert!(exits(&app));
+    drop(app);
+    assert_eq!(folder.copies(), 1);
+
+    let (mut app, draft) = restored(&folder);
+    write(&mut app, draft, "old");
+    app.world_mut().run_operation::<SaveDocument>().unwrap();
+    assert_eq!((folder.copies(), folder.runs()), (0, 0));
+}
+
+#[test]
+fn discarding_restored_changes_removes_the_copy() {
+    let folder = crashed("new");
+    let (mut app, _) = restored(&folder);
+    app.world_mut().run_operation::<CloseDocument>().unwrap();
+    update(&mut app);
+    assert_eq!(folder.copies(), 1);
+    let world = app.world_mut();
+    let mut dialogs = world.query_filtered::<Entity, With<bevy_ui_widgets::ModalDialog>>();
+    let dialog = dialogs.single(world).unwrap();
+    press(&mut app, dialog, "Don't Save");
+    assert_eq!((folder.copies(), folder.runs()), (0, 0));
+
+    let folder = crashed("new");
+    let (mut app, _) = restored(&folder);
+    let discard = OperationArgs::new().with("discard", true);
+    app.world_mut().run_operation_with::<Quit>(discard).unwrap();
+    app.update();
+    assert_eq!((folder.copies(), folder.runs()), (0, 0));
+}
+
+#[test]
+fn a_change_right_before_a_discarding_quit_leaves_no_copy() {
+    let folder = Folder::new();
+    let mut app = editor(&folder, &[("a", "old")]);
+    let draft = open_draft(&mut app, "a");
+    app.world_mut().get_mut::<Draft>(draft).unwrap().text = "new".into();
+    let discard = OperationArgs::new().with("discard", true);
+    app.world_mut().run_operation_with::<Quit>(discard).unwrap();
+    app.update();
+    assert!(exits(&app));
+    assert_eq!(folder.copies(), 0);
 }
 
 #[test]
