@@ -7,7 +7,10 @@ use bevy_asset::{
 };
 use bevy_ecs::{
     resource::Resource,
-    schedule::{common_conditions::run_once, IntoScheduleConfigs},
+    schedule::{
+        common_conditions::{resource_exists, run_once},
+        IntoScheduleConfigs,
+    },
     system::{Local, Res},
     world::World,
 };
@@ -18,14 +21,15 @@ use tracing::error;
 pub const LAUNCH_SCENE_VAR: &str = "BEVY_LAUNCH_SCENE";
 
 /// The environment variable that names a folder in which [`LaunchScenePlugin`] lets the app look for each
-/// asset before the default asset source.
+/// asset before the default asset source. An app that processes its assets while it runs does not use it.
 pub const ASSET_OVERLAY_VAR: &str = "BEVY_ASSET_OVERLAY";
 
 /// Starts an app with the scene in [`LAUNCH_SCENE_VAR`] and the files in [`ASSET_OVERLAY_VAR`]. Without
 /// these variables the plugin does nothing.
 ///
-/// The app finds the scene in the [`LaunchScene`] resource and can spawn it where and when it wants. If it
-/// does not take the scene in its first update, the plugin spawns it at the end of that update.
+/// The app finds the scene in the [`LaunchScene`] resource and can spawn it where it wants. If it neither
+/// takes nor [keeps](LaunchScene::keep) the scene in its first update, the plugin spawns it at the end of
+/// that update.
 ///
 /// `DefaultPlugins` and `MinimalPlugins` contain this plugin with the `launch_scene` feature of `bevy`. It
 /// has to be added before `AssetPlugin`.
@@ -44,16 +48,27 @@ pub struct LaunchScenePlugin;
 ///     commands.queue_spawn_scene(level);
 /// }
 /// ```
+///
+/// This works in `Startup` and in `OnEnter` of the first state. An app that spawns its level in a later
+/// state, such as after a menu, calls [`keep`](Self::keep) in `Startup` and takes the scene in `OnEnter`
+/// of that state.
 #[derive(Resource, Clone, Debug, PartialEq, Eq)]
 pub struct LaunchScene {
     path: AssetPath<'static>,
     is_taken: bool,
+    is_kept: bool,
 }
 
 impl LaunchScene {
     /// The path of the scene, also after it was taken.
     pub fn path(&self) -> &AssetPath<'static> {
         &self.path
+    }
+
+    /// Leaves the scene to the app, which can [`take`](Self::take) it at any later time. The plugin does
+    /// not spawn it then.
+    pub fn keep(&mut self) {
+        self.is_kept = true;
     }
 
     /// Returns the scene the first time this is called. The plugin does not spawn it then.
@@ -98,10 +113,17 @@ fn add_launch_scene(app: &mut App, path: &str) {
             app.insert_resource(LaunchScene {
                 path: path.into_owned(),
                 is_taken: false,
+                is_kept: false,
             })
             .add_systems(
                 Last,
-                (spawn_launch_scene.run_if(run_once), report_failure).chain(),
+                (
+                    spawn_launch_scene
+                        .run_if(run_once)
+                        .run_if(resource_exists::<LaunchScene>),
+                    report_failure.run_if(resource_exists::<LaunchScene>),
+                )
+                    .chain(),
             );
         }
         Err(error) => error!("{LAUNCH_SCENE_VAR} is not an asset path: {error}"),
@@ -110,6 +132,9 @@ fn add_launch_scene(app: &mut App, path: &str) {
 
 fn spawn_launch_scene(world: &mut World) {
     let mut launch = world.resource_mut::<LaunchScene>();
+    if launch.is_kept {
+        return;
+    }
     let Some(scene) = launch.take() else {
         return;
     };
@@ -298,5 +323,30 @@ mod tests {
             let failure = failure(&app);
             assert!(failure.contains(error), "{failure}");
         }
+    }
+
+    #[test]
+    fn a_kept_scene_is_spawned_when_the_app_takes_it() {
+        let folder = Folder::new("kept", &[("assets/room.bsn", "Glow(1)")]);
+        let mut app = launch_app(&folder, "room.bsn");
+        app.add_systems(Startup, |mut launch: ResMut<LaunchScene>| launch.keep());
+        update(&mut app);
+        assert!(glows(&mut app).is_empty());
+        let world = app.world_mut();
+        let scene = world.resource_mut::<LaunchScene>().take().unwrap();
+        world.queue_spawn_scene(scene);
+        update(&mut app);
+        assert_eq!(glows(&mut app), [1]);
+    }
+
+    #[test]
+    fn an_app_can_remove_the_launch_scene() {
+        let folder = Folder::new("removed", &[("assets/room.bsn", "Glow(1)")]);
+        let mut app = launch_app(&folder, "room.bsn");
+        app.add_systems(Startup, |mut commands: Commands| {
+            commands.remove_resource::<LaunchScene>();
+        });
+        update(&mut app);
+        assert!(glows(&mut app).is_empty());
     }
 }
