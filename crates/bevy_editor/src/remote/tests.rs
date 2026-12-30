@@ -28,7 +28,9 @@ use bevy_gizmos::transform_gizmo::TransformGizmoAxis;
 use bevy_image::Image;
 use bevy_input::keyboard::{Key, KeyCode};
 use bevy_input_focus::InputFocus;
+use bevy_math::{Vec2, Vec3};
 use bevy_operations::prelude::*;
+use bevy_picking::pointer::{PointerAction, PointerButton};
 use bevy_reflect::prelude::*;
 use bevy_render::{
     render_resource::{Extent3d, TextureDimension, TextureFormat},
@@ -49,10 +51,11 @@ use super::{
 use crate::{
     activate_document,
     files::tests::TestFolder,
-    scene::{active_scene, write_dragged_transforms},
+    scene::{active_scene, select_entities, selected_entities, write_dragged_transforms},
     tests::key_on_focus,
     viewport::tests::{
-        app_of, hold_handles, release_handles, select, selected, viewport_camera, AfterDrag,
+        app_of, hold_handles, point, release_handles, select, selected, selection::screen,
+        viewport_camera, AfterDrag, MOVE,
     },
     DocumentSave, EditorDocument, EditorScenePlugin, ProjectFilesPlugin, RenameEntity,
 };
@@ -937,6 +940,56 @@ fn a_picture_that_cannot_be_taken_is_an_error() {
 }
 
 #[test]
+fn nothing_runs_while_the_handles_are_dragged() {
+    let mut editor = editor();
+    let hall = open(&mut editor.app, "#Hall\n", "hall.bsn");
+    activate_document(editor.app.world_mut(), editor.room);
+    let shelf = editor.find("/Shelf").parse::<Entity>().unwrap();
+    select(&mut editor.app, shelf);
+    let handle = screen(&mut editor.app, Vec3::Y * 0.4);
+    let button = PointerButton::Primary;
+    let drag_to = |editor: &mut Editor, up: f32, action: PointerAction| {
+        point(&mut editor.app, handle - Vec2::new(0.0, up), action);
+    };
+    drag_to(&mut editor, 0.0, MOVE);
+    editor.app.update();
+    drag_to(&mut editor, 0.0, PointerAction::Press(button));
+    drag_to(&mut editor, 30.0, MOVE);
+    let status = editor.call("editor.status", json!({})).unwrap();
+    assert_eq!(status["dragging"], true);
+    let dragged = editor.text();
+
+    let add = json!({ "operation": "scene.entity.add", "parameters": { "scene": "#Table" } });
+    let problem = message(editor.run_list(json!([add])));
+    assert!(problem.contains("dragging"), "{problem}");
+    for (operation, parameters) in [
+        ("scene.entity.add", json!({ "scene": "#Table" })),
+        ("scene.undo", json!({})),
+        ("document.show", json!({ "document": hall })),
+        ("document.save", json!({})),
+        ("document.close", json!({ "discard": true })),
+        ("editor.quit", json!({ "discard": true })),
+    ] {
+        let answer = editor.run(operation, parameters);
+        assert!(answer.is_err(), "{operation} ran: {answer:?}");
+        let problem = message(answer);
+        assert!(problem.contains("dragging"), "{operation}: {problem}");
+    }
+    assert_eq!(editor.text(), dragged);
+    let status = editor.call("editor.status", json!({})).unwrap();
+    assert_eq!(status["dragging"], true);
+
+    drag_to(&mut editor, 60.0, MOVE);
+    drag_to(&mut editor, 60.0, PointerAction::Release(button));
+    editor.app.update();
+    assert_eq!(active_scene(editor.app.world()), Some(editor.room));
+    assert_ne!(editor.text(), dragged);
+    assert_eq!(editor.undo_label().unwrap(), "Move Shelf");
+    editor.run("scene.undo", json!({})).unwrap();
+    assert_eq!(editor.undo_label(), None);
+}
+
+#[test]
 fn a_server_of_the_app_does_not_answer_for_the_editor() {
     let mut editor = editor_with(|app| {
         app.add_plugins(
@@ -959,5 +1012,78 @@ fn a_server_of_the_app_does_not_answer_for_the_editor() {
     for method in ["editor.status", "operations.list"] {
         let problem = message(editor.call(method, json!({})));
         assert!(problem.contains(method), "{problem}");
+    }
+}
+
+#[test]
+fn numbers_that_a_scene_cannot_have_are_refused() {
+    let mut editor = editor();
+    let before = editor.text();
+    for value in [
+        json!({ "power": 1e39 }),
+        json!({ "power": -1e300 }),
+        json!({ "power": "1" }),
+        json!({ "power": null }),
+        json!({ "power": [1] }),
+        json!([]),
+        json!(null),
+    ] {
+        let parameters = json!({ "entity": "/Lamp", "component": "Lamp", "value": value });
+        let answer = editor.run("scene.component.set", parameters);
+        assert!(answer.is_err(), "{value}: {answer:?} {}", editor.text());
+        assert_eq!(editor.text(), before);
+    }
+    let deep = (0..200).fold("#A".to_string(), |text, _| {
+        format!("#A Children [ {text} ]")
+    });
+    let parameters = json!({ "entity": "/", "scene": deep });
+    let problem = message(editor.run("scene.entity.add", parameters));
+    assert!(problem.contains("nested"), "{problem}");
+    assert_eq!(editor.text(), before);
+    let deep = "[".repeat(100_000);
+    let client = editor.post(&editor.headers(), deep);
+    assert_eq!(editor.finish(client).0, 200);
+}
+
+#[test]
+fn a_long_list_is_checked_quickly() {
+    let mut editor = editor();
+    let entries = (0..60_000).map(|index| {
+        let operation = if index == 59_999 {
+            "scene.undo"
+        } else {
+            "scene.entity.copy"
+        };
+        json!({ "operation": operation, "as": format!("n{index}") })
+    });
+    let params = json!({ "operations": entries.collect::<Vec<_>>() });
+    let started = Instant::now();
+    let world = editor.app.world_mut();
+    run::run_list(In(Some(params)), world).unwrap_err();
+    assert!(
+        started.elapsed() < Duration::from_secs(4),
+        "{:?}",
+        started.elapsed()
+    );
+}
+
+#[test]
+fn a_list_that_fails_keeps_the_whole_selection() {
+    let mut editor = editor();
+    let [lamp, shelf] = ["/Lamp", "/Shelf"].map(|path| editor.find(path).parse::<Entity>());
+    let (lamp, shelf) = (lamp.unwrap(), shelf.unwrap());
+    select_entities(editor.app.world_mut(), [shelf, lamp]);
+    editor.app.update();
+    let before = editor.text();
+    for operations in [
+        json!([{ "operation": "scene.entity.delete" }, { "operation": "scene.select.siblings" },
+            { "operation": "scene.entity.rename", "parameters": { "name": "not a name" } }]),
+        json!([{ "operation": "scene.entity.delete", "parameters": { "entity": "/Shelf" } },
+            { "operation": "scene.entity.delete", "parameters": { "entity": "/Shelf" } }]),
+    ] {
+        editor.run_list(operations).unwrap_err();
+        assert_eq!(editor.text(), before);
+        let selected = selected_entities(editor.app.world()).collect::<Vec<_>>();
+        assert_eq!(selected, [shelf, lamp]);
     }
 }

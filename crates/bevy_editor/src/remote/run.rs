@@ -1,5 +1,5 @@
 use alloc::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     format,
     string::{String, ToString},
     vec::Vec,
@@ -24,7 +24,7 @@ use serde_json::{json, Map, Value};
 use super::entities::{entity_named, no_scene, EntityScope};
 use crate::{
     scene::{active_scene, select_entities, selected_entities},
-    write_handle_drag, RedoSceneEdit, SceneEditOperations, Unattended, UndoSceneEdit,
+    write_handle_drag, SceneEditOperations, Unattended,
 };
 
 /// The error code of an operation that would have asked a person something.
@@ -138,10 +138,7 @@ pub(super) fn run_operation(In(params): In<Option<Value>>, world: &mut World) ->
         operation,
         parameters,
     } = read_params(params)?;
-    let is_undo = [UndoSceneEdit::ID, RedoSceneEdit::ID].contains(&operation.as_str());
-    if is_undo || is_scene_edit(world, &operation) {
-        check_drag(world)?;
-    }
+    check_drag(world)?;
     let value = unattended(world, |world| {
         run_entry(world, &operation, parameters, None)
     })?;
@@ -349,6 +346,7 @@ fn failed_entry(index: usize, id: &str, error: BrpError) -> BrpError {
 /// Finds mistakes that can be seen before anything runs.
 fn check_list(world: &World, entries: &[Entry]) -> BrpResult<()> {
     let edits = world.resource::<SceneEditOperations>();
+    let mut names = BTreeSet::new();
     for (index, entry) in entries.iter().enumerate() {
         let id = &entry.operation;
         if !edits.contains(id) {
@@ -367,10 +365,7 @@ fn check_list(world: &World, entries: &[Entry]) -> BrpResult<()> {
                 );
                 return Err(failed_entry(index, id, invalid_params(problem)));
             }
-            if entries[..index]
-                .iter()
-                .any(|other| other.name.as_ref() == Some(name))
-            {
+            if !names.insert(name) {
                 let problem = format!("Another entry has the name `{name}` already");
                 return Err(failed_entry(index, id, invalid_params(problem)));
             }

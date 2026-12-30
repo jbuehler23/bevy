@@ -56,7 +56,7 @@ mod snapping;
 
 const SIZE: UVec2 = UVec2::new(400, 300);
 pub(crate) const CENTER: Vec2 = Vec2::new(200.0, 150.0);
-const MOVE: PointerAction = PointerAction::Move { delta: Vec2::ZERO };
+pub(crate) const MOVE: PointerAction = PointerAction::Move { delta: Vec2::ZERO };
 
 fn size_cameras(mut cameras: Query<(&mut Camera, &Projection), With<EditorViewportCamera>>) {
     for (mut camera, projection) in &mut cameras {

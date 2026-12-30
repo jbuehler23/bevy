@@ -6,7 +6,7 @@ use bevy_ui::percent;
 use super::*;
 use crate::viewport::box_select::BoxNode;
 
-fn screen(app: &mut App, at: Vec3) -> Vec2 {
+pub(crate) fn screen(app: &mut App, at: Vec3) -> Vec2 {
     let camera = viewport_camera(app);
     let world = app.world();
     let transform = world.get::<GlobalTransform>(camera).unwrap();
