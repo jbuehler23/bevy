@@ -2082,3 +2082,52 @@ mod ui {
         }
     }
 }
+
+struct Count;
+
+impl Operation for Count {
+    const ID: &'static str = "test.count";
+    const LABEL: &'static str = "Count";
+    const PARAMETERS: &'static [OperationParam] = &[OperationParam::new::<u32>("to", "")];
+
+    fn system() -> OperationSystem {
+        OperationSystem::new(|InRef(args): InRef<OperationArgs>, world: &mut World| {
+            let to = *args.required::<u32>("to");
+            assert!(world.resource::<OperationReply>().value.is_none());
+            world.resource_mut::<OperationReply>().set_value(to);
+            if to > 9 {
+                let mut reply = world.resource_mut::<OperationReply>();
+                reply.set_problem("That is too far");
+                return OperationOutcome::Canceled;
+            }
+            let _ = world.run_operation::<Decline>();
+            world.commands().queue(|world: &mut World| {
+                let _ = world.run_operation::<Decline>();
+            });
+            OperationOutcome::Finished
+        })
+    }
+}
+
+#[test]
+fn a_caller_gets_the_reply_of_the_operation_it_ran() {
+    let mut world = World::new();
+    world.register_operation::<Count>().unwrap();
+    world.register_operation::<Decline>().unwrap();
+    let count = |world: &mut World, to: u32| {
+        let args = OperationArgs::new().with("to", to);
+        world.run_operation_for_reply(Count::ID, args).unwrap()
+    };
+    let (outcome, reply) = count(&mut world, 3);
+    assert_eq!(outcome, OperationOutcome::Finished);
+    let value = reply.value.unwrap();
+    assert_eq!(value.downcast_ref::<u32>(), Some(&3));
+    assert_eq!(reply.problem, None);
+
+    let (outcome, reply) = count(&mut world, 10);
+    assert_eq!(outcome, OperationOutcome::Canceled);
+    assert_eq!(reply.problem.as_deref(), Some("That is too far"));
+
+    let reply = world.resource::<OperationReply>();
+    assert!(reply.value.is_none() && reply.problem.is_none());
+}

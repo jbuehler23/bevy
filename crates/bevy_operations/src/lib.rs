@@ -116,8 +116,8 @@ pub mod prelude {
     pub use crate::{
         args::OperationArgs,
         operation::{
-            AvailabilitySystem, Operation, OperationOutcome, OperationParam, OperationSystem,
-            ReasonSystem,
+            AvailabilitySystem, Operation, OperationOutcome, OperationParam, OperationReply,
+            OperationSystem, ReasonSystem,
         },
         registry::{OperationInfo, Operations},
         run::{

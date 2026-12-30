@@ -3,7 +3,10 @@
 use alloc::{borrow::Cow, boxed::Box, string::String};
 use core::fmt;
 
-use bevy_ecs::system::{BoxedReadOnlySystem, BoxedSystem, InRef, IntoSystem, ReadOnlySystem};
+use bevy_ecs::{
+    resource::Resource,
+    system::{BoxedReadOnlySystem, BoxedSystem, InRef, IntoSystem, ReadOnlySystem},
+};
 use bevy_platform::sync::Arc;
 use bevy_reflect::{FromReflect, PartialReflect, Reflect, TypeInfo, Typed};
 
@@ -155,6 +158,29 @@ pub enum OperationOutcome {
     /// commands it queued before returning still apply, and
     /// [`OperationRan`](crate::run::OperationRan) is still triggered.
     Canceled,
+}
+
+/// What an operation says besides its [`OperationOutcome`]. It is empty when the
+/// [`OperationSystem`] starts, which writes it through `ResMut<OperationReply>`. A caller gets it from
+/// [`run_operation_for_reply`](crate::run::OperationsWorldExt::run_operation_for_reply).
+#[derive(Resource, Debug, Default)]
+pub struct OperationReply {
+    /// What the operation made or found, such as the new entity.
+    pub value: Option<Box<dyn Reflect>>,
+    /// Why the operation did nothing, or did not do all of it.
+    pub problem: Option<String>,
+}
+
+impl OperationReply {
+    /// Replies with `value`.
+    pub fn set_value(&mut self, value: impl Reflect) {
+        self.value = Some(Box::new(value));
+    }
+
+    /// Replies with the reason `problem`.
+    pub fn set_problem(&mut self, problem: impl Into<String>) {
+        self.problem = Some(problem.into());
+    }
 }
 
 /// One declared parameter of an [`Operation`], listed in [`Operation::PARAMETERS`] or

@@ -16,14 +16,15 @@ use bevy_platform::sync::{
     atomic::{AtomicBool, Ordering},
     Arc,
 };
+use core::mem;
 use log::{debug, warn};
 use thiserror::Error;
 
 use crate::{
     args::{ArgumentProblem, OperationArgs},
     operation::{
-        AvailabilitySystem, Operation, OperationInput, OperationOutcome, OperationSystem,
-        ReasonSystem,
+        AvailabilitySystem, Operation, OperationInput, OperationOutcome, OperationReply,
+        OperationSystem, ReasonSystem,
     },
     registry::{OperationEntry, OperationInfo, Operations},
 };
@@ -295,6 +296,14 @@ pub trait OperationsWorldExt {
         args: OperationArgs,
     ) -> Result<OperationOutcome, OperationError>;
 
+    /// Like [`run_operation_by_id_with`](Self::run_operation_by_id_with), and also returns what the
+    /// operation, and the commands it queued, wrote to the [`OperationReply`].
+    fn run_operation_for_reply(
+        &mut self,
+        id: &str,
+        args: OperationArgs,
+    ) -> Result<(OperationOutcome, OperationReply), OperationError>;
+
     /// Returns whether the operation registered under `id` can run right now with no arguments.
     /// See [`is_operation_available_with`](Self::is_operation_available_with).
     fn is_operation_available(&mut self, id: &str) -> Result<bool, OperationError>;
@@ -377,8 +386,17 @@ impl OperationsWorldExt for World {
     fn run_operation_by_id_with(
         &mut self,
         id: &str,
-        mut args: OperationArgs,
+        args: OperationArgs,
     ) -> Result<OperationOutcome, OperationError> {
+        let (outcome, _) = self.run_operation_for_reply(id, args)?;
+        Ok(outcome)
+    }
+
+    fn run_operation_for_reply(
+        &mut self,
+        id: &str,
+        mut args: OperationArgs,
+    ) -> Result<(OperationOutcome, OperationReply), OperationError> {
         let Checked {
             id,
             run,
@@ -390,7 +408,10 @@ impl OperationsWorldExt for World {
             return Err(OperationError::Unavailable(id));
         }
         let guard = RunningGuard::set(running);
+        let outer = mem::take(&mut *self.get_resource_or_init::<OperationReply>());
         let outcome = self.run_system_with(run, &args);
+        let mut reply = self.get_resource_or_init::<OperationReply>();
+        let reply = mem::replace(&mut *reply, outer);
         let was_running = guard.was_running;
         drop(guard);
         let outcome = match outcome {
@@ -407,7 +428,7 @@ impl OperationsWorldExt for World {
             Err(source) => return Err(OperationError::Run { id, source }),
         };
         self.trigger(OperationRan { id, args, outcome });
-        Ok(outcome)
+        Ok((outcome, reply))
     }
 
     fn is_operation_available(&mut self, id: &str) -> Result<bool, OperationError> {
