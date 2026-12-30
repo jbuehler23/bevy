@@ -17,6 +17,12 @@ bevy = { path = "../..", features = [
   "bevy_remote",
   "bevy_settings",
   "file_watcher",
+  # Image formats that projects use, next to the PNG, HDR and KTX2 of the default features.
+  "bmp",
+  "dds",
+  "jpeg",
+  "tga",
+  "webp",
 ] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
