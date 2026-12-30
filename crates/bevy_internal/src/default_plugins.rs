@@ -34,6 +34,9 @@ plugin_group! {
         // NOTE: Load this before AssetPlugin so that it can cover files of the default asset source.
         #[cfg(feature = "launch_scene")]
         bevy_scene:::LaunchScenePlugin,
+        #[cfg(feature = "launch_remote")]
+        #[custom(cfg(not(target_family = "wasm")))]
+        bevy_remote::launch:::LaunchRemotePlugin,
         #[cfg(feature = "bevy_asset")]
         bevy_asset:::AssetPlugin,
         #[cfg(feature = "bevy_world_serialization")]
@@ -184,6 +187,9 @@ plugin_group! {
         bevy_remote::schemas::export:::SchemaExportPlugin,
         #[cfg(feature = "launch_scene")]
         bevy_scene:::LaunchScenePlugin,
+        #[cfg(feature = "launch_remote")]
+        #[custom(cfg(not(target_family = "wasm")))]
+        bevy_remote::launch:::LaunchRemotePlugin,
         bevy_app:::TaskPoolPlugin,
         bevy_diagnostic:::FrameCountPlugin,
         bevy_time:::TimePlugin,

@@ -48,6 +48,7 @@ use serde_json::Value;
 use smol_hyper::rt::{FuturesIo, SmolTimer};
 use std::{
     collections::HashMap,
+    io,
     net::{TcpListener, TcpStream},
 };
 
@@ -107,14 +108,14 @@ impl Default for Headers {
 
 /// Decides from everything but the body of a request whether it is answered. See
 /// [`RemoteHttpPlugin::with_request_check`].
-type RequestCheck = Arc<dyn Fn(&Parts) -> Result<(), StatusCode> + Send + Sync>;
+pub(crate) type RequestCheck = Arc<dyn Fn(&Parts) -> Result<(), StatusCode> + Send + Sync>;
 
 /// What a request has to fulfill to be answered.
 #[derive(Resource, Clone, Default)]
-struct RequestRules {
-    check: Option<RequestCheck>,
-    max_size: Option<usize>,
-    max_connections: Option<usize>,
+pub(crate) struct RequestRules {
+    pub(crate) check: Option<RequestCheck>,
+    pub(crate) max_size: Option<usize>,
+    pub(crate) max_connections: Option<usize>,
 }
 
 /// The time until the next try after a connection could not be accepted.
@@ -307,30 +308,40 @@ fn start_http_server(
     headers: Res<HostHeaders>,
     rules: Res<RequestRules>,
 ) {
-    let bound = Async::<TcpListener>::bind((address.0, remote_port.0))
-        .and_then(|listener| Ok((listener.get_ref().local_addr()?.port(), listener)));
-    let listener = match bound {
-        Ok((port, listener)) => {
+    let place = (address.0, remote_port.0);
+    match serve(place, &request_sender, &methods, &headers.0, &rules) {
+        Ok(port) => {
             if remote_port.0 != port {
                 remote_port.0 = port;
             }
-            listener
         }
         Err(error) => {
-            let (address, port) = (address.0, remote_port.0);
+            let (address, port) = place;
             error!("The remote server cannot listen on {address}, port {port}: {error}");
-            return;
         }
-    };
+    }
+}
+
+/// Starts a server and returns the port it listens on.
+pub(crate) fn serve(
+    place: (IpAddr, u16),
+    request_sender: &BrpSender,
+    methods: &RemoteMethods,
+    headers: &Headers,
+    rules: &RequestRules,
+) -> io::Result<u16> {
+    let listener = Async::<TcpListener>::bind(place)?;
+    let port = listener.get_ref().local_addr()?.port();
     IoTaskPool::get()
         .spawn(server_main(
             listener,
-            request_sender.clone(),
+            (**request_sender).clone(),
             methods.clone(),
-            headers.0.clone(),
+            headers.clone(),
             rules.clone(),
         ))
         .detach();
+    Ok(port)
 }
 
 /// The Bevy Remote Protocol server main loop.
@@ -731,7 +742,7 @@ mod tests {
             read.is_err_and(|error| {
                 matches!(
                     error.kind(),
-                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                    io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
                 )
             })
         };

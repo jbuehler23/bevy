@@ -760,6 +760,8 @@ pub mod client;
 pub mod http;
 pub mod input_methods;
 pub mod inspection_methods;
+#[cfg(feature = "http")]
+pub mod launch;
 pub mod schemas;
 pub mod stepping_methods;
 pub mod time_methods;

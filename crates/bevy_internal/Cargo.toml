@@ -397,6 +397,9 @@ schema_export = [
 # Adds `LaunchScenePlugin` to `DefaultPlugins` and `MinimalPlugins`
 launch_scene = ["bevy_scene"]
 
+# Adds `LaunchRemotePlugin` to `DefaultPlugins` and `MinimalPlugins`
+launch_remote = ["bevy_remote"]
+
 # Provides picking functionality without any backend
 bevy_picking = ["dep:bevy_picking", "bevy_gizmos?/bevy_picking"]
 

@@ -425,6 +425,9 @@ schema_export = ["bevy_internal/schema_export"]
 # Lets tools start an app with a scene. The app spawns the one in the `BEVY_LAUNCH_SCENE` environment variable and looks for each asset in the folder in `BEVY_ASSET_OVERLAY` first.
 launch_scene = ["bevy_internal/launch_scene"]
 
+# Lets the tool that starts an app reach it over the Bevy Remote Protocol. The app listens on this machine only, and only with the `BEVY_LAUNCH_REMOTE` and `BEVY_LAUNCH_REMOTE_TOKEN` environment variables.
+launch_remote = ["bevy_internal/launch_remote"]
+
 # Enable integration with `tracing` and `log`
 bevy_log = ["bevy_internal/bevy_log"]
 

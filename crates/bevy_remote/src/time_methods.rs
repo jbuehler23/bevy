@@ -41,6 +41,22 @@ pub(crate) const TIME_METHODS: [(&str, TimeMethod); 4] = [
     (BRP_TIME_STEP, time_step),
 ];
 
+/// Adds the `time.*` methods that the app does not have.
+#[cfg(all(feature = "http", not(target_family = "wasm")))]
+pub(crate) fn add_missing_time_methods(world: &mut World) {
+    for (name, method) in TIME_METHODS {
+        if !world.resource::<crate::RemoteMethods>().contains(name) {
+            let handler = crate::RemoteMethodHandler::Instant(Box::new(
+                bevy_ecs::system::IntoSystem::into_system(method),
+            ));
+            let method = handler.register(world);
+            world
+                .resource_mut::<crate::RemoteMethods>()
+                .insert(name, method);
+        }
+    }
+}
+
 /// Put into the world for the one frame that virtual time runs after a `time.step` request.
 #[derive(Resource, Clone, Copy)]
 pub(crate) struct TimeStep {
