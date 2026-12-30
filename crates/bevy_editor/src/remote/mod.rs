@@ -113,6 +113,7 @@ impl Plugin for EditorRemotePlugin {
             .add_deferred_editor_method("editor.picture", picture::start_picture)
             .add_deferred_editor_method("editor.window.picture", picture::start_window_picture)
             .add_editor_problems(read::scene_problems)
+            .add_editor_problems(read::recovery_problems)
             .refuse_remote_operation(
                 ToggleCommandPalette::ID,
                 "The command palette is for people. Use `operations.list`",

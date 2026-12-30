@@ -367,7 +367,7 @@ impl Plugin for EditorViewportPlugin {
 
 /// Saves the settings of the editor when `R` changes.
 #[cfg(feature = "bevy_settings")]
-fn save_on_change<R: Resource>(app: &mut App) {
+pub(crate) fn save_on_change<R: Resource>(app: &mut App) {
     app.add_systems(PostUpdate, |resource: Res<R>, mut commands: Commands| {
         if resource.is_changed() && !resource.is_added() {
             commands.queue(bevy_settings::SaveSettingsDeferred::default());

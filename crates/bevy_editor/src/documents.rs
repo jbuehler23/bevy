@@ -2,6 +2,7 @@
 
 mod leave;
 mod operations;
+mod recovery;
 mod tabs;
 
 #[cfg(test)]
@@ -9,6 +10,12 @@ mod tests;
 
 pub use leave::{cancel_leaving, leave_all_documents, leave_documents, open_editor_dialog};
 pub use operations::{CloseDocument, SaveAllDocuments, SaveDocument, ShowDocument};
+pub use recovery::{
+    discard_recovery_copy, recovery_copies, restore_recovery_copy, DiscardRecoveryCopy,
+    DocumentRecovery, ListRecoveryCopies, RecoveryAppExt, RecoveryBase, RecoveryContent,
+    RecoveryCopy, RecoveryFolder, RecoveryProblem, RecoveryProblemText, RecoverySettings,
+    RestoreRecoveryCopy, ToggleRecoveryCopies,
+};
 pub use tabs::{DocumentTab, EditorDocumentTabs};
 
 pub(crate) use leave::{leave_or_discard, DISCARD};
@@ -46,6 +53,7 @@ impl Plugin for EditorDocumentsPlugin {
                     .run_if(any_with_component::<EditorDocumentTabs>),
             );
         operations::add_document_operations(app);
+        recovery::add_recovery(app);
     }
 }
 
@@ -63,6 +71,7 @@ pub struct EditorDocument {
     pub note: String,
     is_unsaved: fn(&World, Entity) -> bool,
     save: fn(&mut World, Entity) -> DocumentSave,
+    recovery: Option<&'static str>,
 }
 
 /// What happened when a document was asked to save itself.
@@ -87,6 +96,7 @@ impl EditorDocument {
             note: String::new(),
             is_unsaved: |_, _| false,
             save: |_, _| DocumentSave::Saved,
+            recovery: None,
         }
     }
 
@@ -111,6 +121,13 @@ impl EditorDocument {
     ) -> Self {
         self.is_unsaved = is_unsaved;
         self.save = save;
+        self
+    }
+
+    /// Keeps a copy of the unsaved changes that survives a crash, in the way that
+    /// [`add_document_recovery`](RecoveryAppExt::add_document_recovery) has set for `kind`.
+    pub fn with_recovery(mut self, kind: &'static str) -> Self {
+        self.recovery = Some(kind);
         self
     }
 }

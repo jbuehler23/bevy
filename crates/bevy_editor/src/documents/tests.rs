@@ -72,7 +72,7 @@ fn changed() -> Note {
     }
 }
 
-fn update(app: &mut App) {
+pub(super) fn update(app: &mut App) {
     for _ in 0..3 {
         app.update();
     }
@@ -83,7 +83,7 @@ fn run<O: Operation>(app: &mut App) {
     update(app);
 }
 
-fn exits(app: &App) -> bool {
+pub(super) fn exits(app: &App) -> bool {
     !app.world().resource::<Messages<AppExit>>().is_empty()
 }
 
@@ -104,7 +104,7 @@ fn below(app: &App, root: Entity) -> Vec<Entity> {
     found
 }
 
-fn texts(app: &App, root: Entity) -> Vec<String> {
+pub(super) fn texts(app: &App, root: Entity) -> Vec<String> {
     let texts = below(app, root).into_iter();
     texts
         .filter_map(|entity| Some(app.world().get::<Text>(entity)?.0.clone()))
@@ -112,7 +112,7 @@ fn texts(app: &App, root: Entity) -> Vec<String> {
         .collect()
 }
 
-fn press(app: &mut App, root: Entity, button: &str) {
+pub(super) fn press(app: &mut App, root: Entity, button: &str) {
     let is_button = |entity: &Entity| {
         let children = app.world().get::<Children>(*entity);
         children.into_iter().flatten().any(|child| {

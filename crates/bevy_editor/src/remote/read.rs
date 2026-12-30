@@ -30,7 +30,7 @@ use super::entities::{document_label, entity_named, path_of, scene_named, Entity
 use crate::{
     is_document_unsaved,
     scene::{addable_components, selected_entities, type_path_of},
-    EditorDocument, EditorDocuments, FileTypes, ProjectFiles,
+    EditorDocument, EditorDocuments, FileTypes, ProjectFiles, RecoveryProblem,
 };
 
 /// How many files and types are listed unless the request has a `limit`.
@@ -496,6 +496,19 @@ pub(super) fn problems(In(params): In<Option<Value>>, world: &mut World) -> BrpR
     let sources = world.resource::<EditorProblems>().clone();
     let problems = sources.0.iter().flat_map(|source| source(world));
     Ok(json!({ "problems": problems.collect::<Vec<_>>() }))
+}
+
+/// Why unsaved changes cannot be copied or restored.
+pub(super) fn recovery_problems(world: &mut World) -> Vec<EditorProblem> {
+    let problem = world.get_resource::<RecoveryProblem>();
+    let problem = problem.and_then(|problem| problem.0.clone());
+    let problem = problem.map(|problem| EditorProblem {
+        kind: "recovery".into(),
+        message: problem.message,
+        details: problem.details,
+        ..Default::default()
+    });
+    problem.into_iter().collect()
 }
 
 /// What is wrong with the entries of the open scenes.
