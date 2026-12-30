@@ -603,10 +603,15 @@ impl Default for TooltipPopup {
 
 impl TooltipPopup {
     /// The [`Popover`] placements for this tooltip. The tooltip is centered on the preferred side
-    /// when it fits, then aligned with either end of the anchor, then the same on the opposite side.
+    /// when it fits, then aligned with either end of the anchor, then the same on the opposite side
+    /// and on the other two sides.
     pub fn popover(&self) -> Popover {
-        let mut positions = Vec::with_capacity(6);
-        for side in [self.side, self.side.mirror()] {
+        let across = match self.side {
+            PopoverSide::Top | PopoverSide::Bottom => PopoverSide::Right,
+            PopoverSide::Left | PopoverSide::Right => PopoverSide::Bottom,
+        };
+        let mut positions = Vec::with_capacity(12);
+        for side in [self.side, self.side.mirror(), across, across.mirror()] {
             for align in [PopoverAlign::Center, PopoverAlign::Start, PopoverAlign::End] {
                 positions.push(PopoverPlacement {
                     side,
@@ -1800,7 +1805,7 @@ mod tests {
     }
 
     #[test]
-    fn placements_try_the_preferred_side_then_the_opposite_side() {
+    fn placements_try_the_preferred_side_then_the_opposite_side_then_the_others() {
         let mut app = popup_app();
         let tooltip = app
             .world_mut()
@@ -1825,6 +1830,12 @@ mod tests {
                 (PopoverSide::Right, PopoverAlign::Center),
                 (PopoverSide::Right, PopoverAlign::Start),
                 (PopoverSide::Right, PopoverAlign::End),
+                (PopoverSide::Bottom, PopoverAlign::Center),
+                (PopoverSide::Bottom, PopoverAlign::Start),
+                (PopoverSide::Bottom, PopoverAlign::End),
+                (PopoverSide::Top, PopoverAlign::Center),
+                (PopoverSide::Top, PopoverAlign::Start),
+                (PopoverSide::Top, PopoverAlign::End),
             ]
         );
         assert!(popover.positions.iter().all(|p| p.gap == 6.0));
