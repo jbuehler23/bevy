@@ -29,7 +29,7 @@ pub struct InspectorStandIns(Vec<Entity>);
 ///
 /// The entity tree reads the icon and the visibility of such an entity from these and from its
 /// [`InspectorStandIn`]. A click on its eye sends a
-/// [`VisibilityEdit`](crate::entity_tree::VisibilityEdit) that an observer has to apply.
+/// [`HiddenEdit`](crate::entity_tree::HiddenEdit) that an observer has to apply.
 #[derive(Component, Clone, Debug, Default, PartialEq, Eq)]
 pub struct InspectorComponents(pub Vec<String>);
 

@@ -30,6 +30,7 @@ use bevy_ecs::{
     world::World,
 };
 use bevy_feathers::{
+    constants::space,
     containers::{subpane, subpane_body, subpane_header},
     controls::{
         FeathersTextInput, FeathersTreeHeading, FeathersTreeItem, FeathersTreeItemChildren,
@@ -48,11 +49,12 @@ use bevy_platform::collections::{HashMap, HashSet};
 use bevy_reflect::{prelude::ReflectDefault, Reflect};
 use bevy_scene::{bsn, bsn_list, on, Scene, WorldSceneExt};
 use bevy_text::{
-    EditableText, LineBreak, Placeholder, TextEdit, TextEditChange, TextLayout, TextSpan,
+    EditableText, FontSize, LineBreak, Placeholder, TextEdit, TextEditChange, TextFont, TextLayout,
+    TextSpan,
 };
 use bevy_ui::{
     percent, prelude::AccessibleLabel, px, widget::Text, BorderRadius, ComputedNode, Display,
-    Expanded, Node, Overflow, PositionType, ScrollIntoView, Selected, UiRect, Val,
+    Expanded, JustifyContent, Node, Overflow, PositionType, ScrollIntoView, Selected, UiRect, Val,
 };
 use bevy_ui_widgets::{
     tree_view_expand_self_update, AlsoSelectedTreeItems, SelectedTreeItem, Tooltip, TreeItem,
@@ -62,9 +64,10 @@ use bevy_ui_widgets::{
 use bevy_utils::DebugName;
 
 use crate::{
-    component_icons::EntityIcons, icons, list_helpers::filter_field, stand_in::shown_as,
-    ComponentIcons, InspectableEntity, InspectorAlsoSelected, InspectorComponents,
-    InspectorSelection, InspectorSource, InspectorSources, InspectorTreeRoots, PanelSync,
+    component_icons::EntityIcons, icons, is_marked, list_helpers::filter_field, stand_in::shown_as,
+    ComponentIcons, InspectableEntity, InspectorAlsoSelected, InspectorComponents, InspectorHidden,
+    InspectorLocked, InspectorSelection, InspectorSource, InspectorSources, InspectorTreeRoots,
+    PanelSync,
 };
 
 /// The name of the context menu on the rows of the local world. The operations in it get the entity of
@@ -79,6 +82,8 @@ const ROW_GAP: f32 = 2.0;
 const ICON_SIZE: f32 = 16.0;
 /// The width of an [`InspectorTreeGuide`], in logical pixels.
 const GUIDE_WIDTH: f32 = 3.0;
+/// The size of the text at the end of a row, in logical pixels.
+const NOTE_FONT: FontSize = FontSize::Px(10.0);
 
 /// Marker for root entities spawned by the inspector. An `InspectorUi` entity and its descendants
 /// are hidden from the entity tree, and clicks on them do not select entities.
@@ -160,14 +165,14 @@ pub struct InspectorLeafDot;
 #[reflect(Component, Debug, Default, Clone, PartialEq)]
 pub struct InspectorRowIcon(pub String);
 
-/// Asks to change the [`Visibility`] of an entity with [`InspectorComponents`], when its eye in the
-/// entity tree is clicked.
+/// Asks to add [`InspectorHidden`] to an entity with [`InspectorComponents`] or to remove it, when its
+/// eye in the entity tree is clicked.
 #[derive(EntityEvent, Debug, Clone)]
-pub struct VisibilityEdit {
+pub struct HiddenEdit {
     /// The entity whose eye was clicked.
     pub entity: Entity,
-    /// The new value.
-    pub visibility: Visibility,
+    /// Whether it is to be hidden.
+    pub hidden: bool,
 }
 
 /// The eye at the end of a row whose entity has a [`Visibility`]. Clicking it hides or shows that
@@ -177,9 +182,51 @@ pub struct VisibilityEdit {
 pub struct InspectorVisibilityToggle {
     /// The entity whose visibility the eye toggles.
     pub inspected: Entity,
-    /// Whether the entity's own [`Visibility`] is [`Visibility::Hidden`].
-    pub hidden: bool,
+    /// What the eye shows and does.
+    pub state: InspectorEye,
 }
+
+/// What the eye of a row shows, see [`InspectorVisibilityToggle`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Reflect)]
+#[reflect(Debug, Clone, PartialEq)]
+pub enum InspectorEye {
+    /// The entity is shown. A click writes [`Visibility::Hidden`].
+    Open,
+    /// The entity's own [`Visibility`] is [`Visibility::Hidden`]. A click writes
+    /// [`Visibility::Inherited`].
+    Closed,
+    /// An entity with [`InspectorComponents`] is shown. A click sends a [`HiddenEdit`].
+    OpenInView,
+    /// An entity with [`InspectorComponents`] is [`InspectorHidden`]. A click sends a [`HiddenEdit`].
+    ClosedInView,
+    /// An entity with [`InspectorComponents`] is written with [`Visibility::Hidden`]. A click selects
+    /// it.
+    ClosedByValue,
+}
+
+impl InspectorEye {
+    /// Whether the entity is hidden.
+    pub fn is_closed(self) -> bool {
+        !matches!(self, Self::Open | Self::OpenInView)
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Open => "Hide",
+            Self::Closed => "Show",
+            Self::OpenInView => "Hide in the view. This is not saved in the file",
+            Self::ClosedInView => "Show in the view",
+            Self::ClosedByValue => {
+                "Hidden by its Visibility. Click to select it and change that in the details"
+            }
+        }
+    }
+}
+
+/// The text at the end of the row of an entity with [`InspectorLocked`].
+#[derive(Component, Debug, Default, Clone, Copy, Reflect)]
+#[reflect(Component, Debug, Default, Clone)]
+pub struct InspectorLockedNote;
 
 /// Marker for rows whose child rows are kept in sync, added the first time a row is expanded.
 #[derive(Component, Debug, Default, Clone, Copy, Reflect)]
@@ -639,13 +686,14 @@ struct RowSpawn {
     expandable: bool,
     expanded: bool,
     hidden: bool,
-    eye: Option<bool>,
+    eye: Option<InspectorEye>,
+    locked: bool,
 }
 
 struct EyeUpdate {
     row: Entity,
     inspected: Entity,
-    hidden: Option<bool>,
+    state: Option<InspectorEye>,
 }
 
 /// The set of changes a single synchronization pass needs to apply.
@@ -654,7 +702,7 @@ struct EyeUpdate {
 /// root entities of its source and each populated row's children container against that row's
 /// entity's current children (see [`diff_container`]). Rows that were never expanded are not
 /// diffed. The result records which rows to despawn, which to spawn, which labels to update or
-/// dim, which icons to change, which `expandable` flags to flip, which rows to expand or collapse and which containers to
+/// dim, which rows to show as locked, which icons to change, which `expandable` flags to flip, which rows to expand or collapse and which containers to
 /// reorder. [`apply_sync`] then applies those changes. Expanding a row populates it, so its
 /// children are diffed by the next pass, which runs while the previous one expanded a row or
 /// added a header row.
@@ -674,6 +722,7 @@ struct SyncPlan {
     icons: Vec<(Entity, String)>,
     expandable: Vec<(Entity, bool)>,
     eyes: Vec<EyeUpdate>,
+    locked: Vec<(Entity, bool)>,
     expand: Vec<Entity>,
     collapse: Vec<Entity>,
     reorder: Vec<(Entity, Vec<InspectableEntity>)>,
@@ -1146,9 +1195,11 @@ fn diff_container(
         let label = shown.label(inspected_world, inspected);
         let hidden = is_hidden(inspected_world, inspected.entity);
         let eye = (inspected.source == InspectorSource::Local)
-            .then(|| own_visibility(inspected_world, inspected.entity))
-            .flatten()
-            .map(|visibility| *visibility == Visibility::Hidden);
+            .then(|| eye_of_entity(inspected_world, inspected.entity))
+            .flatten();
+        let locked = inspected_world
+            .get::<InspectorLocked>(inspected.entity)
+            .is_some();
         let icon = shown
             .icons
             .get(inspected.source, inspected_world, inspected.entity);
@@ -1164,6 +1215,7 @@ fn diff_container(
                 expanded: expandable && shown.expands(inspected),
                 hidden,
                 eye,
+                locked,
             });
             continue;
         };
@@ -1172,8 +1224,11 @@ fn diff_container(
             plan.eyes.push(EyeUpdate {
                 row,
                 inspected: inspected.entity,
-                hidden: eye,
+                state: eye,
             });
+        }
+        if locked_note(world, row).is_some() != locked {
+            plan.locked.push((row, locked));
         }
 
         if let Some(icon_entity) = row_icon_entity(world, row)
@@ -1261,9 +1316,13 @@ fn apply_sync(world: &mut World, plan: SyncPlan) -> bool {
         if let Some(eye) = row_eye(world, update.row) {
             world.entity_mut(eye).despawn();
         }
-        if let Some(hidden) = update.hidden {
-            spawn_eye(world, update.row, update.inspected, hidden);
+        if let Some(state) = update.state {
+            spawn_eye(world, update.row, update.inspected, state);
         }
+    }
+
+    for (row, locked) in plan.locked {
+        show_locked_note(world, row, locked);
     }
 
     for (row, expandable) in plan.expandable {
@@ -1372,8 +1431,11 @@ fn apply_sync(world: &mut World, plan: SyncPlan) -> bool {
         if let Some(icon_entity) = row_icon_entity(world, row) {
             show_icon(world, icon_entity, spawn.icon);
         }
-        if let Some(hidden) = spawn.eye {
-            spawn_eye(world, row, spawn.inspected, hidden);
+        if let Some(state) = spawn.eye {
+            spawn_eye(world, row, spawn.inspected, state);
+        }
+        if spawn.locked {
+            show_locked_note(world, row, true);
         }
         if let Some(label_entity) = row_label_entity(world, row) {
             write_label(world, label_entity, spawn.label);
@@ -1800,8 +1862,28 @@ fn own_visibility(world: &World, entity: Entity) -> Option<&Visibility> {
     world.get::<Visibility>(shown_as(world, entity))
 }
 
-/// Whether `entity` is hidden, by its own [`Visibility`] or by that of an ancestor.
+/// What the eye in the row of `entity` shows, or `None` if it has none.
+fn eye_of_entity(world: &World, entity: Entity) -> Option<InspectorEye> {
+    let is_described = world.get::<InspectorComponents>(entity).is_some();
+    let is_marked = is_described && world.get::<InspectorHidden>(entity).is_some();
+    let is_written_hidden =
+        own_visibility(world, entity).map(|visibility| *visibility == Visibility::Hidden);
+    Some(match (is_described, is_written_hidden) {
+        (false, hidden) => match hidden? {
+            true => InspectorEye::Closed,
+            false => InspectorEye::Open,
+        },
+        (true, Some(true)) => InspectorEye::ClosedByValue,
+        (true, _) if is_marked => InspectorEye::ClosedInView,
+        (true, shown) => shown.map(|_| InspectorEye::OpenInView)?,
+    })
+}
+
+/// Whether `entity` is hidden, by [`InspectorHidden`], its own [`Visibility`] or by that of an ancestor.
 fn is_hidden(world: &World, entity: Entity) -> bool {
+    if is_marked::<InspectorHidden>(world, entity) {
+        return true;
+    }
     let mut current = entity;
     loop {
         match own_visibility(world, current) {
@@ -1924,16 +2006,16 @@ fn row_eye(world: &World, row: Entity) -> Option<Entity> {
     child_with::<InspectorVisibilityToggle>(world, header)
 }
 
-fn eye_state(world: &World, row: Entity) -> Option<bool> {
+fn eye_state(world: &World, row: Entity) -> Option<InspectorEye> {
     row_eye(world, row)
         .and_then(|eye| world.get::<InspectorVisibilityToggle>(eye))
-        .map(|toggle| toggle.hidden)
+        .map(|toggle| toggle.state)
 }
 
-fn eye(hidden: bool) -> impl Scene {
-    let (image, label) = match hidden {
-        true => (icons::EYE_CLOSED, "Show"),
-        false => (icons::EYE, "Hide"),
+fn eye(state: InspectorEye) -> impl Scene {
+    let image = match state.is_closed() {
+        true => icons::EYE_CLOSED,
+        false => icons::EYE,
     };
     bsn! {
         Node {
@@ -1941,7 +2023,7 @@ fn eye(hidden: bool) -> impl Scene {
             flex_shrink: 0.0,
         }
         AccessibilityNode(accesskit::Node::new(Role::Button))
-        template(move |_| Ok(AccessibleLabel::new(label)))
+        template(move |_| Ok(AccessibleLabel::new(state.label())))
         Tooltip
         Children [
             @icon(image)
@@ -1954,27 +2036,28 @@ fn eye(hidden: bool) -> impl Scene {
     }
 }
 
-fn spawn_eye(world: &mut World, row: Entity, inspected: Entity, hidden: bool) {
+fn spawn_eye(world: &mut World, row: Entity, inspected: Entity, state: InspectorEye) {
     let Some(header) = child_with::<FeathersTreeItemHeader>(world, row) else {
         return;
     };
-    match world.spawn_scene(eye(hidden)) {
+    match world.spawn_scene(eye(state)) {
         Ok(mut eye) => {
             eye.insert((
-                InspectorVisibilityToggle { inspected, hidden },
+                InspectorVisibilityToggle { inspected, state },
                 ChildOf(header),
             ))
-            .observe(toggle_visibility);
+            .observe(click_eye);
         }
         Err(error) => warn!("failed to spawn an inspector visibility toggle: {error}"),
     }
 }
 
-fn toggle_visibility(
+fn click_eye(
     mut click: On<PointerClick>,
     toggles: Query<&InspectorVisibilityToggle>,
-    described: Query<(), With<InspectorComponents>>,
     mut visibilities: Query<&mut Visibility>,
+    mut selection: ResMut<InspectorSelection>,
+    mut also_selected: ResMut<InspectorAlsoSelected>,
     mut sync: ResMut<EntityTreeSync>,
     mut commands: Commands,
 ) {
@@ -1985,19 +2068,75 @@ fn toggle_visibility(
     let Ok(toggle) = toggles.get(click.entity) else {
         return;
     };
-    let visibility = match toggle.hidden {
-        true => Visibility::Inherited,
-        false => Visibility::Hidden,
-    };
-    if described.contains(toggle.inspected) {
-        commands.trigger(VisibilityEdit {
-            entity: toggle.inspected,
-            visibility,
-        });
-    } else if let Ok(mut current) = visibilities.get_mut(toggle.inspected) {
-        *current = visibility;
+    let entity = toggle.inspected;
+    match toggle.state {
+        InspectorEye::Open | InspectorEye::Closed => {
+            if let Ok(mut current) = visibilities.get_mut(entity) {
+                *current = match toggle.state.is_closed() {
+                    true => Visibility::Inherited,
+                    false => Visibility::Hidden,
+                };
+            }
+        }
+        InspectorEye::OpenInView | InspectorEye::ClosedInView => {
+            let hidden = !toggle.state.is_closed();
+            commands.trigger(HiddenEdit { entity, hidden });
+        }
+        InspectorEye::ClosedByValue => {
+            let clicked = InspectableEntity::new(entity, InspectorSource::Local);
+            also_selected.select(&mut selection, [clicked]);
+        }
     }
     sync.set_dirty();
+}
+
+fn locked_note(world: &World, row: Entity) -> Option<Entity> {
+    let header = child_with::<FeathersTreeItemHeader>(world, row)?;
+    child_with::<InspectorLockedNote>(world, header)
+}
+
+/// Adds or removes the text of a locked entity in front of the eye of `row`.
+fn show_locked_note(world: &mut World, row: Entity, show: bool) {
+    if let Some(note) = locked_note(world, row) {
+        world.entity_mut(note).despawn();
+    }
+    let Some(header) = child_with::<FeathersTreeItemHeader>(world, row).filter(|_| show) else {
+        return;
+    };
+    let note = bsn! {
+        InspectorLockedNote
+        Node {
+            flex_grow: 1.0,
+            flex_shrink: 0.0,
+            justify_content: JustifyContent::End,
+            margin: UiRect::left(space::S),
+        }
+        Pickable::IGNORE
+        Children [
+            @caption("locked")
+            TextFont { font_size: NOTE_FONT }
+            ThemeTextColor(tokens::TEXT_DIM)
+            Pickable::IGNORE
+        ]
+    };
+    let eye = row_eye(world, row);
+    let children = world.get::<Children>(header);
+    let index = children.and_then(|children| {
+        children
+            .iter()
+            .position(|child| Some(child) == eye.as_ref())
+    });
+    match world.spawn_scene(note) {
+        Ok(note) => {
+            let note = note.id();
+            let mut header = world.entity_mut(header);
+            match index {
+                Some(index) => header.insert_children(index, &[note]),
+                None => header.add_child(note),
+            };
+        }
+        Err(error) => warn!("failed to spawn the text of a locked entity: {error}"),
+    }
 }
 
 /// The components of `entity` the inspector shows, see [`entity_label`].
@@ -3265,8 +3404,10 @@ mod tests {
         let plain = app.world_mut().spawn(Name::new("Plain")).id();
         sync(&mut app);
 
-        assert!(eye_of(&app, shown).is_some_and(|eye| !eye.hidden && eye.inspected == shown));
-        assert!(eye_of(&app, hidden).is_some_and(|eye| eye.hidden));
+        assert!(
+            eye_of(&app, shown).is_some_and(|eye| !eye.state.is_closed() && eye.inspected == shown)
+        );
+        assert!(eye_of(&app, hidden).is_some_and(|eye| eye.state.is_closed()));
         assert!(eye_of(&app, plain).is_none());
     }
 
@@ -3365,7 +3506,7 @@ mod tests {
         );
         assert_eq!(app.world().resource::<InspectorSelection>().0, None);
         sync(&mut app);
-        assert!(eye_of(&app, entity).is_some_and(|eye| eye.hidden));
+        assert!(eye_of(&app, entity).is_some_and(|eye| eye.state.is_closed()));
         assert!(is_dimmed(&app, entity));
 
         click_eye(&mut app, entity);
@@ -3374,7 +3515,7 @@ mod tests {
             Some(&Visibility::Inherited)
         );
         sync(&mut app);
-        assert!(eye_of(&app, entity).is_some_and(|eye| !eye.hidden));
+        assert!(eye_of(&app, entity).is_some_and(|eye| !eye.state.is_closed()));
     }
 
     #[test]
@@ -3388,7 +3529,7 @@ mod tests {
             .entity_mut(entity)
             .insert(Visibility::Hidden);
         sync(&mut app);
-        assert!(eye_of(&app, entity).is_some_and(|eye| eye.hidden));
+        assert!(eye_of(&app, entity).is_some_and(|eye| eye.state.is_closed()));
 
         app.world_mut().entity_mut(entity).remove::<Visibility>();
         sync(&mut app);
@@ -3484,38 +3625,108 @@ mod tests {
     }
 
     #[test]
-    fn the_eye_of_a_described_entity_asks_for_the_change() {
+    fn the_eye_of_a_described_entity_asks_to_hide_it() {
         #[derive(Resource, Default)]
-        struct Asked(Vec<(Entity, Visibility)>);
+        struct Asked(Vec<(Entity, bool)>);
 
         let (mut app, _) = tree_app();
         app.init_resource::<Asked>().add_observer(
-            |edit: On<VisibilityEdit>, mut asked: ResMut<Asked>| {
-                asked.0.push((edit.entity, edit.visibility));
+            |edit: On<HiddenEdit>, mut asked: ResMut<Asked>| {
+                asked.0.push((edit.entity, edit.hidden));
             },
         );
         let entity = app.world_mut().spawn(InspectorComponents::default()).id();
+        let child = app
+            .world_mut()
+            .spawn((Visibility::Visible, ChildOf(entity)))
+            .id();
         let stand_in = app
             .world_mut()
             .spawn((
-                Visibility::Hidden,
+                Visibility::Inherited,
                 InspectorUi,
                 crate::InspectorStandIn(entity),
             ))
             .id();
+        app.update();
         sync(&mut app);
-        assert!(is_dimmed(&app, entity));
-        assert!(eye_of(&app, entity).is_some_and(|eye| eye.hidden));
+        expand(&mut app, entity);
+        sync(&mut app);
+        assert!(!is_dimmed(&app, entity));
+        let state = |app: &App| eye_of(app, entity).unwrap().state;
+        assert_eq!(state(&app), InspectorEye::OpenInView);
+        click_eye(&mut app, entity);
 
+        app.world_mut().entity_mut(entity).insert(InspectorHidden);
+        app.update();
+        assert!(is_dimmed(&app, entity));
+        assert!(is_dimmed(&app, child));
+        assert_eq!(state(&app), InspectorEye::ClosedInView);
         click_eye(&mut app, entity);
         assert_eq!(
             app.world().resource::<Asked>().0,
-            [(entity, Visibility::Inherited)]
+            [(entity, true), (entity, false)]
         );
         assert_eq!(
             app.world().get::<Visibility>(stand_in),
-            Some(&Visibility::Hidden)
+            Some(&Visibility::Inherited)
         );
+    }
+
+    #[test]
+    fn the_eye_of_an_entity_that_is_written_as_hidden_selects_it() {
+        let (mut app, _) = tree_app();
+        let entity = app
+            .world_mut()
+            .spawn((InspectorComponents::default(), InspectorHidden))
+            .id();
+        app.world_mut().spawn((
+            Visibility::Hidden,
+            InspectorUi,
+            crate::InspectorStandIn(entity),
+        ));
+        sync(&mut app);
+        assert!(is_dimmed(&app, entity));
+        assert_eq!(
+            eye_of(&app, entity).unwrap().state,
+            InspectorEye::ClosedByValue
+        );
+
+        click_eye(&mut app, entity);
+        assert_eq!(
+            app.world().resource::<InspectorSelection>().0,
+            Some(InspectableEntity::new(entity, InspectorSource::Local))
+        );
+        assert!(app.world().get::<InspectorHidden>(entity).is_some());
+    }
+
+    #[test]
+    fn the_row_of_a_locked_entity_says_so_in_front_of_the_eye() {
+        let (mut app, _) = tree_app();
+        let entity = app.world_mut().spawn(Visibility::Inherited).id();
+        let child = app.world_mut().spawn(ChildOf(entity)).id();
+        app.update();
+        sync(&mut app);
+        expand(&mut app, entity);
+        sync(&mut app);
+        let note = |app: &App, entity| locked_note(app.world(), row_of(app, entity));
+        assert_eq!(note(&app, entity), None);
+
+        app.world_mut().entity_mut(entity).insert(InspectorLocked);
+        app.update();
+        let shown = note(&app, entity).unwrap();
+        assert_eq!(note(&app, child), None);
+        let row = row_of(&app, entity);
+        let header = child_with::<FeathersTreeItemHeader>(app.world(), row).unwrap();
+        let children = app.world().get::<Children>(header).unwrap();
+        let eye = row_eye(app.world(), row).unwrap();
+        assert!(children.ends_with(&[shown, eye]));
+
+        app.world_mut()
+            .entity_mut(entity)
+            .remove::<InspectorLocked>();
+        app.update();
+        assert_eq!(note(&app, entity), None);
     }
 
     #[test]

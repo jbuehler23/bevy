@@ -1,5 +1,6 @@
 use alloc::string::{String, ToString};
 
+use bevy_camera::visibility::Visibility;
 use bevy_input::keyboard::Key;
 use bevy_input_focus::{FocusCause, InputFocus};
 use bevy_inspector::{

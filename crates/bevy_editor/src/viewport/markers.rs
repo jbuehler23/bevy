@@ -22,6 +22,7 @@ use bevy_feathers::palette;
 use bevy_gizmos::{retained::Gizmo, GizmoAsset};
 use bevy_inspector::{
     entity_tree::InspectorUi, InspectorAlsoSelected, InspectorSelection, InspectorSource,
+    LockedEntities,
 };
 use bevy_light::{
     cluster::ClusterVisibilityClass, DirectionalLight, PointLight, RectLight, SpotLight,
@@ -47,7 +48,7 @@ use super::{
     operations::{viewport_not_shown, viewport_shown},
     EditorViewport, EditorViewportCamera, LightLayer,
 };
-use crate::{EditorMenuAppExt, EditorMenuEntry, ScenePaneMenus};
+use crate::{scene::hide_previews, EditorMenuAppExt, EditorMenuEntry, ScenePaneMenus};
 
 /// How far a shape reaches from its middle, in logical pixels.
 const MARKER_RADIUS: f32 = 11.0;
@@ -306,6 +307,7 @@ pub(super) fn add_markers(app: &mut App) {
                 .after(super::ViewportSystems)
                 .after(TransformSystems::Propagate)
                 .after(VisibilitySystems::VisibilityPropagate)
+                .after(hide_previews)
                 .after(CameraUpdateSystems)
                 .before(VisibilitySystems::CheckVisibility)
                 .before(AssetEventSystems),
@@ -541,6 +543,7 @@ pub(super) struct ShownMarkers<'w, 's> {
     settings: Res<'w, EditorMarkers>,
     marked: Res<'w, MarkedEntities>,
     transforms: Query<'w, 's, &'static GlobalTransform>,
+    locked: LockedEntities<'w, 's>,
 }
 
 impl ShownMarkers<'_, '_> {
@@ -561,7 +564,7 @@ impl ShownMarkers<'_, '_> {
         })
     }
 
-    /// The entities of the scene whose markers touch `area`.
+    /// The entities of the scene whose markers touch `area`, without locked ones.
     pub(super) fn in_area(
         &self,
         camera: &Camera,
@@ -571,10 +574,11 @@ impl ShownMarkers<'_, '_> {
         let area = area.inflate(MARKER_RADIUS);
         self.on_screen(camera, transform)
             .filter(move |(_, at, _)| area.contains(*at))
+            .filter(|(marked, ..)| !self.locked.contains(marked.selects))
             .map(|(marked, ..)| marked.selects)
     }
 
-    /// The nearest entity whose marker is at the point `pointer`, with its distance.
+    /// The nearest entity that is not locked whose marker is at the point `pointer`, with its distance.
     fn at(
         &self,
         camera: &Camera,
@@ -583,6 +587,7 @@ impl ShownMarkers<'_, '_> {
     ) -> Option<(Entity, f32)> {
         self.on_screen(camera, transform)
             .filter(|(_, at, _)| at.distance_squared(pointer) <= CLICK_RADIUS * CLICK_RADIUS)
+            .filter(|(marked, ..)| !self.locked.contains(marked.selects))
             .map(|(marked, _, distance)| (marked.entity, distance))
             .min_by(|(_, left), (_, right)| left.total_cmp(right))
     }

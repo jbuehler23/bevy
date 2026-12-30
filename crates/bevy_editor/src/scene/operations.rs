@@ -34,7 +34,9 @@ use bevy_scene_document::{
 
 use bevy_ui_widgets::{MenuPopup, ModalDialog, TextInput};
 
-use super::{active_scene, drag::write_handle_drag, rename::open_rename_dialog};
+use super::{
+    active_scene, drag::write_handle_drag, marks::locked_problem, rename::open_rename_dialog,
+};
 use crate::{
     cancel_with, is_unattended, place_ahead, EditorMenuAppExt, EditorMenuEntry, EditorMenus,
     EditorPlugin, EditorSceneAppExt, ScenePaneMenus,
@@ -200,7 +202,7 @@ pub(crate) fn target(world: &World, args: &OperationArgs) -> Option<Entity> {
 /// The entities an operation is for: the one in the argument `entity`, or else those that are
 /// selected in the scene of the primary one. They are in the order of the scene, without the ones
 /// below another one of them.
-fn targets(world: &World, args: &OperationArgs) -> Vec<Entity> {
+pub(super) fn targets(world: &World, args: &OperationArgs) -> Vec<Entity> {
     let Some(entity) = target(world, args) else {
         return Vec::new();
     };
@@ -278,7 +280,7 @@ pub(crate) fn change_each<T>(
 }
 
 /// The entities of the scene directly below `parent`, in the order they are written.
-fn placed_below(world: &World, parent: Entity) -> Vec<Entity> {
+pub(super) fn placed_below(world: &World, parent: Entity) -> Vec<Entity> {
     let mut below = world
         .get::<Children>(parent)
         .into_iter()
@@ -788,12 +790,32 @@ impl Operation for DeleteEntity {
     }
 
     fn run_if() -> Option<AvailabilitySystem> {
-        Some(with_placed_target())
+        Some(AvailabilitySystem::new(
+            |InRef(args): InRef<OperationArgs>, world: &World| cannot_delete(world, args).is_none(),
+        ))
     }
 
     fn unavailable_reason() -> Option<ReasonSystem> {
-        Some(no_placed_target("The root of a scene cannot be deleted"))
+        Some(ReasonSystem::new(
+            |InRef(args): InRef<OperationArgs>, world: &World| cannot_delete(world, args),
+        ))
     }
+}
+
+fn cannot_delete(world: &World, args: &OperationArgs) -> Option<String> {
+    let targets = targets(world, args);
+    if targets.is_empty() {
+        return Some(
+            active_scene(world)
+                .map_or(NO_OPEN_SCENE, |_| NO_ENTITY)
+                .to_string(),
+        );
+    }
+    let is_placed = |entity: &Entity| world.get::<InSceneList>(*entity).is_some();
+    if !targets.iter().all(is_placed) {
+        return Some("The root of a scene cannot be deleted".to_string());
+    }
+    locked_problem(world, &targets)
 }
 
 /// Moves an entity of the scene with everything below it, or all that are selected, below another one.

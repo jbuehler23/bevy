@@ -3,6 +3,7 @@ use core::any::TypeId;
 use bevy_camera::{visibility::VisibilityClass, OrthographicProjection};
 use bevy_color::Color;
 use bevy_gizmos::{retained::Gizmo, GizmoAsset};
+use bevy_inspector::InspectorLocked;
 use bevy_light::{PointLight, SpotLight};
 use bevy_reflect::{std_traits::ReflectDefault, Reflect};
 use bevy_scene_document::{preview_of, SceneDocument, SceneNode};
@@ -267,6 +268,24 @@ fn a_box_selects_the_markers_it_touches() {
     app.update();
     drag_box(&mut app, Vec2::new(2.0, 290.0), Vec2::new(to.x, 2.0));
     assert_eq!(all_selected(&app), []);
+}
+
+#[test]
+fn the_markers_of_locked_entities_are_shown_but_not_selected() {
+    let (mut app, _) = marker_app(SCENE);
+    let light = find(&mut app, "Light").unwrap();
+    let at = screen(&mut app, Vec3::new(-1.5, 0.0, 0.0));
+    click(&mut app, at);
+    assert_eq!(all_selected(&app), [light]);
+
+    let drawn = lines(&mut app).len();
+    app.world_mut().entity_mut(light).insert(InspectorLocked);
+    select_all(&mut app, &[]);
+    click(&mut app, at);
+    assert_eq!(all_selected(&app), []);
+    drag_box(&mut app, Vec2::new(2.0, 290.0), Vec2::new(at.x - 6.0, 2.0));
+    assert_eq!(all_selected(&app), []);
+    assert!(drawn > 0 && !lines(&mut app).is_empty());
 }
 
 #[test]

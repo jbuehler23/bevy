@@ -55,7 +55,7 @@ use bevy_ecs::{
     component::Component,
     entity::Entity,
     hierarchy::ChildOf,
-    query::{Has, With, Without},
+    query::{Has, Or, With, Without},
     resource::Resource,
     schedule::{
         common_conditions::{any_with_component, resource_exists},
@@ -99,7 +99,10 @@ use bevy_ui::{
 use bevy_ui_widgets::DockSystems;
 use bevy_window::{PrimaryWindow, Window, WindowRef};
 
-use crate::{EditorDocuments, EditorMenuAppExt, EditorMenuEntry, EditorPlugin, ScenePaneMenus};
+use crate::{
+    scene::ShowHidden, EditorDocuments, EditorMenuAppExt, EditorMenuEntry, EditorPlugin,
+    ScenePaneMenus,
+};
 use box_select::{draw_selection_box, BoxSelect};
 use camera::{control_cameras, hide_pointer_from_app};
 use drag::drag_selection;
@@ -177,7 +180,7 @@ pub struct EditorViewportCamera {
 #[derive(Component)]
 struct EditorUiCamera;
 
-/// The app's cameras that draw nothing while a viewport is shown.
+/// The cameras that draw nothing now, such as those of the app while a viewport is shown.
 #[derive(Resource, Default, Debug, PartialEq, Eq)]
 struct PausedCameras(Vec<Entity>);
 
@@ -754,12 +757,19 @@ fn sync_ui_camera(
     }
 }
 
+type ScenePaneCamera = Or<(
+    With<EditorViewportCamera>,
+    With<TransformGizmoOverlayCamera>,
+)>;
+
 fn pause_app_cameras(
     viewport_cameras: Query<(), With<EditorViewportCamera>>,
+    pane_cameras: Query<Entity, ScenePaneCamera>,
+    shows_hidden: Query<(), With<ShowHidden>>,
     app_cameras: AppCameras,
     mut paused: ResMut<PausedCameras>,
 ) {
-    let cameras = if viewport_cameras.is_empty() {
+    let mut cameras = if viewport_cameras.is_empty() {
         Vec::new()
     } else {
         app_cameras
@@ -768,6 +778,9 @@ fn pause_app_cameras(
             .map(|(entity, ..)| entity)
             .collect()
     };
+    if !shows_hidden.is_empty() {
+        cameras.extend(&pane_cameras);
+    }
     paused.set_if_neq(PausedCameras(cameras));
 }
 

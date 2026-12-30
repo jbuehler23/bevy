@@ -24,8 +24,8 @@ use bevy_gizmos::transform_gizmo::TransformGizmoState;
 use bevy_input::keyboard::{KeyCode, KeyboardInput};
 use bevy_inspector::{
     entity_tree::{InspectorUi, TreeReveal},
-    InspectableEntity, InspectorAlsoSelected, InspectorSelection, InspectorSource, NoInspectorPick,
-    StandIns,
+    InspectableEntity, InspectorAlsoSelected, InspectorSelection, InspectorSource, LockedEntities,
+    NoInspectorPick, StandIns,
 };
 use bevy_math::{Rect, Vec2};
 use bevy_picking::{
@@ -104,6 +104,7 @@ pub(super) struct Drawn<'w, 's> {
     children: Query<'w, 's, &'static Children>,
     inspector_ui: Query<'w, 's, (), With<InspectorUi>>,
     stand_ins: StandIns<'w, 's>,
+    locked: LockedEntities<'w, 's>,
     markers: ShownMarkers<'w, 's>,
 }
 
@@ -158,6 +159,7 @@ impl Drawn<'_, '_> {
                 .parents
                 .iter_ancestors(entity)
                 .any(|parent| self.inspector_ui.contains(parent))
+            && !self.locked.contains(entity)
     }
 
     fn in_tree_order(&self, entities: EntityHashSet) -> Vec<Entity> {

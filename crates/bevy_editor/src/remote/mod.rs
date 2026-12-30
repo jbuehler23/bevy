@@ -62,12 +62,13 @@ pub const MAX_CONNECTIONS: usize = 64;
 /// | `editor.assets` | `search`, `type`, `limit` |
 /// | `editor.types` | `search`, `type`, `limit` |
 /// | `editor.problems` | |
-/// | `editor.picture` | `position`, `target`, `size`, `handles`, `grid`, `outlines`, `markers`, `wait` |
+/// | `editor.picture` | `position`, `target`, `size`, `handles`, `grid`, `outlines`, `markers`, `leave_out_hidden`, `wait` |
 /// | `editor.window.picture` | `wait` |
 ///
 /// `editor.picture` shows the scene in the active tab and `editor.window.picture` the whole window of
 /// the editor with its panels and open menus. Both answer with a PNG in base64 and its size, whether it
-/// is `complete`, and the files that are `still_loading` or `failed`.
+/// is `complete`, and the files that are `still_loading` or `failed`. What is hidden in the editor is in
+/// `editor.picture` unless `leave_out_hidden` is `true`.
 ///
 /// An entity is the id that the methods return, such as `"12v0"`, which stays the same while its scene
 /// is open, or its path of names, such as `"/Room/Lamp"`. `"/"` is the root of the scene.

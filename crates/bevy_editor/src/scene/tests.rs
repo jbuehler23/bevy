@@ -17,6 +17,7 @@ use super::*;
 use crate::{
     activate_document,
     operations::run::OperationsWorldExt,
+    scene::operations::label_of,
     viewport::tests::{
         app_with, click, hold_handles, release_handles, select, selected, AfterDrag, CENTER,
     },
@@ -30,6 +31,7 @@ mod fields;
 mod held;
 mod items;
 mod light;
+mod marks;
 mod operations;
 mod replies;
 mod settings;

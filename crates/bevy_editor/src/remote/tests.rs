@@ -6,6 +6,7 @@ use alloc::{
 };
 use core::{
     future::poll_fn,
+    mem::take,
     sync::atomic::Ordering,
     task::{Context, Poll, Waker},
     time::Duration,
@@ -28,6 +29,7 @@ use bevy_gizmos::transform_gizmo::TransformGizmoAxis;
 use bevy_image::Image;
 use bevy_input::keyboard::{Key, KeyCode};
 use bevy_input_focus::InputFocus;
+use bevy_inspector::InspectorHidden;
 use bevy_math::{Vec2, Vec3};
 use bevy_operations::prelude::*;
 use bevy_picking::pointer::{PointerAction, PointerButton};
@@ -36,7 +38,7 @@ use bevy_render::{
     render_resource::{Extent3d, TextureDimension, TextureFormat},
     view::screenshot::{Screenshot, ScreenshotCaptured},
 };
-use bevy_scene_document::{open_scene, scene_text, SceneHistory};
+use bevy_scene_document::{open_scene, scene_text, SceneHistory, SceneNode};
 use bevy_text::EditableText;
 use bevy_transform::components::Transform;
 use bevy_ui_widgets::ModalDialog;
@@ -56,7 +58,7 @@ use crate::{
         viewport_camera, AfterDrag, MOVE,
     },
     viewport::ShowMarkers,
-    DocumentSave, EditorDocument, EditorScenePlugin, ProjectFilesPlugin, RenameEntity,
+    DocumentSave, EditorDocument, EditorScenePlugin, ProjectFilesPlugin, RenameEntity, ShowHidden,
 };
 
 #[derive(Component, Reflect, Default, Clone, PartialEq, Debug)]
@@ -936,6 +938,34 @@ fn a_picture_shows_only_the_parts_of_the_editor_that_it_asks_for() {
     assert_eq!(shown(json!({ "grid": true })), (1, false, false));
     assert_eq!(shown(json!({ "outlines": true })), (0, true, false));
     assert_eq!(shown(json!({ "markers": true })), (0, false, true));
+}
+
+#[test]
+fn a_picture_shows_what_is_hidden_in_the_editor_unless_asked_otherwise() {
+    #[derive(Resource, Default)]
+    struct Shown(usize);
+
+    let mut editor = drawn_editor();
+    editor
+        .app
+        .init_resource::<Shown>()
+        .add_observer(|_: On<Add<ShowHidden>>, mut shown: ResMut<Shown>| shown.0 += 1);
+    let shown = |editor: &mut Editor, params: Value| {
+        editor.call("editor.picture", params).unwrap();
+        let world = editor.app.world_mut();
+        let mut left = world.query_filtered::<(), With<ShowHidden>>();
+        assert_eq!(left.iter(world).count(), 0);
+        take(&mut world.resource_mut::<Shown>().0)
+    };
+    assert_eq!(shown(&mut editor, json!({})), 0);
+    let world = editor.app.world_mut();
+    let mut nodes = world.query_filtered::<Entity, (With<SceneNode>, With<ChildOf>)>();
+    let entity = nodes.iter(world).next().unwrap();
+    world.entity_mut(entity).insert(InspectorHidden);
+    assert_eq!(shown(&mut editor, json!({})), 1);
+    assert_eq!(shown(&mut editor, json!({ "wait": 0 })), 1);
+    let left_out = json!({ "leave_out_hidden": true });
+    assert_eq!(shown(&mut editor, left_out), 0);
 }
 
 #[test]

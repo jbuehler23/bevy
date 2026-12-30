@@ -35,7 +35,7 @@ use crate::{
     overlay::{InspectorPanels, OverlayDock},
     world_tabs::{InspectorPage, InspectorPageBody, InspectorPageTab},
     InspectableEntity, InspectorAlsoSelected, InspectorMode, InspectorSelection, InspectorSource,
-    InspectorSources, StandIns,
+    InspectorSources, LockedEntities, StandIns,
 };
 
 #[derive(SystemParam)]
@@ -136,6 +136,7 @@ pub(crate) struct MeshFallback<'w, 's> {
     cameras: Query<'w, 's, (&'static Camera, Option<&'static RenderLayers>)>,
     pickables: Query<'w, 's, &'static Pickable>,
     layers: Query<'w, 's, &'static RenderLayers>,
+    locked: LockedEntities<'w, 's>,
     ray_cast: Option<MeshRayCast<'w, 's>>,
 }
 
@@ -163,6 +164,7 @@ impl MeshFallback<'_, '_> {
                         .get(entity)
                         .ok()
                         .is_none_or(|pickable| pickable.is_hoverable)
+                    && !self.locked.contains(entity)
             };
             let early_exit = |entity: Entity| {
                 self.pickables
@@ -278,6 +280,7 @@ pub(crate) struct PickTargets<'w, 's> {
     ui_nodes: InspectorUiNodes<'w, 's>,
     windows: Query<'w, 's, (), With<Window>>,
     pickables: Query<'w, 's, &'static Pickable>,
+    locked: LockedEntities<'w, 's>,
 }
 
 /// Put on a pointer entity, the one with a [`PointerId`], to keep its presses from selecting or
@@ -436,6 +439,9 @@ impl PickTargets<'_, '_> {
                 if pickable.is_hoverable || pickable.should_block_lower {
                     return Some(Pick::Blocked);
                 }
+                continue;
+            }
+            if self.locked.contains(*entity) {
                 continue;
             }
             if pickable.is_hoverable {
@@ -816,6 +822,23 @@ mod tests {
     }
 
     #[test]
+    fn a_click_looks_through_locked_entities_and_what_is_below_them() {
+        let mut app = test_app();
+        spawn_panel(&mut app);
+        let locked = app.world_mut().spawn(crate::InspectorLocked).id();
+        let below = app.world_mut().spawn(ChildOf(locked)).id();
+        let stand_in = app.world_mut().spawn(crate::InspectorStandIn(below)).id();
+        let part = app.world_mut().spawn(ChildOf(stand_in)).id();
+        let behind = app.world_mut().spawn(Name::new("Behind")).id();
+        for clicked in [locked, below, part] {
+            click(&mut app, &[(clicked, 1.0), (behind, 2.0)]);
+            assert_eq!(selected(&app), Some(behind));
+            click(&mut app, &[(clicked, 1.0)]);
+            assert_eq!(selected(&app), None);
+        }
+    }
+
+    #[test]
     fn clicking_inspector_ui_keeps_the_selection() {
         let mut app = test_app();
         let panel = spawn_panel(&mut app);
@@ -1122,6 +1145,19 @@ mod tests {
         app.world_mut().resource_mut::<InspectorSelection>().0 = None;
         click(&mut app, &[]);
         assert_eq!(selected(&app), None);
+    }
+
+    #[test]
+    fn the_mesh_fallback_looks_through_locked_meshes() {
+        let mut app = ray_cast_app();
+        spawn_panel(&mut app);
+        let locked = spawn_mesh(&mut app, 4.0);
+        app.world_mut()
+            .entity_mut(locked)
+            .insert(crate::InspectorLocked);
+        let behind = spawn_mesh(&mut app, 8.0);
+        click(&mut app, &[]);
+        assert_eq!(selected(&app), Some(behind));
     }
 
     #[test]

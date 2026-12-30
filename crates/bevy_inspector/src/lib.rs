@@ -41,6 +41,7 @@ pub mod entity_tree;
 pub mod icons;
 mod keyboard;
 mod list_helpers;
+mod marks;
 pub mod observer_list;
 pub mod observers;
 pub mod operation_menu;
@@ -110,6 +111,7 @@ use crate::entity_tree::{
 pub use crate::keyboard::{
     inspector_captures_keyboard, InspectorKeyboard, InspectorKeyboardSystems,
 };
+pub use crate::marks::{is_marked, InspectorHidden, InspectorLocked, LockedEntities};
 pub use crate::outline::InspectorOutlineLayers;
 use crate::overlay::{InspectorOverlay, InspectorPanels};
 pub use crate::palette::{open_palette_with, PaletteChoices};
@@ -550,6 +552,7 @@ impl Plugin for InspectorPlugin {
         time_controls::add_time_controls(app);
         row_drag::add_row_drag(app);
         keyboard::add_keyboard_capture(app);
+        marks::sync_tree_with_marks(app);
         app.init_resource::<InspectorSources>()
             .init_resource::<InspectorPanels>()
             .init_resource::<InspectorSelection>()

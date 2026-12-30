@@ -16,7 +16,8 @@ use bevy_gizmos::transform_gizmo::{
     TransformGizmoState,
 };
 use bevy_inspector::{
-    entity_tree::InspectorUi, InspectorAlsoSelected, InspectorSelection, InspectorSource, StandIns,
+    entity_tree::InspectorUi, InspectorAlsoSelected, InspectorSelection, InspectorSource,
+    LockedEntities, StandIns,
 };
 use bevy_math::{Mat3, Quat, Vec3};
 use bevy_transform::{
@@ -64,6 +65,7 @@ pub(super) struct MovableSelection<'w, 's> {
     selection: Res<'w, InspectorSelection>,
     also: Res<'w, InspectorAlsoSelected>,
     stand_ins: StandIns<'w, 's>,
+    locked: LockedEntities<'w, 's>,
     movable: Query<'w, 's, (), (With<Transform>, With<GlobalTransform>)>,
     inspector_ui: Query<'w, 's, (), With<InspectorUi>>,
     parents: Query<'w, 's, &'static ChildOf>,
@@ -77,6 +79,7 @@ impl MovableSelection<'_, '_> {
         self.also
             .all(&self.selection)
             .filter(|selected| selected.source == InspectorSource::Local)
+            .filter(|selected| !self.locked.contains(selected.entity))
             .map(|selected| self.stand_ins.in_app(selected.entity))
             .filter(|entity| {
                 self.movable.contains(*entity)

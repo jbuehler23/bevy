@@ -7,7 +7,6 @@ use alloc::{
 
 use bevy_app::{App, Plugin, PostUpdate};
 use bevy_bsn::types::BsnEntry;
-use bevy_camera::visibility::Visibility;
 use bevy_ecs::{
     change_detection::{DetectChanges, DetectChangesMut},
     component::Component,
@@ -34,7 +33,7 @@ use bevy_inspector::{
         sync_details_panel, DetailsPanelSync, DetailsShownItems, FieldEdit, FieldMarkEdit,
         FieldValue, InspectorField, ItemChange, ItemEdit,
     },
-    entity_tree::{sync_entity_tree, EntityTreeSync, VisibilityEdit},
+    entity_tree::{sync_entity_tree, EntityTreeSync},
     icons, ComponentIcon, ComponentIconsAppExt, InspectorComponents, InspectorDetails,
     InspectorSource, InspectorStandIn, InspectorTreeRoots,
 };
@@ -42,15 +41,14 @@ use bevy_log::warn;
 use bevy_operations::operation::Operation;
 use bevy_reflect::TypePath;
 use bevy_scene_document::{
-    add_scene_component, component_of, edit_component, edit_scene, end_scene_gesture,
-    rename_scene_entity, reset_scene_field, restore_scene_gesture, scene_root, start_scene_field,
-    PreviewOf, PreviewScene, SceneComponent, SceneDocument, SceneDocumentPlugin, SceneEdit,
-    SceneNode, ScenePreviews, SceneProblems, SceneSelection, SceneTypes,
+    component_of, edit_scene, end_scene_gesture, rename_scene_entity, reset_scene_field,
+    restore_scene_gesture, scene_root, start_scene_field, PreviewOf, PreviewScene, SceneComponent,
+    SceneDocument, SceneDocumentPlugin, SceneEdit, SceneNode, ScenePreviews, SceneProblems,
+    SceneSelection, SceneTypes,
 };
 use bevy_text::EditableTextSystems;
 use bevy_time::{Real, Time};
 use bevy_world_serialization::WorldAssetRoot;
-use core::any::TypeId;
 
 use crate::{
     DocumentActivated, EditorDocument, EditorDocuments, EditorDocumentsPlugin, HandleDrag,
@@ -73,6 +71,10 @@ use operations::in_scene_of;
 /// own with [`edit_scene`]. The operations for undo, redo and the entities of the scene are in the
 /// Edit, Add and Entity menus, and in the context menu of the entity tree.
 ///
+/// The eye in the entity tree hides an entity in the viewport only. A plugin hides and locks entities
+/// with the components [`InspectorHidden`](bevy_inspector::InspectorHidden) and
+/// [`InspectorLocked`](bevy_inspector::InspectorLocked), and [`SceneMarks`] lists them.
+///
 /// This is for a program that edits scene files, so `DefaultPlugins` does not add it.
 #[derive(Default)]
 pub struct EditorScenePlugin;
@@ -80,11 +82,15 @@ pub struct EditorScenePlugin;
 mod components;
 mod drag;
 mod fields;
+mod marks;
 mod operations;
 mod rename;
 
 pub use components::{AddComponent, RemoveComponent, SetComponent};
 pub use drag::write_handle_drag;
+pub use marks::{
+    HideEntity, HideOthers, LockEntity, SceneMarks, ShowAll, ShowEntity, UnlockAll, UnlockEntity,
+};
 pub use operations::{
     AddEntity, ClearSelection, CopyEntity, DeleteEntity, DuplicateEntity, MoveEntity, PasteEntity,
     RedoSceneEdit, RenameEntity, SelectEntities, SelectSiblings, UndoSceneEdit,
@@ -93,10 +99,11 @@ pub use operations::{
 #[cfg(feature = "remote")]
 pub(crate) use components::addable_components;
 pub(crate) use fields::{component_of_key, details_groups, has_component, write};
+pub(crate) use marks::{hide_previews, HiddenPreviews, ShowHidden};
 pub(crate) use operations::{
-    change_each, changed_entities, edit, label_of, label_of_all, no_target, reply_with,
-    select_entities, selected, selected_entities, try_edit, with_target, ENTITY, NO_OPEN_SCENE,
-    WITH_SELECTION, WITH_SELECTION_PARAM,
+    change_each, changed_entities, edit, label_of_all, no_target, reply_with, select_entities,
+    selected, selected_entities, try_edit, with_target, ENTITY, NO_OPEN_SCENE, WITH_SELECTION,
+    WITH_SELECTION_PARAM,
 };
 
 /// The ids of the operations that change nothing but the open scene and the selection, so that several
@@ -159,7 +166,6 @@ impl Plugin for EditorScenePlugin {
         .add_observer(show_active_scene)
         .add_observer(edit_field)
         .add_observer(edit_items)
-        .add_observer(edit_visibility)
         .register_component_icon::<WorldAssetRoot>(
             ComponentIcon::new(icons::MESH).for_entities(ASSET_ROOT_PRIORITY),
         )
@@ -187,6 +193,7 @@ impl Plugin for EditorScenePlugin {
             ),
         );
         operations::add_scene_operations(app);
+        marks::add_marks(app);
         components::add_component_operations(app);
     }
 }
@@ -307,38 +314,6 @@ fn written_components(world: &World, entity: Entity) -> InspectorComponents {
             _ => None,
         });
     InspectorComponents(components.collect())
-}
-
-/// Writes the change of the eye in the entity tree into the scene.
-fn edit_visibility(
-    edit: On<VisibilityEdit>,
-    nodes: Query<(), With<SceneNode>>,
-    mut commands: Commands,
-) {
-    if !nodes.contains(edit.entity) {
-        return;
-    }
-    let VisibilityEdit { entity, visibility } = *edit.event();
-    commands.queue(move |world: &mut World| {
-        let action = match visibility {
-            Visibility::Hidden => "Hide",
-            _ => "Show",
-        };
-        let label = format!("{action} {}", label_of(world, entity));
-        end_gesture(world);
-        let result = edit_scene(world, entity, SceneEdit::new(label), |world| {
-            let component = TypeId::of::<Visibility>();
-            add_scene_component(world, entity, &SceneComponent::Own(component))?;
-            edit_component(world, entity, component, |value| {
-                if let Some(value) = value.downcast_mut::<Visibility>() {
-                    *value = visibility;
-                }
-            })
-        });
-        if let Err(error) = result {
-            warn!("the visibility was not changed: {error}");
-        }
-    });
 }
 
 type SceneChanged = Or<(

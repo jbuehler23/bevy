@@ -24,7 +24,7 @@ use bevy_ecs::{
 };
 use bevy_gizmos::transform_gizmo::TransformGizmoOverlayCamera;
 use bevy_image::Image;
-use bevy_inspector::entity_tree::InspectorUi;
+use bevy_inspector::{entity_tree::InspectorUi, InspectorHidden};
 use bevy_math::{UVec2, Vec3};
 use bevy_operations::remote::{invalid_params, read_params, OPERATION_UNAVAILABLE};
 use bevy_reflect::{PartialReflect, ReflectRef, TypeRegistry};
@@ -42,7 +42,7 @@ use serde_json::{json, Value};
 
 use crate::{
     pipelines::{count_pipelines, WaitingPipelines},
-    scene::active_scene,
+    scene::{active_scene, ShowHidden},
     viewport::{grid_scale, scene_view, LightLayer, ShowMarkers, OUTLINE_LAYER, SCENE_ORDER},
     EditorSnapping,
 };
@@ -81,6 +81,9 @@ struct PictureParams {
     outlines: bool,
     /// Whether the entities that draw nothing have a shape.
     markers: bool,
+    /// Whether what is hidden in the editor is left out. The scene is shown as it is written without
+    /// this.
+    leave_out_hidden: bool,
     /// The most seconds to wait for what is loading.
     wait: f32,
 }
@@ -95,6 +98,7 @@ impl Default for PictureParams {
             grid: false,
             outlines: false,
             markers: false,
+            leave_out_hidden: false,
             wait: DEFAULT_WAIT,
         }
     }
@@ -132,6 +136,7 @@ pub(super) struct Picture {
     frames: u32,
     settled: u32,
     missing: Missing,
+    leaves_out_hidden: bool,
     /// The grid and the camera for the handles.
     parts: Vec<Entity>,
     capture: Option<(Entity, Instant)>,
@@ -147,6 +152,7 @@ impl Picture {
             frames: 0,
             settled: 0,
             missing: Missing::default(),
+            leaves_out_hidden: true,
             parts: Vec::new(),
             capture: None,
         }
@@ -250,6 +256,7 @@ fn spawn_picture(
         Name::new("Picture Camera"),
         Picture {
             parts,
+            leaves_out_hidden: params.leave_out_hidden,
             ..Picture::new(responder, subject, slot, params.wait)
         },
         InspectorUi,
@@ -355,7 +362,13 @@ fn take_pictures(world: &mut World) {
     let waiting = world.get_resource::<WaitingPipelines>();
     let waiting = waiting.map_or(0, WaitingPipelines::count);
     let now = Instant::now();
+    let mut hidden = world.query_filtered::<(), With<InspectorHidden>>();
+    let hides_any = hidden.iter(world).next().is_some();
+    let shows_hidden = pictures
+        .iter()
+        .any(|picture| world.get::<ShowHidden>(*picture).is_some());
     for entity in pictures {
+        let shows_hidden_itself = world.get::<ShowHidden>(entity).is_some();
         let mut picture = world.get_mut::<Picture>(entity).unwrap();
         let is_closed = picture
             .responder
@@ -384,6 +397,16 @@ fn take_pictures(world: &mut World) {
         picture.frames += 1;
         let is_late = picture.frames >= FIRST_FRAME && now >= picture.until;
         if picture.settled < SETTLED_FRAMES && !is_late {
+            continue;
+        }
+        let is_scene = matches!(picture.subject, Subject::Scene(..));
+        if is_scene && picture.leaves_out_hidden && shows_hidden {
+            continue;
+        }
+        if !picture.leaves_out_hidden && hides_any && !shows_hidden_itself {
+            picture.frames = 0;
+            picture.settled = 0;
+            world.entity_mut(entity).insert(ShowHidden);
             continue;
         }
         picture.missing = missing.clone();

@@ -6,6 +6,8 @@ use bevy_math::Vec3;
 use bevy_scene_document::PreviewScene;
 use bevy_transform::components::Transform;
 
+use crate::scene::HiddenPreviews;
+
 /// The render layer of the light that a camera of the editor carries while the open scene has none. Only
 /// that camera has the layer.
 #[derive(Component, Clone, Copy, Debug)]
@@ -24,12 +26,18 @@ type AnyLight = Or<(
 
 pub(super) fn light_unlit_scene(
     scenes: Query<(), With<PreviewScene>>,
-    lights: Query<(), (AnyLight, Without<InspectorUi>)>,
+    lights: Query<Entity, (AnyLight, Without<InspectorUi>)>,
+    hidden: Option<Res<HiddenPreviews>>,
     cameras: Query<(Entity, &LightLayer)>,
     carried: Query<(Entity, &ChildOf), With<ViewportLight>>,
     mut commands: Commands,
 ) {
-    if scenes.is_empty() || !lights.is_empty() {
+    let is_hidden = |light| {
+        hidden
+            .as_ref()
+            .is_some_and(|hidden| hidden.0.contains(&light))
+    };
+    if scenes.is_empty() || !lights.iter().all(is_hidden) {
         for (light, _) in &carried {
             commands.entity(light).despawn();
         }
