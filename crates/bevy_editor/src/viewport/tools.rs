@@ -44,6 +44,7 @@ use bevy_ui::{widget::Text, Checked};
 use bevy_ui_widgets::popover::PopoverSide;
 
 use super::{
+    markers::{EditorMarkers, ToggleMarkers},
     operations::{viewport_not_shown, viewport_shown, EditorGrid, ToggleGrid},
     snapping::{EditorSnapping, SetMoveStep, SetScaleStep, SetTurnStep, ToggleSnapping},
     EditorViewportCamera,
@@ -52,6 +53,10 @@ use crate::{EditorShellAppExt, HeaderBreakpoint, ScenePaneTool, ScenePaneTools};
 
 /// The width of the scene pane header from which on each tool has a button of its own.
 const WIDE_HEADER: f32 = 720.0;
+
+/// The width of the scene pane header from which on there is a button for the markers. It is always in
+/// the View menu.
+const MARKERS_HEADER: f32 = 520.0;
 
 /// What a drag in a viewport does.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Reflect)]
@@ -299,6 +304,17 @@ pub(super) fn add_tools(app: &mut App) {
             ScenePaneTools::GRID,
             ScenePaneTool::new(80, || tool_button::<ToggleGrid>("Grid", ToolChoice::Grid)),
         ),
+        (
+            ScenePaneTools::MARKERS,
+            ScenePaneTool::new(90, || {
+                bsn! {
+                    @tool_button::<ToggleMarkers>("Markers", ToolChoice::Markers)
+                    HeaderBreakpoint {
+                        min: MARKERS_HEADER,
+                    }
+                }
+            }),
+        ),
     ];
     for (key, tool) in tools {
         app.add_scene_pane_tool(key, tool);
@@ -316,6 +332,7 @@ pub(super) enum ToolChoice {
     TurnStep(f32),
     ScaleStep(f32),
     Grid,
+    Markers,
 }
 
 impl Default for ToolChoice {
@@ -330,6 +347,7 @@ impl ToolChoice {
         handles: &EditorHandles,
         snapping: &EditorSnapping,
         grid: &EditorGrid,
+        markers: &EditorMarkers,
     ) -> bool {
         match self {
             Self::Tool(tool) => handles.tool == tool,
@@ -340,6 +358,7 @@ impl ToolChoice {
             Self::TurnStep(step) => snapping.turn_step == step,
             Self::ScaleStep(step) => snapping.scale_step == step,
             Self::Grid => grid.shown,
+            Self::Markers => markers.shown,
         }
     }
 }
@@ -554,6 +573,7 @@ fn step_menu() -> impl Scene {
 
 pub(super) fn sync_tool_buttons(
     grid: Res<EditorGrid>,
+    markers: Res<EditorMarkers>,
     handles: Res<EditorHandles>,
     snapping: Res<EditorSnapping>,
     cameras: Query<(), With<EditorViewportCamera>>,
@@ -562,7 +582,7 @@ pub(super) fn sync_tool_buttons(
     mut captions: Query<(&ToolCaption, &mut Text)>,
     mut commands: Commands,
 ) {
-    let is_chosen = |choice: &ToolChoice| choice.is_chosen(&handles, &snapping, &grid);
+    let is_chosen = |choice: &ToolChoice| choice.is_chosen(&handles, &snapping, &grid, &markers);
     for (choice, mut variant) in &mut buttons {
         let selected = !cameras.is_empty() && is_chosen(choice);
         variant.set_if_neq(ButtonVariant::selected(selected));

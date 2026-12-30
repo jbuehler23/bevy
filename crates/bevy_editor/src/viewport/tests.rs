@@ -51,6 +51,7 @@ use crate::{
     EditorDocument, EditorScenePlugin, EditorShellAppExt, ScenePaneTool, ScenePaneTools,
 };
 
+mod markers;
 pub(crate) mod selection;
 mod snapping;
 

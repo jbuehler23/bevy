@@ -46,7 +46,7 @@ use serde_json::{json, Value};
 
 use crate::{
     scene::active_scene,
-    viewport::{grid_scale, scene_view, LightLayer, OUTLINE_LAYER, SCENE_ORDER},
+    viewport::{grid_scale, scene_view, LightLayer, ShowMarkers, OUTLINE_LAYER, SCENE_ORDER},
     EditorSnapping,
 };
 
@@ -82,6 +82,8 @@ struct PictureParams {
     grid: bool,
     /// Whether the boxes around the selected entities are shown.
     outlines: bool,
+    /// Whether the entities that draw nothing have a shape.
+    markers: bool,
     /// The most seconds to wait for what is loading.
     wait: f32,
 }
@@ -95,6 +97,7 @@ impl Default for PictureParams {
             handles: false,
             grid: false,
             outlines: false,
+            markers: false,
             wait: DEFAULT_WAIT,
         }
     }
@@ -234,7 +237,7 @@ fn spawn_picture(
     if params.outlines {
         layers = layers.with(OUTLINE_LAYER);
     }
-    world.spawn((
+    let mut camera = world.spawn((
         Name::new("Picture Camera"),
         Picture {
             responder: Some(responder),
@@ -261,6 +264,9 @@ fn spawn_picture(
         LightLayer(light_layer),
         transform,
     ));
+    if params.markers {
+        camera.insert(ShowMarkers);
+    }
     Ok(())
 }
 

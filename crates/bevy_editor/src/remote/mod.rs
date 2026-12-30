@@ -62,7 +62,7 @@ pub const MAX_CONNECTIONS: usize = 64;
 /// | `editor.assets` | `search`, `type`, `limit` |
 /// | `editor.types` | `search`, `type`, `limit` |
 /// | `editor.problems` | |
-/// | `editor.picture` | `position`, `target`, `size`, `handles`, `grid`, `outlines`, `wait` |
+/// | `editor.picture` | `position`, `target`, `size`, `handles`, `grid`, `outlines`, `markers`, `wait` |
 ///
 /// An entity is the id that the methods return, such as `"12v0"`, which stays the same while its scene
 /// is open, or its path of names, such as `"/Room/Lamp"`. `"/"` is the root of the scene.

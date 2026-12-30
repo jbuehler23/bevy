@@ -369,6 +369,8 @@ impl ScenePaneTools {
     pub const STEPS: &'static str = "editor.snapping.steps";
     /// The key of the button that shows and hides the grid.
     pub const GRID: &'static str = "editor.viewport.grid";
+    /// The key of the button that shows and hides the shapes for entities that draw nothing.
+    pub const MARKERS: &'static str = "editor.viewport.markers";
 
     /// Registers `tool` under `key`, replacing the tool registered there.
     pub fn insert(&mut self, key: impl Into<String>, tool: ScenePaneTool) -> &mut Self {

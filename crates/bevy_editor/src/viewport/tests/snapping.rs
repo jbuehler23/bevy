@@ -319,9 +319,9 @@ fn a_narrow_header_has_one_menu_in_place_of_the_tool_buttons() {
         }
         shown
     };
-    assert_eq!(shown(&mut app, 1000.0), [0, 4]);
+    assert_eq!(shown(&mut app, 1000.0), [0, 5]);
     assert_eq!(shown(&mut app, 400.0), [1, 0]);
-    assert_eq!(shown(&mut app, 1000.0), [0, 4]);
+    assert_eq!(shown(&mut app, 1000.0), [0, 5]);
 }
 
 #[cfg(feature = "bevy_settings")]

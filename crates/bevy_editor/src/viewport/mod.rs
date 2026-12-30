@@ -8,6 +8,7 @@ mod camera;
 mod drag;
 mod gizmo;
 mod light;
+mod markers;
 mod operations;
 mod snapping;
 mod tools;
@@ -16,6 +17,7 @@ mod tools;
 pub(crate) mod tests;
 
 pub use camera::EditorViewportControls;
+pub use markers::{EditorMarkerAppExt, EditorMarkers, MarkerShape, ToggleMarkers};
 pub use operations::{EditorGrid, FrameSelection, ToggleGrid, NO_VIEWPORT};
 pub use snapping::{EditorSnapping, SetMoveStep, SetScaleStep, SetTurnStep, ToggleSnapping};
 pub use tools::{
@@ -26,6 +28,8 @@ pub use tools::{
 pub(crate) use camera::CameraDrag;
 pub(crate) use drag::HandleDrag;
 pub(crate) use light::LightLayer;
+#[cfg(feature = "remote")]
+pub(crate) use markers::ShowMarkers;
 #[cfg(feature = "remote")]
 pub(crate) use operations::grid_scale;
 pub(crate) use snapping::snap_on_ground;
@@ -55,7 +59,7 @@ use bevy_ecs::{
     resource::Resource,
     schedule::{
         common_conditions::{any_with_component, resource_exists},
-        IntoScheduleConfigs,
+        IntoScheduleConfigs, SystemSet,
     },
     system::{Commands, Query, Res, ResMut, SystemParam},
     world::World,
@@ -101,6 +105,7 @@ use camera::{control_cameras, hide_pointer_from_app};
 use drag::drag_selection;
 use gizmo::{hide_gizmo_entities, keep_handles_from_picking, sync_gizmo, EditorGizmo};
 use light::light_unlit_scene;
+use markers::add_markers;
 use operations::sync_grid;
 use snapping::{add_snapping, read_modifiers};
 use tools::{add_tools, sync_tool_buttons, ToolChoice};
@@ -131,9 +136,13 @@ use tools::{add_tools, sync_tool_buttons, ToolChoice};
 /// all selected entities, see [`EditorHandles`] and [`EditorSnapping`]. The pointer over a viewport is hidden from the app's `ButtonInput<MouseButton>` and accumulated mouse motion and
 /// scroll.
 ///
-/// [`FrameSelection`], [`ToggleGrid`] and [`ToggleSnapping`] are in the View menu of the scene pane,
-/// and the tools are in its [`ScenePaneTools`](crate::ScenePaneTools). Their key bindings are active in
-/// [`KEY_CONTEXT`](Self::KEY_CONTEXT), but not while a button that moves the camera is held.
+/// Entities of an open scene that draw nothing, such as lights and cameras, have a shape in the
+/// viewports that can be clicked, see [`EditorMarkers`] and [`EditorMarkerAppExt`].
+///
+/// [`FrameSelection`], [`ToggleGrid`], [`ToggleMarkers`] and [`ToggleSnapping`] are in the View menu
+/// of the scene pane, and the tools are in its [`ScenePaneTools`](crate::ScenePaneTools). Their key
+/// bindings are active in [`KEY_CONTEXT`](Self::KEY_CONTEXT), but not while a button that moves the
+/// camera is held.
 ///
 /// `DefaultPlugins` adds this plugin after [`EditorPlugin`]. Disable it to leave the viewport out,
 /// and put [`editor_viewport`] in an inspector panel to add another one.
@@ -224,6 +233,10 @@ const LIGHT_LAYERS: usize = 64;
 pub(crate) const SCENE_ORDER: isize = isize::MAX - 2;
 const UI_ORDER: isize = isize::MAX;
 
+/// The systems that spawn and change what the viewports are made of.
+#[derive(SystemSet, Clone, Debug, PartialEq, Eq, Hash)]
+struct ViewportSystems;
+
 impl Plugin for EditorViewportPlugin {
     fn build(&self, app: &mut App) {
         if !app.is_plugin_added::<EditorPlugin>() {
@@ -309,6 +322,7 @@ impl Plugin for EditorViewportPlugin {
                         sync_gizmo,
                     )
                         .chain()
+                        .in_set(ViewportSystems)
                         .after(DockSystems::Panels)
                         .before(UiSystems::Prepare)
                         .before(TransformGizmoSystems),
@@ -322,6 +336,7 @@ impl Plugin for EditorViewportPlugin {
             );
         add_tools(app);
         add_snapping(app);
+        add_markers(app);
         #[cfg(feature = "bevy_settings")]
         save_on_change::<EditorGrid>(app);
     }

@@ -39,6 +39,7 @@ use bevy_ui::{percent, px, Node, PositionType, UiRect};
 use super::{
     bounds::{corners, Silhouette},
     camera::CameraDrag,
+    markers::ShownMarkers,
     snapping::HeldModifiers,
     EditorViewport, EditorViewportCamera,
 };
@@ -103,6 +104,7 @@ pub(super) struct Drawn<'w, 's> {
     children: Query<'w, 's, &'static Children>,
     inspector_ui: Query<'w, 's, (), With<InspectorUi>>,
     stand_ins: StandIns<'w, 's>,
+    markers: ShownMarkers<'w, 's>,
 }
 
 impl Drawn<'_, '_> {
@@ -139,6 +141,7 @@ impl Drawn<'_, '_> {
                 found.insert(entity);
             }
         }
+        found.extend(self.markers.in_area(camera, transform, area));
         let size = |rect: Rect| rect.width() * rect.height();
         if let Some(on) = on
             && !around_on.is_empty()

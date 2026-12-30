@@ -57,6 +57,7 @@ use crate::{
         app_of, hold_handles, point, release_handles, select, selected, selection::screen,
         viewport_camera, AfterDrag, MOVE,
     },
+    viewport::ShowMarkers,
     DocumentSave, EditorDocument, EditorScenePlugin, ProjectFilesPlugin, RenameEntity,
 };
 
@@ -872,6 +873,8 @@ fn a_picture_shows_only_the_parts_of_the_editor_that_it_asks_for() {
             let world = editor.app.world_mut();
             let mut pictures = world.query_filtered::<&RenderLayers, With<Picture>>();
             let layers = pictures.iter(world).next().cloned();
+            let mut marked = world.query_filtered::<(), With<ShowMarkers>>();
+            let has_markers = marked.iter(world).next().is_some();
             let mut grids = world.query::<(&InfiniteGrid, &RenderLayers)>();
             let grids = grids.iter(world).map(|(_, layers)| layers.clone());
             let grids = grids.collect::<Vec<_>>();
@@ -886,12 +889,13 @@ fn a_picture_shows_only_the_parts_of_the_editor_that_it_asks_for() {
             let has_outlines =
                 layers.intersects(&RenderLayers::layer(crate::viewport::OUTLINE_LAYER));
             let grids = grids.iter().filter(|grid| grid.intersects(&layers));
-            return (grids.count(), has_outlines);
+            return (grids.count(), has_outlines, has_markers);
         }
     };
-    assert_eq!(shown(json!({})), (0, false));
-    assert_eq!(shown(json!({ "grid": true })), (1, false));
-    assert_eq!(shown(json!({ "outlines": true })), (0, true));
+    assert_eq!(shown(json!({})), (0, false, false));
+    assert_eq!(shown(json!({ "grid": true })), (1, false, false));
+    assert_eq!(shown(json!({ "outlines": true })), (0, true, false));
+    assert_eq!(shown(json!({ "markers": true })), (0, false, true));
 }
 
 #[test]
