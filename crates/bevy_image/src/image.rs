@@ -570,6 +570,39 @@ impl ImageFormat {
         })
     }
 
+    /// Reads the width and height of an image from its first bytes, without decoding the pixels.
+    ///
+    /// This is not supported for Basis Universal files.
+    pub fn read_dimensions(self, buffer: &[u8]) -> Result<UVec2, TextureError> {
+        match self {
+            #[cfg(feature = "dds")]
+            Self::Dds => ddsfile::Dds::read(buffer)
+                .map(|image| UVec2::new(image.get_width(), image.get_height()))
+                .map_err(|error| TextureError::InvalidData(error.to_string())),
+            #[cfg(feature = "ktx2")]
+            Self::Ktx2 => ktx2::Reader::new(buffer)
+                .map(|image| image.header())
+                .map(|header| UVec2::new(header.pixel_width, header.pixel_height.max(1)))
+                .map_err(|error| TextureError::InvalidData(error.to_string())),
+            #[expect(
+                clippy::allow_attributes,
+                reason = "`unreachable_patterns` may not always lint"
+            )]
+            #[allow(
+                unreachable_patterns,
+                reason = "The wildcard pattern is unreachable if no format is enabled"
+            )]
+            _ => {
+                let format = self
+                    .as_image_crate_format()
+                    .ok_or_else(|| TextureError::UnsupportedTextureFormat(format!("{self:?}")))?;
+                let buffer = std::io::Cursor::new(buffer);
+                let reader = image::ImageReader::with_format(buffer, format);
+                Ok(reader.into_dimensions()?.into())
+            }
+        }
+    }
+
     /// Returns the equivalent bevy [`ImageFormat`] of an [`image::ImageFormat`].
     ///
     /// Returns `None` if the format is unsupported, or its feature is disabled.
@@ -2521,6 +2554,29 @@ pub struct CompressedImageFormatSupport(pub CompressedImageFormats);
 #[cfg(test)]
 mod test {
     use super::*;
+
+    #[test]
+    #[cfg(feature = "png")]
+    fn dimensions_are_read_without_the_pixels() {
+        let image = Image::new_fill(
+            Extent3d {
+                width: 7,
+                height: 3,
+                depth_or_array_layers: 1,
+            },
+            TextureDimension::D2,
+            &[10, 20, 30, 255],
+            TextureFormat::Rgba8UnormSrgb,
+            RenderAssetUsages::MAIN_WORLD,
+        );
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        let image = image.try_into_dynamic().unwrap();
+        image.write_to(&mut bytes, image::ImageFormat::Png).unwrap();
+        let bytes = bytes.into_inner();
+        let size = ImageFormat::Png.read_dimensions(&bytes[..60]).unwrap();
+        assert_eq!(size, UVec2::new(7, 3));
+        assert!(ImageFormat::Png.read_dimensions(b"no image").is_err());
+    }
 
     #[test]
     fn convert_keeps_single_channel() {
