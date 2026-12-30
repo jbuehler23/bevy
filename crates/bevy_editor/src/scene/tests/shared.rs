@@ -1,6 +1,6 @@
 use bevy_inspector::details_panel::{
     CollapseState, DetailsCollapsed, FieldMark, FieldMarkEdit, InspectorAngle, InspectorField,
-    ItemChange, ItemEdit,
+    ItemChange, ItemEdit, ItemKey,
 };
 use bevy_math::{DVec3, Quat};
 use bevy_operations::{operation::OperationOutcome, run::OperationsWorldExt, ui::RunOperation};
@@ -274,4 +274,60 @@ fn an_item_is_added_to_the_list_of_all_entities() {
     let shown = text(&app, yard);
     assert!(!shown.contains("stops: [0]"), "{shown}");
     assert!(shown.contains("stops: [1]"), "{shown}");
+}
+
+#[test]
+fn an_item_is_not_removed_or_moved_while_the_lists_of_the_entities_differ() {
+    let (mut app, _, _) = yard_app();
+    let lists = "#Yard
+Children [
+    #Left
+    Route { stops: [1, 2] }
+    --
+    #Right
+    Route { stops: [7, 1] }
+    --
+    #Dark
+    Route {
+        stops: [
+            // First.
+            7,
+            1,
+        ],
+    }
+]
+";
+    let yard = several::open_room(&mut app, lists, "lists.bsn");
+    let [left, right, dark] = several::named(&app, yard, ["Left", "Right", "Dark"]);
+    let mut change = |other: Entity, change: ItemChange| {
+        app.world_mut().trigger(ItemEdit {
+            entity: right,
+            source: InspectorSource::Local,
+            component: Route::type_path().into(),
+            path: "stops".into(),
+            change,
+            others: [other].into(),
+        });
+        settle(&mut app);
+        (text(&app, yard), steps(&app, yard).len())
+    };
+    let step = ItemChange::Move { from: 0, to: 1 };
+    let remove = ItemChange::Remove(ItemKey::Index(0));
+    for differs in [remove.clone(), step.clone()] {
+        assert_eq!(change(left, differs), (lists.to_string(), 0));
+    }
+    let (moved, count) = change(dark, step);
+    assert_eq!(count, 1);
+    assert!(moved.contains("Route { stops: [1, 7] }"), "{moved}");
+    assert!(
+        moved.contains("            1,\n            // First.\n            7,"),
+        "{moved}"
+    );
+    let (removed, count) = change(dark, remove);
+    assert_eq!(count, 2);
+    assert!(removed.contains("Route { stops: [7] }"), "{removed}");
+    assert!(
+        removed.contains("[1, 2]") && removed.contains("// First."),
+        "{removed}"
+    );
 }

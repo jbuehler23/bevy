@@ -98,6 +98,7 @@ pub use operations::{
 
 #[cfg(feature = "remote")]
 pub(crate) use components::addable_components;
+use fields::have_same_items;
 pub(crate) use fields::{component_of_key, details_groups, has_component, write};
 pub(crate) use marks::{hide_previews, HiddenPreviews, ShowHidden};
 pub(crate) use operations::{
@@ -422,6 +423,10 @@ fn edit_items(edit: On<ItemEdit>, nodes: Query<(), With<SceneNode>>, mut command
         end_gesture(world);
         let result = edit_scene(world, edit.entity, SceneEdit::new(label), |world| {
             let component = component_of_key(world, &edit.component)?;
+            if edit.change.has_index() && !have_same_items(world, &entities, &component, &edit.path)
+            {
+                return Err("The entities have different items in this list".to_string());
+            }
             let entities = entities.into_iter().map(|entity| (entity, ()));
             change_each(world, entities, |world, entity, ()| {
                 fields::write_items(world, entity, &component, &edit.path, &edit.change)

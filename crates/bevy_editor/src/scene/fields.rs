@@ -20,17 +20,18 @@ use bevy_ecs::{
 };
 use bevy_inspector::{
     details_panel::{
-        change_described_items, change_items, default_item, field_entries, write_described_field,
-        write_field, ComponentKey, DetailsShownItems, FieldEntry, FieldMark, FieldValue,
-        ItemChange,
+        change_described_items, change_items, default_item, field_entries, has_same_items,
+        write_described_field, write_field, ComponentKey, DetailsShownItems, FieldEntry, FieldMark,
+        FieldValue, ItemChange, ItemKey,
     },
     DetailsGroup,
 };
 use bevy_reflect::{list::DynamicList, PartialReflect, ReflectPath, TypePath, TypeRegistration};
 use bevy_remote::schemas::dynamic::OpaqueJson;
 use bevy_scene_document::{
-    has_scene_component, is_field_written, scene_parts, set_scene_field, unwritable_field_reason,
-    SceneComponent, SceneNode, ScenePart, SceneProblems, SceneTypes,
+    edit_scene_items, has_scene_component, is_field_written, scene_parts, set_scene_field,
+    unwritable_field_reason, ListChange, SceneComponent, SceneNode, ScenePart, SceneProblems,
+    SceneTypes,
 };
 
 /// The groups of rows for `entity` of a scene.
@@ -198,11 +199,7 @@ fn no_new_item(
         return None;
     };
     let registry = world.resource::<AppTypeRegistry>().read();
-    let list = match path {
-        "" => value,
-        path => path.reflect_element(value).ok()?,
-    };
-    let item = default_item(list, &registry)?;
+    let item = default_item(field_at(value, path)?, &registry)?;
     if let Some(FieldValue::Asset { path: None, .. }) = field_entries(&*item, &registry)
         .first()
         .map(|field| &field.value)
@@ -283,16 +280,24 @@ pub(crate) fn component_of_key(world: &World, key: &str) -> Result<SceneComponen
 
 /// Whether the scene has an entry for the component, or the entity has it because of another one.
 pub(crate) fn has_component(world: &World, entity: Entity, component: &SceneComponent) -> bool {
-    has_scene_component(world, entity, component)
-        || scene_parts(world, entity)
-            .iter()
-            .any(|part| match (part, component) {
-                (ScenePart::Component(part), SceneComponent::Own(id)) => part.component == *id,
-                (ScenePart::Described(part), SceneComponent::Described(path)) => {
-                    part.type_path == *path
-                }
-                _ => false,
-            })
+    has_scene_component(world, entity, component) || part_of(world, entity, component).is_some()
+}
+
+fn part_of(world: &World, entity: Entity, component: &SceneComponent) -> Option<ScenePart> {
+    let mut parts = scene_parts(world, entity).into_iter();
+    parts.find(|part| match (part, component) {
+        (ScenePart::Component(part), SceneComponent::Own(id)) => part.component == *id,
+        (ScenePart::Described(part), SceneComponent::Described(path)) => part.type_path == *path,
+        _ => false,
+    })
+}
+
+fn value_of(part: &ScenePart) -> Option<&dyn PartialReflect> {
+    match part {
+        ScenePart::Component(part) => Some(part.value().as_partial_reflect()),
+        ScenePart::Described(part) => Some(part.value()),
+        _ => None,
+    }
 }
 
 /// Writes `value` into the field at `path` of a component. Returns whether the value fits the field.
@@ -333,9 +338,50 @@ pub(crate) fn write_items(
     let registry = world.resource::<AppTypeRegistry>().clone();
     let types = world.get_resource::<SceneTypes>().cloned();
     let mut changed = Ok(());
-    set_scene_field(world, entity, component, path, |target| {
+    edit_scene_items(world, entity, component, path, |target| {
         changed = change_value(&registry, types.as_ref(), component, target, path, change);
+        changed.as_ref().ok()?;
+        list_change(target, path, change)
     })
     .map_err(|error| error.to_string())?;
     changed
+}
+
+/// What `change` did to the list at `path` of `value`.
+fn list_change(value: &dyn PartialReflect, path: &str, change: &ItemChange) -> Option<ListChange> {
+    match change {
+        ItemChange::Add => {
+            let list = field_at(value, path)?.reflect_ref().as_list().ok()?;
+            Some(ListChange::Add(list.len().checked_sub(1)?))
+        }
+        ItemChange::Remove(ItemKey::Index(index)) => Some(ListChange::Remove(*index)),
+        ItemChange::Move { from, to } => Some(ListChange::Move {
+            from: *from,
+            to: *to,
+        }),
+        ItemChange::AddKey(_) | ItemChange::Remove(ItemKey::Key(_)) => None,
+    }
+}
+
+fn field_at<'v>(value: &'v dyn PartialReflect, path: &str) -> Option<&'v dyn PartialReflect> {
+    match path {
+        "" => Some(value),
+        path => path.reflect_element(value).ok(),
+    }
+}
+
+/// Whether the lists at `path` of a component of `entities` have the same items.
+pub(crate) fn have_same_items(
+    world: &World,
+    entities: &[Entity],
+    component: &SceneComponent,
+    path: &str,
+) -> bool {
+    let parts = entities
+        .iter()
+        .filter_map(|entity| part_of(world, *entity, component))
+        .collect::<Vec<_>>();
+    let mut values = parts.iter().filter_map(value_of);
+    let first = values.next();
+    first.is_none_or(|first| values.all(|value| has_same_items(first, value, path)))
 }
