@@ -10,8 +10,9 @@ use bevy::{
         theme::ThemeTextColor,
         tokens,
     },
-    inspector::overlay::{
-        InspectorPanel, InspectorPanelAppExt, InspectorPanelPlacement, InspectorPanels,
+    inspector::{
+        icons,
+        overlay::{InspectorPanel, InspectorPanelAppExt, InspectorPanelPlacement, InspectorPanels},
     },
     prelude::*,
     text::FontSourceTemplate,
@@ -35,7 +36,8 @@ pub fn build(app: &mut App) {
             "Problems",
             InspectorPanelPlacement::edge(DockEdge::Bottom),
             problems_panel,
-        ),
+        )
+        .with_icon(icons::TRIANGLE_ALERT),
     )
     .init_resource::<SceneFileProblems>()
     .init_resource::<GameProblem>()

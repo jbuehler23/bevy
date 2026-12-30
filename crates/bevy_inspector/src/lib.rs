@@ -66,7 +66,6 @@ use alloc::string::{String, ToString};
 use core::{fmt::Display, marker::PhantomData};
 
 use bevy_app::{App, First, Plugin, PostUpdate, PreStartup, PreUpdate};
-use bevy_asset::embedded_asset;
 use bevy_camera::visibility::{Visibility, VisibilitySystems};
 use bevy_dev_tools::inspection::label_resolution::LabelResolutionPlugin;
 use bevy_ecs::{
@@ -526,16 +525,7 @@ impl Plugin for InspectorPlugin {
             app.add_plugins(ColumnSplitPlugin);
         }
 
-        embedded_asset!(app, "assets/icons/eye.svg");
-        embedded_asset!(app, "assets/icons/eye.svg.meta");
-        embedded_asset!(app, "assets/icons/eye-closed.svg");
-        embedded_asset!(app, "assets/icons/eye-closed.svg.meta");
-        embedded_asset!(app, "assets/icons/filter.svg");
-        embedded_asset!(app, "assets/icons/filter.svg.meta");
-        embedded_asset!(app, "assets/icons/pane-3d-scene-view.png");
-        embedded_asset!(app, "assets/icons/pane-components-view.png");
-        embedded_asset!(app, "assets/icons/pane-components-view-alt.png");
-        embedded_asset!(app, "assets/icons/pane-relation-view.png");
+        icons::embed_icons(app);
 
         app.add_plugins(bevy_operations::OperationsPlugin)
             .add_observer(operation_menu::show_operation_context_menu)

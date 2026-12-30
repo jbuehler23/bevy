@@ -64,7 +64,7 @@ use bevy_ui_widgets::{
 use bevy_utils::DebugName;
 
 use crate::{
-    InspectableEntity, InspectorAlsoSelected, InspectorSelection, InspectorSource,
+    icons, InspectableEntity, InspectorAlsoSelected, InspectorSelection, InspectorSource,
     InspectorSources, InspectorTreeRoots, PanelSync,
 };
 
@@ -76,9 +76,6 @@ pub const ENTITY_CONTEXT_MENU: &str = "inspector.entity";
 const ROW_HEIGHT: f32 = 21.0;
 /// The width of an [`InspectorTreeGuide`], in logical pixels.
 const GUIDE_WIDTH: f32 = 3.0;
-
-const EYE: &str = "embedded://bevy_inspector/assets/icons/eye.svg";
-const EYE_CLOSED: &str = "embedded://bevy_inspector/assets/icons/eye-closed.svg";
 
 /// Marker for root entities spawned by the inspector. An `InspectorUi` entity and its descendants
 /// are hidden from the entity tree, and clicks on them do not select entities.
@@ -121,8 +118,6 @@ pub struct EntityTreeFilterNote;
 
 /// The maximum number of matching entities the filtered entity tree lists.
 pub const MAX_FILTER_RESULTS: usize = 500;
-
-pub(crate) const FILTER_ICON: &str = "embedded://bevy_inspector/assets/icons/filter.svg";
 
 /// The query filtering the entity tree.
 ///
@@ -262,7 +257,7 @@ pub fn entity_tree_body() -> impl Scene {
             }
             Propagate::<ThemeContext>(ThemeContext(SurfaceLevel::Base))
             Children [
-                @icon(FILTER_ICON)
+                @icon(icons::FILTER)
                 --
                 EntityTreeFilterInput
                 @FeathersTextInput
@@ -1853,7 +1848,11 @@ fn eye_state(world: &World, row: Entity) -> Option<bool> {
 }
 
 fn eye(hidden: bool) -> impl Scene {
-    let image = if hidden { EYE_CLOSED } else { EYE };
+    let image = if hidden {
+        icons::EYE_CLOSED
+    } else {
+        icons::EYE
+    };
     bsn! {
         @icon(image)
         Node {

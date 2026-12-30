@@ -1,5 +1,4 @@
 # Credits
 
-`eye.svg`, `eye-closed.svg` and `filter.svg` are by Rin ([Atlas16A](https://github.com/Atlas16A)).
-
-The `pane-*` icons are by Rin too, converted from SVG to 32px white PNGs.
+All icons in this folder are by Rin ([Atlas16A](https://github.com/Atlas16A)). The files are reduced
+from the originals: only the shapes are left, in white and light gray.

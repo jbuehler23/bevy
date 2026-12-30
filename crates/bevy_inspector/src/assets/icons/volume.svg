@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 1600 1600">
+  <g>
+    <g transform="matrix(1.011867,-0.42589094,0.42602462,1.0121846,-366.25871,334.08875)">
+      <path d="M 909.82,853.896 304.496,826.309 510,320 1107.702,373.899 Z" fill="none" stroke="#e3e3e3" stroke-width="91.073" stroke-linejoin="round" />
+      <path d="M 909.82,843.896 1146.697,1220.195" stroke="#ababab" stroke-width="91.073" stroke-linecap="round" />
+      <circle cx="840" cy="800.638" r="302.176" fill="#fff" />
+      <path d="M 1107.702,373.899 1340,760 1146.697,1220.195 540,1240 304.496,826.309" fill="none" stroke="#e3e3e3" stroke-width="91.073" stroke-linecap="round" stroke-linejoin="round" />
+      <path d="M 540,1240 756.046,739.675 510,320" fill="none" stroke="#e3e3e3" stroke-width="91.073" stroke-linecap="round" stroke-linejoin="round" />
+      <path d="M 756.046,739.675 1340,760" stroke="#e3e3e3" stroke-width="91.073" stroke-linecap="round" />
+    </g>
+  </g>
+</svg>

@@ -63,7 +63,8 @@ use bevy_ui_widgets::{
 use bevy_utils::DebugName;
 
 use crate::{
-    entity_tree::{row_label, rows_container, write_label, InspectorRowLabel, FILTER_ICON},
+    entity_tree::{row_label, rows_container, write_label, InspectorRowLabel},
+    icons,
     list_helpers::{find_with, show_text, status_text},
     observers::{observer_records, ObserverOrigin, ObserverRecord},
     overlay::{InspectorPanel, InspectorPanelAppExt, InspectorPanelPlacement, InspectorPanels},
@@ -205,7 +206,7 @@ pub fn observer_list_body() -> impl Scene {
             }
             Propagate::<ThemeContext>(ThemeContext(SurfaceLevel::Base))
             Children [
-                @icon(FILTER_ICON)
+                @icon(icons::FILTER)
                 --
                 ObserverListFilterInput
                 @FeathersTextInput

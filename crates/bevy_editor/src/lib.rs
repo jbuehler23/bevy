@@ -95,7 +95,7 @@ use bevy_feathers::{
     constants::{fonts, size},
     containers::flex_spacer,
     controls::{FeathersMenu, FeathersMenuButton, FeathersMenuPopup},
-    display::{caption, ThemedIcon},
+    display::{caption, SvgIcon, ThemedIcon},
     font_styles::InheritableFont,
     theme::{InheritableThemeTextColor, ThemeBackgroundColor, ThemeBorderColor},
     tokens,
@@ -458,7 +458,7 @@ fn scene_pane_header() -> impl Scene {
                             flex_shrink: 0.0,
                             margin: UiRect::right(px(2)),
                         }
-                        ImageNode { image: icons::SCENE_VIEW }
+                        SvgIcon { svg: icons::SCENE_VIEW }
                         ThemedIcon
                         Pickable::IGNORE
                     },

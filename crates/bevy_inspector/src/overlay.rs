@@ -347,7 +347,8 @@ impl InspectorPanel {
         self
     }
 
-    /// Sets the asset path of the icon the pane selector and the panel lists show for the panel.
+    /// Sets the icon the pane selector and the panel lists show for the panel, as the asset path of
+    /// an SVG document. [`icons`](crate::icons) has the paths of the built-in ones.
     pub fn with_icon(mut self, icon: impl Into<String>) -> Self {
         self.icon = Some(icon.into());
         self

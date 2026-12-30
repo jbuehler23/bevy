@@ -29,7 +29,7 @@ use bevy_feathers::{
         ButtonVariant, FeathersMenu, FeathersMenuButton, FeathersMenuItem, FeathersMenuPopup,
         FeathersTabListEndAdornment, FeathersTabListStartAdornment,
     },
-    display::{caption, icon, ThemedIcon},
+    display::{caption, icon, SvgIcon, ThemedIcon},
     font_styles::InheritableFont,
     theme::{InheritableThemeTextColor, ThemeBackgroundColor},
     tokens,
@@ -43,8 +43,8 @@ use bevy_picking::{
 use bevy_scene::prelude::*;
 use bevy_text::{FontSourceTemplate, FontWeight};
 use bevy_ui::{
-    px, widget::ImageNode, AlignItems, AlignSelf, Checked, Display, FlexDirection,
-    InteractionDisabled, JustifyContent, Node, Overflow, PositionType, UiRect,
+    px, AlignItems, AlignSelf, Checked, Display, FlexDirection, InteractionDisabled,
+    JustifyContent, Node, Overflow, PositionType, UiRect,
 };
 use bevy_ui_widgets::{
     popover::PopoverSide, DockNodeBinding, DockTabBinding, DockTree, DragForwardedFrom,
@@ -234,7 +234,7 @@ fn pane_header_start(group: Entity) -> impl Scene {
                             flex_shrink: 0.0,
                             margin: UiRect::right(px(2)),
                         }
-                        ImageNode
+                        SvgIcon
                         ThemedIcon
                         Pickable::IGNORE
                     },
@@ -685,11 +685,11 @@ pub(crate) fn sync_pane_selector_icons(
     panels: Res<InspectorPanels>,
     docks: Query<Ref<DockTree>, With<OverlayDock>>,
     groups: Query<&DockNodeBinding>,
-    mut icons: Query<(&mut PaneSelectorIcon, &mut ImageNode, &mut Node)>,
+    mut icons: Query<(&mut PaneSelectorIcon, &mut SvgIcon, &mut Node)>,
     asset_server: Res<AssetServer>,
 ) {
     let changed = panels.is_changed() || docks.iter().any(|tree| tree.is_changed());
-    for (mut icon, mut image, mut node) in &mut icons {
+    for (mut icon, mut shown, mut node) in &mut icons {
         if !(changed || icon.is_added()) {
             continue;
         }
@@ -700,7 +700,7 @@ pub(crate) fn sync_pane_selector_icons(
             continue;
         }
         icon.shown = wanted.map(String::from);
-        image.image = match wanted {
+        shown.svg = match wanted {
             Some(path) => asset_server.load(String::from(path)),
             None => Default::default(),
         };
@@ -1115,14 +1115,14 @@ mod tests {
 
     fn selector_icon(app: &mut App, group: Entity) -> (Option<String>, Option<String>, Display) {
         let world = app.world_mut();
-        let (icon, image, node) = world
-            .query::<(&PaneSelectorIcon, &ImageNode, &Node)>()
+        let (icon, shown, node) = world
+            .query::<(&PaneSelectorIcon, &SvgIcon, &Node)>()
             .iter(world)
             .find(|(icon, ..)| icon.group == group)
             .unwrap();
         (
             icon.shown().map(String::from),
-            image.image.path().map(ToString::to_string),
+            shown.svg.path().map(ToString::to_string),
             node.display,
         )
     }

@@ -69,8 +69,9 @@ use crate::{
     entity_query::{disabling_components, matching_entities, EntityMatches, QueryComponents},
     entity_tree::{
         resolved_entity_label, row_label, row_label_entity, rows_container, write_label,
-        InspectorRowLabel, FILTER_ICON,
+        InspectorRowLabel,
     },
+    icons,
     list_helpers::{show_text, status_text},
     overlay::{InspectorPanel, InspectorPanelAppExt, InspectorPanelPlacement, InspectorPanels},
     panel_visible, sync_when_shown, InspectableEntity, InspectorPlugin, InspectorSelection,
@@ -185,7 +186,7 @@ pub fn query_list_body() -> impl Scene {
             }
             Propagate::<ThemeContext>(ThemeContext(SurfaceLevel::Base))
             Children [
-                @icon(FILTER_ICON)
+                @icon(icons::FILTER)
                 --
                 QueryListInput
                 @FeathersTextInput

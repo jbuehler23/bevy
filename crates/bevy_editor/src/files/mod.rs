@@ -34,7 +34,10 @@ use std::path::{Path, PathBuf};
 
 use bevy_app::{App, Plugin, PostUpdate, PreUpdate, Update};
 use bevy_ecs::prelude::*;
-use bevy_inspector::overlay::{InspectorPanel, InspectorPanelAppExt, InspectorPanelPlacement};
+use bevy_inspector::{
+    icons,
+    overlay::{InspectorPanel, InspectorPanelAppExt, InspectorPanelPlacement},
+};
 use bevy_log::warn;
 use bevy_operations::{menu::OperationContextMenuAppExt, prelude::*};
 use bevy_picking::PickingSystems;
@@ -133,7 +136,8 @@ impl Plugin for ProjectFilesPlugin {
                 "Project Files",
                 InspectorPanelPlacement::edge(DockEdge::Bottom),
                 panel::files_panel,
-            ),
+            )
+            .with_icon(icons::ASSETS_PANEL),
         )
         .insert_resource(ProjectFiles::new(self))
         .init_resource::<FileTypes>()

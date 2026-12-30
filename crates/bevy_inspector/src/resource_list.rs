@@ -42,10 +42,8 @@ use bevy_ui::{px, widget::Text, AlignItems, Node, UiRect};
 use bevy_ui_widgets::{tree_view_self_update, ValueChange};
 
 use crate::{
-    entity_tree::{
-        row_label, row_label_entity, rows_container, write_label, InspectorRowLabel, FILTER_ICON,
-    },
-    InspectableEntity, InspectorSelection, InspectorSource, InspectorSources, PanelSync,
+    entity_tree::{row_label, row_label_entity, rows_container, write_label, InspectorRowLabel},
+    icons, InspectableEntity, InspectorSelection, InspectorSource, InspectorSources, PanelSync,
 };
 
 /// The default number of rows a resource list shows before summarizing the rest in one row.
@@ -126,7 +124,7 @@ pub fn resource_list_body() -> impl Scene {
             }
             Propagate::<ThemeContext>(ThemeContext(SurfaceLevel::Base))
             Children [
-                @icon(FILTER_ICON)
+                @icon(icons::FILTER)
                 --
                 ResourceListFilterInput
                 @FeathersTextInput

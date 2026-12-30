@@ -15,14 +15,14 @@ use bevy_feathers::{
         ButtonVariant, FeathersMenu, FeathersMenuButton, FeathersMenuItemCheckbox,
         FeathersMenuPopup,
     },
-    display::{caption, ThemedIcon},
+    display::{caption, SvgIcon, ThemedIcon},
     font_styles::InheritableFont,
 };
 use bevy_operations::{menu::OperationMenuItem, operation::Operation, ui::RunOperation};
 use bevy_picking::Pickable;
 use bevy_scene::prelude::*;
 use bevy_text::FontSize;
-use bevy_ui::{px, widget::ImageNode, Checked, Display, Node, UiRect};
+use bevy_ui::{px, Checked, Display, Node, UiRect};
 
 use crate::{
     operation_menu::operation_menu_scenes,
@@ -148,7 +148,7 @@ pub(crate) fn set_checked(commands: &mut Commands, item: Entity, checked: bool, 
     }
 }
 
-const MENU_ICON_SIZE: f32 = 16.0;
+const MENU_ICON_SIZE: f32 = 14.0;
 
 /// The slot before the title of a menu entry, showing `icon`. Without `reserve` it takes no space,
 /// for menus where no entry has an icon.
@@ -160,7 +160,7 @@ pub(crate) fn menu_icon(icon: Option<String>, reserve: bool) -> impl Scene {
     };
     let image = icon.map(|icon| {
         bsn! {
-            ImageNode { image: {icon.clone()} }
+            SvgIcon { svg: {icon.clone()} }
             ThemedIcon
         }
     });

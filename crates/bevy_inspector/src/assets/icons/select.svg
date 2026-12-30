@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 1600 1600">
+  <path d="m 580,280 h 130 m 180,0 H 1020 M 1320,580 v 130 m 0,180 V 1020 m -300,300 H 890 m -180,0 H 580 M 280,1020 V 890 m 0,-180 V 580" stroke="#fff" stroke-width="100" stroke-linecap="round" />
+  <path d="m 1320,1200 v 120 l -120,0" fill="none" stroke="#fff" stroke-width="100" stroke-linecap="round" stroke-linejoin="round" />
+  <path d="M 400,1320 H 280 v -120" fill="none" stroke="#fff" stroke-width="100" stroke-linecap="round" stroke-linejoin="round" />
+  <path d="M 280,400 V 280 h 120" fill="none" stroke="#fff" stroke-width="100" stroke-linecap="round" stroke-linejoin="round" />
+  <path d="m 1200,280 h 120 v 120" fill="none" stroke="#fff" stroke-width="100" stroke-linecap="round" stroke-linejoin="round" />
+</svg>

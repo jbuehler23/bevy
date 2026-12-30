@@ -26,7 +26,7 @@ use bevy_input::{
     ButtonState,
 };
 use bevy_input_focus::{tab_navigation::TabIndex, FocusedInput};
-use bevy_inspector::operation_tooltip::operation_tooltip;
+use bevy_inspector::{icons, operation_tooltip::operation_tooltip};
 use bevy_operations::{menu::OperationContextMenu, prelude::*};
 use bevy_picking::{
     events::{PointerClick, PointerPress},
@@ -58,7 +58,6 @@ use super::{
     ProjectFilesPlugin, SetFilesScope, SetFilesView, ToggleFileType,
 };
 
-const SEARCH_ICON: &str = "embedded://bevy_inspector/assets/icons/filter.svg";
 const ROW_HEIGHT: f32 = 24.0;
 const TILE_WIDTH: f32 = 96.0;
 const TILE_HEIGHT: f32 = 108.0;
@@ -274,7 +273,7 @@ fn toolbar() -> impl Scene {
             }
             Propagate::<ThemeContext>(ThemeContext(SurfaceLevel::Base))
             Children [
-                @icon(SEARCH_ICON)
+                @icon(icons::FILTER)
                 --
                 FilesSearch
                 @FeathersTextInput

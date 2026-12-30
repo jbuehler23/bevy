@@ -18,6 +18,7 @@ use bevy_ecs::{
 };
 use bevy_feathers::{
     controls::{FeathersMenuButton, FeathersMenuDivider},
+    display::SvgIcon,
     font_styles::InheritableFont,
     theme::ThemeBackgroundColor,
 };
@@ -1035,7 +1036,7 @@ fn the_scene_pane_header_starts_with_a_disabled_scene_view_selector() {
     assert!(world.get::<InteractionDisabled>(selector).is_some());
     let icons: Vec<String> = descendants(world, selector)
         .into_iter()
-        .filter_map(|entity| world.get::<ImageNode>(entity)?.image.path())
+        .filter_map(|entity| world.get::<SvgIcon>(entity)?.svg.path())
         .map(ToString::to_string)
         .collect();
     assert_eq!(icons[0], bevy_inspector::icons::SCENE_VIEW);

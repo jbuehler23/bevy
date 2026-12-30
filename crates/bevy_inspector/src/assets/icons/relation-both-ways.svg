@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 1600 1600">
+  <circle cx="532.5" cy="532.5" r="189.444" fill="none" stroke="#fff" stroke-width="100" />
+  <circle cx="1060.555" cy="1060.555" r="189.444" fill="none" stroke="#fff" stroke-width="100" />
+  <path d="M 743.493,1310 A 488.737,488.737 0 0 1 405.947,1139.863 488.737,488.737 0 0 1 290.708,779.858" fill="none" stroke="#fff" stroke-width="100" stroke-linecap="round" stroke-dasharray="100, 200" />
+  <path d="m -856.507,-290 a 488.737,488.737 0 0 1 -337.546,-170.137 488.737,488.737 0 0 1 -115.239,-360.005" transform="scale(-1)" fill="none" stroke="#fff" stroke-width="100" stroke-linecap="round" stroke-dasharray="100, 200" />
+</svg>

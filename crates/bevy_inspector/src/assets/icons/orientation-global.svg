@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 1600 1600">
+  <defs>
+    <marker id="arrow" viewBox="0 0 1 1" markerHeight="0.5" orient="auto-start-reverse" overflow="visible">
+      <path d="m -0.211,-4.106 6.422,3.211 a 1,1 90 0 1 0,1.789 L -0.211,4.106 A 1.236,1.236 31.717 0 1 -2,3 v -6 a 1.236,1.236 148.283 0 1 1.789,-1.106 z" fill="context-stroke" transform="scale(0.7)" />
+    </marker>
+  </defs>
+  <rect width="260" height="260" x="320" y="1020" ry="130" fill-opacity="0" stroke="#fff" stroke-width="75" />
+  <path d="M 942.5,650 577.5,1030" stroke="#fff" stroke-width="75" stroke-linecap="round" marker-start="url(#arrow)" />
+  <path d="m 450,457.553 0,512.447" stroke="#fff" stroke-width="75" stroke-linecap="round" marker-start="url(#arrow)" />
+  <path d="M 1142.447,1150 H 580" stroke="#fff" stroke-width="75" stroke-linecap="round" marker-start="url(#arrow)" />
+</svg>
