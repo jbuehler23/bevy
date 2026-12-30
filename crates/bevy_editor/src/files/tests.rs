@@ -52,10 +52,10 @@ use crate::{
 };
 
 /// A folder that is removed when the test ends.
-struct TestFolder(PathBuf);
+pub(crate) struct TestFolder(pub(crate) PathBuf);
 
 impl TestFolder {
-    fn new(files: &[&str]) -> Self {
+    pub(crate) fn new(files: &[&str]) -> Self {
         static COUNT: AtomicU32 = AtomicU32::new(0);
         let count = COUNT.fetch_add(1, Ordering::Relaxed);
         let name = format!("bevy_editor_files_{}_{count}", process::id());
@@ -68,7 +68,7 @@ impl TestFolder {
         folder
     }
 
-    fn write(&self, file: &str, text: &str) {
+    pub(crate) fn write(&self, file: &str, text: &str) {
         let file = self.0.join(file);
         fs::create_dir_all(file.parent().unwrap()).unwrap();
         fs::write(file, text).unwrap();

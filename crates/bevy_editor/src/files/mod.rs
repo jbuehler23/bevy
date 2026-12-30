@@ -11,7 +11,7 @@ mod thumbnail;
 mod types;
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 pub use listing::ProjectFile;
 pub(crate) use place::place_ahead;
@@ -199,6 +199,12 @@ impl ProjectFiles {
     /// All files, as they were found when the folder was read last.
     pub fn files(&self) -> impl Iterator<Item = &ProjectFile> {
         self.listing.files()
+    }
+
+    /// Reads the folder now.
+    #[cfg(feature = "remote")]
+    pub(crate) fn read_files(&self) -> Vec<ProjectFile> {
+        Listing::read(&self.folder).files().cloned().collect()
     }
 
     /// The path of the selected file in the folder.

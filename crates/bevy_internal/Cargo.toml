@@ -297,6 +297,7 @@ bevy_inspector = [
 ]
 inspector = ["bevy_inspector"]
 bevy_editor = ["dep:bevy_editor", "inspector"]
+bevy_editor_remote = ["bevy_editor", "bevy_remote", "bevy_editor/remote"]
 bevy_operations = ["dep:bevy_operations"]
 bevy_ui_widgets = ["dep:bevy_ui_widgets", "bevy_operations?/ui"]
 bevy_solari = ["dep:bevy_solari", "bevy_pbr"]

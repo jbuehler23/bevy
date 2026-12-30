@@ -35,6 +35,8 @@
 //! [`ProjectFilesPlugin`] adds a panel with the files of a folder. Models and other files are dragged
 //! from it into the open scene.
 //!
+//! With the `remote` feature, `EditorRemotePlugin` lets scripts on the same machine use the editor.
+//!
 //! [`InspectorMode`]: bevy_inspector::InspectorMode
 
 extern crate alloc;
@@ -44,6 +46,8 @@ use alloc::vec::Vec;
 mod documents;
 mod files;
 mod menu;
+#[cfg(feature = "remote")]
+pub mod remote;
 mod rows;
 mod scene;
 mod status;

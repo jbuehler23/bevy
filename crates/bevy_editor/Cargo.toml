@@ -61,12 +61,28 @@ bevy_ui_widgets = { path = "../bevy_ui_widgets", version = "0.20.0-dev" }
 bevy_window = { path = "../bevy_window", version = "0.20.0-dev" }
 
 # other
+base64 = { version = "0.23.0", default-features = false, features = [
+  "std",
+], optional = true }
+image = { version = "0.25.2", default-features = false, features = [
+  "png",
+], optional = true }
+serde = { version = "1", features = ["derive"], optional = true }
 serde_json = "1.0.140"
 
 [features]
 default = []
 # Save the settings of the editor between runs with `bevy_settings`
 bevy_settings = ["dep:bevy-settings"]
+# Let scripts on the same machine use the editor over the Bevy Remote Protocol
+remote = [
+  "bevy_image/png",
+  "bevy_operations/remote",
+  "bevy_remote/http",
+  "dep:base64",
+  "dep:image",
+  "dep:serde",
+]
 
 [dev-dependencies]
 bevy_annotations = { path = "../bevy_annotations", version = "0.20.0-dev" }

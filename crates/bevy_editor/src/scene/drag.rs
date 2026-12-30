@@ -22,7 +22,7 @@ use crate::HandleDrag;
 
 /// What the handles drag now and what of it is in the scene already.
 #[derive(Resource, Default)]
-pub(super) struct WrittenDrag(Option<Dragged>);
+pub(crate) struct WrittenDrag(Option<Dragged>);
 
 struct Dragged {
     root: Option<Entity>,
@@ -54,7 +54,7 @@ impl DraggedNode {
 /// primary one is written into the scene at once, for the details panel. The others are written when
 /// the drag ends, because a thousand of them would take too long for one frame. The whole drag is
 /// one step.
-pub(super) fn write_dragged_transforms(
+pub(crate) fn write_dragged_transforms(
     drag: Res<HandleDrag>,
     previews: Query<(&PreviewOf, &Transform)>,
     mut written: ResMut<WrittenDrag>,

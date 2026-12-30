@@ -178,7 +178,7 @@ fn selected_in(world: &World) -> Option<Entity> {
 }
 
 /// All selected entities in the order they were chosen, the primary one last.
-pub(super) fn selected_entities(world: &World) -> impl Iterator<Item = Entity> + '_ {
+pub(crate) fn selected_entities(world: &World) -> impl Iterator<Item = Entity> + '_ {
     let selection = world.get_resource::<InspectorSelection>();
     let also = world.get_resource::<InspectorAlsoSelected>();
     also.zip(selection)
@@ -234,7 +234,7 @@ fn placed_below(world: &World, parent: Entity) -> Vec<Entity> {
 }
 
 /// Selects `entities`, the last one as the primary one, and shows that in the entity tree.
-pub(super) fn select_entities(world: &mut World, entities: impl IntoIterator<Item = Entity>) {
+pub(crate) fn select_entities(world: &mut World, entities: impl IntoIterator<Item = Entity>) {
     let entities = entities.into_iter().collect::<Vec<_>>();
     let primary = entities.last().copied();
     if !selected_entities(world).eq(entities.iter().copied()) {
@@ -301,7 +301,8 @@ fn add<S: IntoIterator<Item = Entity>>(
     outcome
 }
 
-/// Like [`edit`], but returns the last entity, or why the change was taken back.
+/// Like [`edit`], but returns the last entity, or why the change was taken back. The selection stays as
+/// it is while the app is [`Unattended`](crate::Unattended).
 pub(crate) fn try_edit<S: IntoIterator<Item = Entity>>(
     world: &mut World,
     entity: Entity,
@@ -312,7 +313,7 @@ pub(crate) fn try_edit<S: IntoIterator<Item = Entity>>(
     edit_scene(world, entity, SceneEdit::new(label), |world| {
         let changed = change(world)?.into_iter().collect::<Vec<_>>();
         let last = changed.last().copied();
-        if changed.len() != 1 || last != selected_in(world) {
+        if !is_unattended(world) && (changed.len() != 1 || last != selected_in(world)) {
             select_entities(world, changed);
         }
         Ok(last)

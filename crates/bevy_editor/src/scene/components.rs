@@ -101,7 +101,7 @@ pub(super) fn show_add_button(
 
 /// A component that can be added.
 #[derive(Debug, PartialEq)]
-pub(super) struct Addable {
+pub(crate) struct Addable {
     pub type_path: String,
     pub name: String,
     pub requires: Vec<String>,
@@ -109,7 +109,7 @@ pub(super) struct Addable {
 
 /// Lists the components that a scene can give to `entity` and that it does not have, first those of
 /// the project. Once the types of the project are known, only components that it has are listed.
-pub(super) fn addable_components(world: &mut World, entity: Entity) -> Vec<Addable> {
+pub(crate) fn addable_components(world: &mut World, entity: Entity) -> Vec<Addable> {
     let registry = world.resource::<AppTypeRegistry>().clone();
     let registry = registry.read();
     let types = world.get_resource::<SceneTypes>().cloned();

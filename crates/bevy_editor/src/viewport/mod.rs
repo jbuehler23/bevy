@@ -25,6 +25,9 @@ pub use tools::{
 
 pub(crate) use camera::CameraDrag;
 pub(crate) use drag::HandleDrag;
+pub(crate) use light::LightLayer;
+#[cfg(feature = "remote")]
+pub(crate) use operations::grid_scale;
 pub(crate) use snapping::snap_on_ground;
 
 use alloc::{string::String, vec::Vec};
@@ -32,6 +35,8 @@ use core::mem;
 
 use bevy_app::{App, Plugin, PostUpdate, PreUpdate, Update};
 use bevy_asset::{Assets, Handle};
+#[cfg(feature = "remote")]
+use bevy_camera::Projection;
 use bevy_camera::{
     visibility::{RenderLayers, Visibility},
     Camera, Camera2d, Camera3d, ImageRenderTarget, RenderTarget,
@@ -65,7 +70,8 @@ use bevy_inspector::{
     entity_tree::InspectorUi,
     overlay::{InspectorOverlay, InspectorPresentation, InspectorPresentations},
     pane_header::InspectorCenterBody,
-    InspectorKeyboardSystems, InspectorMode, InspectorSource, InspectorSources,
+    InspectorKeyboardSystems, InspectorMode, InspectorOutlineLayers, InspectorSource,
+    InspectorSources,
 };
 use bevy_math::Vec3;
 use bevy_operations::{
@@ -156,8 +162,6 @@ pub struct EditorViewportCamera {
     document: Option<Entity>,
     placed_like: Option<Entity>,
     pub(crate) moved: bool,
-    /// The render layer of the light that only this camera sees.
-    light_layer: usize,
 }
 
 /// The camera that draws the inspector's own UI while the app's cameras draw nothing.
@@ -209,12 +213,15 @@ pub(crate) fn keep_view(world: &mut World, document: Entity) {
 /// The render layer of the grid, on top of the layers of the app's camera.
 const GRID_LAYER: usize = 14;
 
+/// The render layer of the boxes around the selected entities.
+pub(crate) const OUTLINE_LAYER: usize = 13;
+
 /// The first of the render layers for the lights that the cameras of the viewports carry.
 const LIGHT_LAYERS: usize = 64;
 
 /// The orders of the editor's cameras, after every camera of the app, so that images the app draws
 /// are up to date in the viewport. The handles of the gizmo take the order after the scene.
-const SCENE_ORDER: isize = isize::MAX - 2;
+pub(crate) const SCENE_ORDER: isize = isize::MAX - 2;
 const UI_ORDER: isize = isize::MAX;
 
 impl Plugin for EditorViewportPlugin {
@@ -295,6 +302,7 @@ impl Plugin for EditorViewportPlugin {
                         sync_ui_camera,
                         pause_app_cameras,
                         sync_grid,
+                        sync_outline_layers,
                         light_unlit_scene,
                         hide_gizmo_entities,
                         sync_gizmo,
@@ -452,6 +460,7 @@ fn sync_viewports(
             &mut PanOrbitCamera,
             &mut RenderTarget,
             &mut RenderLayers,
+            &LightLayer,
         ),
         With<InspectorUi>,
     >,
@@ -469,13 +478,7 @@ fn sync_viewports(
     let scale_factor = windows.single().map_or(1.0, Window::scale_factor);
     let app_camera = app_cameras.active_3d();
     let place = || {
-        let transform = app_camera
-            .and_then(|camera| transforms.compute_global_transform(camera).ok())
-            .map(|transform| {
-                Transform::from_translation(transform.translation())
-                    .with_rotation(transform.rotation())
-            })
-            .unwrap_or_else(|| Transform::from_xyz(4.0, 3.0, 6.0).looking_at(Vec3::ZERO, Vec3::Y));
+        let transform = first_place(app_camera, &transforms);
         let ahead = (-transform.translation).dot(*transform.forward());
         let depth = if ahead > 0.5 { ahead } else { 5.0 };
         (transform, depth)
@@ -483,7 +486,8 @@ fn sync_viewports(
     let layers = app_camera
         .map(|camera| app_cameras.layers(camera))
         .unwrap_or_default()
-        .with(GRID_LAYER);
+        .with(GRID_LAYER)
+        .with(OUTLINE_LAYER);
 
     let document = documents.as_ref().and_then(|documents| documents.active());
     if let Some(documents) = documents.filter(DetectChanges::is_changed) {
@@ -502,10 +506,12 @@ fn sync_viewports(
 
     let mut with_camera = Vec::new();
     let mut light_layers = Vec::new();
-    for (entity, mut camera, transform, mut orbit, mut target, mut camera_layers) in &mut cameras {
+    for (entity, mut camera, transform, mut orbit, mut target, mut camera_layers, light_layer) in
+        &mut cameras
+    {
         if viewports.contains(camera.viewport) && is_shown(camera.viewport) {
             with_camera.push(camera.viewport);
-            light_layers.push(camera.light_layer);
+            light_layers.push(light_layer.0);
             let is_placed = camera
                 .placed_like
                 .is_some_and(|camera| app_cameras.cameras.contains(camera));
@@ -526,7 +532,7 @@ fn sync_viewports(
                 orbit.last_anchor_depth = -f64::from(depth);
                 camera.placed_like = app_camera;
             }
-            camera_layers.set_if_neq(layers.clone().with(camera.light_layer));
+            camera_layers.set_if_neq(layers.clone().with(light_layer.0));
             let changed = matches!(
                 &*target,
                 RenderTarget::Image(image) if image.scale_factor != scale_factor
@@ -573,8 +579,8 @@ fn sync_viewports(
                     document,
                     placed_like: app_camera,
                     moved,
-                    light_layer,
                 },
+                LightLayer(light_layer),
                 InspectorUi,
                 Camera3d::default(),
                 Camera {
@@ -592,6 +598,72 @@ fn sync_viewports(
         commands
             .entity(viewport)
             .insert((ViewportNode::new(camera), Pickable::default()));
+    }
+}
+
+/// How the first viewport shows the scene.
+#[cfg(feature = "remote")]
+#[derive(Clone, Debug)]
+pub(crate) struct SceneView {
+    pub(crate) transform: Transform,
+    pub(crate) projection: Projection,
+    /// The render layers of the scene, without those of the editor.
+    pub(crate) layers: RenderLayers,
+}
+
+/// The view of the first viewport, or the one it would have if none is shown.
+#[cfg(feature = "remote")]
+pub(crate) fn scene_view(world: &mut World) -> SceneView {
+    let view = world.run_system_cached(find_scene_view);
+    view.expect("the parameters of the system are always valid")
+}
+
+#[cfg(feature = "remote")]
+fn find_scene_view(
+    cameras: Query<(&Transform, &Projection), With<EditorViewportCamera>>,
+    app_cameras: AppCameras,
+    transforms: TransformHelper<'_, '_>,
+    documents: Option<Res<EditorDocuments>>,
+    views: Option<Res<EditorViews>>,
+) -> SceneView {
+    let app_camera = app_cameras.active_3d();
+    let layers = app_camera.map(|camera| app_cameras.layers(camera));
+    let shown = cameras.iter().next();
+    let document = documents.and_then(|documents| documents.active());
+    let kept = || {
+        let views = views.as_ref()?;
+        let mut kept = views.0.iter().filter(|((_, of), _)| *of == document);
+        kept.next().map(|(_, (transform, _))| *transform)
+    };
+    SceneView {
+        transform: shown
+            .map(|(transform, _)| *transform)
+            .or_else(kept)
+            .unwrap_or_else(|| first_place(app_camera, &transforms)),
+        projection: shown.map_or_else(Projection::default, |(_, projection)| projection.clone()),
+        layers: layers.unwrap_or_default(),
+    }
+}
+
+/// Where a camera of the editor starts: at the camera of the app, or beside the origin.
+fn first_place(app_camera: Option<Entity>, transforms: &TransformHelper<'_, '_>) -> Transform {
+    app_camera
+        .and_then(|camera| transforms.compute_global_transform(camera).ok())
+        .map(|transform| {
+            Transform::from_translation(transform.translation()).with_rotation(transform.rotation())
+        })
+        .unwrap_or_else(|| Transform::from_xyz(4.0, 3.0, 6.0).looking_at(Vec3::ZERO, Vec3::Y))
+}
+
+/// Shows the boxes around the selected entities only to cameras with their layer while the editor has
+/// cameras.
+fn sync_outline_layers(
+    cameras: Query<(), With<LightLayer>>,
+    outlines: Option<ResMut<InspectorOutlineLayers>>,
+) {
+    if let Some(mut outlines) = outlines {
+        let layer = (!cameras.is_empty()).then(|| RenderLayers::layer(OUTLINE_LAYER));
+        outlines.set_if_neq(InspectorOutlineLayers(layer));
     }
 }
 

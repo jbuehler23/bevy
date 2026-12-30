@@ -461,6 +461,13 @@ bevy_inspector = [
 # Adds the editor presentation of the inspector, with a menu bar and a status bar, to `DefaultPlugins`.
 bevy_editor = ["bevy_internal/bevy_editor", "inspector"]
 
+# Lets scripts on the same machine use the editor over the Bevy Remote Protocol, with `EditorRemotePlugin`.
+bevy_editor_remote = [
+  "bevy_internal/bevy_editor_remote",
+  "bevy_editor",
+  "bevy_remote",
+]
+
 # Adds an entity inspector to `DefaultPlugins`, hidden until F12 is pressed.
 inspector = [
   "bevy_internal/inspector",

@@ -8,6 +8,7 @@ use bevy_camera::{
 use bevy_camera_controller::pan_orbit_camera::prelude::PanOrbitCamera;
 use bevy_dev_tools::infinite_grid::{InfiniteGrid, InfiniteGridSettings};
 use bevy_ecs::{
+    component::Component,
     entity::Entity,
     hierarchy::{ChildOf, Children},
     name::Name,
@@ -270,12 +271,31 @@ pub(super) fn grid_cell(step: f32, pixels_per_unit: f32) -> f32 {
     cell
 }
 
+/// The scale of a grid with cells of the step for moving, or larger ones for a camera from which they
+/// would be too small. `zoom` is the vertical scale of its projection, `place` is where it is and
+/// `height` is the size of its picture in pixels.
+pub(crate) fn grid_scale(snapping: &EditorSnapping, camera: Option<(f32, Vec3, f32)>) -> f32 {
+    let pixels_per_unit = camera
+        .map(|(zoom, place, height)| zoom * height / 2.0 / place.y.abs().max(f32::EPSILON))
+        .filter(|pixels| pixels.is_finite() && *pixels > 0.0)
+        .unwrap_or(f32::MAX);
+    let step = match is_step(snapping.move_step) {
+        true => snapping.move_step,
+        false => EditorSnapping::default().move_step,
+    };
+    1.0 / grid_cell(step, pixels_per_unit)
+}
+
+/// The grid that the viewports show.
+#[derive(Component)]
+pub(super) struct ViewportGrid;
+
 pub(super) fn sync_grid(
     settings: Res<EditorGrid>,
     snapping: Res<EditorSnapping>,
     gizmo: Res<EditorGizmo>,
     cameras: Query<(&Camera, &GlobalTransform), With<EditorViewportCamera>>,
-    mut grids: Query<(Entity, &mut InfiniteGridSettings), (With<InfiniteGrid>, With<InspectorUi>)>,
+    mut grids: Query<(Entity, &mut InfiniteGridSettings), With<ViewportGrid>>,
     mut commands: Commands,
 ) {
     let shown = settings.shown && !cameras.is_empty();
@@ -286,23 +306,18 @@ pub(super) fn sync_grid(
         return;
     }
     let camera = gizmo.camera.and_then(|camera| cameras.get(camera).ok());
-    let pixels_per_unit = camera
+    let camera = camera
         .or_else(|| cameras.iter().next())
         .and_then(|(camera, transform)| {
-            let height = transform.translation().y.abs().max(f32::EPSILON);
             let size = camera.logical_viewport_size()?;
-            Some(camera.clip_from_view().y_axis.y * size.y / 2.0 / height)
-        })
-        .filter(|pixels| pixels.is_finite() && *pixels > 0.0)
-        .unwrap_or(f32::MAX);
-    let step = match is_step(snapping.move_step) {
-        true => snapping.move_step,
-        false => EditorSnapping::default().move_step,
-    };
-    let scale = 1.0 / grid_cell(step, pixels_per_unit);
+            let zoom = camera.clip_from_view().y_axis.y;
+            Some((zoom, transform.translation(), size.y))
+        });
+    let scale = grid_scale(&snapping, camera);
     if grids.is_empty() {
         commands.spawn((
             Name::new("Editor Grid"),
+            ViewportGrid,
             InfiniteGrid,
             InfiniteGridSettings {
                 scale,

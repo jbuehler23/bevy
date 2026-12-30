@@ -45,8 +45,9 @@ use bevy_text::EditableTextSystems;
 use crate::{
     DocumentActivated, EditorDocument, EditorDocuments, EditorDocumentsPlugin, HandleDrag,
 };
-use drag::{finish_drag, write_dragged_transforms, WrittenDrag};
-use operations::{label_of, select_entities, selected_entities};
+pub(crate) use drag::write_dragged_transforms;
+use drag::{finish_drag, WrittenDrag};
+use operations::label_of;
 
 /// Shows and edits the open scenes of [`bevy_scene_document`] in the panels of the inspector.
 ///
@@ -79,7 +80,11 @@ pub use operations::{
     RedoSceneEdit, RenameEntity, SelectSiblings, UndoSceneEdit,
 };
 
-pub(crate) use operations::{reply_with, try_edit, NO_OPEN_SCENE};
+#[cfg(feature = "remote")]
+pub(crate) use components::addable_components;
+pub(crate) use operations::{
+    reply_with, select_entities, selected_entities, try_edit, NO_OPEN_SCENE,
+};
 
 /// The ids of the operations that change nothing but the open scene and the selection, so that several
 /// of them can be one step of its history. Their entities have to be in that scene.
