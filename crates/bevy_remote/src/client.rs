@@ -14,8 +14,8 @@
 //! [`RemoteHttpPlugin`](crate::http::RemoteHttpPlugin) serves: it is the client half of the
 //! protocol documented at the [crate root](crate), including the method list. It follows the
 //! usual shape of a thin RPC client library: send one request, decode the response envelope,
-//! return the result or a typed error. There is no connection pooling, no retries, and no
-//! authentication; callers that need those build them on top.
+//! return the result or a typed error. There is no connection pooling and there are no retries;
+//! callers that need those build them on top.
 //!
 //! This lives in `bevy_remote` behind its own `client` feature: it reuses the crate's own
 //! request and response types ([`BrpRequest`], [`BrpResponse`], [`BrpPayload`], [`BrpError`])
@@ -69,7 +69,7 @@ use http_body_util::{BodyExt as _, Full};
 use hyper::{
     body::Bytes,
     client::conn::http1,
-    header::{CONTENT_TYPE, HOST},
+    header::{AUTHORIZATION, CONTENT_TYPE, HOST},
     Request, StatusCode,
 };
 use serde_json::Value;
@@ -82,6 +82,7 @@ pub struct BrpClient {
     host: String,
     port: u16,
     path: String,
+    token: Option<String>,
     request_id: Arc<AtomicU64>,
 }
 
@@ -92,6 +93,7 @@ impl BrpClient {
             host: host.into(),
             port,
             path: "/".to_string(),
+            token: None,
             request_id: Arc::new(AtomicU64::new(1)),
         }
     }
@@ -104,6 +106,12 @@ impl BrpClient {
     /// Sets the request path, which defaults to `/`.
     pub fn with_path(mut self, path: impl Into<String>) -> Self {
         self.path = path.into();
+        self
+    }
+
+    /// Sends the header `Authorization: Bearer <token>` with every request.
+    pub fn with_token(mut self, token: impl Into<String>) -> Self {
+        self.token = Some(token.into());
         self
     }
 
@@ -131,9 +139,13 @@ impl BrpClient {
             })
             .detach();
 
-        let http_request = Request::post(&self.path)
+        let mut http_request = Request::post(&self.path)
             .header(HOST, format!("{}:{}", self.host, self.port))
-            .header(CONTENT_TYPE, "application/json")
+            .header(CONTENT_TYPE, "application/json");
+        if let Some(token) = &self.token {
+            http_request = http_request.header(AUTHORIZATION, format!("Bearer {token}"));
+        }
+        let http_request = http_request
             .body(Full::new(Bytes::from(body)))
             .map_err(|error| BrpClientError::InvalidResponse(error.to_string()))?;
 
