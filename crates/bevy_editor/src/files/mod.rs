@@ -8,6 +8,8 @@ mod listing;
 mod panel;
 mod picture;
 mod place;
+#[cfg(feature = "bevy_settings")]
+mod settings;
 mod thumbnail;
 mod types;
 
@@ -64,6 +66,9 @@ const PAUSE: Duration = Duration::from_secs(1);
 ///
 /// The folder is read in the background, again and again while the panel is shown. Files are never
 /// changed.
+///
+/// Whether the panel shows tiles or rows and how much of the project it shows is saved between runs
+/// with the `bevy_settings` feature and `SettingsPlugin`.
 ///
 /// Models show a picture that is drawn while they can be seen. Other types can have one too, see
 /// [`FileType::with_picture`].
@@ -195,6 +200,13 @@ impl Plugin for ProjectFilesPlugin {
                     .run_if(any_with_component::<panel::FilesPanel>),
             ),
         );
+        #[cfg(feature = "bevy_settings")]
+        settings::add_settings(app);
+    }
+
+    #[cfg(feature = "bevy_settings")]
+    fn finish(&self, app: &mut App) {
+        settings::restore_settings(app.world_mut());
     }
 }
 

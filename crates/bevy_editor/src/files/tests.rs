@@ -1137,6 +1137,53 @@ fn the_whole_project_can_be_shown() {
     assert!(shown.contains(&("ui".into(), 2)), "{shown:?}");
 }
 
+#[cfg(feature = "bevy_settings")]
+#[test]
+fn the_panel_is_shown_as_it_was_left() {
+    use super::settings::FilesPanelSettings;
+    use bevy_settings::ReflectSettingsGroup;
+
+    let folder = TestFolder::new(&PROJECT_FILES);
+    let mut app = project_app(&folder, |_| {});
+    let left = |app: &App| *app.world().resource::<FilesPanelSettings>();
+    assert_eq!(left(&app), FilesPanelSettings::default());
+    let args = SetFilesView::args(FilesView::List);
+    app.world_mut()
+        .run_operation_with::<SetFilesView>(args)
+        .unwrap();
+    show(&mut app, FilesScope::Project);
+    app.update();
+    let settings = FilesPanelSettings {
+        view: FilesView::List,
+        scope: FilesScope::Project,
+    };
+    assert_eq!(left(&app), settings);
+    let registry = app.world().resource::<AppTypeRegistry>().read();
+    let ty = core::any::TypeId::of::<FilesPanelSettings>();
+    let group = registry.get_type_data::<ReflectSettingsGroup>(ty).unwrap();
+    assert_eq!(group.settings_group_name(), "files");
+    assert_eq!(group.settings_source(), Some("editor"));
+
+    let mut app = project_app(&folder, |app| {
+        app.insert_resource(settings);
+    });
+    let files = app.world().resource::<ProjectFiles>();
+    assert_eq!(files.view(), FilesView::List);
+    assert_eq!(files.scope(), FilesScope::Project);
+    wait_until(&mut app, |app| {
+        app.world().resource::<ProjectFiles>().listing.has_project()
+    });
+    assert_eq!(shown_folders(&app)[1], ("assets".into(), 1));
+
+    let mut app = files_app(&folder, |app| {
+        app.insert_resource(settings);
+    });
+    app.update();
+    let files = app.world().resource::<ProjectFiles>();
+    assert_eq!(files.scope(), FilesScope::Assets);
+    assert_eq!(left(&app), settings);
+}
+
 #[test]
 fn search_and_types_are_kept_when_the_whole_project_is_shown() {
     let folder = TestFolder::new(&PROJECT_FILES);
