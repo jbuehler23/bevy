@@ -535,6 +535,43 @@ pub enum NumberInputWrap {
 #[reflect(Component, Default)]
 pub struct NumberInputMixed;
 
+/// How far a drag or a click on a step button has moved a number input. It is on the input while the
+/// [`ValueChange`] events of that change are sent, and missing when a value is typed.
+///
+/// An input that stands for several values can add [`by`](Self::by) to each of them.
+#[derive(Component, Debug, PartialEq, Clone, Copy, Reflect)]
+#[reflect(Component)]
+pub struct NumberInputShift {
+    /// The value the input had before.
+    pub from: NumericValue,
+    /// The distance from that value, which no limit applies to. It is zero when a drag is back where it
+    /// started.
+    pub by: f64,
+}
+
+impl NumberInputShift {
+    fn new(from: NumericValue, start: NumericValue, end: NumericValue) -> Self {
+        let by = match (start, end) {
+            (NumericValue::I64(start), NumericValue::I64(end)) => end.saturating_sub(start) as f64,
+            _ => without_noise(decimal(end) - decimal(start)),
+        };
+        Self { from, by }
+    }
+}
+
+/// The number that is shown for `value`, which a widened `f32` is not.
+fn decimal(value: NumericValue) -> f64 {
+    match value {
+        NumericValue::F32(value) => value.to_string().parse().unwrap_or(f64::from(value)),
+        _ => value.as_f64(),
+    }
+}
+
+/// Drops the digits of a difference that are rounding errors.
+fn without_noise(value: f64) -> f64 {
+    format!("{value:.11e}").parse().unwrap_or(value)
+}
+
 /// Indicates the type of quantity (length, angle, time, etc.) being edited, as
 /// well as the preferred unit (meters, degrees, seconds, etc.).
 ///
@@ -616,6 +653,13 @@ struct DragState {
 
     /// The value of the input when dragging started.
     base_value: NumericValue,
+}
+
+impl DragState {
+    /// Whether the pointer is where dragging started, except for rounding errors.
+    fn is_at_start(&self) -> bool {
+        self.value_offset.abs() <= self.drag_speed.abs() * 1e-6
+    }
 }
 
 /// The text a number input displays for its value, shortened when the full text is wider than
@@ -1392,6 +1436,7 @@ fn scrubber_on_drag_end(
                 true,
             );
         }
+        commands.entity(root_id).try_remove::<NumberInputShift>();
         set_slidebar_styles(
             text_id,
             &theme,
@@ -1437,6 +1482,9 @@ fn scrubber_on_drag_cancel(
         );
         drag_cancel.propagate(false);
         drag_state.mode = EditMode::Idle;
+        if let Ok(&ChildOf(root_id)) = q_parent.get(text_id) {
+            commands.entity(root_id).try_remove::<NumberInputShift>();
+        }
     }
 }
 
@@ -1535,18 +1583,56 @@ fn emit_drag_value_change(
     drag_state: &mut DragState,
     is_final: bool,
 ) {
-    let value = drag_value_with_limits(
-        units,
-        soft_limit,
-        hard_limit,
-        precision,
-        step,
-        snap_to_step,
-        wrap,
-        drag_state,
-    );
+    let (value, shift) = if drag_state.is_at_start() {
+        let base = drag_state.base_value;
+        (
+            base,
+            NumberInputShift {
+                from: base,
+                by: 0.0,
+            },
+        )
+    } else {
+        let value = drag_value_with_limits(
+            units,
+            soft_limit,
+            hard_limit,
+            precision,
+            step,
+            snap_to_step,
+            wrap,
+            drag_state,
+        );
+        let shift = drag_shift(units, precision, step, snap_to_step, drag_state);
+        (value, shift)
+    };
 
+    commands.entity(source).try_insert(shift);
     trigger_value_change(commands, value, source, is_final);
+}
+
+/// How far a drag has moved the value, between two values that are rounded in the same way.
+fn drag_shift(
+    units: &dyn UnitsFormat,
+    precision: Option<&NumberInputPrecision>,
+    step: Option<&NumberInputStep>,
+    snap_to_step: bool,
+    drag_state: &DragState,
+) -> NumberInputShift {
+    let base = drag_state.base_value;
+    let precision = precision.copied().or(drag_state.drag_precision);
+    let [start, end] = [0.0, drag_state.value_offset].map(|offset| {
+        dragged_value(
+            units,
+            base,
+            offset,
+            None,
+            step,
+            snap_to_step,
+            precision.as_ref(),
+        )
+    });
+    NumberInputShift::new(base, start, end)
 }
 
 /// The drag speed in display units per pixel, chosen from the components present, and the
@@ -2051,9 +2137,13 @@ fn chevron_on_press(
         && !disabled
     {
         let units = units_registry.resolve(units);
-        let value = chevron_value(units, value, step, snap_to_step, precision, is_increment);
-        let value = apply_hard_limit(value, hard_limit, wrap);
-        trigger_value_change(&mut commands, value, root_id, true);
+        let next = chevron_value(units, value, step, snap_to_step, precision, is_increment);
+        commands
+            .entity(root_id)
+            .try_insert(NumberInputShift::new(value, value, next));
+        let next = apply_hard_limit(next, hard_limit, wrap);
+        trigger_value_change(&mut commands, next, root_id, true);
+        commands.entity(root_id).try_remove::<NumberInputShift>();
     }
 }
 
@@ -2812,6 +2902,12 @@ mod tests {
     use bevy_app::App;
     use bevy_ecs::world::World;
     use bevy_input_focus::FocusCause;
+    use bevy_math::Vec2;
+    use bevy_picking::{
+        backend::HitData,
+        events::Pointer,
+        pointer::{Location, PointerId},
+    };
 
     #[test]
     fn test_length_meters_format() {
@@ -3226,6 +3322,31 @@ mod tests {
             &drag_state,
         );
         assert_eq!(value, NumericValue::F64(360.0));
+    }
+
+    #[test]
+    fn a_shift_is_the_difference_that_is_shown() {
+        let shift = |base: NumericValue, value_offset: f64, step: Option<f64>| {
+            let step = step.map(NumberInputStep);
+            let drag_state = DragState {
+                base_value: base,
+                value_offset,
+                ..Default::default()
+            };
+            let precision = NumberInputPrecision(2);
+            let snap = step.is_some();
+            let precision = (!snap).then_some(&precision);
+            drag_shift(&Dimensionless, precision, step.as_ref(), snap, &drag_state)
+        };
+        for base in [NumericValue::F32(1.234), NumericValue::F64(1.234)] {
+            let moved = shift(base, 0.106, None);
+            assert_eq!((moved.from, moved.by), (base, 0.11));
+        }
+        assert_eq!(shift(NumericValue::F32(1000.1), 0.2, None).by, 0.2);
+        assert_eq!(shift(NumericValue::I32(10), -13.4, None).by, -13.0);
+        assert_eq!(shift(NumericValue::F64(1.1), 0.9, Some(0.5)).by, 1.0);
+        let large = NumericValue::I64(i64::MAX);
+        assert_eq!(NumberInputShift::new(large, large, large).by, 0.0);
     }
 
     fn adaptive_drag(
@@ -4357,5 +4478,97 @@ mod tests {
         app.world_mut().flush();
         app.update();
         assert_stable(&mut app, text_id, &short);
+    }
+
+    #[derive(Resource, Default)]
+    struct Shifts(Vec<(f32, Option<NumberInputShift>, bool)>);
+
+    #[test]
+    fn a_drag_says_how_far_it_moved_the_value_and_ends_where_it_started() {
+        let mut app = text_app(&Dimensionless);
+        app.init_resource::<Shifts>()
+            .init_resource::<InputFocus>()
+            .init_resource::<UiScale>()
+            .init_resource::<UiTheme>()
+            .init_resource::<PointerCaptureMap>()
+            .init_resource::<ButtonInput<Key>>();
+        let start = NumericValue::F32(1.234);
+        let world = app.world_mut();
+        let track = world
+            .spawn((
+                ComputedNode::default(),
+                UiGlobalTransform::default(),
+                Hovered::default(),
+            ))
+            .observe(scrubber_on_drag_start)
+            .observe(scrubber_on_drag)
+            .observe(scrubber_on_drag_end)
+            .id();
+        let state = DragState {
+            mode: EditMode::Scrubbing,
+            ..Default::default()
+        };
+        let text = world
+            .spawn((state, BackgroundGradient(Vec::new()), Hovered::default()))
+            .add_child(track)
+            .id();
+        let input = world
+            .spawn((FeathersNumberInput, start))
+            .add_child(text)
+            .observe(
+                |change: On<ValueChange<f32>>,
+                 shifts: Query<&NumberInputShift>,
+                 mut all: ResMut<Shifts>| {
+                    let shift = shifts.get(change.source).ok().copied();
+                    all.0.push((change.value, shift, change.is_final));
+                },
+            )
+            .id();
+
+        let pointer = Pointer::new(
+            PointerId::Mouse,
+            Location {
+                target: bevy_camera::NormalizedRenderTarget::None {
+                    width: 1,
+                    height: 1,
+                },
+                position: Vec2::ZERO,
+            },
+        );
+        world.trigger(PointerDragStart {
+            entity: track,
+            pointer: pointer.clone(),
+            button: PointerButton::Primary,
+            hit: HitData::new(track, 0.0, None, None),
+        });
+        for (distance, delta) in [(20.0, 20.0), (10.1, -9.9), (0.0, -10.1)] {
+            world.trigger(PointerDrag {
+                entity: track,
+                pointer: pointer.clone(),
+                button: PointerButton::Primary,
+                distance: Vec2::new(distance, 0.0),
+                delta: Vec2::new(delta, 0.0),
+            });
+        }
+        world.trigger(PointerDragEnd {
+            entity: track,
+            pointer,
+            button: PointerButton::Primary,
+            distance: Vec2::ZERO,
+        });
+        world.flush();
+
+        let from = start;
+        let shift = |by| Some(NumberInputShift { from, by });
+        assert_eq!(
+            app.world().resource::<Shifts>().0,
+            [
+                (1.43, shift(0.2), false),
+                (1.33, shift(0.1), false),
+                (1.234, shift(0.0), false),
+                (1.234, shift(0.0), true),
+            ]
+        );
+        assert!(!app.world().entity(input).contains::<NumberInputShift>());
     }
 }
