@@ -52,6 +52,7 @@ use bevy_ui_widgets::{
 use super::{
     cannot_open,
     listing::{folder_of, name_of},
+    picture::PictureNode,
     FileType, FileTypes, FilesView, OpenFile, ProjectFile, ProjectFiles, ProjectFilesPlugin,
     SetFilesView, ToggleFileType,
 };
@@ -517,7 +518,11 @@ fn grid_tile(
             .entity(picture)
             .queue_spawn_related_scenes::<Children>(Vec::from([preview]));
     } else {
-        symbol(commands, picture, ty, badge, 32.0, assets);
+        let symbol = symbol(commands, picture, ty, badge, 32.0, assets);
+        if ty.is_some_and(|ty| ty.picture().is_some()) {
+            let node = PictureNode::new(&file.path, symbol);
+            commands.entity(picture).insert(node);
+        }
     }
     commands.spawn((
         text(
@@ -582,8 +587,8 @@ fn symbol(
     badge: String,
     icon_size: f32,
     assets: &AssetServer,
-) {
-    match ty.and_then(FileType::icon) {
+) -> Entity {
+    let symbol = match ty.and_then(FileType::icon) {
         Some(icon) => commands.spawn((
             Node {
                 width: px(icon_size),
@@ -602,6 +607,7 @@ fn symbol(
             ChildOf(parent),
         )),
     };
+    symbol.id()
 }
 
 /// Marks what is selected and what the pointer is over.

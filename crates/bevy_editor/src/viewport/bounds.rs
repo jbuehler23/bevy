@@ -5,7 +5,7 @@ use bevy_math::{Mat4, Rect, Vec2, Vec3, Vec4};
 use bevy_transform::components::GlobalTransform;
 
 /// The corners of `aabb` in the world. Two of them share an edge if one bit of their index differs.
-pub(super) fn corners(aabb: &Aabb, transform: &GlobalTransform) -> [Vec3; 8] {
+pub(crate) fn corners(aabb: &Aabb, transform: &GlobalTransform) -> [Vec3; 8] {
     core::array::from_fn(|corner| {
         let sign = |bit: usize| if corner & bit == 0 { -1.0 } else { 1.0 };
         let offset = Vec3::new(sign(1), sign(2), sign(4)) * Vec3::from(aabb.half_extents);

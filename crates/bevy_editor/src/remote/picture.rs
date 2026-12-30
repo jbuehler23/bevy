@@ -3,14 +3,9 @@ use alloc::{
     collections::{BTreeMap, BTreeSet},
     format,
     string::{String, ToString},
-    sync::Arc,
     vec::Vec,
 };
-use core::{
-    any::TypeId,
-    sync::atomic::{AtomicUsize, Ordering},
-    time::Duration,
-};
+use core::{any::TypeId, time::Duration};
 use std::{io::Cursor, time::Instant};
 
 use base64::{prelude::BASE64_STANDARD, Engine};
@@ -34,9 +29,8 @@ use bevy_operations::remote::{invalid_params, read_params, OPERATION_UNAVAILABLE
 use bevy_reflect::{PartialReflect, ReflectRef, TypeRegistry};
 use bevy_remote::{BrpError, BrpResponder, BrpResult};
 use bevy_render::{
-    render_resource::{PipelineCache, TextureFormat},
+    render_resource::TextureFormat,
     view::screenshot::{Screenshot, ScreenshotCaptured},
-    Render, RenderApp, RenderSystems,
 };
 use bevy_scene_document::{included_scenes, preview_of};
 use bevy_tasks::AsyncComputeTaskPool;
@@ -45,6 +39,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 use crate::{
+    pipelines::{count_pipelines, WaitingPipelines},
     scene::active_scene,
     viewport::{grid_scale, scene_view, LightLayer, ShowMarkers, OUTLINE_LAYER, SCENE_ORDER},
     EditorSnapping,
@@ -103,10 +98,6 @@ impl Default for PictureParams {
     }
 }
 
-/// The number of pipelines that the renderer still prepares. It is there if the app draws anything.
-#[derive(Resource, Clone, Default)]
-pub(super) struct WaitingPipelines(pub(super) Arc<AtomicUsize>);
-
 /// The camera of a picture that is being taken.
 #[derive(Component)]
 pub(super) struct Picture {
@@ -133,19 +124,8 @@ struct Missing {
 }
 
 pub(super) fn build(app: &mut App) {
-    if let Some(render_app) = app.get_sub_app_mut(RenderApp) {
-        let waiting = WaitingPipelines::default();
-        render_app
-            .insert_resource(waiting.clone())
-            .add_systems(Render, count_pipelines.in_set(RenderSystems::Cleanup));
-        app.insert_resource(waiting);
-    }
+    count_pipelines(app);
     app.add_systems(Last, take_pictures.run_if(any_with_component::<Picture>));
-}
-
-fn count_pipelines(cache: Res<PipelineCache>, waiting: Res<WaitingPipelines>) {
-    let count = cache.waiting_pipelines().count();
-    waiting.0.store(count, Ordering::Relaxed);
 }
 
 pub(super) fn start_picture(
@@ -311,7 +291,7 @@ fn take_pictures(world: &mut World) {
     let missing = find_missing(world);
     let scene = active_scene(world);
     let waiting = world.get_resource::<WaitingPipelines>();
-    let waiting = waiting.map_or(0, |waiting| waiting.0.load(Ordering::Relaxed));
+    let waiting = waiting.map_or(0, WaitingPipelines::count);
     let now = Instant::now();
     for entity in pictures {
         let mut picture = world.get_mut::<Picture>(entity).unwrap();

@@ -14,7 +14,9 @@ use bevy_scene::Scene;
 use bevy_scene_document::{value_text, BsnValue};
 use bevy_transform::components::Transform;
 
-use super::{listing::name_of, thumbnail::image_thumbnail, ProjectFile};
+use super::{
+    listing::name_of, picture::model_picture, thumbnail::image_thumbnail, FilePicture, ProjectFile,
+};
 
 type Preview = Arc<dyn Fn(&ProjectFile) -> Box<dyn Scene> + Send + Sync>;
 type Open = Arc<dyn Fn(&mut World, &str) + Send + Sync>;
@@ -33,6 +35,7 @@ pub struct FileType {
     badge: Option<String>,
     icon: Option<String>,
     preview: Option<Preview>,
+    picture: Option<FilePicture>,
     open: Option<Open>,
     entity: Option<EntityText>,
     drop: Option<Drop>,
@@ -75,6 +78,7 @@ impl FileType {
             badge: None,
             icon: None,
             preview: None,
+            picture: None,
             open: None,
             entity: None,
             drop: None,
@@ -102,6 +106,13 @@ impl FileType {
         self.preview = Some(Arc::new(move |file| -> Box<dyn Scene> {
             Box::new(preview(file))
         }));
+        self
+    }
+
+    /// Shows a picture of the file in place of the icon and the badge in the grid, if there is no
+    /// [`with_preview`](Self::with_preview). It is made while the file can be seen, and kept.
+    pub fn with_picture(mut self, picture: FilePicture) -> Self {
+        self.picture = Some(picture);
         self
     }
 
@@ -152,6 +163,10 @@ impl FileType {
 
     pub(super) fn preview(&self, file: &ProjectFile) -> Option<Box<dyn Scene>> {
         self.preview.as_ref().map(|preview| preview(file))
+    }
+
+    pub(super) fn picture(&self) -> Option<&FilePicture> {
+        self.picture.as_ref()
     }
 
     pub(super) fn opener(&self) -> Option<Open> {
@@ -274,10 +289,12 @@ impl Default for FileTypes {
         types
             .register(
                 Self::MODEL,
-                FileType::new("Model", ["glb", "gltf"]).placed_as(|path| {
-                    let scene = value_text(&BsnValue::String(format!("{path}#Scene0")));
-                    format!("WorldAssetRoot({scene})")
-                }),
+                FileType::new("Model", ["glb", "gltf"])
+                    .with_picture(model_picture())
+                    .placed_as(|path| {
+                        let scene = value_text(&BsnValue::String(format!("{path}#Scene0")));
+                        format!("WorldAssetRoot({scene})")
+                    }),
             )
             .register(
                 Self::SCENE,

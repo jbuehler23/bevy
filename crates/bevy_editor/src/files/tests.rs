@@ -107,7 +107,7 @@ fn size_lists(mut lists: Query<&mut ComputedNode, With<VirtualList>>) {
 
 const SCENE: &str = "#Room\nTransform\nVisibility::Inherited\n";
 
-fn files_app(folder: &TestFolder, setup: impl FnOnce(&mut App)) -> App {
+pub(in crate::files) fn files_app(folder: &TestFolder, setup: impl FnOnce(&mut App)) -> App {
     let assets = AssetPlugin {
         file_path: folder.0.to_str().unwrap().into(),
         ..Default::default()
@@ -139,7 +139,7 @@ fn files_app(folder: &TestFolder, setup: impl FnOnce(&mut App)) -> App {
     app
 }
 
-fn open(app: &mut App, text: &str, location: &str) -> Entity {
+pub(in crate::files) fn open(app: &mut App, text: &str, location: &str) -> Entity {
     let world = app.world_mut();
     let scene = open_scene(world, text).unwrap();
     let document = EditorDocument::new("room").with_location(location);
@@ -151,7 +151,7 @@ fn open(app: &mut App, text: &str, location: &str) -> Entity {
     scene
 }
 
-fn wait_until(app: &mut App, is_done: impl Fn(&mut App) -> bool) {
+pub(in crate::files) fn wait_until(app: &mut App, is_done: impl Fn(&mut App) -> bool) {
     for _ in 0..2000 {
         app.update();
         if is_done(app) {
@@ -163,7 +163,7 @@ fn wait_until(app: &mut App, is_done: impl Fn(&mut App) -> bool) {
     panic!("it did not happen");
 }
 
-fn change_files(app: &mut App, change: impl FnOnce(&mut ProjectFiles)) {
+pub(in crate::files) fn change_files(app: &mut App, change: impl FnOnce(&mut ProjectFiles)) {
     change(&mut app.world_mut().resource_mut::<ProjectFiles>());
     app.update();
     app.update();
@@ -183,7 +183,7 @@ fn tiles(app: &mut App) -> Vec<(String, Entity)> {
         .collect()
 }
 
-fn tile(app: &mut App, path: &str) -> Entity {
+pub(in crate::files) fn tile(app: &mut App, path: &str) -> Entity {
     let found = tiles(app).into_iter().find(|(tile, _)| tile == path);
     found.unwrap_or_else(|| panic!("no tile for {path}")).1
 }

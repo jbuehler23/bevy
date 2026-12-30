@@ -122,7 +122,8 @@ fn project_assets(project: &Project) -> AssetPlugin {
 }
 
 fn editor(project: Project) -> App {
-    let files = ProjectFilesPlugin::new(project.assets());
+    let files = ProjectFilesPlugin::new(project.assets())
+        .with_picture_folder(project.editor_files().join("pictures"));
     let scripts = ScriptsPlugin::new(&project);
     let mut app = App::new();
     app.insert_resource(UnresolvedEntries::LeaveOut);

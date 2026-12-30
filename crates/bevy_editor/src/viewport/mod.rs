@@ -2,7 +2,7 @@
 //!
 //! See [`EditorViewportPlugin`].
 
-mod bounds;
+pub(crate) mod bounds;
 mod box_select;
 mod camera;
 mod drag;

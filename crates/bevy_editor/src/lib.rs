@@ -46,6 +46,7 @@ use alloc::vec::Vec;
 mod documents;
 mod files;
 mod menu;
+mod pipelines;
 #[cfg(feature = "remote")]
 pub mod remote;
 mod rows;

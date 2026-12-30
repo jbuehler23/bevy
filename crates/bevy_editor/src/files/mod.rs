@@ -6,6 +6,7 @@ mod drag;
 mod includes;
 mod listing;
 mod panel;
+mod picture;
 mod place;
 mod thumbnail;
 mod types;
@@ -14,6 +15,7 @@ mod types;
 pub(crate) mod tests;
 
 pub use listing::ProjectFile;
+pub use picture::{model_picture, FilePicture, PictureProgress, PictureStage};
 pub(crate) use place::place_ahead;
 pub use place::{PlaceFile, StartScene};
 pub use thumbnail::{image_thumbnail, ImageThumbnail};
@@ -41,8 +43,12 @@ use bevy_transform::TransformSystems;
 use bevy_ui::UiSystems;
 use bevy_ui_widgets::{DockEdge, VirtualListSystems};
 
-use crate::{cancel_with, EditorMenuAppExt, EditorMenuEntry, EditorSceneAppExt, ScenePaneMenus};
+use crate::{
+    cancel_with, pipelines::count_pipelines, EditorMenuAppExt, EditorMenuEntry, EditorSceneAppExt,
+    ScenePaneMenus,
+};
 use listing::{folder_of, Listing};
+use picture::{make_pictures, show_pictures, PictureNode, Pictures, Stage};
 
 const NO_FILE: &str = "No file is selected";
 /// The time between two looks at the folder.
@@ -58,6 +64,9 @@ const PAUSE: Duration = Duration::from_secs(1);
 /// The folder is read in the background, again and again while the panel is shown. Files are never
 /// changed.
 ///
+/// Models show a picture that is drawn while they can be seen. Other types can have one too, see
+/// [`FileType::with_picture`].
+///
 /// The folder has to be the root of the default asset source, so that the paths in it are the paths of
 /// the assets. This is for a program that edits scene files with
 /// [`EditorScenePlugin`](crate::EditorScenePlugin), so `DefaultPlugins` does not add it.
@@ -65,6 +74,9 @@ const PAUSE: Duration = Duration::from_secs(1);
 pub struct ProjectFilesPlugin {
     /// The folder to show.
     pub folder: PathBuf,
+    /// The folder where the pictures of files are kept between runs, or `None` to make them again.
+    /// Nothing else may be in it.
+    pub picture_folder: Option<PathBuf>,
 }
 
 impl ProjectFilesPlugin {
@@ -78,12 +90,20 @@ impl ProjectFilesPlugin {
     pub fn new(folder: impl Into<PathBuf>) -> Self {
         Self {
             folder: folder.into(),
+            picture_folder: None,
         }
+    }
+
+    /// Keeps the pictures of files in `folder` between runs.
+    pub fn with_picture_folder(mut self, folder: impl Into<PathBuf>) -> Self {
+        self.picture_folder = Some(folder.into());
+        self
     }
 }
 
 impl Plugin for ProjectFilesPlugin {
     fn build(&self, app: &mut App) {
+        count_pipelines(app);
         app.register_inspector_panel(
             Self::PANEL,
             InspectorPanel::new(
@@ -97,6 +117,7 @@ impl Plugin for ProjectFilesPlugin {
         .init_resource::<FolderReader>()
         .init_resource::<panel::ShownFiles>()
         .init_resource::<thumbnail::ThumbnailReads>()
+        .insert_resource(Pictures::new(self.picture_folder.clone()))
         .register_operation::<OpenFile>()
         .register_operation::<PlaceFile>()
         .add_scene_edit_operation::<PlaceFile>()
@@ -124,7 +145,11 @@ impl Plugin for ProjectFilesPlugin {
         )
         .add_systems(
             Update,
-            read_folder.run_if(any_with_component::<panel::FilesPanel>),
+            (
+                read_folder.run_if(any_with_component::<panel::FilesPanel>),
+                make_pictures
+                    .run_if(any_with_component::<PictureNode>.or_else(any_with_component::<Stage>)),
+            ),
         )
         .add_systems(
             PostUpdate,
@@ -141,6 +166,7 @@ impl Plugin for ProjectFilesPlugin {
                         panel::sync_toolbar,
                         thumbnail::show_badges,
                         thumbnail::read_thumbnails,
+                        show_pictures,
                     )
                         .chain()
                         .after(VirtualListSystems)

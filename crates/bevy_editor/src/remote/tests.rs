@@ -43,14 +43,11 @@ use bevy_ui_widgets::ModalDialog;
 use bevy_world_serialization::{WorldAsset, WorldAssetRoot};
 use serde_json::{json, Value};
 
-use super::{
-    guard::Guard,
-    picture::{Picture, WaitingPipelines},
-    *,
-};
+use super::{guard::Guard, picture::Picture, *};
 use crate::{
     activate_document,
     files::tests::TestFolder,
+    pipelines::WaitingPipelines,
     scene::{active_scene, select_entities, selected_entities, write_dragged_transforms},
     tests::key_on_focus,
     viewport::tests::{
