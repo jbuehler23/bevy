@@ -11,7 +11,7 @@ use bevy_camera::visibility::Visibility;
 use bevy_ecs::{
     change_detection::{DetectChanges, DetectChangesMut},
     component::Component,
-    entity::{Entity, EntityHashSet},
+    entity::{Entity, EntityHashSet, EntityIndexSet},
     event::EntityEvent,
     lifecycle::Insert,
     name::Name,
@@ -20,7 +20,7 @@ use bevy_ecs::{
     reflect::AppTypeRegistry,
     resource::Resource,
     schedule::{common_conditions::resource_exists, IntoScheduleConfigs},
-    system::{Commands, Query, Res, ResMut},
+    system::{Commands, Local, Query, Res, ResMut},
     world::World,
 };
 use bevy_gizmos::transform_gizmo::TransformGizmoSystems;
@@ -31,8 +31,8 @@ use bevy_input::{
 use bevy_input_focus::{FocusLost, FocusedInput, InputFocus};
 use bevy_inspector::{
     details_panel::{
-        sync_details_panel, FieldEdit, FieldMarkEdit, FieldValue, InspectorField, ItemChange,
-        ItemEdit,
+        sync_details_panel, DetailsPanelSync, FieldEdit, FieldMarkEdit, FieldValue, InspectorField,
+        ItemChange, ItemEdit,
     },
     entity_tree::{sync_entity_tree, EntityTreeSync, VisibilityEdit},
     icons, ComponentIcon, ComponentIconsAppExt, InspectorComponents, InspectorDetails,
@@ -48,6 +48,7 @@ use bevy_scene_document::{
     SceneProblems, SceneSelection, SceneTypes,
 };
 use bevy_text::EditableTextSystems;
+use bevy_time::{Real, Time};
 use bevy_world_serialization::WorldAssetRoot;
 use core::any::TypeId;
 
@@ -346,20 +347,36 @@ type SceneChanged = Or<(
     Changed<ScenePreviews>,
 )>;
 
+/// Describes the selected entities for the details panel. That is done for the primary one at once, and
+/// for the others when the panel reads them, because there can be hundreds of them.
 fn show_scene_details(
     world: &World,
     types: Option<Res<SceneTypes>>,
-    changed: Query<(), SceneChanged>,
+    changed: Query<Entity, SceneChanged>,
     details: Query<Entity, With<InspectorDetails>>,
     nodes: Query<(), With<SceneNode>>,
+    time: Option<Res<Time<Real>>>,
+    sync: Option<Res<DetailsPanelSync>>,
+    mut outdated: Local<EntityHashSet>,
     mut commands: Commands,
 ) {
     let selected = selected_entities(world)
         .filter(|entity| nodes.contains(*entity))
-        .collect::<EntityHashSet>();
+        .collect::<EntityIndexSet>();
+    let primary = selected.last().copied();
     let types_changed = types.is_some_and(|types| types.is_changed());
+    let delta = time.map(|time| time.delta()).unwrap_or_default();
+    let is_read = sync.is_none_or(|sync| sync.is_due(delta));
+    outdated.extend(&changed);
+    outdated.retain(|entity| selected.contains(entity));
+    if types_changed {
+        outdated.extend(&selected);
+    }
     for &entity in &selected {
-        if types_changed || changed.contains(entity) || !details.contains(entity) {
+        let is_missing = !details.contains(entity);
+        let is_shown = is_read || Some(entity) == primary;
+        if is_missing || (is_shown && outdated.contains(&entity)) {
+            outdated.remove(&entity);
             commands
                 .entity(entity)
                 .insert(InspectorDetails(details_groups(world, entity)));

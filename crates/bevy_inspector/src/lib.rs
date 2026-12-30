@@ -64,7 +64,7 @@ pub mod time_controls;
 pub mod world_tabs;
 
 use alloc::string::{String, ToString};
-use core::{fmt::Display, marker::PhantomData};
+use core::{fmt::Display, marker::PhantomData, time::Duration};
 
 use bevy_app::{App, First, Plugin, PostUpdate, PreStartup, PreUpdate};
 use bevy_camera::visibility::{Visibility, VisibilitySystems};
@@ -327,6 +327,11 @@ impl<M: Component> PanelSync<M> {
     /// Forces a synchronization pass on the next tick.
     pub fn set_dirty(&mut self) {
         self.timer.almost_finish();
+    }
+
+    /// Whether a pass runs in a frame that takes `delta` of [`Time<Real>`].
+    pub fn is_due(&self, delta: Duration) -> bool {
+        self.timer.elapsed() + delta >= self.timer.duration()
     }
 
     /// Advances the timer by the frame's [`Time<Real>`] delta, returning `true` if a pass is due.
