@@ -6,9 +6,10 @@ use bevy_inspector::{
     details_panel::{FieldEntry, FieldMark},
     DetailsGroup,
 };
+use bevy_math::{DVec3, Quat};
 use bevy_reflect::TypeRegistry;
 use bevy_remote::schemas::{index::SchemaRegistry, SchemaTypesMetadata};
-use bevy_scene_document::undo_scene_edit;
+use bevy_scene_document::{redo_scene_edit, undo_scene_edit};
 
 use super::*;
 
@@ -23,6 +24,7 @@ struct Door {
     made: u32,
     opens: Option<Entity>,
     pair: (u8, u8),
+    turn: Quat,
 }
 
 impl Default for Door {
@@ -34,6 +36,7 @@ impl Default for Door {
             made: 3,
             opens: None,
             pair: (1, 2),
+            turn: Quat::IDENTITY,
         }
     }
 }
@@ -299,4 +302,45 @@ fn rows_of_the_app_show_what_the_scene_sets() {
     assert_eq!(lamp(&app), [FieldMark::Default, FieldMark::Default]);
     let preview = preview_of(app.world(), hall).unwrap();
     assert_eq!(app.world().get::<Lamp>(preview), Some(&Lamp::default()));
+}
+
+#[test]
+fn a_rotation_is_turned_in_degrees_and_written_as_a_quaternion() {
+    let start = "#Hall\nTransform\nDoor\n";
+    let (mut app, hall) = door_app(start);
+    for (component, path) in [
+        (Transform::type_path(), "rotation"),
+        (Door::type_path(), "turn"),
+    ] {
+        for (angle, is_final) in [(10.0, false), (30.0, false), (45.0, true)] {
+            app.world_mut().trigger(FieldEdit {
+                entity: hall,
+                source: InspectorSource::Local,
+                component: component.into(),
+                path: path.into(),
+                value: FieldValue::Rotation(DVec3::new(0.0, angle, 0.0)),
+                is_final,
+            });
+            settle(&mut app);
+        }
+        let name = component.rsplit("::").next().unwrap();
+        let written = format!("{name} {{ {path}: Quat {{ y: 0.38268343, w: 0.9238795 }} }}");
+        assert_eq!(text(&app, hall), start.replace(name, &written));
+        let fields = group(&app, hall, name).fields;
+        let field = fields.iter().find(|field| field.path == path).unwrap();
+        assert_eq!(field.mark, FieldMark::Set);
+        let FieldValue::Rotation(angles) = field.value else {
+            panic!("{field:?}");
+        };
+        assert!(angles.abs_diff_eq(DVec3::new(0.0, 45.0, 0.0), 1e-4));
+
+        assert!(undo_scene_edit(app.world_mut(), hall).is_some());
+        assert_eq!(text(&app, hall), start);
+        assert!(redo_scene_edit(app.world_mut(), hall).is_some());
+        match component == Door::type_path() {
+            true => change_mark::<Door>(&mut app, hall, path, false),
+            false => change_mark::<Transform>(&mut app, hall, path, false),
+        }
+        assert_eq!(text(&app, hall), start);
+    }
 }
