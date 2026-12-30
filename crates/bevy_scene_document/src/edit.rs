@@ -311,6 +311,58 @@ pub fn is_field_written(
     })
 }
 
+/// Where the value of a field comes from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FieldSource {
+    /// The scene writes it.
+    Written,
+    /// The scene that the entity includes writes it.
+    Included,
+    /// The default of the type.
+    Default,
+    /// The scene that the entity includes, which is not loaded.
+    Unknown,
+}
+
+/// Finds where the fields at `paths` of a component of `entity` come from. `value` is the value of the
+/// component and an empty path stands for all of it.
+pub fn field_sources(
+    world: &World,
+    entity: Entity,
+    component: &SceneComponent,
+    value: &dyn PartialReflect,
+    paths: &[String],
+) -> Result<Vec<FieldSource>, EditSceneError> {
+    let (node, include) = node_of(world, entity)?;
+    let fields_in = |entries: &[Commented<BsnEntry>]| {
+        let entries = entries.iter();
+        let entries = entries.filter(|entry| is_entry_of(world, &entry.node, component));
+        entries.filter_map(patch_of).cloned().collect::<Vec<_>>()
+    };
+    let own = fields_in(&node.entries);
+    let base = base_of(&node, include.as_ref());
+    let included = match base {
+        Base::Included(entries) => fields_in(entries),
+        _ => Vec::new(),
+    };
+    let writes = |fields: &[BsnFields], path: &[Access]| match path.is_empty() {
+        true => !fields.is_empty(),
+        false => fields
+            .iter()
+            .any(|fields| written(fields, value, path).is_some()),
+    };
+    let source = |path: &String| {
+        let path = parse(path);
+        match base {
+            _ if writes(&own, &path) => FieldSource::Written,
+            _ if writes(&included, &path) => FieldSource::Included,
+            Base::Unknown => FieldSource::Unknown,
+            _ => FieldSource::Default,
+        }
+    };
+    Ok(paths.iter().map(source).collect())
+}
+
 /// Adds an entry for a component that `entity` does not have yet. All of its fields have their
 /// default. Returns whether there was none.
 pub fn add_scene_component(

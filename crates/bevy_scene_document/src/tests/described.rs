@@ -657,6 +657,33 @@ fn an_included_scene_is_the_base_of_a_described_component() {
 }
 
 #[test]
+fn a_field_comes_from_the_scene_that_writes_it() {
+    let files = [("base.bsn", BASE)];
+    let sources = |text: &str| {
+        let mut fixture = Fixture::of_program(&files);
+        let root = fixture.open(text);
+        let lamp = SceneComponent::Described(Lamp::type_path().to_string());
+        let part = fixture.part(root);
+        let paths = ["small", "spare.0.power", "spare.0.warm", "on", ""].map(String::from);
+        let world = fixture.world();
+        field_sources(world, root, &lamp, part.value(), &paths).unwrap()
+    };
+    use FieldSource::*;
+    assert_eq!(
+        sources(":\"base.bsn\" #A Lamp { small: 1.0, spare: Bulb { warm: true } }"),
+        [Written, Included, Written, Default, Written]
+    );
+    assert_eq!(
+        sources("#A Lamp { small: 1.0 }"),
+        [Written, Default, Default, Default, Written]
+    );
+    assert_eq!(
+        sources(":\"missing.bsn\" #A Lamp { small: 1.0 }"),
+        [Written, Unknown, Unknown, Unknown, Written]
+    );
+}
+
+#[test]
 fn fields_over_a_missing_include_are_unknown_and_always_written() {
     let mut fixture = Fixture::of_program(&[]);
     let root = fixture.open(":\"base.bsn\" #A Lamp { bulb: Bulb { power: 4.0 } }");
