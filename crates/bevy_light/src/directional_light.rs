@@ -188,8 +188,8 @@ pub struct DirectionalLightTexture {
 /// App::new()
 ///     .insert_resource(DirectionalLightShadowMap { size: 4096 });
 /// ```
-#[derive(Resource, Clone, Debug, Reflect)]
-#[reflect(Resource, Debug, Default, Clone)]
+#[derive(Resource, Clone, Debug, PartialEq, Reflect)]
+#[reflect(Resource, Debug, Default, Clone, PartialEq)]
 pub struct DirectionalLightShadowMap {
     // The width and height of each cascade.
     ///

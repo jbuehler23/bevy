@@ -68,6 +68,10 @@ pub use directional_light::{
 };
 mod rect_light;
 pub use rect_light::RectLight;
+mod scene_settings;
+pub use scene_settings::{
+    SceneRenderSettings, SceneRenderSettingsPlugin, SceneSettingPlugin, SceneSettingSystems,
+};
 /// Provides gizmo drawing for visualizing light positions.
 #[cfg(feature = "bevy_gizmos")]
 pub mod gizmos;
@@ -80,7 +84,7 @@ pub mod prelude {
     pub use crate::{
         light_consts, AmbientLight, DirectionalLight, EnvironmentMapLight,
         GeneratedEnvironmentMapLight, GlobalAmbientLight, LightProbe, PointLight, RectLight,
-        SpotLight,
+        SceneRenderSettings, SpotLight,
     };
 
     #[doc(hidden)]

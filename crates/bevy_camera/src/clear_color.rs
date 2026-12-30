@@ -47,8 +47,8 @@ pub enum MsaaWriteback {
 /// clear color or opt out of clearing their viewport.
 ///
 /// [`Camera.clear_color`]: crate::camera::Camera::clear_color
-#[derive(Resource, Clone, Debug, Deref, DerefMut, Reflect)]
-#[reflect(Resource, Default, Debug, Clone)]
+#[derive(Resource, Clone, Debug, PartialEq, Deref, DerefMut, Reflect)]
+#[reflect(Resource, Default, Debug, Clone, PartialEq)]
 pub struct ClearColor(pub Color);
 
 /// Match the dark gray bevy website code block color by default.

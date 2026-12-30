@@ -57,6 +57,8 @@ plugin_group! {
         bevy_camera:::CameraPlugin,
         #[cfg(feature = "bevy_light")]
         bevy_light:::LightPlugin,
+        #[cfg(feature = "bevy_light")]
+        bevy_light:::SceneRenderSettingsPlugin,
         #[cfg(feature = "bevy_render")]
         #[custom(cfg(all(not(target_family = "wasm"), feature = "multi_threaded")))]
         bevy_render::pipelined_rendering:::PipelinedRenderingPlugin,
