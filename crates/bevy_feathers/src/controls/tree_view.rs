@@ -5,7 +5,7 @@ use bevy_ecs::{
     entity::Entity,
     hierarchy::{ChildOf, Children},
     lifecycle::RemovedComponents,
-    query::{Added, Changed, Has, Or, With},
+    query::{Added, Changed, Has, Or, QueryData, With},
     reflect::ReflectComponent,
     schedule::IntoScheduleConfigs as _,
     system::{Commands, Query, Res},
@@ -16,10 +16,11 @@ use bevy_math::Rot2;
 use bevy_picking::{cursor::EntityCursor, hover::Hovered};
 use bevy_reflect::{prelude::ReflectDefault, Reflect};
 use bevy_scene::{bsn, bsn_list, Scene, SceneComponent, SceneList};
-use bevy_text::{FontSize, FontSourceTemplate, FontWeight};
+use bevy_text::{FontSourceTemplate, FontWeight};
 use bevy_ui::{
-    px, AlignItems, Display, Expandable, Expanded, FlexDirection, InteractionDisabled,
-    JustifyContent, Node, Outline, Overflow, PositionType, Selected, UiRect, UiTransform,
+    px, AlignItems, BorderRadius, Display, Expandable, Expanded, FlexDirection,
+    InteractionDisabled, JustifyContent, Node, Outline, Overflow, PositionType, Selected, UiRect,
+    UiTransform,
 };
 use bevy_ui_widgets::{
     ControlOrientation, MenuFocusSystem, ScrollArea, SelectedTreeItem, TreeItem, TreeItemChildren,
@@ -31,12 +32,16 @@ use crate::{
     controls::{FeathersScrollbar, ScrollbarGutter},
     display::icon,
     font_styles::InheritableFont,
-    theme::{InheritableThemeTextColor, SurfaceLevel, ThemeBackgroundColor, UiTheme},
+    theme::{InheritableThemeTextColor, SurfaceLevel, ThemeBackgroundColor, ThemeToken, UiTheme},
     tokens, FeathersSystems,
 };
 
-const INDENT_STEP: f32 = 20.0;
-const ROW_PADDING: f32 = 4.0;
+const INDENT_STEP: f32 = 17.0;
+const ROW_PADDING: f32 = 3.0;
+const MIN_ROW_HEIGHT: f32 = 21.0;
+const TOGGLE_SIZE: f32 = 15.0;
+const SCROLLBAR_WIDTH: f32 = 4.0;
+const SCROLLBAR_ROOM: f32 = 8.0;
 
 /// A container that displays a hierarchy of expandable rows.
 ///
@@ -53,6 +58,8 @@ pub struct FeathersTreeViewProps {
     pub selected: OptionTemplate<EntityTemplate>,
     /// The top-level rows of the tree.
     pub rows: Box<dyn SceneList>,
+    /// Draws the scrollbar in the padding of the parent, so the rows are as wide as the tree view.
+    pub scrollbar_outside: bool,
 }
 
 impl Default for FeathersTreeViewProps {
@@ -60,6 +67,7 @@ impl Default for FeathersTreeViewProps {
         Self {
             selected: OptionTemplate::None,
             rows: Box::new(bsn_list! {}),
+            scrollbar_outside: false,
         }
     }
 }
@@ -67,6 +75,10 @@ impl Default for FeathersTreeViewProps {
 impl FeathersTreeView {
     /// Scene function for tree view.
     pub fn scene(props: FeathersTreeViewProps) -> impl Scene {
+        let (side, room, scrollbar_right) = match props.scrollbar_outside {
+            true => (0.0, 0.0, -SCROLLBAR_WIDTH - 1.0),
+            false => (2.0, SCROLLBAR_ROOM, 2.0),
+        };
         bsn! {
             Node {
                 display: Display::Flex,
@@ -76,11 +88,11 @@ impl FeathersTreeView {
                 padding: UiRect {
                     top: px(2),
                     bottom: px(2),
-                    left: px(2),
-                    right: px(14)
+                    left: px(side),
+                    right: px(room),
                 },
             }
-            ScrollbarGutter(px(14))
+            ScrollbarGutter(px(room))
             TreeView
             SelectedTreeItem({props.selected})
             Children [
@@ -104,10 +116,10 @@ impl FeathersTreeView {
                 }
                 Node {
                     position_type: PositionType::Absolute,
-                    right: px(4),
+                    right: px(scrollbar_right),
                     top: px(0),
                     bottom: px(0),
-                    width: px(6),
+                    width: px(SCROLLBAR_WIDTH),
                 }
             ]
         }
@@ -157,32 +169,34 @@ impl FeathersTreeItem {
                 TreeItemHeader
                 FeathersTreeItemHeader
                 Node {
-                    min_height: size::ROW_HEIGHT,
+                    min_height: px(MIN_ROW_HEIGHT),
                     display: Display::Flex,
                     flex_direction: FlexDirection::Row,
                     align_items: AlignItems::Center,
                     column_gap: px(4),
-                    padding: UiRect::axes(px(ROW_PADDING), px(2)),
+                    padding: UiRect::all(px(ROW_PADDING)),
+                    border_radius: {BorderRadius::all(px(4))},
                 }
                 Hovered
                 ThemeBackgroundColor(tokens::LISTROW_BG)
                 InheritableThemeTextColor(tokens::LISTROW_TEXT)
+                EntityCursor::System(bevy_window::SystemCursorIcon::Pointer)
                 InheritableFont {
                     font: FontSourceTemplate::Families(fonts::SANS),
-                    font_size: FontSize::Px(14.0),
+                    font_size: size::SMALL_FONT,
                     weight: FontWeight::NORMAL,
                 }
                 Children [
                     FeathersTreeItemToggle
                     TreeItemToggle
                     Node {
-                        width: px(12),
-                        height: px(12),
+                        width: px(TOGGLE_SIZE),
+                        height: px(TOGGLE_SIZE),
+                        flex_shrink: 0.0,
                         display: Display::Flex,
                         align_items: AlignItems::Center,
                         justify_content: JustifyContent::Center,
                     }
-                    InheritableThemeTextColor(tokens::BUTTON_TEXT)
                     Children [
                         @icon(icons::CHEVRON_RIGHT)
                         FeathersTreeItemChevron
@@ -206,6 +220,21 @@ impl FeathersTreeItem {
     }
 }
 
+/// A [`FeathersTreeItem`] that is shaded while its child rows are not shown.
+#[derive(Component, Default, Clone, Copy, Debug, Reflect)]
+#[reflect(Component, Clone, Default, Debug)]
+pub struct FeathersTreeItemShaded;
+
+/// A [`FeathersTreeItem`] that is drawn at half opacity.
+#[derive(Component, Default, Clone, Copy, Debug, Reflect)]
+#[reflect(Component, Clone, Default, Debug)]
+pub struct FeathersTreeItemDimmed;
+
+/// A [`FeathersTreeItem`] that is a heading. Its child rows are not indented.
+#[derive(Component, Default, Clone, Copy, Debug, Reflect)]
+#[reflect(Component, Clone, Default, Debug)]
+pub struct FeathersTreeHeading;
+
 /// The header line of a [`FeathersTreeItem`], carrying the row background and focus ring.
 #[derive(Component, Default, Clone, Reflect)]
 #[reflect(Component, Clone, Default)]
@@ -226,15 +255,56 @@ pub struct FeathersTreeItemChevron;
 #[reflect(Component, Clone, Default)]
 pub struct FeathersTreeItemChildren;
 
-type RowQuery<'w, 's> = Query<
-    'w,
-    's,
-    (&'static Children, Has<InteractionDisabled>, Has<Selected>),
-    With<FeathersTreeItem>,
->;
+#[derive(QueryData)]
+struct RowLook {
+    disabled: Has<InteractionDisabled>,
+    selected: Has<Selected>,
+    expanded: Has<Expanded>,
+    shaded: Has<FeathersTreeItemShaded>,
+    dimmed: Has<FeathersTreeItemDimmed>,
+}
 
-type HeaderQuery<'w, 's> =
-    Query<'w, 's, (&'static Hovered, &'static ThemeBackgroundColor), With<FeathersTreeItemHeader>>;
+impl RowLookItem<'_, '_> {
+    fn background(&self, hovered: bool) -> ThemeToken {
+        let shaded = self.shaded && !self.expanded;
+        match (self.disabled, self.selected, hovered) {
+            (false, true, _) => tokens::TREE_ROW_BG_SELECTED,
+            (false, false, true) if shaded => tokens::TREE_ROW_BG_SHADED_HOVER,
+            (false, false, true) => tokens::LISTROW_BG_HOVER,
+            _ if shaded && self.dimmed => tokens::TREE_ROW_BG_SHADED_DIMMED,
+            _ if shaded => tokens::TREE_ROW_BG_SHADED,
+            _ => tokens::LISTROW_BG,
+        }
+    }
+
+    fn text(&self) -> ThemeToken {
+        match (self.disabled, self.dimmed) {
+            (true, _) => tokens::LISTROW_TEXT_DISABLED,
+            (false, true) => tokens::LISTROW_TEXT_DIMMED,
+            (false, false) => tokens::LISTROW_TEXT,
+        }
+    }
+
+    fn cursor(&self) -> EntityCursor {
+        EntityCursor::System(match self.disabled {
+            true => bevy_window::SystemCursorIcon::NotAllowed,
+            false => bevy_window::SystemCursorIcon::Pointer,
+        })
+    }
+}
+
+#[derive(QueryData)]
+struct HeaderLook {
+    entity: Entity,
+    hovered: &'static Hovered,
+    background: &'static ThemeBackgroundColor,
+    text: &'static InheritableThemeTextColor,
+    cursor: &'static EntityCursor,
+}
+
+type RowQuery<'w, 's> = Query<'w, 's, (&'static Children, RowLook), With<FeathersTreeItem>>;
+
+type HeaderQuery<'w, 's> = Query<'w, 's, HeaderLook, With<FeathersTreeItemHeader>>;
 
 type ToggleQuery<'w, 's> =
     Query<'w, 's, (&'static mut UiTransform, &'static Children), With<FeathersTreeItemToggle>>;
@@ -248,7 +318,10 @@ fn update_row_styles(
             Or<(
                 Added<FeathersTreeItem>,
                 Added<Selected>,
+                Added<Expanded>,
                 Added<InteractionDisabled>,
+                Added<FeathersTreeItemShaded>,
+                Added<FeathersTreeItemDimmed>,
             )>,
         ),
     >,
@@ -264,172 +337,119 @@ fn update_row_styles_remove(
     rows: RowQuery,
     headers: HeaderQuery,
     mut removed_selected: RemovedComponents<Selected>,
+    mut removed_expanded: RemovedComponents<Expanded>,
     mut removed_disabled: RemovedComponents<InteractionDisabled>,
+    mut removed_shaded: RemovedComponents<FeathersTreeItemShaded>,
+    mut removed_dimmed: RemovedComponents<FeathersTreeItemDimmed>,
     mut commands: Commands,
 ) {
     removed_selected
         .read()
+        .chain(removed_expanded.read())
         .chain(removed_disabled.read())
+        .chain(removed_shaded.read())
+        .chain(removed_dimmed.read())
         .for_each(|row| set_row_styles(row, &rows, &headers, &mut commands));
 }
 
 fn update_row_hover(
-    headers: Query<
-        (Entity, &ChildOf, &Hovered, &ThemeBackgroundColor),
-        (With<FeathersTreeItemHeader>, Changed<Hovered>),
-    >,
-    rows: Query<(Has<InteractionDisabled>, Has<Selected>), With<FeathersTreeItem>>,
+    headers: Query<(&ChildOf, HeaderLook), (With<FeathersTreeItemHeader>, Changed<Hovered>)>,
+    rows: Query<RowLook, With<FeathersTreeItem>>,
     mut commands: Commands,
 ) {
-    for (header, child_of, hovered, bg_color) in headers.iter() {
-        if let Ok((disabled, selected)) = rows.get(child_of.parent()) {
-            set_header_styles(
-                header,
-                disabled,
-                selected,
-                hovered.0,
-                bg_color,
-                &mut commands,
-            );
+    for (child_of, header) in headers.iter() {
+        if let Ok(row) = rows.get(child_of.parent()) {
+            set_header_styles(&header, &row, &mut commands);
         }
     }
 }
 
 fn set_row_styles(row: Entity, rows: &RowQuery, headers: &HeaderQuery, commands: &mut Commands) {
-    let Ok((row_children, disabled, selected)) = rows.get(row) else {
+    let Ok((row_children, look)) = rows.get(row) else {
         return;
     };
     for child in row_children.iter().copied() {
-        if let Ok((hovered, bg_color)) = headers.get(child) {
-            set_header_styles(child, disabled, selected, hovered.0, bg_color, commands);
+        if let Ok(header) = headers.get(child) {
+            set_header_styles(&header, &look, commands);
         }
     }
 }
 
-fn set_header_styles(
-    header: Entity,
-    disabled: bool,
-    selected: bool,
-    hovered: bool,
-    bg_color: &ThemeBackgroundColor,
-    commands: &mut Commands,
-) {
-    let bg_token = match (disabled, selected, hovered) {
-        (false, true, _) => tokens::TREE_ROW_BG_SELECTED,
-        (false, false, true) => tokens::LISTROW_BG_HOVER,
-        _ => tokens::LISTROW_BG,
-    };
-
-    let text_token = match disabled {
-        true => tokens::LISTROW_TEXT_DISABLED,
-        false => tokens::LISTROW_TEXT,
-    };
-
-    let cursor_shape = match disabled {
-        true => bevy_window::SystemCursorIcon::NotAllowed,
-        false => bevy_window::SystemCursorIcon::Pointer,
-    };
-
-    if bg_color.0 != bg_token {
+fn set_header_styles(header: &HeaderLookItem, row: &RowLookItem, commands: &mut Commands) {
+    let background = row.background(header.hovered.0);
+    if header.background.0 != background {
         commands
-            .entity(header)
-            .insert(ThemeBackgroundColor(bg_token));
+            .entity(header.entity)
+            .insert(ThemeBackgroundColor(background));
     }
-
-    commands.entity(header).insert((
-        InheritableThemeTextColor(text_token),
-        EntityCursor::System(cursor_shape),
-    ));
+    let text = row.text();
+    if header.text.0 != text {
+        commands
+            .entity(header.entity)
+            .insert(InheritableThemeTextColor(text));
+    }
+    let cursor = row.cursor();
+    if *header.cursor != cursor {
+        commands.entity(header.entity).insert(cursor);
+    }
 }
 
 fn update_toggle_styles(
     changed: Query<
-        (
-            &Children,
-            Has<Expanded>,
-            Has<Expandable>,
-            Has<InteractionDisabled>,
-        ),
+        (&Children, Has<Expanded>, Has<Expandable>),
         (
             With<FeathersTreeItem>,
-            Or<(
-                Added<FeathersTreeItem>,
-                Added<Expanded>,
-                Added<Expandable>,
-                Added<InteractionDisabled>,
-            )>,
+            Or<(Added<FeathersTreeItem>, Added<Expanded>, Added<Expandable>)>,
         ),
     >,
     children: Query<&Children>,
     mut toggles: ToggleQuery,
     mut chevrons: Query<&mut Node, With<FeathersTreeItemChevron>>,
-    mut commands: Commands,
 ) {
-    for (row_children, expanded, expandable, disabled) in changed.iter() {
+    for (row_children, expanded, expandable) in changed.iter() {
         set_toggle_styles(
             row_children,
             expanded,
             expandable,
-            disabled,
             &children,
             &mut toggles,
             &mut chevrons,
-            &mut commands,
         );
     }
 }
 
 fn update_toggle_styles_remove(
-    rows: Query<
-        (
-            &Children,
-            Has<Expanded>,
-            Has<Expandable>,
-            Has<InteractionDisabled>,
-        ),
-        With<FeathersTreeItem>,
-    >,
+    rows: Query<(&Children, Has<Expanded>, Has<Expandable>), With<FeathersTreeItem>>,
     children: Query<&Children>,
     mut toggles: ToggleQuery,
     mut chevrons: Query<&mut Node, With<FeathersTreeItemChevron>>,
     mut removed_expanded: RemovedComponents<Expanded>,
     mut removed_expandable: RemovedComponents<Expandable>,
-    mut removed_disabled: RemovedComponents<InteractionDisabled>,
-    mut commands: Commands,
 ) {
     removed_expanded
         .read()
         .chain(removed_expandable.read())
-        .chain(removed_disabled.read())
         .for_each(|row| {
-            if let Ok((row_children, expanded, expandable, disabled)) = rows.get(row) {
+            if let Ok((row_children, expanded, expandable)) = rows.get(row) {
                 set_toggle_styles(
                     row_children,
                     expanded,
                     expandable,
-                    disabled,
                     &children,
                     &mut toggles,
                     &mut chevrons,
-                    &mut commands,
                 );
             }
         });
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "the toggle look is spread over the toggle node and its chevron"
-)]
 fn set_toggle_styles(
     row_children: &Children,
     expanded: bool,
     expandable: bool,
-    disabled: bool,
     children: &Query<&Children>,
     toggles: &mut ToggleQuery,
     chevrons: &mut Query<&mut Node, With<FeathersTreeItemChevron>>,
-    commands: &mut Commands,
 ) {
     let Some(toggle) = row_children
         .iter()
@@ -462,14 +482,6 @@ fn set_toggle_styles(
             }
         }
     }
-
-    let text_token = match disabled {
-        true => tokens::BUTTON_TEXT_DISABLED,
-        false => tokens::BUTTON_TEXT,
-    };
-    commands
-        .entity(toggle)
-        .insert(InheritableThemeTextColor(text_token));
 }
 
 fn update_children_visibility(
@@ -491,11 +503,20 @@ fn update_children_visibility(
 }
 
 fn update_row_indent(
-    rows: Query<(&TreeItem, &Children), Changed<TreeItem>>,
+    rows: Query<(Entity, &TreeItem, &Children), Changed<TreeItem>>,
+    parents: Query<&ChildOf>,
+    headings: Query<(), With<FeathersTreeHeading>>,
     mut headers: Query<&mut Node, With<FeathersTreeItemHeader>>,
 ) {
-    for (item, row_children) in rows.iter() {
-        let left = px(INDENT_STEP * item.level as f32);
+    for (row, item, row_children) in rows.iter() {
+        let headings = match headings.is_empty() {
+            true => 0,
+            false => parents
+                .iter_ancestors(row)
+                .filter(|ancestor| headings.contains(*ancestor))
+                .count(),
+        };
+        let left = px(INDENT_STEP * (item.level as usize).saturating_sub(headings) as f32);
         for child in row_children.iter().copied() {
             if let Ok(mut node) = headers.get_mut(child)
                 && node.margin.left != left
@@ -557,6 +578,7 @@ impl Plugin for TreeViewPlugin {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bevy_app::{App, Update};
     use bevy_ecs::{system::RunSystemOnce, world::World};
 
     #[test]
@@ -583,5 +605,93 @@ mod tests {
         let node = world.get::<Node>(header).unwrap();
         assert_eq!(node.margin.left, px(2.0 * INDENT_STEP));
         assert_eq!(node.padding.left, px(ROW_PADDING));
+    }
+
+    #[test]
+    fn rows_below_a_heading_start_at_its_left() {
+        let mut world = World::new();
+        let row = |world: &mut World, level| {
+            let row = world.spawn(TreeItem {
+                expandable: false,
+                level,
+            });
+            let row = row.id();
+            let header = world
+                .spawn((FeathersTreeItemHeader, Node::default(), ChildOf(row)))
+                .id();
+            (row, header)
+        };
+        let (heading, _) = row(&mut world, 0);
+        world.entity_mut(heading).insert(FeathersTreeHeading);
+        let (top, top_header) = row(&mut world, 1);
+        let (nested, nested_header) = row(&mut world, 2);
+        world.entity_mut(top).insert(ChildOf(heading));
+        world.entity_mut(nested).insert(ChildOf(top));
+        world.run_system_once(update_row_indent).unwrap();
+
+        let left = |header| world.get::<Node>(header).unwrap().margin.left;
+        assert_eq!(left(top_header), px(0));
+        assert_eq!(left(nested_header), px(INDENT_STEP));
+    }
+
+    #[test]
+    fn shaded_rows_lose_the_shade_while_expanded() {
+        let mut app = App::new();
+        app.add_systems(
+            Update,
+            (update_row_styles, update_row_styles_remove).chain(),
+        );
+        let row = app
+            .world_mut()
+            .spawn((FeathersTreeItem, FeathersTreeItemShaded))
+            .id();
+        let header = app
+            .world_mut()
+            .spawn((
+                FeathersTreeItemHeader,
+                Hovered(false),
+                ThemeBackgroundColor(tokens::LISTROW_BG),
+                InheritableThemeTextColor(tokens::LISTROW_TEXT),
+                EntityCursor::default(),
+                ChildOf(row),
+            ))
+            .id();
+        let look = |app: &mut App| {
+            app.update();
+            let header = app.world().entity(header);
+            (
+                header.get::<ThemeBackgroundColor>().unwrap().0.clone(),
+                header.get::<InheritableThemeTextColor>().unwrap().0.clone(),
+            )
+        };
+        assert_eq!(
+            look(&mut app),
+            (tokens::TREE_ROW_BG_SHADED, tokens::LISTROW_TEXT)
+        );
+
+        app.world_mut()
+            .entity_mut(row)
+            .insert(FeathersTreeItemDimmed);
+        assert_eq!(
+            look(&mut app),
+            (
+                tokens::TREE_ROW_BG_SHADED_DIMMED,
+                tokens::LISTROW_TEXT_DIMMED
+            )
+        );
+
+        app.world_mut().entity_mut(row).insert(Expanded);
+        assert_eq!(
+            look(&mut app),
+            (tokens::LISTROW_BG, tokens::LISTROW_TEXT_DIMMED)
+        );
+
+        app.world_mut()
+            .entity_mut(row)
+            .remove::<(Expanded, FeathersTreeItemDimmed)>();
+        assert_eq!(
+            look(&mut app),
+            (tokens::TREE_ROW_BG_SHADED, tokens::LISTROW_TEXT)
+        );
     }
 }

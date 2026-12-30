@@ -489,10 +489,20 @@ pub const LISTROW_TEXT: ThemeToken = ThemeToken::new_static("feathers.listrow.te
 /// Listview row text (disabled)
 pub const LISTROW_TEXT_DISABLED: ThemeToken =
     ThemeToken::new_static("feathers.listrow.text.disabled");
+/// Listview row text (dimmed)
+pub const LISTROW_TEXT_DIMMED: ThemeToken = ThemeToken::new_static("feathers.listrow.text.dimmed");
 
 /// Tree view row background (selected)
 pub const TREE_ROW_BG_SELECTED: ThemeToken =
     ThemeToken::new_static("feathers.tree.row.bg.selected");
+/// Tree view row background (shaded)
+pub const TREE_ROW_BG_SHADED: ThemeToken = ThemeToken::new_static("feathers.tree.row.bg.shaded");
+/// Tree view row background (shaded, hovered)
+pub const TREE_ROW_BG_SHADED_HOVER: ThemeToken =
+    ThemeToken::new_static("feathers.tree.row.bg.shaded.hover");
+/// Tree view row background (shaded, dimmed)
+pub const TREE_ROW_BG_SHADED_DIMMED: ThemeToken =
+    ThemeToken::new_static("feathers.tree.row.bg.shaded.dimmed");
 /// Tree view indent guide
 pub const TREE_GUIDE: ThemeToken = ThemeToken::new_static("feathers.tree.guide");
 /// Tree view indent guide of the branch holding the selected row
@@ -545,6 +555,8 @@ pub mod semantic {
 
     /// Default border
     pub const BORDER_DEFAULT: SemanticToken = SemanticToken::new_static("border.default");
+    /// Line beside nested content
+    pub const BORDER_GUIDE: SemanticToken = SemanticToken::new_static("border.guide");
 
     // Text
 
@@ -558,6 +570,10 @@ pub mod semantic {
     pub const TEXT_ON_ACCENT: SemanticToken = SemanticToken::new_static("text.onAccent");
     /// Disabled text
     pub const TEXT_DISABLED: SemanticToken = SemanticToken::new_static("text.disabled");
+    /// Text of list items
+    pub const TEXT_ITEM: SemanticToken = SemanticToken::new_static("text.item");
+    /// Text of list items that are less important than the others
+    pub const TEXT_ITEM_DIMMED: SemanticToken = SemanticToken::new_static("text.item.dimmed");
 
     // Fill: 4 tiers of prominence: ACCENT, SOLID, ITEM and FIELD
 
@@ -609,6 +625,14 @@ pub mod semantic {
     pub const FILL_ITEM_PRESSED: SemanticToken = SemanticToken::new_static("fill.item.pressed");
     /// Fill when selected
     pub const FILL_ITEM_SELECTED: SemanticToken = SemanticToken::new_static("fill.item.selected");
+    /// Fill of an item that stands out from the others
+    pub const FILL_ITEM_SHADED: SemanticToken = SemanticToken::new_static("fill.item.shaded");
+    /// Shaded fill when hovered
+    pub const FILL_ITEM_SHADED_HOVER: SemanticToken =
+        SemanticToken::new_static("fill.item.shaded.hover");
+    /// Shaded fill of a dimmed item
+    pub const FILL_ITEM_SHADED_DIMMED: SemanticToken =
+        SemanticToken::new_static("fill.item.shaded.dimmed");
 
     /// Field fill - text inputs
     pub const FILL_FIELD_DEFAULT: SemanticToken = SemanticToken::new_static("fill.field.default");
