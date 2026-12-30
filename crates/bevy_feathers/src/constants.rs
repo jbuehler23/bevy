@@ -135,6 +135,9 @@ pub mod size {
     /// Common row size for buttons, sliders, spinners, etc.
     pub const ROW_HEIGHT: Val = Val::Px(24.0);
 
+    /// Height of a number input
+    pub const NUMBER_INPUT_HEIGHT: Val = Val::Px(22.0);
+
     /// Width and height of a button that shows only an icon
     pub const ICON_BUTTON: Val = Val::Px(18.0);
 
@@ -167,4 +170,7 @@ pub mod size {
 
     /// Extra-small font size
     pub const EXTRA_SMALL_FONT: FontSize = FontSize::Px(11.0);
+
+    /// Font size of the name above a field
+    pub const FIELD_NAME_FONT: FontSize = FontSize::Px(10.0);
 }

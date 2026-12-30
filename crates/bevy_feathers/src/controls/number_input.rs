@@ -140,6 +140,7 @@ impl Default for FeathersNumberInputProps {
 const CHEVRON_WIDTH: f32 = 16.0;
 
 /// Horizontal inset of the interior label and value, which leaves room for the chevrons.
+const EDGE_WIDTH: f32 = 3.0;
 const INTERIOR_LABEL_INSET: f32 = CHEVRON_WIDTH + 4.0;
 
 /// Marks the interior label of a number input.
@@ -162,9 +163,10 @@ impl FeathersNumberInput {
         bsn! {
             @FeathersTextInputContainer
             Node {
+                height: size::NUMBER_INPUT_HEIGHT,
                 column_gap: px(0),
                 border: UiRect {
-                    left: px(if props.label_text.is_some() { 4.0 } else { 0.0 }),
+                    left: px(if props.label_text.is_some() { EDGE_WIDTH } else { 0.0 }),
                 },
                 padding: UiRect {
                     left: px(0.0),
@@ -193,7 +195,7 @@ impl FeathersNumberInput {
                                 Text(text)
                                 TextFont {
                                     font: FontSourceTemplate::Families(fonts::SANS),
-                                    font_size: size::COMPACT_FONT,
+                                    font_size: size::SMALL_FONT,
                                 }
                                 PropagateOver<TextFont>
                                 ThemeTextColor(tokens::TEXT_INPUT_TEXT)
@@ -228,7 +230,10 @@ impl FeathersNumberInput {
                     },
                 }
                 Hovered
-                LineHeight::Px(24.0) // TODO: Make const for this
+                TextFont {
+                    font_size: size::SMALL_FONT,
+                }
+                LineHeight::Px(22.0)
                 TextLayout {
                     justify: {
                         if props.interior_label_text.is_some() {
@@ -272,7 +277,7 @@ impl FeathersNumberInput {
                                 }
                                 TextFont {
                                     font: FontSourceTemplate::Families(fonts::SANS),
-                                    font_size: size::COMPACT_FONT,
+                                    font_size: size::SMALL_FONT,
                                 }
                                 ThemedText
                                 NumberInputInteriorLabel
