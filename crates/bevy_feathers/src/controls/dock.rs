@@ -161,7 +161,10 @@ fn style_dock_handles(
             .is_ok_and(|binding| docks.contains(binding.dock));
         if in_dock {
             commands.entity(handle).queue(|mut handle: EntityWorldMut| {
-                handle.apply_scene(bsn! { @FeathersSplitPaneHandle })
+                handle.apply_scene(bsn! {
+                    @FeathersSplitPaneHandle
+                    ThemeBackgroundColor(tokens::PANE_BODY_BG)
+                })
             });
         }
     }
@@ -359,13 +362,16 @@ mod tests {
         app.update();
         let mut handles = app
             .world_mut()
-            .query_filtered::<(&Node, &ChildOf), With<FeathersSplitPaneHandle>>();
+            .query_filtered::<(&Node, &ChildOf, &ThemeBackgroundColor), With<FeathersSplitPaneHandle>>();
         let handles: Vec<_> = handles
             .iter(app.world())
-            .map(|(node, parent)| (node.flex_direction, parent.parent()))
+            .map(|(node, parent, background)| {
+                (node.flex_direction, parent.parent(), background.0.clone())
+            })
             .collect();
         assert_eq!(handles.len(), 1);
-        let (direction, split) = handles[0];
+        let (direction, split, background) = handles[0].clone();
+        assert_eq!(background, tokens::PANE_BODY_BG);
         assert_eq!(
             app.world().get::<SplitPane>(split).unwrap().orientation,
             ControlOrientation::Vertical
