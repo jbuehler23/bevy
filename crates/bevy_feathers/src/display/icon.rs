@@ -17,7 +17,7 @@ use bevy_platform::collections::{HashMap, HashSet};
 use bevy_reflect::{prelude::ReflectDefault, Reflect};
 use bevy_scene::{bsn, Scene};
 use bevy_text::TextColor;
-use bevy_ui::{px, widget::ImageNode, ComputedUiRenderTargetInfo, Node};
+use bevy_ui::{px, widget::ImageNode, ComputedUiRenderTargetInfo, Node, Val};
 
 use crate::theme::ThemedText;
 
@@ -30,7 +30,7 @@ const ICON_SIZE: f32 = 14.0;
 #[require(ThemedText)]
 pub struct ThemedIcon;
 
-/// A 14 pixel icon drawn from an [`Svg`] document.
+/// An icon drawn from an [`Svg`] document, at the height of its [`Node`] or 14 pixels.
 ///
 /// The document is rasterized at the icon's size in physical pixels
 /// and rasterized again if the scale factor changes. Icons that
@@ -124,10 +124,11 @@ pub fn icon_untinted(svg: &'static str) -> impl Scene {
     }
 }
 
-/// Rasterizes each [`SvgIcon`] at its size in physical pixels.
+/// Rasterizes each [`SvgIcon`] at the height of its node in physical pixels.
 pub(crate) fn rasterize_svg_icons(
     mut icons: Query<(
         Ref<SvgIcon>,
+        Ref<Node>,
         Ref<ComputedUiRenderTargetInfo>,
         &mut ImageNode,
     )>,
@@ -151,11 +152,17 @@ pub(crate) fn rasterize_svg_icons(
         }
     }
 
-    for (icon, target, mut image_node) in &mut icons {
-        let needs_raster =
-            icon.is_changed() || target.is_changed() || updated_svgs.contains(&icon.svg.id());
+    for (icon, node, target, mut image_node) in &mut icons {
+        let needs_raster = icon.is_changed()
+            || node.is_changed()
+            || target.is_changed()
+            || updated_svgs.contains(&icon.svg.id());
         if needs_raster {
-            let height = (ICON_SIZE * target.scale_factor()).round().max(1.0) as u32;
+            let height = match node.height {
+                Val::Px(height) => height,
+                _ => ICON_SIZE,
+            };
+            let height = (height * target.scale_factor()).round().max(1.0) as u32;
             let raster = rasters.get_or_rasterize(&icon.svg, height, &svgs, &mut images);
             if image_node.image != raster {
                 image_node.image = raster;
