@@ -133,6 +133,7 @@ pub fn sync_details_panel(world: &mut World) {
         let mut index = world.resource_mut::<DetailsIndex>();
         index.selection = selection.clone();
         index.changed.clear();
+        index.forget_angles();
     }
     let written = maybe_selected
         .map(|entity| written_by_app(world, entity, &components))
@@ -392,10 +393,11 @@ fn sync_groups(
                     true => changed_paths(world, component),
                     false => Vec::new(),
                 };
+                let component = with_shown_angles(world, component);
                 despawn_group(world, &component.key);
                 let rows = rows[&component.key];
                 let state = state_of(&component.key, rows);
-                spawn_group(world, body, component, state, rows);
+                spawn_group(world, body, &component, state, rows);
                 reordered = true;
                 rows_of(world, &component.key, &paths)
             }
@@ -600,6 +602,23 @@ fn update_in_place(world: &mut World, component: &ComponentDetails) -> Option<Ve
         }
     }
     Some(changed)
+}
+
+/// `component` with the angles that are shown for the rotations that they still describe.
+fn with_shown_angles(world: &World, component: &ComponentDetails) -> ComponentDetails {
+    let index = world.resource::<DetailsIndex>();
+    let mut component = component.clone();
+    for entry in &mut component.fields {
+        if let FieldValue::Rotation(_) = entry.value
+            && let Some(widget) = index
+                .fields
+                .get(&(component.key.clone(), entry.path.clone()))
+            && same_value(&widget.value, &entry.value)
+        {
+            entry.value = widget.value.clone();
+        }
+    }
+    component
 }
 
 /// Despawns the group of `component` and forgets its field widgets.

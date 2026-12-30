@@ -5,6 +5,7 @@ mod edit;
 mod entity_section;
 mod marks;
 mod menu;
+mod rotation;
 mod rows;
 mod sync;
 mod tick_log;
@@ -56,6 +57,7 @@ use bevy_feathers::{
     display::caption,
     theme::ThemedText,
 };
+use bevy_math::DVec3;
 use bevy_platform::{
     collections::{HashMap, HashSet},
     sync::Arc,
@@ -193,6 +195,11 @@ pub struct InspectorFieldGroupToggle(pub Entity);
 #[reflect(Component, Debug, Default, Clone)]
 pub struct InspectorSegment(pub usize);
 
+/// A number input for one angle of a rotation, and the index of the axis it turns around.
+#[derive(Component, Debug, Default, Clone, Copy, Reflect)]
+#[reflect(Component, Debug, Default, Clone)]
+pub struct InspectorAngle(pub usize);
+
 /// The [`ComponentKey`] of the component a group's toggle or field container belongs to.
 #[derive(Component, Debug, Clone, Reflect)]
 #[reflect(Component, Debug, Clone)]
@@ -206,6 +213,8 @@ pub enum FieldKind {
     Bool,
     /// A number input.
     Number,
+    /// A number input in degrees for each of the X, Y and Z axes.
+    Rotation,
     /// A text input.
     Text,
     /// A color picker and a text input holding its hexadecimal value.
@@ -226,6 +235,9 @@ pub enum FieldValue {
     Bool(bool),
     /// A numeric value, in the format of the widget that displays it.
     Number(NumericValue),
+    /// The angles of a quaternion around the X, Y and Z axes in degrees, in the order
+    /// [`EulerRot::YXZ`](bevy_math::EulerRot::YXZ).
+    Rotation(DVec3),
     /// A string value.
     Text(String),
     /// A color value.
@@ -247,6 +259,7 @@ impl FieldValue {
         match self {
             FieldValue::Bool(_) => FieldKind::Bool,
             FieldValue::Number(_) => FieldKind::Number,
+            FieldValue::Rotation(_) => FieldKind::Rotation,
             FieldValue::Text(_) => FieldKind::Text,
             FieldValue::Color(_) => FieldKind::Color,
             FieldValue::Variant { .. } => FieldKind::Variant,
@@ -493,6 +506,15 @@ impl DetailsIndex {
     /// The group entity of the component with the type path `component`, if one is shown.
     pub(crate) fn group(&self, component: &str) -> Option<Entity> {
         self.groups.get(component).map(|group| group.entity)
+    }
+
+    /// Shows the angles of rotations as the inspected value gives them, not as they were entered.
+    fn forget_angles(&mut self) {
+        for widget in self.fields.values_mut() {
+            if let FieldValue::Rotation(angles) = &mut widget.value {
+                *angles = DVec3::NAN;
+            }
+        }
     }
 
     /// The number of fields currently tracked.

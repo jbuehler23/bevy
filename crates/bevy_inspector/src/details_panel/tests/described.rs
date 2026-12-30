@@ -7,7 +7,7 @@ use crate::{DetailsGroup, InspectorDetails};
 use bevy_annotations::Precision;
 use bevy_camera::visibility::Visibility;
 use bevy_ecs::component::Components;
-use bevy_math::Vec3;
+use bevy_math::{DQuat, DVec3, Quat, Vec3};
 use bevy_reflect::{GetTypeRegistration, PartialReflect, TypePath};
 use bevy_remote::schemas::{dynamic::default_dynamic, index::SchemaRegistry, SchemaTypesMetadata};
 
@@ -20,6 +20,8 @@ struct Whole {
     fixed: Part,
     part: Part,
     place: Vec3,
+    turn: Quat,
+    precise: DQuat,
     #[reflect(@ValueRange(-1.0..=1.0))]
     offset: Vec3,
     wrapped: Meters,
@@ -83,6 +85,8 @@ impl Default for Whole {
                 time: 0.25,
             },
             place: Vec3::new(1.0, 2.0, 3.0),
+            turn: Quat::from_rotation_y(0.5),
+            precise: DQuat::IDENTITY,
             offset: Vec3::ZERO,
             wrapped: Meters(4.0),
             kind: Kind::One,
@@ -151,6 +155,18 @@ fn a_described_value_is_written_like_the_value_itself() {
             true,
         ),
         ("place.y", number(0.1), true),
+        (
+            "turn",
+            FieldValue::Rotation(DVec3::new(10.0, 450.0, -200.0)),
+            true,
+        ),
+        ("turn", FieldValue::Rotation(DVec3::NAN), false),
+        ("place", FieldValue::Rotation(DVec3::ZERO), false),
+        (
+            "precise",
+            FieldValue::Rotation(DVec3::new(90.0, 20.0, 5.0)),
+            true,
+        ),
         ("offset.x", number(5.0), true),
         ("wrapped.0", number(0.3), true),
         ("kind", variant(&["One", "Two"], 1), true),

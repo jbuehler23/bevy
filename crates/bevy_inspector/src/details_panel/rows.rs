@@ -42,7 +42,7 @@ use bevy_ui::{
     percent, px, widget::Text, AlignItems, Checked, Display, FlexDirection, FlexWrap,
     JustifyContent, Node, Overflow, UiRect, Val,
 };
-use bevy_ui_widgets::{Activate, ToggleChecked, ValueChange};
+use bevy_ui_widgets::{Activate, NumericValue, ToggleChecked, ValueChange};
 use bevy_window::SystemCursorIcon;
 
 use super::{
@@ -53,11 +53,12 @@ use super::{
         inspector_field_text_changed, inspector_field_variant_changed,
     },
     marks::{spawn_mark, MarkWidget},
+    rotation::shown_angle,
     ticks::{UNWRITTEN_BAR, WRITE_BAR_WIDTH},
     walk::join,
-    ComponentDetails, DetailsIndex, FieldEntry, FieldMark, FieldValue, FieldWidget, InspectorField,
-    InspectorFieldGroupBody, InspectorFieldGroupToggle, InspectorSegment, CARD_PADDING,
-    CARD_RADIUS, INDENT,
+    ComponentDetails, DetailsIndex, FieldAnnotations, FieldEntry, FieldMark, FieldValue,
+    FieldWidget, InspectorAngle, InspectorField, InspectorFieldGroupBody,
+    InspectorFieldGroupToggle, InspectorSegment, CARD_PADDING, CARD_RADIUS, INDENT,
 };
 use crate::{column_split::ColumnSplitLeading, entity_tree::InspectorUi};
 
@@ -83,7 +84,9 @@ pub(super) fn spawn_fields(
                 .take_while(|child| child.depth > entry.depth)
                 .count();
         let indent = entry.depth.saturating_sub(depth);
-        if let Some(axes) = vector_axes(entry, &entries[index + 1..end]) {
+        if let FieldValue::Rotation(_) = entry.value {
+            spawn_rotation_row(world, container, component, entry, indent);
+        } else if let Some(axes) = vector_axes(entry, &entries[index + 1..end]) {
             spawn_vector_row(world, container, component, entry, axes, indent);
         } else if end > index + 1 && entry.value == FieldValue::Label(String::new()) {
             if let Some(body) = spawn_field_group(world, container, component, entry, indent) {
@@ -158,15 +161,15 @@ fn row_padding(indent: usize) -> UiRect {
     UiRect::left(px(indent as f32 * INDENT)).with_right(px(CARD_PADDING - WRITE_BAR_WIDTH))
 }
 
-/// Spawns the label of the vector `entry` above a number input for each of its `axes`.
-fn spawn_vector_row(
+/// Spawns the label of `entry` above a line for the number inputs of its axes, returning the row, the
+/// line and the mark.
+fn spawn_axes_row(
     world: &mut World,
     container: Entity,
     component: &ComponentDetails,
     entry: &FieldEntry,
-    axes: &[FieldEntry],
     indent: usize,
-) {
+) -> (Entity, Entity, Option<MarkWidget>) {
     let row = world
         .spawn((
             InspectorUi,
@@ -200,19 +203,45 @@ fn spawn_vector_row(
             ChildOf(row),
         ))
         .id();
-    track_widget(world, component, entry, row, None, None, mark);
+    (row, inputs, mark)
+}
 
-    for (axis_entry, (name, sigil)) in axes.iter().zip(AXES) {
-        let Some(input) = spawn_number_input(world, inputs, axis_entry, Some(name), sigil) else {
+/// Spawns the number input for the axis `axis` of a vector or rotation, which edits the field at the
+/// path of `entry`.
+fn spawn_axis_input(
+    world: &mut World,
+    inputs: Entity,
+    component: &ComponentDetails,
+    entry: &FieldEntry,
+    axis: usize,
+) -> Option<Entity> {
+    let (name, sigil) = AXES[axis].clone();
+    let input = spawn_number_input(world, inputs, entry, Some(name), sigil)?;
+    world.entity_mut(input).insert(InspectorField {
+        component: component.key.clone(),
+        path: entry.path.clone(),
+    });
+    if let Some(mut node) = world.get_mut::<Node>(input) {
+        node.min_width = px(MIN_AXIS_WIDTH);
+    }
+    Some(input)
+}
+
+/// Spawns the label of the vector `entry` above a number input for each of its `axes`.
+fn spawn_vector_row(
+    world: &mut World,
+    container: Entity,
+    component: &ComponentDetails,
+    entry: &FieldEntry,
+    axes: &[FieldEntry],
+    indent: usize,
+) {
+    let (row, inputs, mark) = spawn_axes_row(world, container, component, entry, indent);
+    track_widget(world, component, entry, row, None, None, mark);
+    for (axis, axis_entry) in axes.iter().enumerate() {
+        let Some(input) = spawn_axis_input(world, inputs, component, axis_entry, axis) else {
             continue;
         };
-        world.entity_mut(input).insert(InspectorField {
-            component: component.key.clone(),
-            path: axis_entry.path.clone(),
-        });
-        if let Some(mut node) = world.get_mut::<Node>(input) {
-            node.min_width = px(MIN_AXIS_WIDTH);
-        }
         let widget = FieldWidget {
             entity: input,
             text: None,
@@ -223,6 +252,39 @@ fn spawn_vector_row(
         apply_value(world, &widget, &axis_entry.value);
         track_widget(world, component, axis_entry, input, None, Some(row), None);
     }
+}
+
+/// Spawns the label of the rotation `entry` above a number input for each of its angles.
+fn spawn_rotation_row(
+    world: &mut World,
+    container: Entity,
+    component: &ComponentDetails,
+    entry: &FieldEntry,
+    indent: usize,
+) {
+    let (row, inputs, mark) = spawn_axes_row(world, container, component, entry, indent);
+    let input = FieldEntry {
+        annotations: FieldAnnotations::default(),
+        ..entry.clone()
+    };
+    for axis in 0..3 {
+        if let Some(input) = spawn_axis_input(world, inputs, component, &input, axis) {
+            world.entity_mut(input).insert((
+                InspectorAngle(axis),
+                NumberInputStep(1.0),
+                NumberInputPrecision(1),
+            ));
+        }
+    }
+    let widget = FieldWidget {
+        entity: row,
+        text: None,
+        row: Some(row),
+        value: entry.value.clone(),
+        mark,
+    };
+    apply_value(world, &widget, &entry.value);
+    track_widget(world, component, entry, row, None, Some(row), mark);
 }
 
 /// Spawns a block grouping the fields of the struct `entry` under a collapsible header, returning the
@@ -487,7 +549,7 @@ fn spawn_field_row(
         | FieldValue::Text(_)
         | FieldValue::Variant { .. } => [Some(widget.entity), None],
         FieldValue::Color(_) => [Some(widget.entity), widget.text],
-        FieldValue::Label(_) => [None, None],
+        FieldValue::Rotation(_) | FieldValue::Label(_) => [None, None],
     };
     for input in inputs.into_iter().flatten() {
         let Ok(mut entity) = world.get_entity_mut(input) else {
@@ -678,6 +740,7 @@ fn spawn_widget(world: &mut World, row: Entity, entry: &FieldEntry) -> Option<Fi
         FieldValue::Number(_) => {
             spawn_number_input(world, row, entry, None, tokens::TEXT_INPUT_LABEL_BG)?
         }
+        FieldValue::Rotation(_) => return None,
         FieldValue::Text(_) => spawn_text_input(world, row, px(0), 1.0)?,
         FieldValue::Color(_) => {
             let cell = world
@@ -824,6 +887,14 @@ pub(super) fn apply_value(world: &mut World, widget: &FieldWidget, value: &Field
                 entity.insert(*number);
             }
         }
+        FieldValue::Rotation(angles) => {
+            for (input, axis) in angle_inputs(world, widget.entity) {
+                let number = NumericValue::F64(shown_angle(angles[axis]));
+                if world.get::<NumericValue>(input) != Some(&number) {
+                    world.entity_mut(input).insert(number);
+                }
+            }
+        }
         FieldValue::Text(text) => replace_text(world, Some(widget.entity), text),
         FieldValue::Color(color) => {
             if let Ok(mut entity) = world.get_entity_mut(widget.entity) {
@@ -850,6 +921,15 @@ pub(super) fn apply_value(world: &mut World, widget: &FieldWidget, value: &Field
         }
         FieldValue::Label(text) => set_text(world, widget.entity, text.clone()),
     }
+}
+
+/// The number inputs of the rotation shown in `row`, with the index of their axis.
+fn angle_inputs(world: &World, row: Entity) -> Vec<(Entity, usize)> {
+    let children = |entity| world.get::<Children>(entity).into_iter().flatten();
+    children(row)
+        .flat_map(|line| children(*line))
+        .filter_map(|input| Some((*input, world.get::<InspectorAngle>(*input)?.0)))
+        .collect()
 }
 
 /// Replaces the contents of the [`EditableText`] on `entity` with `text`, unless it already holds `text`.

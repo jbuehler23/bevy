@@ -20,6 +20,7 @@ use bevy_utils::prelude::ShortName;
 
 use super::{
     annotations::{narrowed_limit, FieldAnnotations},
+    rotation::{angles_of, shown_angle},
     rows::color_to_hex,
     types::FieldType,
     FieldEntry, FieldMark, FieldValue, MAX_DEPTH, MAX_ITEMS,
@@ -92,6 +93,14 @@ pub(super) fn walk_entries(
             label("value"),
             0,
             FieldValue::Label(caption),
+            &annotations,
+        );
+    } else if let Some(angles) = angles_of(value, ty) {
+        walk.push(
+            path,
+            label("value"),
+            0,
+            FieldValue::Rotation(angles),
             &annotations,
         );
     } else if let Some(scalar) = scalar_value(value) {
@@ -271,6 +280,12 @@ impl Walk<'_> {
 
         if let Some(caption) = ty.caption(value) {
             self.push(path, label, depth, FieldValue::Label(caption), &annotations);
+            return;
+        }
+
+        if let Some(angles) = angles_of(value, ty) {
+            let angles = FieldValue::Rotation(angles);
+            self.push(path, label, depth, angles, &annotations);
             return;
         }
 
@@ -471,6 +486,12 @@ pub(crate) fn read_only(value: FieldValue) -> FieldValue {
     FieldValue::Label(match value {
         FieldValue::Bool(value) => value.to_string(),
         FieldValue::Number(number) => format_number(number),
+        FieldValue::Rotation(angles) => {
+            let [x, y, z] = angles
+                .to_array()
+                .map(|angle| format_number(NumericValue::F64(shown_angle(angle))));
+            format!("{x}, {y}, {z} degrees")
+        }
         FieldValue::Text(text) | FieldValue::Label(text) => text,
         FieldValue::Color(color) => color_to_hex(color),
         FieldValue::Variant { variants, selected } => {

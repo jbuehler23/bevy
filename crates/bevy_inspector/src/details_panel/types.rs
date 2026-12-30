@@ -95,6 +95,14 @@ impl<'a> FieldType<'a> {
         }
     }
 
+    /// The full path of this type, which `value` has.
+    pub fn type_path(self, value: &dyn PartialReflect) -> Option<&'a str> {
+        match self {
+            Self::Reflected(_) => Some(value.get_represented_type_info()?.type_path()),
+            Self::Described(ty) => Some(ty?.type_path()),
+        }
+    }
+
     /// The text for a value that is not editable because of its type, such as an asset handle.
     pub fn caption(self, value: &dyn PartialReflect) -> Option<String> {
         let Self::Reflected(_) = self else {

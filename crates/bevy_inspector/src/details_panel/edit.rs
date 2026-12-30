@@ -28,6 +28,7 @@ use bevy_input::{
 };
 use bevy_input_focus::{FocusLost, FocusedInput};
 use bevy_log::{warn, warn_once};
+use bevy_math::DVec3;
 use bevy_reflect::{
     enums::{DynamicVariant, VariantInfo},
     prelude::ReflectDefault,
@@ -41,12 +42,13 @@ use bevy_ui_widgets::{NumericValue, ValueChange};
 
 use super::{
     annotations::{clamp_to_range, FieldAnnotations},
+    rotation::{angles_of, same_angles, shown_angle, write_angles},
     rows::{apply_value, color_to_hex, replace_text},
     sync::refresh_details_panel,
     ticks::record_inspector_write,
     types::FieldType,
     walk::{scalar_value, walk_entries},
-    ComponentKey, DetailsIndex, FieldEdit, FieldValue, InspectorField,
+    ComponentKey, DetailsIndex, FieldEdit, FieldValue, InspectorAngle, InspectorField,
 };
 use crate::{InspectorDetails, InspectorSource, InspectorSources};
 
@@ -117,20 +119,36 @@ macro_rules! number_changed_observer {
         pub(crate) fn $name(
             change: On<ValueChange<$number>>,
             fields: Query<&InspectorField>,
+            angles: Query<&InspectorAngle>,
             mut index: ResMut<DetailsIndex>,
             mut commands: Commands,
         ) {
-            let value = FieldValue::Number(NumericValue::$variant(change.value));
+            let value = NumericValue::$variant(change.value);
+            let axis = angles.get(change.source).ok();
             emit_field_edit(
                 change.source,
                 change.is_final,
-                |_| Some(value),
+                |current| match (current, axis) {
+                    (FieldValue::Rotation(angles), Some(axis)) => {
+                        Some(FieldValue::Rotation(with_angle(*angles, axis.0, value)))
+                    }
+                    _ => Some(FieldValue::Number(value)),
+                },
                 &fields,
                 &mut index,
                 &mut commands,
             );
         }
     };
+}
+
+/// `angles` with `value` as the one at `axis`, unless that is what is shown for it already.
+fn with_angle(mut angles: DVec3, axis: usize, value: NumericValue) -> DVec3 {
+    let value = value.as_f64();
+    if value != shown_angle(angles[axis]) {
+        angles[axis] = value;
+    }
+    angles
 }
 
 number_changed_observer!(inspector_field_f32_changed, f32, F32);
@@ -391,7 +409,7 @@ fn write_field_edit(world: &mut World, edit: &FieldEdit) {
     let (write, held, typing_a_char) = match field {
         Ok(field) => {
             let write = write_field_value(field, &value, ty);
-            let held = write != FieldWrite::Rejected && holds_value(field, &edit.value);
+            let held = write != FieldWrite::Rejected && holds_value(field, &edit.value, ty);
             let typing_a_char = matches!(edit.value, FieldValue::Text(_))
                 && field.try_downcast_ref::<char>().is_some();
             (write, held, typing_a_char)
@@ -421,18 +439,22 @@ fn write_field_edit(world: &mut World, edit: &FieldEdit) {
 }
 
 /// Whether `field` holds `value`, so that a widget showing `value` is up to date.
-fn holds_value(field: &dyn PartialReflect, value: &FieldValue) -> bool {
-    scalar_value(field).is_some_and(|current| same_value(value, &current))
+fn holds_value(field: &dyn PartialReflect, value: &FieldValue, ty: FieldType<'_>) -> bool {
+    let angles = angles_of(field, ty).map(FieldValue::Rotation);
+    let held = angles.or_else(|| scalar_value(field));
+    held.is_some_and(|current| same_value(value, &current))
 }
 
 /// Whether a widget showing `shown` is up to date with a field holding `held`.
 ///
 /// Floats are compared bit for bit so that a NaN equals itself. Colors are compared channel by
-/// channel after converting `shown` into the color space of `held`.
+/// channel after converting `shown` into the color space of `held`. Angles are up to date as long
+/// as they describe the same rotation.
 pub(super) fn same_value(shown: &FieldValue, held: &FieldValue) -> bool {
-    use FieldValue::{Color, Number};
+    use FieldValue::{Color, Number, Rotation};
     match (shown, held) {
         (Color(shown), Color(held)) => in_color_space(*shown, *held) == *held,
+        (Rotation(shown), Rotation(held)) => same_angles(*shown, *held),
         (Number(NumericValue::F32(shown)), Number(NumericValue::F32(held))) => {
             shown.to_bits() == held.to_bits()
         }
@@ -445,7 +467,7 @@ pub(super) fn same_value(shown: &FieldValue, held: &FieldValue) -> bool {
 
 /// Describes the outcome of a field write attempt.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum FieldWrite {
+pub(super) enum FieldWrite {
     /// The field now holds a new value.
     Written,
     /// The field already held the value, so nothing was written.
@@ -532,16 +554,23 @@ fn type_at<'a>(
     ty
 }
 
+/// The annotations of the field at `path`. One without a row of its own, such as a part of a
+/// quaternion, is read-only if the row it is shown in is.
 fn field_annotations(
     target: &dyn PartialReflect,
     path: &str,
     ty: FieldType<'_>,
 ) -> FieldAnnotations {
-    walk_entries(target, ty, Some(path))
-        .into_iter()
-        .find(|entry| entry.path == path)
-        .map(|entry| entry.annotations)
-        .unwrap_or_default()
+    let Some(entry) = walk_entries(target, ty, Some(path)).pop() else {
+        return FieldAnnotations::default();
+    };
+    if entry.path == path {
+        return entry.annotations;
+    }
+    FieldAnnotations {
+        read_only: entry.annotations.read_only && path.starts_with(&entry.path),
+        ..Default::default()
+    }
 }
 
 fn write_field_value(
@@ -555,6 +584,7 @@ fn write_field_value(
             None => FieldWrite::Rejected,
         },
         FieldValue::Number(number) => write_number_field(field, *number),
+        FieldValue::Rotation(angles) => write_angles(field, *angles, ty),
         FieldValue::Text(text) => write_text_field(field, text),
         FieldValue::Color(color) => write_color_field(field, *color),
         FieldValue::Variant { variants, selected } => match variants.get(*selected) {

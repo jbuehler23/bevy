@@ -59,6 +59,7 @@ mod edit;
 mod entity_section;
 mod menu;
 mod replaced;
+mod rotation;
 mod rows;
 mod sync;
 mod tick_log;
