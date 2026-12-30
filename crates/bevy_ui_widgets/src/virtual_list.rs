@@ -20,7 +20,7 @@ use bevy_ui::{
 };
 use core::ops::Range;
 
-use crate::ScrollArea;
+use crate::{split_pane::update_split_pane_layout, ScrollArea};
 
 /// A scrolled node for a large number of items of the same height, which has entities only for the
 /// items that can be seen.
@@ -123,6 +123,7 @@ impl Plugin for VirtualListPlugin {
             PostUpdate,
             sync_virtual_lists
                 .in_set(VirtualListSystems)
+                .after(update_split_pane_layout)
                 .before(UiSystems::Prepare),
         );
     }
