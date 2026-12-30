@@ -104,6 +104,7 @@ impl Drop for Game {
 /// Waits until the game has ended, and then ends what it has left behind.
 fn wait(child: &mut Child, group: &Group, stop: &AtomicBool, patience: Duration) -> Ended {
     let mut asked: Option<Instant> = None;
+    let mut is_asked_again = false;
     let mut is_killed = false;
     let status = loop {
         match child.try_wait() {
@@ -113,8 +114,12 @@ fn wait(child: &mut Child, group: &Group, stop: &AtomicBool, patience: Duration)
         }
         match asked {
             None if stop.load(Ordering::Relaxed) => {
-                group.ask_to_end();
+                group.ask_to_end(false);
                 asked = Some(Instant::now());
+            }
+            Some(asked) if asked.elapsed() > patience / 2 && !is_asked_again => {
+                is_asked_again = true;
+                group.ask_to_end(true);
             }
             Some(asked) if asked.elapsed() > patience && !is_killed => {
                 is_killed = true;

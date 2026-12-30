@@ -137,7 +137,7 @@ fn editor_with(task: &str, change: impl FnOnce(&TestFolder)) -> Editor {
         .insert_resource(project.clone())
         .add_plugins(PlayPlugin)
         .insert_resource(Worker::start(project.clone()))
-        .insert_resource(Patience(Duration::from_millis(400)))
+        .insert_resource(Patience(Duration::from_secs(4)))
         .add_plugins(crate::types::read_reports_plugin);
     app.world_mut().spawn((Node::default(), InspectorOverlay));
     app.finish();
@@ -368,16 +368,9 @@ fn the_choice_decides_what_the_game_starts_with() {
 }
 
 #[test]
-fn a_game_that_does_not_end_when_asked_is_killed() {
-    let stubborn = GAME.replace(
-        "    let task =",
-        "    let _ = process::Command::new(\"sh\")
-            .args([\"-c\", \"trap '' INT; echo ready; while :; do sleep 1; done\"])
-            .status();
-        let task =",
-    );
+fn a_game_that_ignores_interrupts_is_stopped() {
     let mut editor = editor_with("", |folder| {
-        let source = stubborn.replace(
+        let source = GAME.replace(
             "fn main() {",
             "fn main() {
             if env::args().count() == 1 && env::var_os(\"BEVY_SCHEMA_EXPORT\").is_none() {
@@ -390,12 +383,43 @@ fn a_game_that_does_not_end_when_asked_is_killed() {
         folder.write("game/src/main.rs", &source);
     });
     editor.play();
+    editor.wait_for_text("version 1");
+    editor.stop();
+    editor.wait_for(PlayState::Stopped);
+    assert!(editor.line("The game was stopped").is_some());
+}
+
+#[test]
+fn a_game_that_does_not_end_when_asked_is_killed() {
+    let stubborn = GAME.replace(
+        "    let task =",
+        "    let _ = process::Command::new(\"sh\")
+            .args([\"-c\", \"trap '' INT TERM; echo ready; while :; do sleep 1; done\"])
+            .status();
+        let task =",
+    );
+    let mut editor = editor_with("", |folder| {
+        let source = stubborn.replace(
+            "fn main() {",
+            "fn main() {
+            if env::args().count() == 1 && env::var_os(\"BEVY_SCHEMA_EXPORT\").is_none() {
+                let program = env::current_exe().unwrap();
+                let script = format!(\"trap '' INT TERM; exec '{}' again\", program.display());
+                use std::os::unix::process::CommandExt;
+                panic!(\"{}\", process::Command::new(\"sh\").args([\"-c\", &script]).exec());
+            }",
+        );
+        folder.write("game/src/main.rs", &source);
+    });
+    let patience = Duration::from_millis(400);
+    editor.app.insert_resource(Patience(patience));
+    editor.play();
     editor.wait_for_text("ready");
     let game = editor.game_id();
     let started = Instant::now();
     editor.stop();
     editor.wait_for(PlayState::Stopped);
-    assert!(started.elapsed() > Duration::from_millis(400));
+    assert!(started.elapsed() > patience);
     assert!(editor
         .line("The game did not end when it was asked to")
         .is_some());

@@ -40,12 +40,18 @@ impl Group {
         }
     }
 
-    /// Asks the child and everything it started to end by itself.
-    pub fn ask_to_end(&self) {
+    /// Asks the child and everything it started to end by itself. An urgent request also reaches a
+    /// program that was started with interrupts ignored.
+    pub fn ask_to_end(&self, is_urgent: bool) {
         #[cfg(unix)]
-        run("kill", &["-INT", "--", &format!("-{}", self.id)]);
+        {
+            let signal = if is_urgent { "-TERM" } else { "-INT" };
+            run("kill", &[signal, "--", &format!("-{}", self.id)]);
+        }
         #[cfg(not(unix))]
-        run("taskkill", &["/T", "/PID", &self.id.to_string()]);
+        if !is_urgent {
+            run("taskkill", &["/T", "/PID", &self.id.to_string()]);
+        }
     }
 
     /// Ends the child and everything it started.
@@ -205,7 +211,7 @@ mod tests {
         let (mut child, mut group) = Group::spawn(command.stdout(Stdio::piped())).unwrap();
         let mut ready = [0; 5];
         io::Read::read_exact(child.stdout.as_mut().unwrap(), &mut ready).unwrap();
-        group.ask_to_end();
+        group.ask_to_end(false);
         std::thread::sleep(std::time::Duration::from_millis(200));
         let guard = group.guard.as_mut().unwrap();
         assert!(guard.try_wait().unwrap().is_none());
