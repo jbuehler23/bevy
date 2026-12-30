@@ -30,6 +30,9 @@ use super::{
     activate_document, is_document_unsaved, CloseDocument, EditorDocument, EditorDocuments,
 };
 
+/// The width that is left to the strip when the title bar is too narrow for everything in it.
+const SMALLEST_STRIP: f32 = 130.0;
+
 /// Marker for the strip in the title bar with the tabs of the open documents.
 #[derive(Component, Clone, Debug, Default)]
 pub struct EditorDocumentTabs;
@@ -80,7 +83,7 @@ pub(crate) fn document_tabs() -> impl Scene {
         Node {
             display: Display::None,
             align_self: AlignSelf::End,
-            min_width: px(0),
+            min_width: px(SMALLEST_STRIP),
             min_height: px(0),
             flex_shrink: 1.0,
             margin: UiRect::left(px(8)),

@@ -392,6 +392,9 @@ fn title_presentation() -> impl Scene {
             min_width: px(130),
             flex_shrink: 0.0,
         }
+        HeaderBreakpoint {
+            min: EditorTitleItems::WIDE,
+        }
     }
 }
 

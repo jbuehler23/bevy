@@ -3,7 +3,7 @@
 use bevy::{
     editor::{
         EditorMenuEntry, EditorMenus, EditorShellAppExt, EditorStatusItem, EditorTitleItem,
-        EditorTitleItems,
+        EditorTitleItems, HeaderBreakpoint,
     },
     feathers::{
         controls::{
@@ -13,7 +13,9 @@ use bevy::{
         display::{caption, label_dim},
     },
     inspector::{
-        operation_tooltip::{menu_item_tooltip, operation_tooltip},
+        operation_tooltip::{
+            described_tooltip, menu_item_tooltip, operation_tooltip, TooltipParts,
+        },
         operations::{PauseTime, PlayTime, StepTime},
     },
     operations::{prelude::*, registry::Operations},
@@ -115,11 +117,22 @@ fn play_controls() -> impl Scene {
             @FeathersMenu
             Children [
                 @FeathersMenuButton {
-                    @caption: bsn! { ChoiceCaption @caption("") },
+                    @caption: bsn! {
+                        ChoiceCaption
+                        @caption("")
+                        Node {
+                            min_width: px(90),
+                        }
+                        HeaderBreakpoint {
+                            min: EditorTitleItems::WIDE,
+                        }
+                    },
                 }
-                Node {
-                    min_width: px(120),
-                }
+                @described_tooltip(PopoverSide::Bottom, |_, world| TooltipParts {
+                    label: Some("What to Play".into()),
+                    description: Some(label(current_start(world)).into()),
+                    ..Default::default()
+                })
                 --
                 @FeathersMenuPopup
                 Children [
@@ -151,8 +164,16 @@ fn play_controls() -> impl Scene {
                 min_width: px(64),
                 margin: UiRect::left(px(4)),
             }
+            HeaderBreakpoint {
+                min: EditorTitleItems::WIDE,
+            }
         ]
     }
+}
+
+fn current_start(world: &World) -> PlayStart {
+    let folder = &world.resource::<Project>().folder;
+    world.resource::<PlaySettings>().of(folder).start
 }
 
 fn choice(start: PlayStart) -> impl Scene {

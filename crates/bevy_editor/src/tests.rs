@@ -1457,3 +1457,28 @@ fn removing_a_row_that_holds_the_focus_clears_it() {
     app.update();
     assert_eq!(app.world().resource::<InputFocus>().get(), Some(toolbar));
 }
+
+#[test]
+fn a_narrow_title_bar_hides_the_presentation_dropdown() {
+    let mut app = test_app();
+    show_editor(&mut app);
+    let mut is_shown = |width: f32| {
+        let row = single::<With<EditorMenuBarRow>>(&mut app);
+        let mut node = app
+            .world_mut()
+            .get_mut::<bevy_ui::ComputedNode>(row)
+            .unwrap();
+        node.size = bevy_math::Vec2::new(width, 30.0);
+        node.inverse_scale_factor = 1.0;
+        app.update();
+        let world = app.world_mut();
+        let mut items = world.query::<(&crate::HeaderBreakpoint, &Node)>();
+        let item = items
+            .iter(world)
+            .find(|(breakpoint, _)| breakpoint.min == EditorTitleItems::WIDE);
+        item.unwrap().1.display != Display::None
+    };
+    assert!(is_shown(1900.0));
+    assert!(!is_shown(954.0));
+    assert!(is_shown(1200.0));
+}
