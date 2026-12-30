@@ -1,4 +1,4 @@
-use alloc::string::ToString;
+use alloc::{string::ToString, vec::Vec};
 
 use bevy_app::App;
 use bevy_ecs::prelude::*;
@@ -8,17 +8,19 @@ use bevy_operations::{
 };
 
 use super::{
-    is_document_unsaved,
-    leave::{is_asking, leave_documents, save_documents},
+    activate_document, is_document_unsaved,
+    leave::{is_asking, leave_or_discard, save_documents, DISCARD},
     EditorDocuments,
 };
-use crate::{write_handle_drag, EditorMenuEntry, EditorMenus, EditorPlugin};
+use crate::{cancel_with, write_handle_drag, EditorMenuEntry, EditorMenus, EditorPlugin};
 
 const NO_DOCUMENT: &str = "Nothing is open";
+const NOT_OPEN: &str = "The document is not open";
 
 pub(super) fn add_document_operations(app: &mut App) {
     app.register_operation::<SaveDocument>()
         .register_operation::<SaveAllDocuments>()
+        .register_operation::<ShowDocument>()
         .register_operation::<CloseDocument>();
     for binding in [
         KeyBinding::of::<SaveDocument>(KeyChord::character('s').with_ctrl()),
@@ -47,6 +49,52 @@ fn no_document() -> ReasonSystem {
     ReasonSystem::new(|_: InRef<OperationArgs>| Some(NO_DOCUMENT.to_string()))
 }
 
+fn saved_or_not(is_saved: bool) -> OperationOutcome {
+    match is_saved {
+        true => OperationOutcome::Finished,
+        false => OperationOutcome::Canceled,
+    }
+}
+
+/// The open document in the argument `document`, or the active one without it.
+fn document_in(world: &World, args: &OperationArgs) -> Option<Entity> {
+    let documents = world.resource::<EditorDocuments>();
+    let document = args.get::<Entity>("document").copied();
+    document
+        .or(documents.active())
+        .filter(|document| documents.iter().any(|open| open == *document))
+}
+
+/// Selects the tab of the document in the argument `document`.
+pub struct ShowDocument;
+
+impl ShowDocument {
+    /// The arguments that show `document`.
+    pub fn args(document: Entity) -> OperationArgs {
+        OperationArgs::new().with("document", document)
+    }
+}
+
+impl Operation for ShowDocument {
+    const ID: &'static str = "document.show";
+    const LABEL: &'static str = "Show Document";
+    const DESCRIPTION: &'static str = "Selects the tab of a document";
+    const PARAMETERS: &'static [OperationParam] =
+        &[OperationParam::new::<Entity>("document", "The document")];
+
+    fn system() -> OperationSystem {
+        OperationSystem::new(|InRef(args): InRef<OperationArgs>, world: &mut World| {
+            match document_in(world, args) {
+                Some(document) => {
+                    activate_document(world, document);
+                    OperationOutcome::Finished
+                }
+                None => cancel_with(world, NOT_OPEN),
+            }
+        })
+    }
+}
+
 /// Saves the active document.
 pub struct SaveDocument;
 
@@ -61,8 +109,8 @@ impl Operation for SaveDocument {
                 return OperationOutcome::Canceled;
             }
             let active = world.resource::<EditorDocuments>().active();
-            save_documents(world, active.into_iter().collect(), |_| {});
-            OperationOutcome::Finished
+            let is_saved = save_documents(world, active.into_iter().collect(), |_| {});
+            saved_or_not(is_saved)
         })
     }
 
@@ -92,8 +140,8 @@ impl Operation for SaveAllDocuments {
             let open = world.resource::<EditorDocuments>().iter();
             let unsaved = open.filter(|document| is_document_unsaved(world, *document));
             let unsaved = unsaved.collect();
-            save_documents(world, unsaved, |_| {});
-            OperationOutcome::Finished
+            let is_saved = save_documents(world, unsaved, |_| {});
+            saved_or_not(is_saved)
         })
     }
 
@@ -121,26 +169,20 @@ impl Operation for CloseDocument {
     const ID: &'static str = "document.close";
     const LABEL: &'static str = "Close";
     const DESCRIPTION: &'static str = "Closes the selected tab";
-    const PARAMETERS: &'static [OperationParam] = &[OperationParam::new::<Entity>(
-        "document",
-        "The document. The active one if it is left out",
-    )
-    .optional()];
+    const PARAMETERS: &'static [OperationParam] = &[
+        OperationParam::new::<Entity>("document", "The document. The active one if it is left out")
+            .optional(),
+        DISCARD,
+    ];
 
     fn system() -> OperationSystem {
         OperationSystem::new(|InRef(args): InRef<OperationArgs>, world: &mut World| {
-            let documents = world.resource::<EditorDocuments>();
-            let document = args.get::<Entity>("document").copied();
-            let document = document
-                .or(documents.active())
-                .filter(|document| documents.iter().any(|open| open == *document));
-            let Some(document) = document else {
-                return OperationOutcome::Canceled;
+            let Some(document) = document_in(world, args) else {
+                return cancel_with(world, NOT_OPEN);
             };
-            leave_documents(world, [document], move |world| {
+            leave_or_discard(world, args, Vec::from([document]), move |world| {
                 world.despawn(document);
-            });
-            OperationOutcome::Finished
+            })
         })
     }
 

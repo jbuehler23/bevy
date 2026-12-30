@@ -105,7 +105,8 @@ impl FileType {
         self
     }
 
-    /// Sets what a double click on a file does. `open` gets the path of the file.
+    /// Sets what a double click on a file does. `open` gets the path of the file, and sets the problem of
+    /// the [`OperationReply`](bevy_operations::prelude::OperationReply) if it cannot be opened.
     pub fn on_open(mut self, open: impl Fn(&mut World, &str) + Send + Sync + 'static) -> Self {
         self.open = Some(Arc::new(open));
         self

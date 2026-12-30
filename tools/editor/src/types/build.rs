@@ -1,5 +1,6 @@
 //! Builds the project with the types export turned on and reads cargo's messages.
 
+use alloc::fmt;
 use bevy::platform::collections::HashSet;
 use serde::Deserialize;
 use std::{
@@ -39,6 +40,16 @@ impl Problem {
             place: None,
             details: details.into(),
         }
+    }
+}
+
+impl fmt::Display for Problem {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.message)?;
+        if let Some(Place { file, line, column }) = &self.place {
+            write!(f, " ({file}:{line}:{column})")?;
+        }
+        write!(f, ": {}", self.details)
     }
 }
 

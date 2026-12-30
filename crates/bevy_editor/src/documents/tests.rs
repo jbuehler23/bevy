@@ -15,7 +15,7 @@ use bevy_ui_widgets::{Activate, RequestClose, SelectedTab, ValueChange};
 use super::{leave::LeaveDialog, tabs::UnsavedDot, *};
 use crate::{
     tests::{show_editor, single, test_app_with},
-    Quit,
+    Quit, Unattended,
 };
 
 #[derive(Component, Default)]
@@ -340,4 +340,35 @@ fn saving_waits_for_the_question_of_a_document() {
     app.world_mut().get_mut::<Note>(first).unwrap().is_changed = false;
     close_dialog(&mut app);
     assert!(!is_document_unsaved(app.world(), second));
+}
+
+#[test]
+fn unsaved_changes_are_kept_while_nobody_is_there_to_answer() {
+    let mut app = app();
+    app.init_resource::<Unattended>();
+    let first = open(&mut app, "first", changed());
+    let run = |app: &mut App, id: &str, args: OperationArgs| {
+        let ran = app.world_mut().run_operation_for_reply(id, args).unwrap();
+        update(app);
+        (ran.0, ran.1.problem.unwrap_or_default())
+    };
+    for id in [CloseDocument::ID, Quit::ID] {
+        let (outcome, problem) = run(&mut app, id, OperationArgs::new());
+        assert_eq!(outcome, OperationOutcome::Canceled);
+        assert!(problem.contains("first") && problem.contains("`discard`"));
+        assert!(dialogs(&mut app).is_empty() && !exits(&app));
+        assert!(is_document_unsaved(app.world(), first));
+    }
+    app.world_mut().get_mut::<Note>(first).unwrap().is_broken = true;
+    let (outcome, _) = run(&mut app, SaveDocument::ID, OperationArgs::new());
+    assert_eq!(outcome, OperationOutcome::Canceled);
+
+    let discard = || OperationArgs::new().with("discard", true);
+    run(&mut app, CloseDocument::ID, discard());
+    assert!(app.world().get_entity(first).is_err());
+    open(&mut app, "second", changed());
+    app.world_mut()
+        .run_operation_with::<Quit>(discard())
+        .unwrap();
+    assert!(exits(&app));
 }

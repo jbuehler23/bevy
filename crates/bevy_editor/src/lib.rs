@@ -39,12 +39,15 @@
 
 extern crate alloc;
 
+use alloc::vec::Vec;
+
 mod documents;
 mod files;
 mod menu;
 mod rows;
 mod scene;
 mod status;
+mod unattended;
 mod viewport;
 
 #[cfg(test)]
@@ -62,8 +65,10 @@ pub use rows::{
 };
 pub use scene::*;
 pub use status::EditorStatusBar;
+pub use unattended::*;
 pub use viewport::*;
 
+use documents::{leave_or_discard, DISCARD};
 use menu::{build_menu_row, EditorMenuBar, ScenePaneMenuBar};
 use rows::{
     build_rows, build_scene_pane_tools, build_status_items, build_title_items, fit_headers,
@@ -108,7 +113,7 @@ use bevy_operations::{
         ActiveOperationContexts, KeyBinding, KeyChord, OperationContextSystems,
         OperationKeymapAppExt,
     },
-    operation::{Operation, OperationOutcome, OperationSystem},
+    operation::{Operation, OperationParam, OperationSystem},
     run::OperationsAppExt,
 };
 use bevy_picking::Pickable;
@@ -265,13 +270,16 @@ impl Operation for Quit {
     const ID: &'static str = "editor.quit";
     const LABEL: &'static str = "Quit";
     const DESCRIPTION: &'static str = "Quits the app";
+    const PARAMETERS: &'static [OperationParam] = &[DISCARD];
 
     fn system() -> OperationSystem {
-        OperationSystem::new(|_: InRef<OperationArgs>, world: &mut World| {
-            leave_all_documents(world, |world| {
+        OperationSystem::new(|InRef(args): InRef<OperationArgs>, world: &mut World| {
+            let quit = |world: &mut World| {
                 world.write_message(AppExit::Success);
-            });
-            OperationOutcome::Finished
+            };
+            let documents = world.get_resource::<EditorDocuments>();
+            let documents = documents.map_or_else(Vec::new, |open| open.iter().collect());
+            leave_or_discard(world, args, documents, quit)
         })
     }
 }

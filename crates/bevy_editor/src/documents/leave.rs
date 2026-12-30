@@ -12,6 +12,7 @@ use bevy_feathers::{
 use bevy_input_focus::AutoFocus;
 use bevy_inspector::overlay::InspectorOverlay;
 use bevy_log::warn;
+use bevy_operations::prelude::*;
 use bevy_scene::prelude::*;
 use bevy_ui::{px, Node};
 use bevy_ui_widgets::{Activate, RequestClose};
@@ -20,7 +21,7 @@ use super::{
     activate_document, is_document_unsaved, tabs::tab_name, DocumentSave, EditorDocument,
     EditorDocuments,
 };
-use crate::write_handle_drag;
+use crate::{cancel_with, is_unattended, write_handle_drag, Unattended};
 
 type Then = Box<dyn FnOnce(&mut World) + Send + Sync>;
 
@@ -85,8 +86,12 @@ pub fn leave_all_documents(
 }
 
 /// Spawns `dialog` on top of the editor and returns its entity. The editor is shown if it was hidden.
-/// Returns `None` if there is no editor or the dialog cannot be spawned.
+/// Returns `None` if there is no editor, the dialog cannot be spawned or the app is [`Unattended`].
 pub fn open_editor_dialog(world: &mut World, dialog: impl Scene) -> Option<Entity> {
+    if let Some(mut unattended) = world.get_resource_mut::<Unattended>() {
+        unattended.asked = true;
+        return None;
+    }
     let mut overlays = world.query_filtered::<Entity, With<InspectorOverlay>>();
     let overlay = overlays.iter(world).next()?;
     if let Some(mut visibility) = world.get_mut::<Visibility>(overlay)
@@ -124,12 +129,49 @@ pub fn cancel_leaving(world: &mut World) {
     }
 }
 
-/// Saves `documents` one after the other, and runs `then` if all of them are saved afterwards.
+/// The parameter for operations that close documents, see [`leave_or_discard`].
+pub(crate) const DISCARD: OperationParam = OperationParam::with_default::<bool>(
+    "discard",
+    "Whether unsaved changes are thrown away without a question",
+    &|| false,
+);
+
+/// Runs `then` like [`leave_documents`], or at once if the argument of [`DISCARD`] says so.
+pub(crate) fn leave_or_discard(
+    world: &mut World,
+    args: &OperationArgs,
+    mut documents: Vec<Entity>,
+    then: impl FnOnce(&mut World) + Send + Sync + 'static,
+) -> OperationOutcome {
+    if *args.required::<bool>("discard") {
+        cancel_leaving(world);
+        then(world);
+        return OperationOutcome::Finished;
+    }
+    if is_unattended(world) {
+        write_handle_drag(world);
+        documents.retain(|document| is_document_unsaved(world, *document));
+        if !documents.is_empty() {
+            let names = documents.iter().map(|document| tab_name(world, *document));
+            let names = names.collect::<Vec<_>>().join(", ");
+            let problem = format!(
+                "There are unsaved changes in {names}. Save them first, or set `discard` to throw \
+                 them away"
+            );
+            return cancel_with(world, problem);
+        }
+    }
+    leave_documents(world, documents, then);
+    OperationOutcome::Finished
+}
+
+/// Saves `documents` one after the other, and runs `then` if all of them are saved afterwards. Returns
+/// `false` if one could not be saved.
 pub(super) fn save_documents(
     world: &mut World,
     documents: Vec<Entity>,
     then: impl FnOnce(&mut World) + Send + Sync + 'static,
-) {
+) -> bool {
     cancel_leaving(world);
     write_handle_drag(world);
     world.insert_resource(Saving {
@@ -138,22 +180,27 @@ pub(super) fn save_documents(
         asking: None,
         then: Box::new(then),
     });
-    continue_saving(world);
+    continue_saving(world)
 }
 
-fn continue_saving(world: &mut World) {
+fn continue_saving(world: &mut World) -> bool {
     let Some(mut saving) = world.remove_resource::<Saving>() else {
-        return;
+        return true;
     };
+    let mut is_saved = true;
     while let Some(document) = saving.left.pop_front() {
         let Some(open) = world.get::<EditorDocument>(document) else {
             continue;
         };
-        if let DocumentSave::Asking(dialog) = (open.save)(world, document) {
-            activate_document(world, document);
-            saving.asking = Some((document, dialog));
-            world.insert_resource(saving);
-            return;
+        match (open.save)(world, document) {
+            DocumentSave::Saved => {}
+            DocumentSave::Failed => is_saved = false,
+            DocumentSave::Asking(dialog) => {
+                activate_document(world, document);
+                saving.asking = Some((document, dialog));
+                world.insert_resource(saving);
+                return true;
+            }
         }
     }
     let unsaved = saving
@@ -163,8 +210,12 @@ fn continue_saving(world: &mut World) {
     match unsaved {
         Some(document) => {
             activate_document(world, *document);
+            false
         }
-        None => (saving.then)(world),
+        None => {
+            (saving.then)(world);
+            is_saved
+        }
     }
 }
 
@@ -205,7 +256,9 @@ fn answer(world: &mut World, save: bool) {
         return;
     };
     match save {
-        true => save_documents(world, unsaved, then),
+        true => {
+            save_documents(world, unsaved, then);
+        }
         false => then(world),
     }
 }

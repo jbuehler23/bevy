@@ -4,6 +4,7 @@ use alloc::{
     string::{String, ToString},
 };
 use core::any::TypeId;
+use std::path::Component as PathPart;
 
 use bevy_asset::AssetPath;
 use bevy_bsn::types::{BsnEntry, BsnScene};
@@ -26,8 +27,8 @@ use super::{
     NO_FILE, PATH,
 };
 use crate::{
-    keep_view,
-    scene::{active_scene, try_edit, NO_OPEN_SCENE},
+    cancel_with, keep_view,
+    scene::{active_scene, reply_with, try_edit, NO_OPEN_SCENE},
     snap_on_ground, EditorViewport, EditorViewportCamera,
 };
 
@@ -95,7 +96,7 @@ impl Operation for PlaceFile {
             };
             if let Some(problem) = placing_problem(world, &path, active_scene(world)) {
                 world.resource_mut::<ProjectFiles>().refuse(&path, &problem);
-                return OperationOutcome::Canceled;
+                return cancel_with(world, problem);
             }
             let Some(parent) = parent.or_else(|| scene_or_new(world)) else {
                 return OperationOutcome::Canceled;
@@ -103,13 +104,13 @@ impl Operation for PlaceFile {
             let placed = place_file(world, &path, parent, place);
             let mut files = world.resource_mut::<ProjectFiles>();
             match placed {
-                Ok(()) => {
+                Ok(placed) => {
                     files.refusal = None;
-                    OperationOutcome::Finished
+                    reply_with(world, OperationOutcome::Finished, placed)
                 }
                 Err(problem) => {
                     files.refuse(&path, &problem);
-                    OperationOutcome::Canceled
+                    cancel_with(world, problem)
                 }
             }
         })
@@ -146,8 +147,11 @@ fn type_problem(world: &World, path: &str, scene: Option<Entity>) -> Option<Stri
     if !types.of(path).is_some_and(|(_, ty)| ty.is_placeable()) {
         return Some("A file of this type cannot be placed in a scene".to_owned());
     }
-    let is_plain =
-        AssetPath::try_parse(path).is_ok_and(|parsed| parsed.path().to_str() == Some(path));
+    let is_plain = AssetPath::try_parse(path).is_ok_and(|parsed| {
+        let mut parts = parsed.path().components();
+        parsed.path().to_str() == Some(path)
+            && parts.all(|part| matches!(part, PathPart::Normal(_)))
+    });
     (!is_plain).then(|| format!("{path} is not a path that a scene can have"))
 }
 
@@ -180,7 +184,13 @@ pub(super) enum Place {
     Origin,
 }
 
-fn place_file(world: &mut World, path: &str, parent: Entity, place: Place) -> Result<(), String> {
+/// Returns the new entity.
+fn place_file(
+    world: &mut World,
+    path: &str,
+    parent: Entity,
+    place: Place,
+) -> Result<Option<Entity>, String> {
     let (_, ty) = world
         .resource::<FileTypes>()
         .of(path)

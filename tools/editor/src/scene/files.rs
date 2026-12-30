@@ -89,6 +89,16 @@ pub fn is_same_file(first: &Path, second: &Path) -> bool {
             .is_ok_and(|first| fs::canonicalize(second).is_ok_and(|second| first == second))
 }
 
+/// Whether `file`, which can be missing, is in `folder` once all links are followed.
+pub fn is_inside(file: &Path, folder: &Path) -> bool {
+    let existing = file
+        .ancestors()
+        .find(|path| path.symlink_metadata().is_ok());
+    let real = existing.and_then(|path| fs::canonicalize(path).ok());
+    let folder = fs::canonicalize(folder);
+    real.is_some_and(|real| folder.is_ok_and(|folder| real.starts_with(folder)))
+}
+
 /// The path in the asset folder with `/` between its parts, and the file it stands for.
 pub fn asset_file(world: &World, path: &str) -> Result<(String, PathBuf), Problem> {
     let assets = world.resource::<Project>().assets();

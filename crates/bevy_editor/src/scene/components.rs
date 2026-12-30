@@ -7,6 +7,7 @@ use alloc::{
     vec::Vec,
 };
 
+use bevy_asset::AssetServer;
 use bevy_ecs::{
     component::ComponentInfo,
     name::Name,
@@ -21,25 +22,36 @@ use bevy_inspector::{
 use bevy_operations::{
     menu::OperationContextMenuAppExt, palette::PaletteEntry, prelude::*, ui::RunOperation,
 };
-use bevy_reflect::{prelude::ReflectDefault, TypePath, TypeRegistration};
-use bevy_remote::schemas::index::TypeSchema;
+use bevy_reflect::{
+    prelude::ReflectDefault, PartialReflect, ReflectRef, TypePath, TypeRegistration,
+};
+use bevy_remote::schemas::{
+    dynamic::{clone_dynamic, OpaqueJson},
+    index::TypeSchema,
+    reflect_json::{change_dynamic, JsonReader},
+};
 use bevy_scene::prelude::*;
 use bevy_scene_document::{
-    add_scene_component, has_scene_component, remove_scene_component, scene_parts, SceneComponent,
-    SceneNode, ScenePart, SceneTypes,
+    add_scene_component, has_scene_component, remove_scene_component, replace_described_field,
+    scene_parts, set_scene_field, SceneComponent, SceneNode, ScenePart, SceneTypes,
 };
 use bevy_ui::{px, Display, Node, UiRect};
+use serde_json::{Map, Value};
 
 use super::{
     component_name,
     fields::component_of_key,
     operations::{edit, label_of, no_target, selected, target, with_target, ENTITY},
 };
-use crate::EditorMenuEntry;
+use crate::{cancel_with, is_unattended, EditorMenuEntry, EditorSceneAppExt};
 
 pub(super) fn add_component_operations(app: &mut bevy_app::App) {
     app.register_operation::<AddComponent>()
         .register_operation::<RemoveComponent>()
+        .register_operation::<SetComponent>()
+        .add_scene_edit_operation::<AddComponent>()
+        .add_scene_edit_operation::<RemoveComponent>()
+        .add_scene_edit_operation::<SetComponent>()
         .add_observer(add_button)
         .add_context_menu_entry(
             COMPONENT_CONTEXT_MENU,
@@ -228,7 +240,8 @@ impl Operation for AddComponent {
     const DESCRIPTION: &'static str = "Adds a component to the selected entity";
     const PARAMETERS: &'static [OperationParam] = &[
         ENTITY,
-        OperationParam::new::<String>("component", "The type path of the component").optional(),
+        OperationParam::new::<String>("component", "The type path or the name of the component")
+            .optional(),
     ];
 
     fn system() -> OperationSystem {
@@ -237,6 +250,9 @@ impl Operation for AddComponent {
                 return OperationOutcome::Canceled;
             };
             let Some(key) = args.get::<String>("component") else {
+                if is_unattended(world) {
+                    return cancel_with(world, "The parameter `component` is missing");
+                }
                 let components = addable_components(world, entity).into_iter();
                 let entries = components.map(|component| component.entry(entity));
                 let entries = entries.collect();
@@ -274,7 +290,7 @@ impl Operation for RemoveComponent {
     const DESCRIPTION: &'static str = "Removes the component from the entity";
     const PARAMETERS: &'static [OperationParam] = &[
         ENTITY,
-        OperationParam::new::<String>("component", "The type path of the component"),
+        OperationParam::new::<String>("component", "The type path or the name of the component"),
     ];
 
     fn system() -> OperationSystem {
@@ -311,4 +327,154 @@ fn removable(world: &World, args: &OperationArgs) -> Option<(Entity, SceneCompon
     let entity = target(world, args)?;
     let component = component_of_key(world, args.get::<String>("component")?).ok()?;
     has_scene_component(world, entity, &component).then_some((entity, component))
+}
+
+/// Changes a component of an entity of the scene, and adds it before if the entity does not have it.
+///
+/// The value is JSON with only the fields to change, see [`bevy_remote::schemas::reflect_json`].
+pub struct SetComponent;
+
+impl Operation for SetComponent {
+    const ID: &'static str = "scene.component.set";
+    const LABEL: &'static str = "Set Component";
+    const DESCRIPTION: &'static str = "Changes the values of a component of an entity";
+    const PARAMETERS: &'static [OperationParam] = &[
+        ENTITY,
+        OperationParam::new::<String>("component", "The type path or the name of the component"),
+        OperationParam::new::<OpaqueJson>(
+            "value",
+            "An object with the fields to change, or the whole value of a component without fields",
+        ),
+    ];
+
+    fn system() -> OperationSystem {
+        OperationSystem::new(|InRef(args): InRef<OperationArgs>, world: &mut World| {
+            let Some(entity) = target(world, args) else {
+                return OperationOutcome::Canceled;
+            };
+            let key = args.required::<String>("component");
+            let OpaqueJson(Some(value)) = args.required::<OpaqueJson>("value") else {
+                return cancel_with(world, "The parameter `value` is missing");
+            };
+            let name = component_name(world, key);
+            let label = format!("Set {name} of {}", label_of(world, entity));
+            edit(world, entity, label, |world| {
+                let component = component_of_key(world, key)?;
+                write_json(world, entity, &component, value)?;
+                Ok(Some(entity))
+            })
+        })
+    }
+
+    fn run_if() -> Option<AvailabilitySystem> {
+        Some(with_target())
+    }
+
+    fn unavailable_reason() -> Option<ReasonSystem> {
+        Some(no_target())
+    }
+}
+
+fn write_json(
+    world: &mut World,
+    entity: Entity,
+    component: &SceneComponent,
+    json: &Value,
+) -> Result<(), String> {
+    if value_of(world, entity, component).is_none() {
+        add_scene_component(world, entity, component).map_err(|error| error.to_string())?;
+    }
+    let value = value_of(world, entity, component).ok_or("the component has no value")?;
+    let registry = world.resource::<AppTypeRegistry>().clone();
+    let types = world.get_resource::<SceneTypes>().cloned();
+    let assets = world.get_resource::<AssetServer>().cloned();
+    let mut fields = Vec::new();
+    split_fields(&*value, json, &mut Vec::new(), &mut fields);
+
+    for (path, json) in fields {
+        let mut result = Ok(());
+        let written = match component {
+            SceneComponent::Own(_) => {
+                let registry = registry.read();
+                let reader = JsonReader::new(&registry).with_assets(assets.as_ref());
+                set_scene_field(world, entity, component, &path, |value| {
+                    result = reader.change(value, &json);
+                })
+            }
+            SceneComponent::Described(type_path) => {
+                let ty = types.as_ref().and_then(|types| types.get(type_path));
+                let ty = ty.ok_or("the type is not known")?;
+                replace_described_field(world, entity, type_path, &path, |value| {
+                    change_dynamic(value, &json, ty).unwrap_or_else(|error| {
+                        result = Err(error);
+                        clone_dynamic(value)
+                    })
+                })
+            }
+        };
+        result.map_err(|error| error.to_string())?;
+        written.map_err(|error| error.to_string())?;
+    }
+    Ok(())
+}
+
+fn value_of(
+    world: &World,
+    entity: Entity,
+    component: &SceneComponent,
+) -> Option<Box<dyn PartialReflect>> {
+    scene_parts(world, entity)
+        .iter()
+        .find_map(|part| match (part, component) {
+            (ScenePart::Component(part), SceneComponent::Own(id)) if part.component == *id => {
+                Some(clone_dynamic(part.value().as_partial_reflect()))
+            }
+            (ScenePart::Described(part), SceneComponent::Described(path))
+                if part.type_path == *path =>
+            {
+                Some(clone_dynamic(part.value()))
+            }
+            _ => None,
+        })
+}
+
+/// Splits `json` into one change for each field that is not a struct itself, with its path.
+fn split_fields(
+    value: &dyn PartialReflect,
+    json: &Value,
+    path: &mut Vec<String>,
+    changes: &mut Vec<(String, Value)>,
+) {
+    if let ReflectRef::Struct(fields) = value.reflect_ref() {
+        let given: Option<Vec<(String, &Value)>> = match json {
+            Value::Object(given) if !given.is_empty() => {
+                let given = given.iter();
+                Some(given.map(|(name, json)| (name.clone(), json)).collect())
+            }
+            Value::Array(items)
+                if items.len() == fields.field_len() && items.iter().all(Value::is_number) =>
+            {
+                let names = fields.iter_fields().map(|(name, _)| name.to_string());
+                Some(names.zip(items).collect())
+            }
+            _ => None,
+        };
+        let is_known = |name: &String| fields.field(name).is_some();
+        if let Some(given) = given
+            && given.iter().all(|(name, _)| is_known(name))
+        {
+            for (name, json) in given {
+                if let Some(field) = fields.field(&name) {
+                    path.push(name);
+                    split_fields(field, json, path, changes);
+                    path.pop();
+                }
+            }
+            return;
+        }
+    }
+    let nested = path.iter().rev().fold(json.clone(), |json, name| {
+        Value::Object(Map::from_iter([(name.clone(), json)]))
+    });
+    changes.push((path.join("."), nested));
 }

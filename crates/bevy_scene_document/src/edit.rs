@@ -119,6 +119,23 @@ pub fn set_scene_field(
     })
 }
 
+/// Like [`set_scene_field`], for a component of a type that only [`SceneTypes`] has. `change` returns
+/// the new value of the component, whose fields can have other dynamic types than the old ones.
+pub fn replace_described_field(
+    world: &mut World,
+    entity: Entity,
+    type_path: &str,
+    path: &str,
+    change: impl FnOnce(&dyn PartialReflect) -> Box<dyn PartialReflect>,
+) -> Result<bool, EditSceneError> {
+    let component = SceneComponent::Described(type_path.to_string());
+    edit_part(world, entity, &component, Some(path), |part| {
+        if let FoundPart::Described(part) = &mut part.part {
+            part.value = change(&*part.value);
+        }
+    })
+}
+
 /// Writes a field that has no known default, with a value to start from such as zero or an empty
 /// text. This is for a component of a type that only [`SceneTypes`] has.
 pub fn start_scene_field(

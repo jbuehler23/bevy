@@ -1,4 +1,5 @@
 use alloc::{
+    collections::BTreeSet,
     format,
     string::{String, ToString},
     vec::Vec,
@@ -15,6 +16,7 @@ use bevy_ecs::{
     observer::On,
     query::{Changed, Or, With},
     reflect::AppTypeRegistry,
+    resource::Resource,
     schedule::{common_conditions::resource_exists, IntoScheduleConfigs},
     system::{Commands, Query, Res, ResMut},
     world::World,
@@ -31,11 +33,12 @@ use bevy_inspector::{
     InspectorDetails, InspectorSelection, InspectorSource, InspectorStandIn, InspectorTreeRoots,
 };
 use bevy_log::warn;
+use bevy_operations::operation::Operation;
 use bevy_reflect::TypePath;
 use bevy_scene_document::{
     edit_scene, end_scene_gesture, rename_scene_entity, reset_scene_field, scene_root,
-    start_scene_field, PreviewOf, PreviewScene, SceneDocument, SceneDocumentPlugin, SceneEdit,
-    SceneNode, ScenePreviews, SceneProblems, SceneSelection, SceneTypes,
+    start_scene_field, PreviewOf, PreviewScene, SceneComponent, SceneDocument, SceneDocumentPlugin,
+    SceneEdit, SceneNode, ScenePreviews, SceneProblems, SceneSelection, SceneTypes,
 };
 use bevy_text::EditableTextSystems;
 
@@ -69,14 +72,48 @@ mod fields;
 mod operations;
 mod rename;
 
-pub use components::{AddComponent, RemoveComponent};
+pub use components::{AddComponent, RemoveComponent, SetComponent};
 pub use drag::write_handle_drag;
 pub use operations::{
     AddEntity, ClearSelection, CopyEntity, DeleteEntity, DuplicateEntity, MoveEntity, PasteEntity,
     RedoSceneEdit, RenameEntity, SelectSiblings, UndoSceneEdit,
 };
 
-pub(crate) use operations::{try_edit, NO_OPEN_SCENE};
+pub(crate) use operations::{reply_with, try_edit, NO_OPEN_SCENE};
+
+/// The ids of the operations that change nothing but the open scene and the selection, so that several
+/// of them can be one step of its history. Their entities have to be in that scene.
+///
+/// See [`add_scene_edit_operation`](EditorSceneAppExt::add_scene_edit_operation).
+#[derive(Resource, Clone, Debug, Default)]
+pub struct SceneEditOperations(BTreeSet<&'static str>);
+
+impl SceneEditOperations {
+    /// Whether the operation with `id` is one of them.
+    pub fn contains(&self, id: &str) -> bool {
+        self.0.contains(id)
+    }
+
+    /// The ids in alphabetical order.
+    pub fn iter(&self) -> impl Iterator<Item = &'static str> {
+        self.0.iter().copied()
+    }
+}
+
+/// Extends [`App`] for operations that edit scenes.
+pub trait EditorSceneAppExt {
+    /// Adds the operation `O` to the [`SceneEditOperations`].
+    fn add_scene_edit_operation<O: Operation>(&mut self) -> &mut Self;
+}
+
+impl EditorSceneAppExt for App {
+    fn add_scene_edit_operation<O: Operation>(&mut self) -> &mut Self {
+        let world = self.world_mut();
+        let mut operations = world.get_resource_or_init::<SceneEditOperations>();
+        operations.0.insert(O::ID);
+        self
+    }
+}
 
 /// The entities of a scene that are selected again when its tab is.
 #[derive(Component)]
@@ -304,18 +341,34 @@ fn field_label(world: &World, edit: &FieldEdit) -> String {
     )
 }
 
-/// The short name of the component with the type path `key`.
+/// The short name of the component that `key` is the type path or the short name of.
 fn component_name(world: &World, key: &str) -> String {
-    let registry = world.resource::<AppTypeRegistry>().read();
-    if let Some(component) = registry.get_with_type_path(key) {
-        let table = component.type_info().type_path_table();
-        return table.short_path().to_string();
+    let component = fields::component_of_key(world, key);
+    let path = component
+        .ok()
+        .and_then(|component| type_path_of(world, &component));
+    let name = path.as_deref().map_or("Component", |path| {
+        let path = path.split('<').next().unwrap_or(path);
+        path.rsplit("::").next().unwrap_or(path)
+    });
+    name.to_string()
+}
+
+/// The full type path of `component`.
+pub(crate) fn type_path_of(world: &World, component: &SceneComponent) -> Option<String> {
+    match component {
+        SceneComponent::Own(component) => {
+            let registry = world.resource::<AppTypeRegistry>().read();
+            Some(
+                registry
+                    .get(*component)?
+                    .type_info()
+                    .type_path()
+                    .to_string(),
+            )
+        }
+        SceneComponent::Described(type_path) => Some(type_path.clone()),
     }
-    let types = world.get_resource::<SceneTypes>();
-    types
-        .and_then(|types| types.get(key))
-        .map_or("Component", |ty| ty.short_path())
-        .to_string()
 }
 
 fn end_gesture(world: &mut World) {

@@ -8,9 +8,10 @@ mod tabs;
 mod tests;
 
 pub use leave::{cancel_leaving, leave_all_documents, leave_documents, open_editor_dialog};
-pub use operations::{CloseDocument, SaveAllDocuments, SaveDocument};
+pub use operations::{CloseDocument, SaveAllDocuments, SaveDocument, ShowDocument};
 pub use tabs::{DocumentTab, EditorDocumentTabs};
 
+pub(crate) use leave::{leave_or_discard, DISCARD};
 pub(crate) use tabs::document_tabs;
 
 use alloc::{string::String, vec::Vec};

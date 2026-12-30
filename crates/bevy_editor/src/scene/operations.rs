@@ -36,7 +36,8 @@ use bevy_ui_widgets::{MenuPopup, ModalDialog, TextInput};
 
 use super::{active_scene, drag::write_handle_drag, rename::open_rename_dialog};
 use crate::{
-    place_ahead, EditorMenuAppExt, EditorMenuEntry, EditorMenus, EditorPlugin, ScenePaneMenus,
+    cancel_with, is_unattended, place_ahead, EditorMenuAppExt, EditorMenuEntry, EditorMenus,
+    EditorPlugin, EditorSceneAppExt, ScenePaneMenus,
 };
 
 pub(crate) const NO_OPEN_SCENE: &str = "No scene is open";
@@ -77,7 +78,15 @@ pub(super) fn add_scene_operations(app: &mut App) {
         .register_operation::<CopyEntity>()
         .register_operation::<PasteEntity>()
         .register_operation::<SelectSiblings>()
-        .register_operation::<ClearSelection>();
+        .register_operation::<ClearSelection>()
+        .add_scene_edit_operation::<AddEntity>()
+        .add_scene_edit_operation::<RenameEntity>()
+        .add_scene_edit_operation::<DuplicateEntity>()
+        .add_scene_edit_operation::<DeleteEntity>()
+        .add_scene_edit_operation::<MoveEntity>()
+        .add_scene_edit_operation::<CopyEntity>()
+        .add_scene_edit_operation::<PasteEntity>()
+        .add_scene_edit_operation::<SelectSiblings>();
 
     let ctrl = |key| KeyChord::character(key).with_ctrl();
     for binding in [
@@ -257,7 +266,7 @@ pub(super) fn label_of_all(world: &World, entities: &[Entity]) -> String {
 }
 
 /// Makes `change` one step and selects the entities it returns, unless there is one that is the
-/// primary one already.
+/// primary one already. If it fails, the caller of the operation gets the reason.
 pub(super) fn edit<S: IntoIterator<Item = Entity>>(
     world: &mut World,
     entity: Entity,
@@ -265,29 +274,62 @@ pub(super) fn edit<S: IntoIterator<Item = Entity>>(
     change: impl FnOnce(&mut World) -> Result<S, String>,
 ) -> OperationOutcome {
     match try_edit(world, entity, label.clone(), change) {
-        Ok(()) => OperationOutcome::Finished,
+        Ok(_) => OperationOutcome::Finished,
         Err(error) => {
             warn!("{label} failed: {error}");
-            OperationOutcome::Canceled
+            cancel_with(world, error)
         }
     }
 }
 
-/// Like [`edit`], but returns why the change was taken back.
+/// Like [`edit`], and the operation replies with the entities.
+fn add<S: IntoIterator<Item = Entity>>(
+    world: &mut World,
+    entity: Entity,
+    label: String,
+    change: impl FnOnce(&mut World) -> Result<S, String>,
+) -> OperationOutcome {
+    let mut added = Vec::new();
+    let outcome = edit(world, entity, label, |world| {
+        added.extend(change(world)?);
+        Ok(added.clone())
+    });
+    if outcome == OperationOutcome::Finished {
+        let mut reply = world.get_resource_or_init::<OperationReply>();
+        reply.set_value(added);
+    }
+    outcome
+}
+
+/// Like [`edit`], but returns the last entity, or why the change was taken back.
 pub(crate) fn try_edit<S: IntoIterator<Item = Entity>>(
     world: &mut World,
     entity: Entity,
     label: String,
     change: impl FnOnce(&mut World) -> Result<S, String>,
-) -> Result<(), String> {
+) -> Result<Option<Entity>, String> {
     write_handle_drag(world);
     edit_scene(world, entity, SceneEdit::new(label), |world| {
         let changed = change(world)?.into_iter().collect::<Vec<_>>();
-        if changed.len() != 1 || changed.first().copied() != selected_in(world) {
+        let last = changed.last().copied();
+        if changed.len() != 1 || last != selected_in(world) {
             select_entities(world, changed);
         }
-        Ok(())
+        Ok(last)
     })
+}
+
+/// Lets a finished operation reply with the entity it made.
+pub(crate) fn reply_with(
+    world: &mut World,
+    outcome: OperationOutcome,
+    entity: Option<Entity>,
+) -> OperationOutcome {
+    if let Some(entity) = entity.filter(|_| outcome == OperationOutcome::Finished) {
+        let mut reply = world.get_resource_or_init::<OperationReply>();
+        reply.set_value(entity);
+    }
+    outcome
 }
 
 pub(super) fn with_target() -> AvailabilitySystem {
@@ -534,15 +576,18 @@ impl Operation for AddEntity {
             };
             let scene = args.required::<String>("scene");
             let label = format!("Add to {}", label_of(world, parent));
-            edit(world, parent, label, |world| {
+            let mut added = None;
+            let outcome = edit(world, parent, label, |world| {
                 let place = place_inside(world, parent)?;
-                let added = paste_scene_text(world, scene, place);
-                let added = added.map_err(|error| error.to_string())?;
+                let entity = paste_scene_text(world, scene, place);
+                let entity = entity.map_err(|error| error.to_string())?;
                 if args.get::<Entity>("entity").is_none() {
-                    place_ahead(world, added)?;
+                    place_ahead(world, entity)?;
                 }
-                Ok(Some(added))
-            })
+                added = Some(entity);
+                Ok(added)
+            });
+            reply_with(world, outcome, added)
         })
     }
 
@@ -584,6 +629,9 @@ impl Operation for RenameEntity {
             };
             let old = label_of(world, entity);
             let Some(name) = args.get::<String>("name") else {
+                if is_unattended(world) {
+                    return cancel_with(world, "The parameter `name` is missing");
+                }
                 let mut overlays = world.query_filtered::<Entity, With<InspectorOverlay>>();
                 let Some(overlay) = overlays.iter(world).next() else {
                     return OperationOutcome::Canceled;
@@ -624,7 +672,7 @@ impl Operation for DuplicateEntity {
                 return OperationOutcome::Canceled;
             };
             let label = format!("Duplicate {}", label_of_all(world, &entities));
-            edit(world, first, label, |world| duplicate(world, &entities))
+            add(world, first, label, |world| duplicate(world, &entities))
         })
     }
 
@@ -831,6 +879,13 @@ impl Operation for CopyEntity {
         OperationSystem::new(|InRef(args): InRef<OperationArgs>, world: &mut World| {
             write_handle_drag(world);
             let text = copied_text(world, &targets(world, args));
+            if let Some(text) = &text {
+                let mut reply = world.get_resource_or_init::<OperationReply>();
+                reply.set_value(text.clone());
+                if is_unattended(world) {
+                    return OperationOutcome::Finished;
+                }
+            }
             let clipboard = world.get_resource_mut::<Clipboard>();
             let (Some(text), Some(mut clipboard)) = (text, clipboard) else {
                 return OperationOutcome::Canceled;
@@ -921,11 +976,14 @@ impl Operation for PasteEntity {
                 return OperationOutcome::Canceled;
             };
             let text = args.get::<String>("text").cloned();
+            if text.is_none() && is_unattended(world) {
+                return cancel_with(world, "The parameter `text` is missing");
+            }
             let text = text.or_else(|| {
                 let mut clipboard = world.get_resource_mut::<Clipboard>()?;
                 clipboard.fetch_text().poll_result()?.ok()
             });
-            edit(world, target, "Paste".to_string(), |world| {
+            add(world, target, "Paste".to_string(), |world| {
                 let text = text.ok_or("There is no text in the clipboard")?;
                 let place = match scene_place(world, target) {
                     Some(place) => ScenePlace {

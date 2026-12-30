@@ -2,7 +2,7 @@
 
 use bevy::{
     editor::{
-        activate_document, is_document_unsaved,
+        activate_document, cancel_with, is_document_unsaved, is_unattended, open_editor_dialog,
         scene_document::{
             mark_scene_saved, open_scene, scene_bsn, scene_root, scene_text, spawn_scene_text,
             OpenSceneError, SceneDocument, SceneHistory, SceneNode, SceneProblems,
@@ -10,7 +10,7 @@ use bevy::{
         write_handle_drag, DocumentSave, EditorDocument, EditorDocuments, EditorMenuEntry,
         EditorMenus, EditorPlugin, EditorScenePlugin, FileTypes, StartScene,
     },
-    inspector::overlay::{InspectorOverlay, InspectorPanels},
+    inspector::overlay::InspectorPanels,
     operations::{
         keys::{KeyBinding, KeyChord, OperationKeymapAppExt},
         operation::{AvailabilitySystem, ReasonSystem},
@@ -23,13 +23,12 @@ use std::{fs, path::Path};
 
 use crate::{
     project::Project,
-    shell::spawn_dialog,
     types::{Place, Problem, PROBLEMS_PANEL},
 };
 use dialogs::{ask_about_change, ask_for_path, OpenSceneDialog};
 use disk::{look_at_file, DiskChange, DiskCheckInterval};
 pub use files::asset_file;
-use files::{is_same_file, replace_file, scene_files, Stamp};
+use files::{is_inside, is_same_file, replace_file, scene_files, Stamp};
 use session::{add_recent, ProjectScenes};
 
 mod dialogs;
@@ -81,8 +80,9 @@ impl Plugin for SceneFilePlugin {
         let mut types = app.world_mut().get_resource_or_init::<FileTypes>();
         types.update(FileTypes::SCENE, |scene| {
             scene.on_open(|world, path| {
-                if let Err(error) = world.run_operation_with::<OpenScene>(OpenScene::args(path)) {
-                    error!("{path} cannot be opened: {error}");
+                match world.run_operation_for_reply(OpenScene::ID, OpenScene::args(path)) {
+                    Ok((_, reply)) => world.insert_resource(reply),
+                    Err(error) => error!("{path} cannot be opened: {error}"),
                 }
             })
         });
@@ -129,7 +129,10 @@ impl Operation for NewScene {
     fn system() -> OperationSystem {
         OperationSystem::new(
             |_: InRef<OperationArgs>, world: &mut World| match new_scene(world) {
-                Some(_) => OperationOutcome::Finished,
+                Some(scene) => {
+                    world.resource_mut::<OperationReply>().set_value(scene);
+                    OperationOutcome::Finished
+                }
                 None => OperationOutcome::Canceled,
             },
         )
@@ -182,30 +185,33 @@ impl Operation for OpenScene {
         ];
 
     fn system() -> OperationSystem {
-        OperationSystem::new(
-            |InRef(args): InRef<OperationArgs>,
-             project: Res<Project>,
-             dialogs: Query<Entity, With<OpenSceneDialog>>,
-             overlays: Query<Entity, With<InspectorOverlay>>,
-             mut commands: Commands| {
-                if let Some(path) = args.get::<String>("path") {
-                    for dialog in &dialogs {
-                        commands.entity(dialog).despawn();
-                    }
-                    let path = path.trim().to_owned();
-                    commands.queue(move |world: &mut World| {
-                        let problem = open_file(world, &path).err();
-                        show_problem(world, &path, problem);
-                    });
-                } else if dialogs.is_empty()
-                    && let Ok(overlay) = overlays.single()
-                {
-                    let files = scene_files(&project.assets());
-                    spawn_dialog(&mut commands, overlay, dialogs::open_dialog(files));
+        OperationSystem::new(|InRef(args): InRef<OperationArgs>, world: &mut World| {
+            let mut dialogs = world.query_filtered::<Entity, With<OpenSceneDialog>>();
+            let dialogs = dialogs.iter(world).collect::<Vec<_>>();
+            let Some(path) = args.get::<String>("path") else {
+                if dialogs.is_empty() {
+                    let files = scene_files(&world.resource::<Project>().assets());
+                    open_editor_dialog(world, dialogs::open_dialog(files));
                 }
-                OperationOutcome::Finished
-            },
-        )
+                return OperationOutcome::Finished;
+            };
+            for dialog in dialogs {
+                world.despawn(dialog);
+            }
+            let path = path.trim();
+            match open_file(world, path) {
+                Ok(scene) => {
+                    show_problem(world, path, None);
+                    world.resource_mut::<OperationReply>().set_value(scene);
+                    OperationOutcome::Finished
+                }
+                Err(problem) => {
+                    let reason = problem.to_string();
+                    show_problem(world, path, Some(problem));
+                    cancel_with(world, reason)
+                }
+            }
+        })
     }
 }
 
@@ -244,8 +250,9 @@ impl Operation for SaveSceneAs {
                 }
                 Err(SaveAsError::Failed(problem)) => problem,
             };
+            let reason = problem.to_string();
             show_problem(world, path, Some(problem));
-            OperationOutcome::Canceled
+            cancel_with(world, reason)
         })
     }
 
@@ -363,6 +370,13 @@ fn open_file(world: &mut World, path: &str) -> Result<Entity, Problem> {
 fn save_scene(world: &mut World, scene: Entity) -> DocumentSave {
     let asking = |dialog: Option<Entity>| dialog.map_or(DocumentSave::Failed, DocumentSave::Asking);
     let Some(file) = world.get::<SceneFile>(scene) else {
+        let name = world.get::<EditorDocument>(scene).map(|tab| &*tab.name);
+        let name = name.unwrap_or(NEW_NAME).to_owned();
+        if is_unattended(world) {
+            let reason = format!("{name} has no file yet. Save it with `{}`", SaveSceneAs::ID);
+            cancel_with(world, reason);
+            return DocumentSave::Failed;
+        }
         return asking(ask_for_path(world, scene));
     };
     let path = file.path.clone();
@@ -376,12 +390,24 @@ fn save_scene(world: &mut World, scene: Entity) -> DocumentSave {
         .get::<SceneFile>(scene)
         .and_then(|file| file.change.as_ref());
     if change.is_some_and(DiskChange::has_content) {
+        if is_unattended(world) {
+            let reason = format!(
+                "Another program has changed {path}. Replace it with `{}` and `replace`",
+                SaveSceneAs::ID
+            );
+            cancel_with(world, reason);
+            return DocumentSave::Failed;
+        }
         return asking(ask_about_change(world, scene, true));
     }
     let problem = looked.and_then(|()| write_scene(world, scene, &path)).err();
-    let saved = match problem {
+    let saved = match &problem {
         None => DocumentSave::Saved,
-        Some(_) => DocumentSave::Failed,
+        Some(problem) => {
+            let reason = problem.to_string();
+            cancel_with(world, reason);
+            DocumentSave::Failed
+        }
     };
     show_problem(world, &path, problem);
     saved
@@ -435,9 +461,18 @@ pub fn edited_scenes(world: &World) -> Vec<EditedScene> {
     edited
 }
 
+/// Refuses to write to `file` for a script if a link leads out of the project.
+fn check_links(world: &World, file: &Path) -> Result<(), String> {
+    if is_unattended(world) && !is_inside(file, &world.resource::<Project>().folder) {
+        return Err("A link leads out of the project".to_owned());
+    }
+    Ok(())
+}
+
 fn write_scene(world: &mut World, scene: Entity, path: &str) -> Result<(), Problem> {
     let (path, file) = asset_file(world, path)?;
     let failed = |details: String| Problem::new(format!("{path} cannot be saved"), details);
+    check_links(world, &file).map_err(failed)?;
     write_handle_drag(world);
     let text = checked_text(world, scene).map_err(failed)?;
     replace_file(&file, &text).map_err(|error| failed(error.to_string()))?;
@@ -482,6 +517,7 @@ fn save_as(world: &mut World, scene: Entity, path: &str, replace: bool) -> Resul
     if !replace && file.symlink_metadata().is_ok() {
         return Err(SaveAsError::InUse(path));
     }
+    check_links(world, &file).map_err(failed)?;
     if let Some(folder) = file.parent() {
         fs::create_dir_all(folder).map_err(|error| failed(error.to_string()))?;
     }

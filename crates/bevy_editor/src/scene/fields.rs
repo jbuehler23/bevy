@@ -5,12 +5,18 @@
 //! [`SceneTypes`] describes.
 
 use alloc::{
+    collections::BTreeMap,
     format,
     string::{String, ToString},
     vec::Vec,
 };
 
-use bevy_ecs::{entity::Entity, name::Name, reflect::AppTypeRegistry, world::World};
+use bevy_ecs::{
+    entity::Entity,
+    name::Name,
+    reflect::{AppTypeRegistry, ReflectComponent},
+    world::World,
+};
 use bevy_inspector::{
     details_panel::{
         described_field_entries, field_entries, write_described_field, write_field, ComponentKey,
@@ -200,8 +206,8 @@ fn show_asset_paths(
     }
 }
 
-/// The component that a group with the key `key` is for.
-pub(super) fn component_of_key(world: &World, key: &str) -> Result<SceneComponent, String> {
+/// The component with the type path `key`, or with the short name `key` if it is the only one.
+pub(crate) fn component_of_key(world: &World, key: &str) -> Result<SceneComponent, String> {
     let registry = world.resource::<AppTypeRegistry>().read();
     let own = registry
         .get_with_type_path(key)
@@ -212,7 +218,33 @@ pub(super) fn component_of_key(world: &World, key: &str) -> Result<SceneComponen
             types?.get(key)?;
             Some(SceneComponent::Described(key.into()))
         })
-        .ok_or_else(|| "the type is not known".to_string())
+        .or_else(|| {
+            let mut named = registry
+                .iter()
+                .filter(|registration| {
+                    registration.contains::<ReflectComponent>()
+                        && registration.type_info().type_path_table().short_path() == key
+                })
+                .map(|registration| {
+                    let path = registration.type_info().type_path();
+                    (
+                        path.to_string(),
+                        SceneComponent::Own(registration.type_id()),
+                    )
+                })
+                .collect::<BTreeMap<_, _>>();
+            for ty in types.into_iter().flat_map(SceneTypes::iter) {
+                if ty.short_path() == key && ty.component_info().is_some() {
+                    let path = ty.type_path().to_string();
+                    let described = SceneComponent::Described(path.clone());
+                    named.entry(path).or_insert(described);
+                }
+            }
+            (named.len() == 1)
+                .then(|| named.pop_first())?
+                .map(|(_, component)| component)
+        })
+        .ok_or_else(|| format!("no component, or more than one, has the name `{key}`"))
 }
 
 /// Writes `value` into the field at `path` of a component. Returns whether the value fits the field.

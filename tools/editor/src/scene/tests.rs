@@ -5,11 +5,13 @@ use bevy::{
             children_list, edit_component, edit_scene, paste_scene_text, preview_of,
             undo_scene_edit, SceneEdit, ScenePlace,
         },
-        CloseDocument, OpenFile, PlaceFile, ProjectFilesPlugin, Quit, SaveDocument,
+        CloseDocument, OpenFile, PlaceFile, ProjectFilesPlugin, Quit, SaveDocument, Unattended,
     },
     input_focus::InputFocus,
     inspector::{
-        overlay::{InspectorPanel, InspectorPanelAppExt, InspectorPanelPlacement},
+        overlay::{
+            InspectorOverlay, InspectorPanel, InspectorPanelAppExt, InspectorPanelPlacement,
+        },
         InspectableEntity, InspectorAlsoSelected, InspectorSelection, InspectorSource,
     },
     operations::OperationsPlugin,
@@ -812,4 +814,85 @@ fn files_of_the_project_are_opened_and_placed() {
     let world = app.world_mut();
     let itself = world.run_operation_with::<PlaceFile>(PlaceFile::args("room.bsn"));
     assert!(itself.is_err());
+}
+
+#[test]
+fn a_script_gets_the_scene_or_the_reason() {
+    let folder = project_folder();
+    let mut app = app_with(&folder, Duration::MAX, ProjectScenes::default(), |app| {
+        app.init_asset::<WorldAsset>()
+            .add_plugins(ProjectFilesPlugin::new(folder.0.join("assets")));
+    });
+    app.init_resource::<Unattended>();
+    let run = |app: &mut App, id: &str, args: OperationArgs| {
+        let ran = app.world_mut().run_operation_for_reply(id, args).unwrap();
+        update(app);
+        let scene = ran.1.value;
+        let scene = scene.and_then(|value| value.downcast_ref::<Entity>().copied());
+        (scene, ran.1.problem.unwrap_or_default())
+    };
+    let (room, _) = run(&mut app, OpenScene::ID, OpenScene::args("room.bsn"));
+    assert_eq!(room, active_scene(app.world()));
+    let (_, problem) = run(&mut app, OpenScene::ID, OpenScene::args("broken.bsn"));
+    assert!(problem.contains("broken.bsn:2"), "{problem}");
+    let (_, problem) = run(&mut app, OpenScene::ID, OpenScene::args("../other.bsn"));
+    assert!(problem.contains("not a file of the project"), "{problem}");
+    let (_, problem) = run(
+        &mut app,
+        OpenFile::ID,
+        OperationArgs::new().with("path", "gone.bsn".to_owned()),
+    );
+    assert!(problem.contains("cannot be read"), "{problem}");
+
+    let (new, _) = run(&mut app, NewScene::ID, OperationArgs::new());
+    assert_eq!(new, active_scene(app.world()));
+    let (_, problem) = run(&mut app, SaveDocument::ID, OperationArgs::new());
+    assert!(problem.contains(SaveSceneAs::ID), "{problem}");
+    let save_as = |path: &str| OperationArgs::new().with("path", path.to_owned());
+    let (_, problem) = run(&mut app, SaveSceneAs::ID, save_as("room.bsn"));
+    assert!(problem.contains("another tab"), "{problem}");
+    let (_, problem) = run(&mut app, SaveSceneAs::ID, save_as("parts/lamp.bsn"));
+    assert!(problem.contains("there already"), "{problem}");
+    let (_, problem) = run(&mut app, SaveSceneAs::ID, save_as("/tmp/new.bsn"));
+    assert!(problem.contains("not a file of the project"), "{problem}");
+    let (_, problem) = run(&mut app, SaveSceneAs::ID, save_as("new/hall.bsn"));
+    assert_eq!(problem, "");
+    assert!(folder.0.join("assets/new/hall.bsn").is_file());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_script_cannot_write_through_a_link_out_of_the_project() {
+    use std::os::unix::fs::symlink;
+    let (mut app, folder) = scene_app();
+    let outside = TestFolder::new();
+    outside.write("old.bsn", "#Old\n");
+    symlink(&outside.0, folder.0.join("assets/outside")).unwrap();
+    symlink(
+        outside.0.join("missing.bsn"),
+        folder.0.join("assets/missing.bsn"),
+    )
+    .unwrap();
+    app.init_resource::<Unattended>();
+    app.world_mut().run_operation::<NewScene>().unwrap();
+    for path in [
+        "outside/new.bsn",
+        "outside/deep/new.bsn",
+        "outside/old.bsn",
+        "missing.bsn",
+    ] {
+        let args = OperationArgs::new()
+            .with("path", path.to_owned())
+            .with("replace", true);
+        let ran = app
+            .world_mut()
+            .run_operation_for_reply(SaveSceneAs::ID, args);
+        let problem = ran.unwrap().1.problem.unwrap();
+        assert!(problem.contains("out of the project"), "{problem}");
+    }
+    assert_eq!(
+        fs::read_to_string(outside.0.join("old.bsn")).unwrap(),
+        "#Old\n"
+    );
+    assert_eq!(fs::read_dir(&outside.0).unwrap().count(), 1);
 }

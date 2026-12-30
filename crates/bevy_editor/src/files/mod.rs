@@ -41,7 +41,7 @@ use bevy_transform::TransformSystems;
 use bevy_ui::UiSystems;
 use bevy_ui_widgets::{DockEdge, VirtualListSystems};
 
-use crate::{EditorMenuAppExt, EditorMenuEntry, ScenePaneMenus};
+use crate::{cancel_with, EditorMenuAppExt, EditorMenuEntry, EditorSceneAppExt, ScenePaneMenus};
 use listing::{folder_of, Listing};
 
 const NO_FILE: &str = "No file is selected";
@@ -99,6 +99,7 @@ impl Plugin for ProjectFilesPlugin {
         .init_resource::<thumbnail::ThumbnailReads>()
         .register_operation::<OpenFile>()
         .register_operation::<PlaceFile>()
+        .add_scene_edit_operation::<PlaceFile>()
         .register_operation::<SetFilesView>()
         .register_operation::<ToggleFileType>()
         .add_context_menu_entry(Self::CONTEXT_MENU, EditorMenuEntry::operation::<OpenFile>())
@@ -329,10 +330,19 @@ impl Operation for OpenFile {
             let ty = world.resource::<FileTypes>().of(&path);
             if let Some(open) = ty.and_then(|(_, ty)| ty.opener()) {
                 open(world, &path);
-                return OperationOutcome::Finished;
+                let reply = world.get_resource_or_init::<OperationReply>();
+                return match reply.problem {
+                    Some(_) => OperationOutcome::Canceled,
+                    None => OperationOutcome::Finished,
+                };
             }
-            let placed = world.run_operation_with::<PlaceFile>(PlaceFile::args(path));
-            placed.unwrap_or(OperationOutcome::Canceled)
+            match world.run_operation_for_reply(PlaceFile::ID, PlaceFile::args(path)) {
+                Ok((outcome, reply)) => {
+                    world.insert_resource(reply);
+                    outcome
+                }
+                Err(error) => cancel_with(world, error.to_string()),
+            }
         })
     }
 
