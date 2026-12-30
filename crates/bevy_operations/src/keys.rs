@@ -8,7 +8,7 @@ use bevy_ecs::message::MessageReader;
 use bevy_ecs::{
     resource::Resource,
     schedule::{IntoScheduleConfigs, SystemSet},
-    system::{Commands, Res},
+    system::{Commands, Res, ResMut},
     world::World,
 };
 use bevy_input::{
@@ -726,8 +726,10 @@ impl ActiveOperationContexts {
 pub struct TextInputFocus(pub bool);
 
 /// The system set in [`PreUpdate`], after [`InputSystems`], that runs the operations of pressed
-/// chords. Systems that change [`TextInputFocus`] for this frame run before it. With the `ui` feature
-/// it runs before the focused widget gets the key.
+/// chords. Systems that change [`TextInputFocus`] for this frame run before it.
+///
+/// With the `ui` feature, whether an operation is available is checked before the focused widget gets
+/// the key, and the operation runs after that. A widget that the operation focuses does not get the key.
 #[derive(SystemSet, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct OperationKeymapSystems;
 
@@ -783,6 +785,7 @@ pub(crate) fn build(app: &mut App) {
     app.init_resource::<OperationKeymap>()
         .init_resource::<ActiveOperationContexts>()
         .init_resource::<TextInputFocus>()
+        .init_resource::<PressedChords>()
         .add_message::<KeyboardInput>()
         .configure_sets(
             PreUpdate,
@@ -792,10 +795,47 @@ pub(crate) fn build(app: &mut App) {
                 OperationContextSystems.before(OperationKeymapSystems),
             ),
         )
-        .add_systems(PreUpdate, run_pressed_chords.in_set(OperationKeymapSystems));
+        .add_systems(
+            PreUpdate,
+            (
+                find_pressed_chords.in_set(FindPressedChords),
+                run_pressed_chords.in_set(RunPressedChords),
+            ),
+        )
+        .configure_sets(
+            PreUpdate,
+            (FindPressedChords, RunPressedChords)
+                .chain()
+                .in_set(OperationKeymapSystems),
+        );
 }
 
-fn run_pressed_chords(
+#[derive(SystemSet, Clone, Debug, PartialEq, Eq, Hash)]
+struct FindPressedChords;
+
+#[derive(SystemSet, Clone, Debug, PartialEq, Eq, Hash)]
+struct RunPressedChords;
+
+/// The chords that were pressed in this frame and have not run yet.
+#[derive(Resource, Default)]
+struct PressedChords {
+    chords: Vec<PressedChord>,
+    /// Whether one of them ran an operation already, which can make others available.
+    has_run: bool,
+}
+
+struct PressedChord {
+    key: KeyCode,
+    bindings: Vec<PressedBinding>,
+}
+
+struct PressedBinding {
+    operation: Cow<'static, str>,
+    args: OperationArgs,
+    was_available: bool,
+}
+
+fn find_pressed_chords(
     mut presses: MessageReader<KeyboardInput>,
     keys: Option<Res<ButtonInput<KeyCode>>>,
     keymap: Res<OperationKeymap>,
@@ -817,7 +857,7 @@ fn run_pressed_chords(
         if text_focus.0 && edits_text(Some(press.key_code), character, modifiers) {
             continue;
         }
-        let candidates: Vec<(Cow<'static, str>, OperationArgs)> = keymap
+        let bindings: Vec<PressedBinding> = keymap
             .bindings
             .iter()
             .rev()
@@ -825,30 +865,55 @@ fn run_pressed_chords(
                 binding.chord.matches(press.key_code, character, modifiers)
                     && contexts.is_active(&binding.context)
             })
-            .map(|binding| (binding.operation.clone(), binding.args.clone()))
+            .map(|binding| PressedBinding {
+                operation: binding.operation.clone(),
+                args: binding.args.clone(),
+                was_available: false,
+            })
             .collect();
-        if !candidates.is_empty() {
-            let key = press.key_code;
-            commands.queue(move |world: &mut World| run_first_available(world, key, candidates));
+        if !bindings.is_empty() {
+            let mut chord = PressedChord {
+                key: press.key_code,
+                bindings,
+            };
+            commands.queue(move |world: &mut World| {
+                for binding in &mut chord.bindings {
+                    binding.was_available = is_available(world, binding);
+                }
+                world.resource_mut::<PressedChords>().chords.push(chord);
+            });
         }
     }
 }
 
-fn run_first_available(
-    world: &mut World,
-    key: KeyCode,
-    candidates: Vec<(Cow<'static, str>, OperationArgs)>,
-) -> Result<(), OperationError> {
-    for (id, args) in candidates {
-        match world.is_operation_available_with(&id, args.clone()) {
-            Ok(true) => {
-                if let Some(mut keys) = world.get_resource_mut::<ButtonInput<KeyCode>>() {
-                    keys.clear_just_pressed(key);
-                }
-                return run_queued(world, &id, args);
+fn is_available(world: &mut World, binding: &PressedBinding) -> bool {
+    world
+        .is_operation_available_with(&binding.operation, binding.args.clone())
+        .unwrap_or_else(|error| {
+            debug!("skipped a key binding: {error}");
+            false
+        })
+}
+
+fn run_pressed_chords(mut pressed: ResMut<PressedChords>, mut commands: Commands) {
+    if pressed.chords.is_empty() {
+        return;
+    }
+    pressed.has_run = false;
+    for chord in pressed.chords.drain(..) {
+        commands.queue(move |world: &mut World| run_first_available(world, chord));
+    }
+}
+
+fn run_first_available(world: &mut World, chord: PressedChord) -> Result<(), OperationError> {
+    let has_run = world.resource::<PressedChords>().has_run;
+    for binding in chord.bindings {
+        if (binding.was_available || has_run) && is_available(world, &binding) {
+            world.resource_mut::<PressedChords>().has_run = true;
+            if let Some(mut keys) = world.get_resource_mut::<ButtonInput<KeyCode>>() {
+                keys.clear_just_pressed(chord.key);
             }
-            Ok(false) => {}
-            Err(error) => debug!("skipped a key binding: {error}"),
+            return run_queued(world, &binding.operation, binding.args);
         }
     }
     Ok(())
@@ -858,7 +923,12 @@ fn run_first_available(
 pub(crate) fn build_text_focus(app: &mut App) {
     app.configure_sets(
         PreUpdate,
-        OperationKeymapSystems.before(bevy_input_focus::InputFocusSystems::Dispatch),
+        (
+            FindPressedChords,
+            bevy_input_focus::InputFocusSystems::Dispatch,
+            RunPressedChords,
+        )
+            .chain(),
     )
     .add_systems(
         PreUpdate,
@@ -872,7 +942,7 @@ pub(crate) fn build_text_focus(app: &mut App) {
 fn follow_text_input_focus(
     focus: Option<Res<bevy_input_focus::InputFocus>>,
     inputs: bevy_ecs::system::Query<(), bevy_ecs::query::With<bevy_ui_widgets::TextInput>>,
-    mut text_focus: bevy_ecs::system::ResMut<TextInputFocus>,
+    mut text_focus: ResMut<TextInputFocus>,
 ) {
     let focused = focus
         .and_then(|focus| focus.get())
@@ -1469,6 +1539,87 @@ mod tests {
         assert!(app.world().resource::<Allowed>().0);
         assert!(log(&app).is_empty());
         press(&mut app, &[KeyCode::Escape]);
+        assert_eq!(log(&app), ["gated"]);
+    }
+
+    #[cfg(feature = "ui")]
+    #[test]
+    fn a_widget_that_an_operation_focuses_does_not_get_the_key() {
+        use bevy_input::InputPlugin;
+        use bevy_input_focus::{FocusCause, FocusedInput, InputDispatchPlugin, InputFocus};
+        use bevy_ui_widgets::TextInput;
+        use bevy_window::PrimaryWindow;
+
+        struct Search;
+
+        impl Operation for Search {
+            const ID: &'static str = "test.search";
+            const LABEL: &'static str = "Search";
+
+            fn system() -> OperationSystem {
+                OperationSystem::new(|_: InRef<OperationArgs>, world: &mut World| {
+                    let input = world.spawn(TextInput).id();
+                    let mut focus = world.resource_mut::<InputFocus>();
+                    focus.set(input, FocusCause::Navigated);
+                    OperationOutcome::Finished
+                })
+            }
+        }
+
+        let mut app = test_app();
+        app.add_plugins((InputPlugin, InputDispatchPlugin))
+            .register_operation::<Search>()
+            .add_observer(
+                |input: On<FocusedInput<KeyboardInput>>,
+                 inputs: Query<(), With<TextInput>>,
+                 mut log: ResMut<Log>| {
+                    if inputs.contains(input.focused_entity) {
+                        log.0.push("typed".into());
+                    }
+                },
+            )
+            .bind_operation::<Search>(KeyChord::code(KeyCode::KeyA));
+        app.world_mut().spawn(PrimaryWindow);
+        focus_text_input(&mut app, false);
+        press(&mut app, &[KeyCode::KeyA]);
+        assert!(log(&app).is_empty());
+        press(&mut app, &[KeyCode::KeyQ]);
+        assert_eq!(log(&app), ["typed"]);
+    }
+
+    #[test]
+    fn a_chord_can_use_what_one_before_it_in_the_same_frame_did() {
+        struct Allow;
+
+        impl Operation for Allow {
+            const ID: &'static str = "test.allow";
+            const LABEL: &'static str = "Allow";
+
+            fn system() -> OperationSystem {
+                OperationSystem::new(|_: InRef<OperationArgs>, mut allowed: ResMut<Allowed>| {
+                    allowed.0 = true;
+                    OperationOutcome::Finished
+                })
+            }
+        }
+
+        let mut app = test_app();
+        app.insert_resource(Allowed(false))
+            .register_operation::<Allow>()
+            .bind_operation::<Allow>(KeyChord::code(KeyCode::KeyA))
+            .bind_operation::<Gated>(KeyChord::code(KeyCode::KeyQ));
+        for code in [KeyCode::KeyA, KeyCode::KeyQ] {
+            app.world_mut().write_message(KeyboardInput {
+                key_code: code,
+                logical_key: us_key(code),
+                state: ButtonState::Pressed,
+                text: None,
+                repeat: false,
+                window: Entity::PLACEHOLDER,
+                timestamp: core::time::Duration::ZERO,
+            });
+        }
+        app.update();
         assert_eq!(log(&app), ["gated"]);
     }
 
