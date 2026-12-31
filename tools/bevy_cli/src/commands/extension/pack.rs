@@ -72,6 +72,7 @@ pub(super) fn pack(args: &PackArgs) -> anyhow::Result<()> {
         sources::crates(&all, &project.folder, &editor.bevy)
     };
     let built_from = crates()?;
+    sources::check(&editor.states, &built_from)?;
 
     eprintln!("Building {} {}", package.name, package.version);
     let library = build(&project, &metadata, &editor, &built_from, &mut cargo())?;

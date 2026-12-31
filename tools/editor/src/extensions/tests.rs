@@ -925,7 +925,7 @@ fn libraries_are_only_unpacked_in_a_folder_of_the_user() {
 
 #[test]
 fn a_check_names_what_is_wrong() {
-    let error = check_extension(Path::new("missing.bext")).unwrap_err();
+    let error = check_extension(Path::new("missing.bext"), None).unwrap_err();
     assert!(error.contains("cannot load extensions"), "{error}");
 }
 

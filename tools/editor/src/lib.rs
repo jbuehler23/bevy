@@ -44,6 +44,7 @@
 //!
 //! It fits extensions that depend on Bevy in the same folder. For a Bevy from a git repository, a
 //! package like it has to name the same repository and the same branch, tag or commit as the extensions.
+//! Its build script needs the file of `bevy extension pack` that tells the state of a crate.
 //! `cargo install --git` does not fit either.
 //!
 //! `bevy-editor --build-info` describes the source, the settings and the crates of the program as JSON.
@@ -85,7 +86,8 @@ use bevy::{
     asset::UnapprovedPathMode,
     diagnostic::FrameTimeDiagnosticsPlugin,
     editor::{
-        extension::EditorExtensionAppExt, EditorPlugin, EditorViewportPlugin, ProjectFilesPlugin,
+        extension::{Build, EditorExtensionAppExt},
+        EditorPlugin, EditorViewportPlugin, ProjectFilesPlugin,
     },
     feathers::{dark_theme::create_dark_theme, theme::UiTheme},
     inspector::overlay::InspectorOverlayPlugin,
@@ -101,6 +103,7 @@ use std::{
 };
 
 use arguments::{Arguments, ExtensionArguments};
+use build_info::own_build;
 pub use build_info::Sources;
 use extensions::{cache_folder, check_extension, ExtensionsPlugin, StartPlan};
 use open::{take_next_project, OpenProjectPlugin};
@@ -126,11 +129,14 @@ pub fn run(sources: Option<Sources>) -> ExitCode {
             trusts,
         }) => (folder, extensions, trusts),
         Some(Arguments::BuildInfo) => {
-            println!("{}", build_info::build_info(bevy::editor_build!(), sources));
+            println!(
+                "{}",
+                build_info::build_info(own_build(sources.as_ref()), sources)
+            );
             return ExitCode::SUCCESS;
         }
         Some(Arguments::CheckExtension(file)) => {
-            return match check_extension(&file) {
+            return match check_extension(&file, own_build(sources.as_ref())) {
                 Ok(name) => {
                     println!("{name} fits this editor");
                     ExitCode::SUCCESS
@@ -152,7 +158,10 @@ pub fn run(sources: Option<Sources>) -> ExitCode {
     };
     let exit = match folder {
         Some(folder) => match open_project(&folder, trusts) {
-            Ok((project, trust)) => editor(project, trust, extensions.clone()).run(),
+            Ok((project, trust)) => {
+                let build = own_build(sources.as_ref());
+                editor(project, trust, extensions.clone(), build).run()
+            }
             Err(error) => {
                 eprintln!("{error}");
                 return ExitCode::FAILURE;
@@ -220,8 +229,12 @@ fn project_assets(project: &Project) -> AssetPlugin {
     unsafe_code,
     reason = "The compiler cannot check the libraries of extensions."
 )]
-fn editor(project: Project, trust: ProjectTrust, extensions: ExtensionArguments) -> App {
-    let build = bevy::editor_build!();
+fn editor(
+    project: Project,
+    trust: ProjectTrust,
+    extensions: ExtensionArguments,
+    build: Option<Build>,
+) -> App {
     let plan = StartPlan::new(&project, trust.is_trusted(), extensions, build.clone());
     let files = ProjectFilesPlugin::new(project.assets())
         .with_project_folder(

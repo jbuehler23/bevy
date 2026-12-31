@@ -346,10 +346,9 @@ pub fn cache_folder() -> Option<PathBuf> {
 
 /// Opens the extension in `file` without adding its plugin. Returns its name, or why it does not fit.
 #[expect(unsafe_code, reason = "The compiler cannot check the library.")]
-pub fn check_extension(file: &Path) -> Result<String, String> {
+pub fn check_extension(file: &Path, editor: Option<Build>) -> Result<String, String> {
     let cache =
         own_folder(Place::Cache, |name| env::var_os(name)).map(|caches| caches.join("checked"));
-    let editor = bevy::editor_build!();
     // SAFETY: The user named the file to open it, so its code is trusted like a program they start.
     let result = unsafe { check_editor_extension(file, cache.as_deref(), editor.as_ref()) };
     result

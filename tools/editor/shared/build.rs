@@ -1,5 +1,8 @@
 //! Lets the program find its shared libraries, and records what it is built from.
 
+#[path = "../../bevy_cli/src/commands/extension/state.rs"]
+mod state;
+
 use std::{
     collections::BTreeSet,
     env,
@@ -8,6 +11,8 @@ use std::{
     path::{Path, PathBuf},
     process::Command,
 };
+
+use serde_json::{json, Value};
 
 fn main() {
     println!("cargo::rerun-if-changed=build.rs");
@@ -44,6 +49,11 @@ fn main() {
     for manifest in manifests(&crates) {
         println!("cargo::rerun-if-changed={}", manifest.display());
     }
+    let metadata = metadata();
+    for folder in folders(&metadata) {
+        println!("cargo::rerun-if-changed={}", folder.display());
+    }
+    write("states", &states(&metadata).to_string());
     write("environment", &environment());
     write("configuration", &configuration().join("\0"));
     println!("cargo::rustc-env=EDITOR_PROFILE={}", profile(&output));
@@ -76,6 +86,63 @@ fn crates() -> String {
         command.args(["--target", &variable("TARGET")]);
     }
     run(&mut command)
+}
+
+/// The packages of the program, as Cargo describes them.
+fn metadata() -> Value {
+    let mut command = Command::new(variable("CARGO"));
+    command.args(["metadata", "--locked", "--format-version", "1"]);
+    command.args(["--filter-platform", &variable("TARGET")]);
+    serde_json::from_str(&run(&mut command)).expect("Cargo writes JSON")
+}
+
+/// The packages without this one and the editor in Bevy's own `tools`, with their folders. Also returns
+/// where Bevy is from.
+fn packages(metadata: &Value) -> (String, Vec<(&Value, &Path)>) {
+    let packages = metadata["packages"].as_array().expect("there are packages");
+    let packages = packages.iter().map(|package| {
+        let manifest = package["manifest_path"]
+            .as_str()
+            .expect("it has a manifest");
+        (
+            package,
+            Path::new(manifest).parent().expect("it has a folder"),
+        )
+    });
+    let is_bevy = |(package, _): &(&Value, &Path)| package["name"] == "bevy";
+    let bevy = packages.clone().find(is_bevy).map(|(package, folder)| {
+        let source = package["source"].as_str();
+        let source = source.map(|source| source.strip_prefix("git+").unwrap_or("crates.io"));
+        source.map_or_else(|| folder.display().to_string(), str::to_owned)
+    });
+    let bevy = bevy.unwrap_or_default();
+    let tools = Path::new(&bevy).join("tools");
+    let own = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let others = packages.filter(|(_, folder)| *folder != own && !folder.starts_with(&tools));
+    let others = others.collect();
+    (bevy, others)
+}
+
+/// The folders of the crates in [`states`] that can change.
+fn folders(metadata: &Value) -> Vec<&Path> {
+    let (bevy, packages) = packages(metadata);
+    let crates = Path::new(&bevy).join("crates");
+    let packages = packages.into_iter().filter(|(package, folder)| {
+        package["source"].is_null() && *folder != Path::new(&bevy) && !folder.starts_with(&crates)
+    });
+    packages.map(|(_, folder)| folder).collect()
+}
+
+/// The crates that are not told apart by their version, in the state they are in now.
+fn states(metadata: &Value) -> Value {
+    let (bevy, packages) = packages(metadata);
+    let states = packages.into_iter().filter_map(|(package, folder)| {
+        let state = state::state(package["source"].as_str(), folder, &bevy);
+        let (source, content) = state.expect("the files of a crate can be read")?;
+        let (name, version) = (&package["name"], &package["version"]);
+        Some(json!({ "name": name, "version": version, "source": source, "content": content }))
+    });
+    states.collect()
 }
 
 /// The manifests of the crates that are in a folder, which Cargo writes as `name v1.0.0 (folder)`.
@@ -212,6 +279,43 @@ mod tests {
             settings(text),
             "build.incremental = true\nprofile.dev.debug = 1\n[build]\nincremental = false\n[profile.release]\nlto = true\n"
         );
+    }
+
+    #[test]
+    fn lists_the_state_of_crates_that_can_be_shared() {
+        let folder = env::temp_dir().join(format!("bevy_shared_editor_{}", std::process::id()));
+        let place = |name: &str| folder.join(name).join("Cargo.toml");
+        fs::create_dir_all(folder.join("common")).unwrap();
+        let package = |name: &str, path: PathBuf, source: Option<&str>| json!({ "name": name, "version": "0.1.0", "manifest_path": path, "source": source });
+        let metadata = json!({ "packages": [
+            package("shared-editor", Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml"), None),
+            package("bevy", place("bevy"), None),
+            package("bevy_math", place("bevy/crates/bevy_math"), None),
+            package("editor", place("bevy/tools/editor"), None),
+            package("common", place("common"), None),
+            package("known", place("known"), Some("registry+https://example.com/index")),
+            package("other", place("other"), Some("git+https://example.com/other?branch=main#0a1b")),
+        ]});
+        let read = || {
+            fs::write(place("common"), "one").unwrap();
+            let first = states(&metadata);
+            fs::write(place("common"), "two").unwrap();
+            (first, states(&metadata))
+        };
+        let (first, second) = read();
+        let watched = folders(&metadata);
+        assert_eq!(watched, [folder.join("common")]);
+        fs::remove_dir_all(&folder).unwrap();
+        let names: Vec<_> = first
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|it| &it["name"])
+            .collect();
+        assert_eq!(names, ["common", "other"]);
+        assert_eq!(first[0]["source"], second[0]["source"]);
+        assert_ne!(first[0]["content"], second[0]["content"]);
+        assert_eq!(first[1]["content"], "0a1b");
     }
 
     #[test]

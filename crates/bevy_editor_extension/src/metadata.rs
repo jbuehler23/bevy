@@ -63,6 +63,14 @@ impl ExtensionCrate {
     }
 }
 
+impl ExtensionLibrary {
+    /// Finds a crate that is in `others` in another state.
+    fn conflict(&self, others: &[ExtensionCrate]) -> Option<&ExtensionCrate> {
+        let mut own = self.crates.iter();
+        own.find(|found| others.iter().any(|other| found.is_in_conflict_with(other)))
+    }
+}
+
 impl ExtensionInfo {
     /// The name of the metadata in the package.
     pub const FILE: &'static str = "extension.json";
@@ -75,8 +83,7 @@ impl ExtensionInfo {
     /// Finds a crate that `other` has in another state, in the libraries for `platform`.
     pub(crate) fn conflict(&self, other: &Self, platform: &str) -> Option<&ExtensionCrate> {
         let others = &other.builds.get(platform)?.crates;
-        let mut own = self.builds.get(platform)?.crates.iter();
-        own.find(|found| others.iter().any(|other| found.is_in_conflict_with(other)))
+        self.builds.get(platform)?.conflict(others)
     }
 
     /// Finds the library that fits an editor with the build `editor`.
@@ -87,9 +94,16 @@ impl ExtensionInfo {
                 extension: self.builds.keys().cloned().collect(),
             });
         };
-        match editor.differences(&library.build).as_slice() {
-            [] => Ok(library),
-            differences => Err(ExtensionError::OtherBuild(differences.to_vec())),
+        let differences = editor.differences(&library.build);
+        if !differences.is_empty() {
+            return Err(ExtensionError::OtherBuild(differences));
+        }
+        match library.conflict(&editor.crates) {
+            Some(found) => Err(ExtensionError::OtherCrateInEditor {
+                name: found.name.clone(),
+                version: found.version.clone(),
+            }),
+            None => Ok(library),
         }
     }
 }

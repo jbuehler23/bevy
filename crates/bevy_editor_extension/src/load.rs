@@ -95,6 +95,13 @@ pub enum ExtensionError {
         /// The name of the loaded extension.
         extension: String,
     },
+    /// It has a crate in another state than the editor.
+    OtherCrateInEditor {
+        /// The name of the crate.
+        name: String,
+        /// The version of the crate.
+        version: String,
+    },
     /// The system cannot open the library.
     Open(String),
     /// The plugin of the extension panicked while it was added.
@@ -180,6 +187,11 @@ impl fmt::Display for ExtensionError {
                 f,
                 "It has the crate `{name} {version}` in another state than the extension {extension}, which \
                 is loaded. Pack both again with the same files of `{name}`."
+            ),
+            Self::OtherCrateInEditor { name, version } => write!(
+                f,
+                "It has the crate `{name} {version}` in another state than this editor. Build the editor and \
+                pack the extension again with the same files of `{name}`."
             ),
             Self::Open(error) => write!(
                 f,

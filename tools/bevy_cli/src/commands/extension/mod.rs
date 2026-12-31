@@ -10,6 +10,7 @@ mod package;
 mod project;
 mod settings;
 mod sources;
+mod state;
 
 /// Runs a subcommand of `bevy extension`.
 pub fn extension(args: &ExtensionArgs) -> anyhow::Result<()> {

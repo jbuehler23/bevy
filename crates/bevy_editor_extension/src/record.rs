@@ -174,6 +174,7 @@ impl Build {
                 debug_assertions,
                 panic,
             },
+            crates: Vec::new(),
         }
     }
 }

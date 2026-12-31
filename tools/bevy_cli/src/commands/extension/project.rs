@@ -13,6 +13,7 @@ use toml::{Table, Value};
 use super::{
     crates::{Crate, Crates},
     editor::Editor,
+    state::plain_url,
 };
 use crate::external_cli::cargo::metadata::{Dependency, Metadata, Package};
 
@@ -400,14 +401,6 @@ fn patches(author: &Table, folder: &Path, package: &Package, crates: &Crates) ->
 /// Whether Cargo takes both for one repository, which cannot be patched with itself.
 fn is_same_repository(one: &str, other: &str) -> bool {
     plain_url(one) == plain_url(other)
-}
-
-/// The part of a URL that is the same for all forms that Cargo takes for one repository.
-pub(super) fn plain_url(url: &str) -> String {
-    let url = url.split(['?', '#']).next().unwrap_or_default();
-    let url = url.to_lowercase();
-    let url = url.trim_end_matches('/');
-    url.strip_suffix(".git").unwrap_or(url).to_owned()
 }
 
 /// Takes the versions of the editor, and the author's for crates that the editor does not have.

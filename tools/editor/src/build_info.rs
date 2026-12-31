@@ -1,10 +1,10 @@
 //! Describes what the program is built from, for tools that build extensions for it.
 
-use bevy::editor::extension::{Build, ExtensionError};
+use bevy::editor::extension::{Build, ExtensionCrate, ExtensionError};
 use serde::Serialize;
 
 /// The number that is raised when the description changes.
-const FORMAT: u32 = 1;
+const FORMAT: u32 = 2;
 
 /// What the program is built from. The `build.rs` of the package in `shared` collects it.
 #[derive(Serialize, Clone, Copy, Debug)]
@@ -22,6 +22,9 @@ pub struct Sources {
     pub configuration: &'static str,
     /// The output of `cargo tree --edges no-dev --prefix depth --format "{p}\t{f}"`.
     pub crates: &'static str,
+    /// The crates that are not told apart by their version, as a JSON list of [`ExtensionCrate`]s.
+    #[serde(serialize_with = "states")]
+    pub states: &'static str,
     /// The `Cargo.toml` of the program.
     pub manifest: &'static str,
     /// The `Cargo.lock` of the program.
@@ -34,6 +37,22 @@ fn variables<S: serde::Serializer>(lines: &str, serializer: S) -> Result<S::Ok, 
 
 fn files<S: serde::Serializer>(texts: &str, serializer: S) -> Result<S::Ok, S::Error> {
     serializer.collect_seq(texts.split('\0').filter(|text| !text.is_empty()))
+}
+
+fn states<S: serde::Serializer>(list: &str, serializer: S) -> Result<S::Ok, S::Error> {
+    let crates: Vec<ExtensionCrate> =
+        serde_json::from_str(list).map_err(serde::ser::Error::custom)?;
+    crates.serialize(serializer)
+}
+
+/// The build of this program with its crates, unless it cannot load extensions.
+pub fn own_build(sources: Option<&Sources>) -> Option<Build> {
+    let crates = sources.map(|sources| serde_json::from_str(sources.states));
+    let crates = crates.transpose().ok()?.unwrap_or_default();
+    Some(Build {
+        crates,
+        ..bevy::editor_build!()?
+    })
 }
 
 #[derive(Serialize)]
@@ -99,6 +118,7 @@ mod tests {
         platform: "",
         environment: "CARGO_INCREMENTAL=0\nCARGO_ENCODED_RUSTFLAGS=-Cx=1\x1f-Cy\n",
         configuration: "[profile.release]\nlto = true\n\0profile.dev.debug = 1\n",
+        states: r#"[{"name":"common","version":"0.1.0","source":"0a","content":"1b"}]"#,
         crates: "0shared v0.0.0 (/bevy/editor)\t\n1bevy v0.20.0 (/bevy)\tpng\n",
         manifest: "[package]",
         lock_file: "version = 4",
@@ -126,6 +146,8 @@ mod tests {
         assert_eq!(info["profile"], "release");
         assert_eq!(info["platform"], "");
         assert_eq!(info["crates"], SOURCES.crates);
+        assert_eq!(info["states"][0]["name"], "common");
+        assert!(info["build"].get("crates").is_none());
         assert_eq!(info["configuration"][1], "profile.dev.debug = 1\n");
         assert_eq!(info["environment"]["CARGO_INCREMENTAL"], "0");
         let flags = &info["environment"]["CARGO_ENCODED_RUSTFLAGS"];

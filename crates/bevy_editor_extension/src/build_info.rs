@@ -3,6 +3,8 @@ use core::fmt;
 
 use serde::{Deserialize, Serialize};
 
+use crate::ExtensionCrate;
+
 /// What a library is built from and how. An extension fits an editor only when this is the same.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct Build {
@@ -25,6 +27,10 @@ pub struct Build {
     pub target_features: String,
     /// The settings of the Cargo profile.
     pub profile: Profile,
+    /// The crates of an editor that are not told apart by their version. The build in an extension has none
+    /// here, see [`ExtensionLibrary::crates`](crate::ExtensionLibrary::crates).
+    #[serde(skip)]
+    pub crates: Vec<ExtensionCrate>,
 }
 
 /// The settings of a Cargo profile in a [`Build`].

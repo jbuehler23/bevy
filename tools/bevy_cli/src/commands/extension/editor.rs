@@ -6,8 +6,10 @@ use std::{path::Path, process::Command};
 use anyhow::Context;
 use serde::Deserialize;
 
+use super::sources::ExtensionCrate;
+
 /// The number of the description this program reads.
-const FORMAT: u32 = 1;
+const FORMAT: u32 = 2;
 
 /// The answer of `bevy-editor --build-info`.
 #[derive(Deserialize, Debug)]
@@ -27,6 +29,8 @@ pub(super) struct Editor {
     pub(super) configuration: Vec<String>,
     /// The list of crates that `cargo tree` writes.
     pub(super) crates: String,
+    /// The crates of the editor that are not told apart by their version.
+    pub(super) states: Vec<ExtensionCrate>,
     /// The `Cargo.toml` of the editor.
     pub(super) manifest: String,
     /// The `Cargo.lock` of the editor.
@@ -111,7 +115,7 @@ pub(super) mod tests {
 
     pub(crate) fn editor(crates: &str) -> Editor {
         let info = json!({
-            "format": 1,
+            "format": 2,
             "bevy": "/bevy",
             "build": {
                 "bevy_commit": "0a1b",
@@ -136,6 +140,7 @@ pub(super) mod tests {
                 "build.incremental = true\nprofile.release.debug = \"line-tables-only\"\n",
             ],
             "crates": crates,
+            "states": [],
             "manifest": "[package]\nname = \"editor\"\n[profile.release]\nlto = \"off\"\n",
             "lock_file": "version = 4\n",
         });
@@ -144,16 +149,16 @@ pub(super) mod tests {
 
     #[test]
     fn an_editor_that_takes_no_extensions_gives_its_reason() {
-        let error = Editor::read(br#"{"format": 1, "error": "It is static."}"#).unwrap_err();
+        let error = Editor::read(br#"{"format": 2, "error": "It is static."}"#).unwrap_err();
         assert_eq!(error.to_string(), "It is static.");
     }
 
     #[test]
     fn other_answers_are_errors() {
-        for answer in ["", "usage: bevy-editor", "{}", r#"{"format": 1}"#] {
+        for answer in ["", "usage: bevy-editor", "{}", r#"{"format": 2}"#] {
             assert!(Editor::read(answer.as_bytes()).is_err());
         }
-        let error = Editor::read(br#"{"format": 2, "new": 1}"#).unwrap_err();
-        assert!(error.to_string().contains("format 2"), "{error}");
+        let error = Editor::read(br#"{"format": 3, "new": 1}"#).unwrap_err();
+        assert!(error.to_string().contains("format 3"), "{error}");
     }
 }

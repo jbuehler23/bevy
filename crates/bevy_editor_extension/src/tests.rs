@@ -372,6 +372,36 @@ fn refuses_a_crate_that_a_loaded_extension_has_in_another_state() {
 }
 
 #[test]
+fn refuses_a_crate_that_the_editor_has_in_another_state() {
+    let package = package(&metadata());
+    let own = info(|_| {}).builds.into_values().next().unwrap().crates;
+    let refused_by = |change: fn(&mut crate::ExtensionCrate)| {
+        let mut crates = own.clone();
+        change(&mut crates[0]);
+        let editor = Build { crates, ..editor() };
+        refused_by(&package, Some(editor)).error
+    };
+    let error = refused_by(|found| found.content = "other files".into());
+    let expected = ExtensionError::OtherCrateInEditor {
+        name: "common".into(),
+        version: "0.1.0".into(),
+    };
+    assert_eq!(error, expected);
+    assert!(error.to_string().contains("`common 0.1.0`"), "{error}");
+    let others: [fn(&mut crate::ExtensionCrate); 2] = [
+        |_| {},
+        |found| {
+            found.source = "elsewhere".into();
+            found.content = "other files".into();
+        },
+    ];
+    for change in others {
+        let error = refused_by(change);
+        assert!(is_opened(&error), "{error:?}");
+    }
+}
+
+#[test]
 fn reads_the_metadata_of_a_package() {
     let folder = TestFolder::new();
     let file = folder.write("hello.bext", package(&metadata()));

@@ -13,6 +13,10 @@ path = "src/main.rs"
 [dependencies]
 editor = { path = "..", features = ["extensions"] }
 
+[build-dependencies]
+blake3 = { version = "1.8", default-features = false }
+serde_json = "1"
+
 # Extensions are in workspaces of their own. Cargo names the crates of a workspace's own folder
 # differently, so the editor has to see Bevy from outside like they do.
 [workspace]

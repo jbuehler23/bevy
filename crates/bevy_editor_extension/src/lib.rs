@@ -48,7 +48,7 @@
 //! Two extensions can have a crate in common that Bevy does not have. When it is from a folder or the
 //! branch of a repository, its version does not tell which files it was built from. The metadata names
 //! the state of each such [`ExtensionCrate`], and an extension with another state than one that is
-//! loaded is refused.
+//! loaded, or than the editor has, is refused.
 //!
 //! An extension must not set a `#[global_allocator]`. It is never unloaded, since values with its
 //! functions stay in the world. A panic while its plugin is added is reported. One in the `finish` or

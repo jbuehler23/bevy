@@ -1,16 +1,16 @@
 //! Lists the crates in an extension whose version does not tell what is in them.
 
-use std::{fs, io, path::Path};
+use std::path::Path;
 
 use anyhow::Context;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
-use super::project::plain_url;
-use crate::external_cli::cargo::metadata::{Metadata, Package};
+use super::state::state;
+use crate::external_cli::cargo::metadata::Metadata;
 
 /// A crate from a folder or a repository. Extensions with the same one in different states do not fit
 /// together.
-#[derive(Serialize, Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) struct ExtensionCrate {
     name: String,
     version: String,
@@ -29,86 +29,50 @@ pub(super) fn crates(
 ) -> anyhow::Result<Vec<ExtensionCrate>> {
     let mut found = Vec::new();
     for package in &metadata.packages {
-        if package.folder()? != project
-            && let Some((source, content)) = state(package, bevy)?
-        {
-            found.push(ExtensionCrate {
-                name: package.name.clone(),
-                version: package.version.clone(),
-                source: blake3::hash(source.as_bytes()).to_string(),
-                content,
-            });
+        let folder = package.folder()?;
+        if folder == project {
+            continue;
         }
+        let state = state(package.source.as_deref(), folder, bevy)
+            .with_context(|| format!("cannot read {}", folder.display()))?;
+        found.extend(state.map(|(source, content)| ExtensionCrate {
+            name: package.name.clone(),
+            version: package.version.clone(),
+            source,
+            content,
+        }));
     }
     found.sort();
     Ok(found)
 }
 
-/// Where a package is from and what tells its files apart from others, unless its version does.
-fn state(package: &Package, bevy: &str) -> anyhow::Result<Option<(String, String)>> {
-    let Some(source) = &package.source else {
-        let folder = package.folder()?;
-        let bevy = Path::new(bevy);
-        if folder == bevy || folder.starts_with(bevy.join("crates")) {
-            return Ok(None);
-        }
-        let hash = hash(folder);
-        let hash = hash.with_context(|| format!("cannot read {}", folder.display()))?;
-        return Ok(Some((folder.display().to_string(), hash)));
-    };
-    let Some(repository) = source.strip_prefix("git+") else {
-        return Ok(None);
-    };
-    if repository.starts_with(bevy) && bevy.contains('#') {
-        return Ok(None);
-    }
-    let (place, commit) = repository.rsplit_once('#').unwrap_or((repository, ""));
-    let (url, reference) = place.split_once('?').unwrap_or((place, ""));
-    let place = format!("{}?{reference}", plain_url(url));
-    Ok(Some((place, commit.to_owned())))
-}
-
-/// Hashes the files in a folder, without those that Git and Cargo write.
-fn hash(folder: &Path) -> io::Result<String> {
-    let mut hasher = blake3::Hasher::new();
-    let mut waiting = vec![(String::new(), folder.to_owned())];
-    let mut files = Vec::new();
-    while let Some((name, path)) = waiting.pop() {
-        for entry in fs::read_dir(path)? {
-            let entry = entry?;
-            let part = entry.file_name();
-            let name = format!("{name}/{}", part.to_string_lossy());
-            let path = entry.path();
-            if entry.file_type()?.is_dir() {
-                if part != ".git" && !path.join("CACHEDIR.TAG").exists() {
-                    waiting.push((name, path));
-                }
-            } else {
-                files.push((name, path));
-            }
-        }
-    }
-    files.sort();
-    for (name, path) in files {
-        let bytes = if path.is_dir() {
-            fs::read_link(&path)?.into_os_string().into_encoded_bytes()
-        } else {
-            fs::read(&path).or_else(|error| match error.kind() {
-                io::ErrorKind::NotFound => Ok(Vec::new()),
-                _ => Err(error),
-            })?
+/// Checks that `extension` has no crate in another state than `editor`.
+pub(super) fn check(editor: &[ExtensionCrate], extension: &[ExtensionCrate]) -> anyhow::Result<()> {
+    let is_other = |own: &&ExtensionCrate| {
+        let is_same = |other: &ExtensionCrate| {
+            (&own.name, &own.version, &own.source) == (&other.name, &other.version, &other.source)
         };
-        for part in [name.as_bytes(), &bytes] {
-            hasher.update(&(part.len() as u64).to_le_bytes());
-            hasher.update(part);
-        }
-    }
-    Ok(hasher.finalize().to_string())
+        editor
+            .iter()
+            .any(|other| is_same(other) && own.content != other.content)
+    };
+    let others: Vec<_> = extension
+        .iter()
+        .filter(is_other)
+        .map(|found| format!("`{} {}`", found.name, found.version))
+        .collect();
+    anyhow::ensure!(
+        others.is_empty(),
+        "the editor was built with other files of {} than the extension would be. Build the editor again, or \
+        go back to the files it was built with",
+        others.join(", ")
+    );
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
+    use std::{fs, path::PathBuf};
 
     use serde_json::json;
 
@@ -148,6 +112,21 @@ mod tests {
         assert_eq!(second.content, "4567");
         let other = listed("git+https://example.com/one?branch=other#0a1b").unwrap();
         assert_ne!(other.source, first.source);
+    }
+
+    #[test]
+    fn a_crate_that_the_editor_has_in_another_state_is_an_error() {
+        let one = listed("git+https://example.com/one?branch=main#0a1b").unwrap();
+        let two = listed("git+https://example.com/two?branch=main#0a1b").unwrap();
+        let changed = ExtensionCrate {
+            content: "4567".to_owned(),
+            ..one.clone()
+        };
+        let editor = [one.clone(), two];
+        check(&editor, &[one]).unwrap();
+        check(&[], core::slice::from_ref(&changed)).unwrap();
+        let error = check(&editor, &[changed]).unwrap_err().to_string();
+        assert!(error.contains("other files of `one 0.1.0`"), "{error}");
     }
 
     #[test]
