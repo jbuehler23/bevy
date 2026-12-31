@@ -1,20 +1,14 @@
 //! An extension of the editor. It draws a cross at the origin of each object, and adds a panel that
 //! counts them and an operation that changes the size of the crosses.
 //!
-//! Build the editor that loads extensions and this library from the folder of the Bevy repository:
+//! From the folder of the Bevy repository, build the editor that loads extensions, pack this one for it
+//! and start the editor with the file:
 //!
 //! ```bash
 //! cargo build --release --manifest-path tools/editor/shared/Cargo.toml
-//! cargo build --release --manifest-path examples/editor_extension/Cargo.toml
-//! ```
-//!
-//! Then put the library into a folder with its metadata and start the editor with it:
-//!
-//! ```bash
-//! cd tools/editor/shared
-//! library=../../../examples/editor_extension/target/release/libobject_origins.so
-//! cargo run --release -- --make-extension $library target/object_origins
-//! cargo run --release -- --extension target/object_origins path/to/project
+//! editor=tools/editor/shared/target/release/bevy-editor
+//! cargo run -p bevy_cli -- extension pack examples/editor_extension --editor $editor
+//! $editor --extension examples/editor_extension/target/object_origins-0.1.0.bext path/to/project
 //! ```
 
 #![forbid(unsafe_code)]
