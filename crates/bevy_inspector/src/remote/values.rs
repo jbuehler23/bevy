@@ -161,6 +161,13 @@ fn remote_json(
                 _ => Some(json.into()),
             }
         }
+        ReflectRef::Tuple(value) => {
+            let fields = ty.fields().collect::<Vec<_>>();
+            let values = value.iter_fields().enumerate();
+            values
+                .map(|(index, field)| field_json(&fields, index, field))
+                .collect()
+        }
         ReflectRef::List(items) => {
             let items = items.iter();
             items
@@ -470,6 +477,7 @@ mod tests {
         rest: Vec3,
         kind: Kind,
         knots: Vec<Knot>,
+        ends: (f32, u8),
     }
 
     #[derive(Reflect, Default, Clone, PartialEq, Debug)]
@@ -500,6 +508,7 @@ mod tests {
                 for_: Some(3),
             },
             knots: alloc::vec![Knot(Vec3::Y), Knot(Vec3::Z)],
+            ends: (0.5, 3),
         }
     }
 
@@ -668,6 +677,7 @@ mod tests {
                     for_: Some(3),
                 },
                 knots: alloc::vec![Knot(Vec3::Y), Knot(Vec3::new(5.0, 0.0, 1.0))],
+                ends: (0.5, 3),
             };
             pair.run_until(|pair| pair.spring(entity) == expected);
 
@@ -692,7 +702,7 @@ mod tests {
                 let ReflectRef::Struct(new) = new.reflect_ref() else {
                     unreachable!();
                 };
-                let paths = ["rest", "kind", "knots"];
+                let paths = ["rest", "kind", "knots", "ends"];
                 for path in paths {
                     let path = ParsedPath::parse(path).unwrap();
                     let field = path.reflect_element_mut(&mut **value).unwrap();
@@ -746,6 +756,18 @@ mod tests {
         let mut spring = pair.app.world_mut().get_mut::<Spring>(entity).unwrap();
         spring.stiffness = 9.0;
         pair.run_until(|pair| pair.rows(entity)[0].1 == number(9.0));
+    }
+
+    #[test]
+    fn a_change_reaches_an_app_that_is_no_longer_shown() {
+        let mut entity = Entity::PLACEHOLDER;
+        let mut pair = Pair::new(false, |world| {
+            entity = world.spawn(spring()).id();
+        });
+        pair.show(entity);
+        pair.edit(entity, "stiffness", number(2.0));
+        pair.world.insert_resource(InspectorSources::local());
+        pair.run_until(|pair| pair.spring(entity).stiffness == 2.0);
     }
 
     #[test]

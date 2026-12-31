@@ -1857,6 +1857,29 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn an_answer_for_another_entity_or_from_before_a_change_is_not_shown() {
+        let [asked, other] = [1, 2].map(|index| Entity::from_raw_u32(index).unwrap());
+        let mut connection = connected();
+        let mut answer = |selected: Entity, change: bool| {
+            connection.selected = Some(selected);
+            connection.values = Some(PolledValues {
+                entity: asked,
+                components: Vec::new(),
+                change_count: connection.change_count,
+            });
+            if change {
+                let path = "stiffness".to_string();
+                connection.change(asked, "game::Spring", path, json!(2.0));
+            }
+            connection.take_values().map(|(entity, _)| entity)
+        };
+        assert_eq!(answer(asked, false), Some(asked));
+        assert_eq!(answer(other, false), None);
+        assert_eq!(answer(asked, true), None);
+        assert_eq!(answer(asked, false), Some(asked));
+    }
+
+    #[test]
     fn failed_requests_mark_the_connection_failed_and_retry_later() {
         let mut connection = RemoteConnection::default();
         let mut snapshot = RemoteSnapshot::default();
