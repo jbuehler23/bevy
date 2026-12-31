@@ -47,6 +47,8 @@ pub(crate) struct Include {
     /// The entries for the entity itself in `scene` and in the scenes that it includes, in the order
     /// they are applied.
     pub entries: Arc<Vec<Commented<BsnEntry>>>,
+    /// The hashes of the texts that `entries` are from, the outermost one first.
+    pub texts: Vec<Option<u64>>,
     pub failure: Option<String>,
 }
 
@@ -91,7 +93,8 @@ impl Include {
             && let Some(handle) = &self.handle
         {
             let mut entries = Vec::new();
-            included_entries(handle.id(), assets, patches, &mut entries);
+            self.texts.clear();
+            included_entries(handle.id(), assets, patches, &mut entries, &mut self.texts);
             self.entries = Arc::new(entries);
         }
         self.scene = scene;
@@ -119,8 +122,11 @@ fn included_entries(
     assets: &AssetServer,
     patches: &Assets<ScenePatch>,
     entries: &mut Vec<Commented<BsnEntry>>,
+    texts: &mut Vec<Option<u64>>,
 ) {
-    let Some(bsn) = patches.get(id).and_then(|patch| patch.bsn.as_ref()) else {
+    let patch = patches.get(id);
+    texts.push(patch.and_then(|patch| patch.text));
+    let Some(bsn) = patch.and_then(|patch| patch.bsn.as_ref()) else {
         return;
     };
     let include = bsn.0.entries.first().and_then(|entry| match &entry.node {
@@ -128,7 +134,7 @@ fn included_entries(
         _ => None,
     });
     if let Some(handle) = include.and_then(|path| assets.get_handle::<ScenePatch>(path)) {
-        included_entries(handle.id(), assets, patches, entries);
+        included_entries(handle.id(), assets, patches, entries, texts);
     }
     let own = bsn.0.entries.iter();
     let own = own.filter(|entry| matches!(entry.node, BsnEntry::FromTemplatePatch(_)));

@@ -248,7 +248,16 @@ pub fn included_component(
     component: &SceneComponent,
 ) -> Option<ScenePart> {
     let (node, include) = node_of(world, entity).ok()?;
-    let Base::Included(included) = base_of(&node, include.as_ref()) else {
+    included_part(world, &node, include.as_ref(), component)
+}
+
+pub(crate) fn included_part(
+    world: &World,
+    node: &SceneNode,
+    include: Option<&Include>,
+    component: &SceneComponent,
+) -> Option<ScenePart> {
+    let Base::Included(included) = base_of(node, include) else {
         return None;
     };
     let entries = included.iter();
@@ -425,13 +434,25 @@ pub fn field_sources(
     paths: &[String],
 ) -> Result<Vec<FieldSource>, EditSceneError> {
     let (node, include) = node_of(world, entity)?;
+    let include = include.as_ref();
+    Ok(sources_in(world, &node, include, component, value, paths))
+}
+
+pub(crate) fn sources_in(
+    world: &World,
+    node: &SceneNode,
+    include: Option<&Include>,
+    component: &SceneComponent,
+    value: &dyn PartialReflect,
+    paths: &[String],
+) -> Vec<FieldSource> {
     let fields_in = |entries: &[Commented<BsnEntry>]| {
         let entries = entries.iter();
         let entries = entries.filter(|entry| is_entry_of(world, &entry.node, component));
         entries.filter_map(patch_of).cloned().collect::<Vec<_>>()
     };
     let own = fields_in(&node.entries);
-    let base = base_of(&node, include.as_ref());
+    let base = base_of(node, include);
     let included = match base {
         Base::Included(entries) => fields_in(entries),
         _ => Vec::new(),
@@ -451,7 +472,7 @@ pub fn field_sources(
             _ => FieldSource::Default,
         }
     };
-    Ok(paths.iter().map(source).collect())
+    paths.iter().map(source).collect()
 }
 
 /// Adds an entry for a component that `entity` does not have yet. All of its fields have their
@@ -508,7 +529,7 @@ fn has_entry(world: &World, node: &SceneNode, component: &SceneComponent) -> boo
     entries.any(|entry| is_entry_of(world, &entry.node, component))
 }
 
-fn is_entry_of(world: &World, entry: &BsnEntry, component: &SceneComponent) -> bool {
+pub(crate) fn is_entry_of(world: &World, entry: &BsnEntry, component: &SceneComponent) -> bool {
     match entry {
         BsnEntry::FromTemplatePatch(patch) => {
             component_of(world, patch).as_ref() == Some(component)

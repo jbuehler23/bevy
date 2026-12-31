@@ -38,7 +38,13 @@ pub struct SceneHistory {
     editing: Vec<Snapshot>,
     /// The entities that were taken out of the scene during the edit that is being made now.
     detached: Vec<Entity>,
+    /// How many steps were ever added.
+    step_count: u64,
 }
+
+/// A step of a [`SceneHistory`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct SceneStep(u64);
 
 /// The entity and the name of an interaction, see [`SceneEdit::in_gesture`].
 type Gesture = (Entity, String);
@@ -96,6 +102,7 @@ pub struct SceneTravel {
 }
 
 struct Step {
+    id: SceneStep,
     label: String,
     changes: Vec<Change>,
     selected: Option<[Vec<Entity>; 2]>,
@@ -135,6 +142,7 @@ impl Default for SceneHistory {
             known: None,
             editing: Vec::new(),
             detached: Vec::new(),
+            step_count: 0,
         }
     }
 }
@@ -149,6 +157,19 @@ impl SceneHistory {
     /// The name of the step that would be redone.
     pub fn redo_label(&self) -> Option<&str> {
         self.steps.get(self.position).map(|step| &*step.label)
+    }
+
+    /// The step that would be undone.
+    pub fn last_step(&self) -> Option<SceneStep> {
+        let step = self.steps.get(self.position.checked_sub(1)?)?;
+        Some(step.id)
+    }
+
+    /// Whether `step` is part of the scene as it is now, and not undone.
+    pub fn is_done(&self, step: SceneStep) -> bool {
+        self.steps[..self.position]
+            .iter()
+            .any(|done| done.id == step)
     }
 
     /// The names of all steps, from the first to the last, and how many of them are done.
@@ -208,7 +229,9 @@ impl SceneHistory {
                     self.gestures.retain(|(known, _)| *known != gesture);
                     self.gestures.push((gesture, self.steps.len()));
                 }
+                self.step_count += 1;
                 self.steps.push(Step {
+                    id: SceneStep(self.step_count),
                     label: edit.label,
                     changes,
                     selected,

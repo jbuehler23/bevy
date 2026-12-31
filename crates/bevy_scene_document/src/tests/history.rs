@@ -78,6 +78,27 @@ fn a_step_is_undone_and_redone() {
 }
 
 #[test]
+fn a_step_is_done_until_it_is_undone() {
+    let mut fixture = Fixture::new(&[]);
+    fixture.open(SCENE);
+    assert_eq!(fixture.history().last_step(), None);
+    fixture.set_health(SceneEdit::new("First"), 0.75);
+    let first = fixture.history().last_step().unwrap();
+    fixture.set_health(SceneEdit::new("Second"), 0.8);
+    let second = fixture.history().last_step().unwrap();
+    let is_done =
+        |fixture: &mut Fixture| [first, second].map(|step| fixture.history().is_done(step));
+    assert_eq!(is_done(&mut fixture), [true, true]);
+    fixture.undo().unwrap();
+    assert_eq!(is_done(&mut fixture), [true, false]);
+    fixture.redo().unwrap();
+    assert_eq!(is_done(&mut fixture), [true, true]);
+    fixture.undo().unwrap();
+    fixture.set_health(SceneEdit::new("Third"), 0.9);
+    assert_eq!(is_done(&mut fixture), [true, false]);
+}
+
+#[test]
 fn a_deleted_entity_comes_back_with_everything_in_it() {
     let mut fixture = Fixture::new(&[]);
     let root = fixture.open(SCENE);

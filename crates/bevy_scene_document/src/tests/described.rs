@@ -730,3 +730,53 @@ fn a_field_after_one_that_is_not_described_cannot_be_written() {
     assert_eq!(fixture.set::<Gap>(root, "0", &7u8), Ok(true));
     assert_eq!(load::<Gap>(&fixture.text(root)).0, 7);
 }
+
+#[test]
+fn a_snapshot_keeps_what_an_entity_was_written_with() {
+    let files = [("base.bsn", BASE)];
+    let mut fixture = Fixture::of_program(&files);
+    let root = fixture.open(":\"base.bsn\" #A Lamp { small: 1.0 }");
+    let lamp = described::<Lamp>();
+    let world = fixture.app.world();
+    let before = EntitySnapshot::new(world, root).unwrap();
+    fixture.set::<Lamp>(root, "small", &9.0f32).unwrap();
+    fixture.write("base.bsn", &BASE.replace("limit: 2.0", "limit: 7.0"));
+
+    let world = fixture.app.world();
+    let after = EntitySnapshot::new(world, root).unwrap();
+    let read = |snapshot: &EntitySnapshot, component: &SceneComponent, path: &str| {
+        let Some(ScenePart::Described(part)) = snapshot.component(world, component) else {
+            panic!("{component:?}");
+        };
+        let value = path.reflect_element(part.value()).unwrap();
+        let source = snapshot.field_source(world, component, part.value(), path);
+        (*value.try_downcast_ref::<f32>().unwrap(), source)
+    };
+    assert_eq!(read(&before, &lamp, "small"), (1.0, FieldSource::Written));
+    assert_eq!(
+        read(&before, &lamp, "limit.0"),
+        (2.0, FieldSource::Included)
+    );
+    assert_eq!(read(&after, &lamp, "small"), (9.0, FieldSource::Written));
+    assert_eq!(read(&after, &lamp, "limit.0"), (7.0, FieldSource::Included));
+    let triple = described::<Triple>();
+    assert_eq!(read(&before, &triple, "0"), (5.0, FieldSource::Included));
+    let hash = bevy_scene::hash_scene_text(BASE.as_bytes());
+    assert_eq!(before.included_texts(), [Some(hash)]);
+    assert_ne!(after.included_texts(), before.included_texts());
+    let missing = SceneComponent::Described("game::Missing".to_string());
+    assert!(before.component(world, &missing).is_none());
+}
+
+#[test]
+fn a_snapshot_without_its_included_scene_knows_no_text() {
+    let mut fixture = Fixture::of_program(&[]);
+    let root = fixture.open(":\"missing.bsn\" #A Lamp");
+    let snapshot = EntitySnapshot::new(fixture.world(), root).unwrap();
+    assert_eq!(snapshot.included_texts(), [None]);
+    let root = fixture.open("#A Lamp { small: \"x\" }");
+    let snapshot = EntitySnapshot::new(fixture.world(), root).unwrap();
+    assert!(snapshot.included_texts().is_empty());
+    let lamp = snapshot.component(fixture.world(), &described::<Lamp>());
+    assert!(lamp.is_none(), "a mistake has no value");
+}

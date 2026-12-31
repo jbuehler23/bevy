@@ -354,6 +354,7 @@ fn find_include(world: &World, node: &SceneNode, old: Option<&Include>) -> Optio
         handle,
         scene: None,
         entries: Arc::default(),
+        texts: Vec::new(),
         failure,
     };
     let mut include = match old.filter(|old| old.path == path) {
@@ -385,6 +386,7 @@ pub(crate) fn include_of(world: &World, scene: Entity, node: &SceneNode) -> Opti
         handle: Some(handle),
         scene: None,
         entries: Arc::default(),
+        texts: Vec::new(),
         failure: None,
     };
     include.update(assets, world.get_resource::<Assets<ScenePatch>>()?);
