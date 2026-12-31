@@ -320,6 +320,30 @@ fn only_the_user_can_change_packages_and_answers() {
 }
 
 #[test]
+fn nothing_changes_while_another_program_has_locked_the_folder() {
+    let test = TestStore::new();
+    let id = test.install("1.0.0");
+    let newer = test.package(NAME, "1.1.0");
+    let _lock = test.store.lock().unwrap();
+    std::thread::scope(|scope| {
+        let store = &test.store;
+        let changes = [
+            scope.spawn(|| store.start().unwrap_err().to_string()),
+            scope.spawn(|| store.install(&newer, true).unwrap_err().to_string()),
+            scope.spawn(|| store.remove(NAME).unwrap_err().to_string()),
+            scope.spawn(|| store.answer(&id, true).unwrap_err().to_string()),
+            scope.spawn(|| store.try_again(&id.checksum).unwrap_err().to_string()),
+        ];
+        for change in changes {
+            let error = change.join().unwrap();
+            assert!(error.contains("locked the folder for too long"), "{error}");
+        }
+    });
+    let installed = test.used().installed.unwrap();
+    assert_eq!(installed.id, id);
+}
+
+#[test]
 fn an_extension_that_ends_the_editor_is_left_off_until_it_is_tried_again() {
     let test = TestStore::new();
     let id = test.trusted();

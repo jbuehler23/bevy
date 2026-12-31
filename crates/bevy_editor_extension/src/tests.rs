@@ -416,6 +416,16 @@ fn unpacks_a_library_once_and_again_when_it_was_changed() {
 }
 
 #[test]
+fn does_not_wait_forever_for_a_locked_cache() {
+    let (_folder, package, cache, _) = unpacked();
+    let lock = crate::folder::lock_folder(&cache).unwrap();
+    let error = unpack(&package, &cache).unwrap_err().to_string();
+    assert!(error.contains("locked the folder for too long"), "{error}");
+    drop(lock);
+    unpack(&package, &cache).unwrap();
+}
+
+#[test]
 fn unpacks_nothing_without_a_folder() {
     let folder = TestFolder::new();
     let file = folder.write("hello.bext", package(&metadata()));

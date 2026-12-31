@@ -63,7 +63,8 @@ extern crate alloc;
 
 mod build_info;
 mod cache;
-mod folder;
+#[doc(hidden)]
+pub mod folder;
 #[cfg(feature = "shared")]
 mod library;
 mod load;

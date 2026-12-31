@@ -1,20 +1,24 @@
 //! Files that no other user of the computer can change.
 
-use alloc::format;
+use alloc::{format, vec::Vec};
+use core::time::Duration;
 use std::{
-    fs::{self, DirBuilder, File, OpenOptions},
+    fs::{self, DirBuilder, File, OpenOptions, TryLockError},
     io::{self, Write},
     path::{Path, PathBuf},
-    process,
-    time::SystemTime,
+    process, thread,
+    time::{Instant, SystemTime},
 };
 
 pub(crate) const LOCK: &str = "lock";
 pub(crate) const NEW: &str = "new";
 
+/// How long to wait for another program that has locked a folder.
+const PATIENCE: Duration = Duration::from_secs(2);
+
 /// Writes a file in place of the one that is there. Another program sees either of the two and never a
 /// part of one.
-pub(crate) fn write_file(path: &Path, bytes: &[u8]) -> io::Result<()> {
+pub fn write_file(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let folder = path.parent().unwrap_or(Path::new(""));
     let (new, mut file) = create_new_file(folder, NEW)?;
     let written = file.write_all(bytes).and_then(|()| file.sync_all());
@@ -31,6 +35,43 @@ pub(crate) fn lock_file(folder: &Path) -> io::Result<File> {
         .create(true)
         .truncate(false)
         .open(folder.join(LOCK))
+}
+
+/// Creates the private folder `folder` and keeps other programs that call this from changing it while the
+/// file exists.
+pub fn lock_folder(folder: &Path) -> io::Result<File> {
+    create_private_folder(folder)?;
+    let lock = lock_file(folder)?;
+    wait_for_lock(|| lock.try_lock())?;
+    Ok(lock)
+}
+
+/// Tries to lock a file for some time. Nothing is locked where the system has no locks.
+pub(crate) fn wait_for_lock(try_lock: impl Fn() -> Result<(), TryLockError>) -> io::Result<()> {
+    let start = Instant::now();
+    while matches!(try_lock(), Err(TryLockError::WouldBlock)) {
+        if start.elapsed() >= PATIENCE {
+            let error = "another program has locked the folder for too long";
+            return Err(io::Error::new(io::ErrorKind::TimedOut, error));
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    Ok(())
+}
+
+/// Reads the file `name` in `folder`. There is none if another user could have changed it.
+pub fn read_own_file(folder: &Path, name: &str) -> Option<Vec<u8>> {
+    is_private(folder).ok().filter(|exists| *exists)?;
+    fs::read(folder.join(name)).ok()
+}
+
+/// Whether the folder exists. It is an error if another user can change what is in it.
+pub(crate) fn is_private(folder: &Path) -> io::Result<bool> {
+    match fs::symlink_metadata(folder) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error),
+        Ok(_) => create_private_folder(folder).map(|()| true),
+    }
 }
 
 /// Creates a file with a name of its own that ends with `extension`. An existing file or link is never

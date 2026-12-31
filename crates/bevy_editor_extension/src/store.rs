@@ -15,7 +15,7 @@ use std::{
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    folder::{create_private_folder, lock_file, write_file},
+    folder::{create_private_folder, is_private, lock_folder, read_own_file, write_file},
     package::{is_name, Package},
     Build, ExtensionError, ExtensionFile, ExtensionInfo,
 };
@@ -309,10 +309,7 @@ impl ExtensionStore {
 
     /// Keeps other editors from changing something while the file exists.
     pub(crate) fn lock(&self) -> io::Result<File> {
-        create_private_folder(&self.packages)?;
-        let lock = lock_file(&self.packages)?;
-        let _ = lock.lock();
-        Ok(lock)
+        lock_folder(&self.packages)
     }
 
     /// The packages in the folder.
@@ -387,21 +384,9 @@ fn is_same_file(one: &Path, other: &Path) -> bool {
     real(one).is_some_and(|one| Some(one) == real(other))
 }
 
-/// Whether the folder exists. It is an error if another user can change what is in it.
-fn is_private(folder: &Path) -> io::Result<bool> {
-    match fs::symlink_metadata(folder) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
-        Err(error) => Err(error),
-        Ok(_) => create_private_folder(folder).map(|()| true),
-    }
-}
-
 /// Reads a list. One that is damaged or that another user could have changed counts as empty.
 fn read_list<T: for<'a> Deserialize<'a>>(folder: &Path, name: &str) -> Vec<T> {
-    if !is_private(folder).unwrap_or(false) {
-        return Vec::new();
-    }
-    let text = fs::read(folder.join(name)).unwrap_or_default();
+    let text = read_own_file(folder, name).unwrap_or_default();
     serde_json::from_slice(&text).map_or_else(|_| Vec::new(), |Listed { extensions }| extensions)
 }
 

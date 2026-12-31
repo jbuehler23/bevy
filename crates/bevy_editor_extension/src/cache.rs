@@ -7,7 +7,9 @@ use std::{
     time::SystemTime,
 };
 
-use crate::folder::{create_private_folder, is_own_file, lock_file, write_file, LOCK, NEW};
+use crate::folder::{
+    create_private_folder, is_own_file, lock_file, wait_for_lock, write_file, LOCK, NEW,
+};
 
 /// A folder with unpacked libraries that only this user can change. Each library is in a folder that is
 /// named by its checksum. Nothing is removed from it while this exists, and never where files cannot be
@@ -22,7 +24,7 @@ impl Cache {
     pub(crate) fn open(folder: &Path) -> io::Result<Self> {
         create_private_folder(folder)?;
         let lock = lock_file(folder)?;
-        let _ = lock.lock_shared();
+        wait_for_lock(|| lock.try_lock_shared())?;
         Ok(Self {
             folder: folder.to_owned(),
             _lock: lock,
