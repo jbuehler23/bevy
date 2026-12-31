@@ -5,6 +5,8 @@ use core::{fmt, str::FromStr};
 
 use bevy_app::{App, PreUpdate};
 use bevy_ecs::message::MessageReader;
+#[cfg(feature = "ui")]
+use bevy_ecs::{observer::On, query::With, system::Query};
 use bevy_ecs::{
     resource::Resource,
     schedule::{IntoScheduleConfigs, SystemSet},
@@ -545,7 +547,8 @@ pub struct KeyBindingOverride {
 /// active are tried from the last registered to the first, and the first whose operation is available
 /// with its arguments runs. The press is then taken from [`ButtonInput<KeyCode>`], so systems from
 /// `Update` on do not see it. While [`TextInputFocus`] is set, presses that a text input uses, see
-/// [`KeyChord::edits_text`], do not fire.
+/// [`KeyChord::edits_text`], do not fire. With the `ui` feature, neither do presses that the focused
+/// widget uses, which stops their [`FocusedInput`](bevy_input_focus::FocusedInput) before the window.
 ///
 /// Bindings added with [`add_default`](Self::add_default) are the defaults that
 /// [`reset`](Self::reset) restores.
@@ -827,6 +830,8 @@ struct PressedChords {
 struct PressedChord {
     key: KeyCode,
     bindings: Vec<PressedBinding>,
+    /// Whether the focused widget did something else with the press.
+    is_used: bool,
 }
 
 struct PressedBinding {
@@ -875,6 +880,7 @@ fn find_pressed_chords(
             let mut chord = PressedChord {
                 key: press.key_code,
                 bindings,
+                is_used: false,
             };
             commands.queue(move |world: &mut World| {
                 for binding in &mut chord.bindings {
@@ -906,6 +912,9 @@ fn run_pressed_chords(mut pressed: ResMut<PressedChords>, mut commands: Commands
 }
 
 fn run_first_available(world: &mut World, chord: PressedChord) -> Result<(), OperationError> {
+    if chord.is_used {
+        return Ok(());
+    }
     let has_run = world.resource::<PressedChords>().has_run;
     for binding in chord.bindings {
         if (binding.was_available || has_run) && is_available(world, &binding) {
@@ -935,13 +944,31 @@ pub(crate) fn build_text_focus(app: &mut App) {
         follow_text_input_focus
             .after(InputSystems)
             .before(OperationKeymapSystems),
-    );
+    )
+    .add_observer(follow_pressed_key);
+}
+
+/// Follows a press on its way from the focused widget to the window. A widget that uses it stops it.
+#[cfg(feature = "ui")]
+fn follow_pressed_key(
+    press: On<bevy_input_focus::FocusedInput<KeyboardInput>>,
+    windows: Query<(), With<bevy_window::Window>>,
+    mut pressed: ResMut<PressedChords>,
+) {
+    if !press.input.state.is_pressed() || press.input.repeat {
+        return;
+    }
+    let is_used = !windows.contains(press.focused_entity);
+    let chords = pressed.chords.iter_mut();
+    for chord in chords.filter(|chord| chord.key == press.input.key_code) {
+        chord.is_used = is_used;
+    }
 }
 
 #[cfg(feature = "ui")]
 fn follow_text_input_focus(
     focus: Option<Res<bevy_input_focus::InputFocus>>,
-    inputs: bevy_ecs::system::Query<(), bevy_ecs::query::With<bevy_ui_widgets::TextInput>>,
+    inputs: Query<(), With<bevy_ui_widgets::TextInput>>,
     mut text_focus: ResMut<TextInputFocus>,
 ) {
     let focused = focus
@@ -1052,13 +1079,25 @@ mod tests {
             input.press(modifier);
         }
         input.press(code);
-        app.world_mut().write_message(KeyboardInput {
+        let world = app.world_mut();
+        #[cfg(feature = "ui")]
+        let window = {
+            use bevy_window::{PrimaryWindow, Window};
+
+            world.register_component::<ChildOf>();
+            let mut windows = world.query_filtered::<Entity, With<PrimaryWindow>>();
+            let window = windows.iter(world).next();
+            window.unwrap_or_else(|| world.spawn((Window::default(), PrimaryWindow)).id())
+        };
+        #[cfg(not(feature = "ui"))]
+        let window = Entity::PLACEHOLDER;
+        world.write_message(KeyboardInput {
             key_code: code,
             logical_key,
             state: ButtonState::Pressed,
             text: None,
             repeat: false,
-            window: Entity::PLACEHOLDER,
+            window,
             timestamp: core::time::Duration::ZERO,
         });
         app.update();
@@ -1522,7 +1561,6 @@ mod tests {
     fn a_chord_is_checked_before_the_focused_widget_gets_the_key() {
         use bevy_input::InputPlugin;
         use bevy_input_focus::{FocusedInput, InputDispatchPlugin};
-        use bevy_window::PrimaryWindow;
 
         let mut app = test_app();
         app.add_plugins((InputPlugin, InputDispatchPlugin))
@@ -1533,7 +1571,6 @@ mod tests {
                 },
             )
             .bind_operation::<Gated>(KeyChord::code(KeyCode::Escape));
-        app.world_mut().spawn(PrimaryWindow);
         focus_text_input(&mut app, false);
         press(&mut app, &[KeyCode::Escape]);
         assert!(app.world().resource::<Allowed>().0);
@@ -1548,7 +1585,6 @@ mod tests {
         use bevy_input::InputPlugin;
         use bevy_input_focus::{FocusCause, FocusedInput, InputDispatchPlugin, InputFocus};
         use bevy_ui_widgets::TextInput;
-        use bevy_window::PrimaryWindow;
 
         struct Search;
 
@@ -1579,12 +1615,44 @@ mod tests {
                 },
             )
             .bind_operation::<Search>(KeyChord::code(KeyCode::KeyA));
-        app.world_mut().spawn(PrimaryWindow);
         focus_text_input(&mut app, false);
         press(&mut app, &[KeyCode::KeyA]);
         assert!(log(&app).is_empty());
         press(&mut app, &[KeyCode::KeyQ]);
         assert_eq!(log(&app), ["typed"]);
+    }
+
+    #[cfg(feature = "ui")]
+    #[test]
+    fn a_chord_does_not_run_if_the_focused_widget_uses_the_key() {
+        use bevy_input::InputPlugin;
+        use bevy_input_focus::{FocusCause, FocusedInput, InputDispatchPlugin, InputFocus};
+
+        let mut app = test_app();
+        app.add_plugins((InputPlugin, InputDispatchPlugin))
+            .bind_operation::<Say>(KeyChord::code(KeyCode::End));
+        let world = app.world_mut();
+        let unused = world.spawn_empty().id();
+        let below = world.spawn_empty().id();
+        let list = world.spawn_empty().add_child(below).id();
+        world
+            .entity_mut(list)
+            .observe(|mut input: On<FocusedInput<KeyboardInput>>| input.propagate(false));
+        for (focused, runs) in [
+            (Some(list), false),
+            (Some(below), false),
+            (Some(unused), true),
+            (None, true),
+        ] {
+            let mut focus = app.world_mut().get_resource_or_init::<InputFocus>();
+            match focused {
+                Some(focused) => focus.set(focused, FocusCause::Navigated),
+                None => focus.clear(),
+            }
+            app.world_mut().resource_mut::<Log>().0.clear();
+            press(&mut app, &[KeyCode::End]);
+            assert_eq!(log(&app).len(), usize::from(runs), "{focused:?}");
+        }
     }
 
     #[test]
