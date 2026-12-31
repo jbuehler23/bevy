@@ -112,6 +112,15 @@ impl BevyManifest {
             .or_else(|| deps_dev.and_then(find_in_deps))
     }
 
+    /// Returns the names in the `[features]` table of the [manifest](BevyManifest).
+    pub fn features(&self) -> Vec<&str> {
+        let features = self.manifest.get("features").and_then(Item::as_table_like);
+        features
+            .into_iter()
+            .flat_map(|features| features.iter().map(|(name, _)| name))
+            .collect()
+    }
+
     /// Attempt to parse the provided [path](str) as a [syntax tree node](syn::parse::Parse)
     pub fn try_parse_str<T: syn::parse::Parse>(path: &str) -> Option<T> {
         syn::parse(path.parse::<TokenStream>().ok()?).ok()

@@ -15,7 +15,7 @@ mod enum_variant_meta;
 
 use bevy_macro_utils::{derive_label, BevyManifest};
 use proc_macro::TokenStream;
-use quote::format_ident;
+use quote::{format_ident, quote};
 
 /// Implements [`Deref`] for structs. This is especially useful when utilizing the [newtype] pattern.
 ///
@@ -231,4 +231,18 @@ pub fn derive_app_label(input: TokenStream) -> TokenStream {
     let mut trait_path = BevyManifest::shared(|manifest| manifest.get_path("bevy_app"));
     trait_path.segments.push(format_ident!("AppLabel").into());
     derive_label(input, "AppLabel", &trait_path)
+}
+
+/// Expands to a `&[&str]` with the Cargo features that are turned on in the crate that calls it, in the
+/// order of its manifest. A feature that only turns on an optional dependency of the same name is left out.
+///
+/// ```ignore
+/// const FEATURES: &[&str] = bevy_derive::enabled_features!();
+/// ```
+#[proc_macro]
+pub fn enabled_features(_: TokenStream) -> TokenStream {
+    BevyManifest::shared(|manifest| {
+        let features = manifest.features();
+        quote! { &[#(#[cfg(feature = #features)] #features),*] }.into()
+    })
 }
