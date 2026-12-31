@@ -23,6 +23,7 @@ mod event;
 mod monitor;
 mod raw_handle;
 mod system;
+mod waker;
 mod window;
 
 pub use crate::raw_handle::*;
@@ -32,6 +33,7 @@ pub use display_target::*;
 pub use event::*;
 pub use monitor::*;
 pub use system::*;
+pub use waker::*;
 pub use window::*;
 
 pub use DisplayHandleResource;

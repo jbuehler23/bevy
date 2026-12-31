@@ -23,7 +23,7 @@ use winit::{event_loop::EventLoop, window::WindowId};
 use bevy_a11y::AccessibilityRequested;
 use bevy_app::{App, AppExit, Last, OnAppExitSystems, Plugin};
 use bevy_ecs::prelude::*;
-use bevy_window::{CursorOptions, DisplayHandleResource, Window, WindowCreated};
+use bevy_window::{CursorOptions, DisplayHandleResource, EventLoopWaker, Window, WindowCreated};
 use system::{changed_cursor_options, changed_windows, check_keyboard_focus_lost, despawn_windows};
 pub use system::{create_monitors, create_windows};
 #[cfg(all(target_family = "wasm", target_os = "unknown"))]
@@ -157,6 +157,13 @@ impl Plugin for WinitPlugin {
             });
         }
 
+        let waker = {
+            let event_loop_proxy = event_loop_proxy.clone();
+            EventLoopWaker::new(move || {
+                let _ = event_loop_proxy.send_event(WinitUserEvent::WakeUp);
+            })
+        };
+
         let owned_display = event_loop.owned_display_handle();
 
         app.init_resource::<WinitMonitors>()
@@ -166,6 +173,7 @@ impl Plugin for WinitPlugin {
                 event_loop.owned_display_handle(),
             ))
             .insert_resource(EventLoopProxyWrapper(event_loop_proxy))
+            .insert_resource(waker)
             .add_message::<RawWinitWindowEvent>()
             .set_runner(|app| winit_runner(app, event_loop))
             .add_systems(
