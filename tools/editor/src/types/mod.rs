@@ -148,7 +148,11 @@ fn read_reports(
 }
 
 /// Lets the open scene use the types of the project.
-fn describe_scene_types(types: Res<ProjectTypes>, mut shown: Local<u32>, mut commands: Commands) {
+pub fn describe_scene_types(
+    types: Res<ProjectTypes>,
+    mut shown: Local<u32>,
+    mut commands: Commands,
+) {
     if *shown != types.revision
         && let Some(described) = &types.types
     {

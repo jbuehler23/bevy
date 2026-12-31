@@ -2,7 +2,11 @@
 
 use bevy::{
     ecs::{name::Name, reflect::AppTypeRegistry},
-    editor::{cancel_with, EditorMenuEntry},
+    editor::{
+        cancel_with,
+        scene_document::{scene_root, SceneHistory, SceneStep},
+        EditorMenuEntry,
+    },
     inspector::{
         details_panel::REMOTE_COMPONENT_CONTEXT_MENU,
         remote::{change_remote_component, RemoteComponents, RemoteType, RemoteValues},
@@ -15,16 +19,15 @@ use bevy::{
     },
     prelude::*,
     reflect::ReflectRef,
-    utils::prelude::ShortName,
 };
 use bevy_remote::schemas::{
-    dynamic::OpaqueJson,
+    dynamic::{clone_dynamic, OpaqueJson},
     reflect_json::{change_dynamic, value_to_json, JsonReader},
 };
 use serde_json::{json, Value};
 
 use super::{
-    compare::{component_of_key, send_to_game, write_to_scene, Compared, Difference},
+    compare::{component_of_key, send_to_game, write_to_scene, Compared},
     compare_entity, compare_selected, game, scene_entity, select, selected_in_game, show_game,
     show_problem, show_scene, ComparedEntity, GameComparison, GameView,
 };
@@ -241,6 +244,8 @@ fn describe(world: &World, compared: &ComparedEntity) -> Value {
                 "path": difference.path,
                 "scene": value_to_json(&*difference.scene, &registry),
                 "game": value_to_json(&*difference.game, &registry),
+                "note": difference.change.label(),
+                "reason": difference.change.reason(),
             })
         });
         let left_out = fields.left_out.iter();
@@ -286,7 +291,6 @@ impl Operation for SetGameComponent {
             let Some(type_path) = type_path_of(world, key) else {
                 return cancel_with(world, no_component(key));
             };
-            let mut problem = None;
             let sent = change_remote_component(world, &type_path, |value, ty| {
                 let changed = match ty {
                     RemoteType::Own(registry) => {
@@ -296,20 +300,17 @@ impl Operation for SetGameComponent {
                         change_dynamic(&**value, json, ty).map(|new| *value = new)
                     }
                 };
-                if let Err(error) = changed {
-                    problem = Some(error.to_string());
-                    return Vec::new();
-                }
-                match (value.reflect_ref(), json) {
+                changed.map_err(|error| error.to_string())?;
+                Ok(match (value.reflect_ref(), json) {
                     (ReflectRef::Struct(_), Value::Object(fields)) => {
                         fields.keys().cloned().collect()
                     }
                     _ => vec![String::new()],
-                }
+                })
             });
-            match sent.err().or(problem) {
-                None => OperationOutcome::Finished,
-                Some(problem) => cancel_with(world, problem),
+            match sent {
+                Ok(()) => OperationOutcome::Finished,
+                Err(problem) => cancel_with(world, problem),
             }
         })
     }
@@ -344,61 +345,62 @@ fn entity_problem(world: &World) -> Option<&'static str> {
     (read.map(|(_, entity)| entity) != Some(selected)).then_some(NOT_READ)
 }
 
-/// The fields of the component `key` that differ, or why there are none that can be written.
-fn differences<'a>(world: &'a World, key: &str) -> Result<(String, &'a [Difference]), String> {
+type Problem = fn(&Compared) -> Option<String>;
+
+/// The type path of the component `key` and its comparison, or why there is none or what `problem` says.
+fn compared<'a>(
+    world: &'a World,
+    key: &str,
+    problem: Problem,
+) -> Result<(&'a str, Entity, &'a Compared), String> {
     if let Some(problem) = entity_problem(world) {
         return Err(problem.to_owned());
     }
     let compared = world.resource::<GameComparison>().0.as_ref();
     let compared = compared.filter(|compared| Some(compared.game) == selected_in_game(world));
     let compared = compared.ok_or(NOT_READ)?;
-    if let Err(reason) = &compared.scene {
-        return Err(reason.clone());
-    }
+    let scene = compared.scene.clone()?;
     let type_path = type_path_of(world, key).ok_or_else(|| no_component(key))?;
     let mut components = compared.components.iter();
-    let (_, result) = components
+    let (type_path, result) = components
         .find(|(path, _)| *path == type_path)
         .ok_or(NOT_READ)?;
-    match result {
-        Err(reason) => Err(reason.clone()),
-        Ok(fields) if !fields.differences.is_empty() => Ok((type_path, &fields.differences)),
-        Ok(fields) if fields.left_out.is_empty() => {
-            Err("The game has the same values as the scene".to_owned())
-        }
-        Ok(fields) => Err(fields.describe()),
+    let fields = result.as_ref().map_err(Clone::clone)?;
+    match problem(fields) {
+        Some(problem) => Err(problem),
+        None => Ok((type_path, scene, fields)),
     }
 }
 
-fn differs() -> AvailabilitySystem {
-    AvailabilitySystem::new(|InRef(args): InRef<OperationArgs>, world: &World| {
-        differences(world, args.required::<String>("component")).is_ok()
+fn is_possible(problem: Problem) -> AvailabilitySystem {
+    AvailabilitySystem::new(move |InRef(args): InRef<OperationArgs>, world: &World| {
+        compared(world, args.required::<String>("component"), problem).is_ok()
     })
 }
 
-fn differs_not() -> ReasonSystem {
-    ReasonSystem::new(|InRef(args): InRef<OperationArgs>, world: &World| {
-        differences(world, args.required::<String>("component")).err()
+fn is_impossible(problem: Problem) -> ReasonSystem {
+    ReasonSystem::new(move |InRef(args): InRef<OperationArgs>, world: &World| {
+        compared(world, args.required::<String>("component"), problem).err()
     })
 }
 
-/// Compares again and runs `change` with the entity of the scene, the type path and the differences.
+/// Compares again and runs `change` with the entity of the scene, the type path and the comparison.
 fn change_with(
     world: &mut World,
     key: &str,
-    change: impl FnOnce(&mut World, Entity, &str, &[Difference]) -> Result<(), String>,
+    problem: Problem,
+    change: impl FnOnce(&mut World, Entity, &str, &Compared) -> Result<(), String>,
 ) -> OperationOutcome {
     compare_selected(world);
-    let result = differences(world, key).map(|(type_path, _)| type_path);
-    let result = result.and_then(|type_path| {
+    let result = compared(world, key, problem);
+    let result = result.map(|(type_path, scene, _)| (type_path.to_owned(), scene));
+    let result = result.and_then(|(type_path, scene)| {
         let compared = world.resource_mut::<GameComparison>().0.take();
-        let compared = compared.ok_or(NOT_READ)?;
-        let scene = compared.scene?;
-        let mut components = compared.components.into_iter();
+        let mut components = compared.ok_or(NOT_READ)?.components.into_iter();
         let (_, fields) = components
             .find(|(path, _)| *path == type_path)
             .ok_or(NOT_READ)?;
-        change(world, scene, &type_path, &fields?.differences)
+        change(world, scene, &type_path, &fields?)
     });
     compare_selected(world);
     match result {
@@ -415,26 +417,44 @@ impl Operation for WriteToScene {
     const ID: &'static str = "game.component.write_to_scene";
     const LABEL: &'static str = "Write to Scene";
     const DESCRIPTION: &'static str =
-        "Writes the values that differ in the running game into the scene, without saving it";
+        "Writes the values that were changed in the running game into the scene, without saving it";
     const PARAMETERS: &'static [OperationParam] = &[COMPONENT];
 
     fn system() -> OperationSystem {
         OperationSystem::new(|InRef(args): InRef<OperationArgs>, world: &mut World| {
             let key = args.required::<String>("component");
-            change_with(world, key, |world, entity, type_path, differences| {
-                let name = ShortName(type_path).to_string();
-                write_to_scene(world, entity, type_path, &name, differences)
+            let problem = Compared::write_problem;
+            change_with(world, key, problem, |world, entity, type_path, compared| {
+                let before = last_step(world, entity);
+                write_to_scene(world, entity, type_path, compared)?;
+                let step = last_step(world, entity).filter(|step| Some(*step) != before);
+                let root = scene_root(world, entity);
+                let mut play = world.resource_mut::<Play>();
+                let launch = play.bypass_change_detection().launch.as_mut();
+                if let (Some(step), Some(root), Some(launch)) = (step, root, launch) {
+                    let fields = compared.writable();
+                    let fields =
+                        fields.map(|field| (field.path.clone(), clone_dynamic(&*field.game)));
+                    let played = &mut launch.played;
+                    played.add_written(root, entity, type_path, step, fields);
+                }
+                Ok(())
             })
         })
     }
 
     fn run_if() -> Option<AvailabilitySystem> {
-        Some(differs())
+        Some(is_possible(Compared::write_problem))
     }
 
     fn unavailable_reason() -> Option<ReasonSystem> {
-        Some(differs_not())
+        Some(is_impossible(Compared::write_problem))
     }
+}
+
+fn last_step(world: &World, entity: Entity) -> Option<SceneStep> {
+    let history = world.get::<SceneHistory>(scene_root(world, entity)?)?;
+    history.last_step()
 }
 
 /// Gives a component of the running game the values of the scene.
@@ -450,17 +470,18 @@ impl Operation for RevertComponent {
     fn system() -> OperationSystem {
         OperationSystem::new(|InRef(args): InRef<OperationArgs>, world: &mut World| {
             let key = args.required::<String>("component");
-            change_with(world, key, |world, _, type_path, differences| {
-                send_to_game(world, type_path, differences)
+            let problem = Compared::revert_problem;
+            change_with(world, key, problem, |world, _, type_path, compared| {
+                send_to_game(world, type_path, compared)
             })
         })
     }
 
     fn run_if() -> Option<AvailabilitySystem> {
-        Some(differs())
+        Some(is_possible(Compared::revert_problem))
     }
 
     fn unavailable_reason() -> Option<ReasonSystem> {
-        Some(differs_not())
+        Some(is_impossible(Compared::revert_problem))
     }
 }

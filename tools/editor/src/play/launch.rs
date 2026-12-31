@@ -9,12 +9,16 @@ use bevy::{
     platform::collections::HashSet,
     prelude::*,
 };
+use bevy_remote::schemas::index::SchemaRegistry;
 use std::{
     fs::{self, File},
     io,
     path::{Path, PathBuf},
     process,
-    sync::atomic::{AtomicU32, Ordering},
+    sync::{
+        atomic::{AtomicU32, Ordering},
+        Arc,
+    },
     time::Duration,
 };
 
@@ -25,7 +29,7 @@ use super::{
 use crate::{
     project::Project,
     scene::{active_scene, asset_file, edited_scenes, EditedScene, SceneFile},
-    types::Problem,
+    types::{Built, Problem},
 };
 
 const FOLDER: &str = "play-";
@@ -46,6 +50,10 @@ pub struct Launch {
     pub folder: LaunchFolder,
     /// The open scenes as the game reads them.
     pub played: PlayedScenes,
+    /// The program that runs, once it is started.
+    pub program: Option<Built>,
+    /// The types of the program that runs, once they are known.
+    pub types: Option<Arc<SchemaRegistry>>,
 }
 
 impl Launch {
@@ -120,7 +128,6 @@ impl Launch {
                 }
             };
             played.add(world, edited.scene, &path, text.as_bytes());
-            played.add_unsaved(&path);
             let file = folder.scenes().join(path);
             fs::create_dir_all(file.parent().unwrap_or(Path::new(""))).map_err(failed)?;
             fs::write(file, text).map_err(failed)?;
@@ -132,6 +139,8 @@ impl Launch {
             notes,
             folder,
             played,
+            program: None,
+            types: None,
         })
     }
 }

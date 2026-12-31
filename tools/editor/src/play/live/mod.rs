@@ -4,6 +4,7 @@ pub mod compare;
 mod controls;
 pub mod operations;
 pub mod origin;
+mod sent;
 
 #[cfg(test)]
 mod tests;
@@ -24,12 +25,19 @@ use bevy::{
         InspectorSources, WorldKind,
     },
     prelude::*,
+    scene::SceneOrigin,
     transform::components::Transform,
 };
-use std::time::{Duration, Instant};
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use super::{link::pause_problem, Play};
-use crate::{scene::active_scene, types::ProjectTypes};
+use crate::{
+    scene::active_scene,
+    types::{describe_scene_types, Activity, ProjectTypes},
+};
 use compare::{compare, Compared};
 
 /// The text above the entities of the game in the entity tree.
@@ -42,6 +50,7 @@ pub fn build(app: &mut App) {
         .init_resource::<GameComparison>()
         .init_resource::<RemoteApps>()
         .add_observer(return_from_other_tab)
+        .add_systems(Update, keep_program_types.after(describe_scene_types))
         .add_systems(
             PostUpdate,
             (
@@ -299,10 +308,10 @@ fn compare_selected(world: &mut World) {
         notes.entity = Some(InspectableEntity::new(compared.game, source));
         for (type_path, result) in &compared.components {
             if let Ok(compared) = result
-                && !compared.differences.is_empty()
+                && let Some(text) = compared.label()
             {
                 let note = ComponentNote {
-                    text: "Differs".to_owned(),
+                    text,
                     description: compared.describe(),
                 };
                 notes.notes.insert(type_path.as_str().into(), note);
@@ -332,16 +341,17 @@ fn compare_entity(world: &World) -> Option<ComparedEntity> {
     if let Ok(found) = scene {
         let apps = world.resource::<RemoteApps>();
         let types = apps.get(&source).and_then(|app| app.types.clone());
-        let played = &world.resource::<Play>().launch.as_ref()?.played;
-        let root = scene_root(world, found)?;
-        let has_other_scenes = played.has_unsaved_besides(root);
+        let launch = world.resource::<Play>().launch.as_ref()?;
+        let played = &launch.played;
+        let origin = game(world).get::<SceneOrigin>(entity)?;
+        let at_start = played.at_start(world, found, origin, has_program_types(world))?;
         for component in values.components() {
             let result = if component.type_path == Transform::type_path()
                 && !played.has_same_parent(world, game(world), entity, found)
             {
                 Err("The entity has another parent in the game than in the scene".to_owned())
             } else {
-                compare(world, found, component, types.as_deref(), has_other_scenes)
+                compare(world, found, component, types.as_deref(), &at_start)
             };
             components.push((component.type_path.clone(), result));
         }
@@ -351,4 +361,35 @@ fn compare_entity(world: &World) -> Option<ComparedEntity> {
         scene,
         components,
     })
+}
+
+/// Notes the types of the program that runs, as long as the project is known to have the same ones.
+fn keep_program_types(types: Res<ProjectTypes>, mut play: ResMut<Play>) {
+    let Some(now) = &types.types else {
+        return;
+    };
+    let Some(launch) = &mut play.bypass_change_detection().launch else {
+        return;
+    };
+    let is_same = match &launch.types {
+        Some(known) => types.is_changed() && !Arc::ptr_eq(known, now) && known == now,
+        None => {
+            let program = launch.program.as_ref();
+            types.activity == Activity::Ready
+                && program.is_some_and(|program| !program.is_replaced())
+        }
+    };
+    if is_same {
+        launch.types = Some(now.clone());
+    }
+}
+
+/// Whether the types that the editor knows are those of the program that runs.
+fn has_program_types(world: &World) -> bool {
+    let launch = world.resource::<Play>().launch.as_ref();
+    let program = launch.and_then(|launch| launch.types.as_ref());
+    let now = world.resource::<ProjectTypes>().types.as_ref();
+    program
+        .zip(now)
+        .is_some_and(|(program, now)| Arc::ptr_eq(program, now))
 }

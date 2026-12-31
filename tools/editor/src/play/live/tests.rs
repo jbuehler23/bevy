@@ -3,8 +3,9 @@ use bevy::{
     ecs::reflect::AppTypeRegistry,
     editor::{
         scene_document::{
-            edit_scene, move_scene_entity, remove_scene_entity, scene_entities, scene_place,
-            scene_text, undo_scene_edit, SceneEdit, SceneHistory, ScenePlace,
+            edit_scene, move_scene_entity, remove_scene_entity, replace_described_field,
+            scene_entities, scene_place, scene_text, undo_scene_edit, SceneEdit, SceneHistory,
+            ScenePlace,
         },
         CloseDocument,
     },
@@ -18,7 +19,7 @@ use bevy::{
         remote::{poll_remote_connections, RemoteSnapshots},
     },
     operations::{prelude::*, run::OperationError, OperationsPlugin},
-    reflect::{TypeRegistry, TypeRegistryArc},
+    reflect::{ParsedPath, PartialReflect, TypeRegistry, TypeRegistryArc},
     remote::{
         http::{HostPort, RemoteHttpPlugin},
         schemas::{index::SchemaRegistry, SchemaTypesMetadata},
@@ -29,7 +30,7 @@ use bevy::{
     time::TimePlugin,
     ui_widgets::DockEdge,
 };
-use bevy_remote::schemas::dynamic::OpaqueJson;
+use bevy_remote::schemas::dynamic::{replace_dynamic, OpaqueJson};
 use serde_json::{json, Value};
 use std::{fs, path::Path, process::Command, thread};
 
@@ -48,6 +49,9 @@ use crate::{
     tests::TestFolder,
     types::PROBLEMS_PANEL,
 };
+
+mod changes;
+mod values;
 
 const LIMIT: Duration = Duration::from_secs(20);
 
@@ -168,7 +172,7 @@ impl Live {
     }
 
     fn start(&mut self, scene: &str, count: usize, setup: impl FnOnce(&mut World)) {
-        let launch = Launch::new(self.editor.world_mut()).unwrap();
+        let mut launch = Launch::new(self.editor.world_mut()).unwrap();
         let assets = self.folder.0.join("played");
         copy(&self.folder.0.join("game/assets"), &assets);
         copy(&launch.folder.scenes(), &assets);
@@ -203,7 +207,7 @@ impl Live {
             || !game
                 .world()
                 .iter_entities()
-                .any(|entity| entity.contains::<bevy::scene::SceneOrigin>())
+                .any(|entity| entity.contains::<SceneOrigin>())
         {
             assert!(started.elapsed() < LIMIT);
             game.update();
@@ -215,20 +219,24 @@ impl Live {
         fs::write(address, format!("127.0.0.1:{port}")).unwrap();
         self.game = game;
 
-        let types = {
-            let world = self.game.world();
-            let registry = world.resource::<AppTypeRegistry>().read();
-            let metadata = SchemaTypesMetadata::default();
-            SchemaRegistry::from_type_registry(&registry, &metadata, world.components())
-        };
-        let types = Arc::new(types);
+        let types = self.types();
         let world = self.editor.world_mut();
         world.insert_resource(SceneTypes::new(types.clone()));
-        world.resource_mut::<ProjectTypes>().types = Some(types);
+        world.resource_mut::<ProjectTypes>().types = Some(types.clone());
+        launch.types = Some(types);
         let mut play = world.resource_mut::<Play>();
         play.state = PlayState::Playing;
         play.link = Some(link);
         play.launch = Some(launch);
+    }
+
+    /// The types of the game.
+    fn types(&self) -> Arc<SchemaRegistry> {
+        let world = self.game.world();
+        let registry = world.resource::<AppTypeRegistry>().read();
+        let metadata = SchemaTypesMetadata::default();
+        let types = SchemaRegistry::from_type_registry(&registry, &metadata, world.components());
+        Arc::new(types)
     }
 
     fn show(&mut self) {
@@ -288,7 +296,7 @@ impl Live {
         let found = names.iter(world).filter(|(_, own)| own.as_str() == name);
         let mut found = found.map(|(entity, _)| entity).collect::<Vec<_>>();
         found.sort_by_key(|entity| {
-            let origin = world.get::<bevy::scene::SceneOrigin>(*entity);
+            let origin = world.get::<SceneOrigin>(*entity);
             origin.map(|origin| origin.index)
         });
         found
@@ -333,6 +341,37 @@ impl Live {
     fn revert(&mut self, component: &str) -> Result<(), String> {
         self.run::<RevertComponent>(OperationArgs::new().with("component", component.to_owned()))
             .map(|_| ())
+    }
+
+    /// Changes a field of a component of the scene, as the panels do.
+    fn edit<C: TypePath>(&mut self, entity: Entity, path: &str, value: &dyn PartialReflect) {
+        let world = self.editor.world_mut();
+        edit_scene(world, entity, SceneEdit::new("Edit"), |world| {
+            let accesses = ParsedPath::parse(path).unwrap().0;
+            let accesses = accesses.into_iter().map(|access| access.access);
+            let accesses = accesses.collect::<Vec<_>>();
+            replace_described_field(world, entity, C::type_path(), path, |old| {
+                replace_dynamic(old, &accesses, value)
+            })
+        })
+        .unwrap();
+        self.editor.update();
+    }
+
+    /// The path, the kind and the reason of each difference.
+    fn differences(&mut self, component: &str) -> Vec<(String, String, String)> {
+        let compared = self.compare(component);
+        let differences = compared["differences"].as_array().unwrap().iter();
+        let text = |value: &Value| value.as_str().unwrap_or_default().to_owned();
+        differences
+            .map(|found| {
+                (
+                    text(&found["path"]),
+                    text(&found["note"]),
+                    text(&found["reason"]),
+                )
+            })
+            .collect()
     }
 
     /// Checks that nothing is offered for the component, and returns why.
@@ -455,8 +494,13 @@ fn a_changed_value_is_written_as_one_step_that_can_be_undone() {
     let lamps = live.in_game("Lamp");
     live.select(lamps[1]);
     assert_eq!(
-        live.refusal("Spring"),
+        live.refusal("Mark"),
         "The game has the same values as the scene"
+    );
+    let reason = live.refusal("Spring");
+    assert!(
+        reason.contains("are the same") && reason.contains("heat is left out"),
+        "{reason}"
     );
     let before = live.text();
     live.change::<Spring>(lamps[1], |spring| {
@@ -489,7 +533,7 @@ fn a_changed_value_is_written_as_one_step_that_can_be_undone() {
         words(&expected)
     );
     assert_eq!(live.spring(lamps[1]).stiffness, 42.5);
-    assert!(live.refusal("Spring").contains("same values"));
+    assert!(live.refusal("Spring").contains("are the same"));
     assert!(live.world().resource::<ComponentNotes>().notes.is_empty());
 
     let root = active_scene(live.world()).unwrap();
@@ -624,7 +668,7 @@ fn an_entity_that_the_game_made_or_copied_has_no_place_in_the_scene() {
         .into_iter()
         .find(|entity| {
             let world = live.game.world();
-            world.get::<bevy::scene::SceneOrigin>(*entity).is_none()
+            world.get::<SceneOrigin>(*entity).is_none()
         })
         .unwrap();
     for entity in [made, copy] {
@@ -822,29 +866,6 @@ fn unsaved_changes_that_the_game_was_started_with_count() {
 }
 
 #[test]
-fn values_from_an_unsaved_included_scene_are_left_out() {
-    let mut live = Live::new(&["door.bsn", "room.bsn"]);
-    let documents = live.world().resource::<bevy::editor::EditorDocuments>();
-    let door = documents.iter().next().unwrap();
-    let world = live.editor.world_mut();
-    let handle = scene_entities(world, door)[1];
-    edit_scene(world, door, SceneEdit::new("Delete"), |world| {
-        remove_scene_entity(world, handle).unwrap();
-        Ok::<_, bevy::editor::scene_document::RefusedEdit>(())
-    })
-    .unwrap();
-    live.play("room.bsn", 1);
-    let door = live.in_game("Door")[0];
-    live.select(door);
-    live.change::<Spring>(door, |spring| spring.stiffness = 6.0);
-    let reason = live.refusal("Spring");
-    assert!(
-        reason.contains("not saved when the game started"),
-        "{reason}"
-    );
-}
-
-#[test]
 fn fields_without_a_text_are_left_out_and_named() {
     let mut live = Live::new(&["room.bsn"]);
     live.play("room.bsn", 1);
@@ -858,7 +879,7 @@ fn fields_without_a_text_are_left_out_and_named() {
     let compared = live.compare("Spring");
     let left_out = compared["left_out"].as_array().unwrap();
     let left_out = left_out.iter().map(|field| field["path"].as_str().unwrap());
-    assert_eq!(left_out.collect::<Vec<_>>(), ["target"]);
+    assert_eq!(left_out.collect::<Vec<_>>(), ["target", "heat"]);
     live.write("Spring").unwrap();
     let text = scene_text(live.world(), live.in_scene(1)).unwrap().unwrap();
     assert!(text.contains("steps: [") && !text.contains("target") && !text.contains("heat"));

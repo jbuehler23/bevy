@@ -389,6 +389,9 @@ fn start_program(world: &mut World, mut answers: Local<MessageCursor<ProgramAnsw
             info!("the game runs as process {}", game.id);
             play.game = Some(game);
             play.link = link;
+            if let Some(launch) = &mut play.launch {
+                launch.program = Some(built);
+            }
             play.state = PlayState::Playing;
         }
         Err(error) => {

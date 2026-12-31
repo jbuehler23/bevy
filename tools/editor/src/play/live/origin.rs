@@ -5,10 +5,11 @@
 
 use bevy::{
     editor::scene_document::{
-        scene_bsn, scene_entities, scene_parts, scene_root, spawn_scene_text, InSceneList,
-        SceneDocument, SceneNode, ScenePart,
+        scene_bsn, scene_entities, scene_parts, scene_root, spawn_scene_text, EntitySnapshot,
+        InSceneList, SceneDocument, SceneHistory, SceneNode, ScenePart, SceneStep,
     },
     prelude::*,
+    reflect::PartialReflect,
     scene::{hash_scene_text, SceneOrigin},
 };
 
@@ -18,8 +19,6 @@ use crate::scene::active_scene;
 #[derive(Default)]
 pub struct PlayedScenes {
     scenes: Vec<PlayedScene>,
-    /// The paths of the scenes with changes that were not saved.
-    unsaved: Vec<String>,
 }
 
 struct PlayedScene {
@@ -28,6 +27,38 @@ struct PlayedScene {
     root: Entity,
     /// The entities in the order they are written.
     entities: Vec<Entity>,
+    /// What each of `entities` was written with.
+    snapshots: Vec<EntitySnapshot>,
+    written: Vec<WrittenField>,
+}
+
+/// A value that was written from the game into the scene.
+struct WrittenField {
+    entity: Entity,
+    type_path: String,
+    path: String,
+    value: Box<dyn PartialReflect>,
+    step: SceneStep,
+}
+
+/// What an entity was written with in the scene that the game was started with.
+pub struct PlayedEntity<'a> {
+    pub snapshot: EntitySnapshot,
+    /// Whether the game has read the same texts of the included scenes.
+    pub is_include_known: bool,
+    /// Whether the defaults of the project's types are those of the game.
+    pub are_defaults_known: bool,
+    /// The values that were written since, the last one first.
+    written: Vec<&'a WrittenField>,
+}
+
+impl PlayedEntity<'_> {
+    /// The value that was written last from the game into this field.
+    pub fn written(&self, type_path: &str, path: &str) -> Option<&dyn PartialReflect> {
+        let mut written = self.written.iter();
+        let field = written.find(|field| field.type_path == type_path && field.path == path)?;
+        Some(&*field.value)
+    }
 }
 
 impl PlayedScenes {
@@ -39,25 +70,76 @@ impl PlayedScenes {
             .and_then(|text| spawn_scene_text(&mut read, text).ok())
             .is_some_and(|read_root| scene_bsn(&read, read_root) == scene_bsn(world, root));
         if same {
+            let entities = scene_entities(world, root);
+            let snapshots = entities.iter();
+            let snapshots = snapshots.filter_map(|entity| EntitySnapshot::new(world, *entity));
             self.scenes.push(PlayedScene {
                 path: path.to_owned(),
                 text: hash_scene_text(text),
                 root,
-                entities: scene_entities(world, root),
+                snapshots: snapshots.collect(),
+                entities,
+                written: Vec::new(),
             });
         }
     }
 
-    pub fn add_unsaved(&mut self, path: &str) {
-        self.unsaved.push(path.to_owned());
+    /// What `found`, an entity of an open scene, was written with when the game started. `origin` is that of
+    /// its counterpart in the game.
+    pub fn at_start(
+        &self,
+        world: &World,
+        found: Entity,
+        origin: &SceneOrigin,
+        are_defaults_known: bool,
+    ) -> Option<PlayedEntity<'_>> {
+        let is_read = |snapshot: &EntitySnapshot| {
+            let texts = snapshot.included_texts().iter().copied();
+            texts.eq(origin.included.iter().map(|text| Some(*text)))
+        };
+        let root = scene_root(world, found)?;
+        let scene = self.scenes.iter().find(|scene| scene.root == root)?;
+        let index = scene.entities.iter().position(|entity| *entity == found)?;
+        let mut snapshot = scene.snapshots.get(index)?.clone();
+        if !is_read(&snapshot)
+            && let Some(now) = EntitySnapshot::new(world, found).filter(is_read)
+        {
+            snapshot.take_include(&now);
+        }
+        let history = world.get::<SceneHistory>(root)?;
+        let written = scene.written.iter().rev();
+        let written =
+            written.filter(|written| written.entity == found && history.is_done(written.step));
+        Some(PlayedEntity {
+            is_include_known: is_read(&snapshot),
+            snapshot,
+            are_defaults_known,
+            written: written.collect(),
+        })
     }
 
-    /// Whether a scene other than the one at `root` had changes that were not saved.
-    pub fn has_unsaved_besides(&self, root: Entity) -> bool {
-        let own = self.scenes.iter().find(|scene| scene.root == root);
-        self.unsaved
-            .iter()
-            .any(|path| own.is_none_or(|own| own.path != *path))
+    /// Notes that `step` has written these fields of a component of `entity`.
+    pub fn add_written(
+        &mut self,
+        root: Entity,
+        entity: Entity,
+        type_path: &str,
+        step: SceneStep,
+        fields: impl IntoIterator<Item = (String, Box<dyn PartialReflect>)>,
+    ) {
+        let Some(scene) = self.scenes.iter_mut().find(|scene| scene.root == root) else {
+            return;
+        };
+        let fields = fields.into_iter();
+        scene
+            .written
+            .extend(fields.map(|(path, value)| WrittenField {
+                entity,
+                type_path: type_path.to_owned(),
+                path,
+                value,
+                step,
+            }));
     }
 
     /// Forgets the scene at `root` when another text takes its place.
@@ -78,7 +160,10 @@ impl PlayedScenes {
             its Bevy version does not record it",
         )?;
         let found = self.written_as(world, origin)?;
-        if with_origin(game, origin).nth(1).is_some() {
+        if with_place(game, &origin.scene, origin.text, origin.index)
+            .nth(1)
+            .is_some()
+        {
             return Err(format!(
                 "The game has this entity of {} more than once",
                 origin.scene
@@ -98,12 +183,8 @@ impl PlayedScenes {
         let root = scene_root(world, entity)?;
         let scene = self.scenes.iter().find(|scene| scene.root == root)?;
         let index = scene.entities.iter().position(|other| *other == entity)?;
-        let origin = SceneOrigin {
-            scene: scene.path.clone(),
-            text: scene.text,
-            index: index.try_into().ok()?,
-        };
-        let mut found = with_origin(game, &origin);
+        let index = index.try_into().ok()?;
+        let mut found = with_place(game, &scene.path, scene.text, index);
         found.next().filter(|_| found.next().is_none())
     }
 
@@ -169,8 +250,16 @@ fn includes(world: &World, entity: Entity, path: &str) -> bool {
         .any(|part| matches!(part, ScenePart::Include { path: included, .. } if included == path))
 }
 
-fn with_origin<'a>(game: &'a World, origin: &'a SceneOrigin) -> impl Iterator<Item = Entity> + 'a {
+fn with_place<'a>(
+    game: &'a World,
+    path: &'a str,
+    text: u64,
+    index: u32,
+) -> impl Iterator<Item = Entity> + 'a {
+    let is_there = move |origin: &SceneOrigin| {
+        origin.scene == path && origin.text == text && origin.index == index
+    };
     game.iter_entities()
-        .filter(move |entity| entity.get::<SceneOrigin>() == Some(origin))
+        .filter(move |entity| entity.get::<SceneOrigin>().is_some_and(is_there))
         .map(|entity| entity.id())
 }
