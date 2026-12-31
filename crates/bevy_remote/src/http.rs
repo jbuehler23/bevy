@@ -117,6 +117,8 @@ pub(crate) struct RequestRules {
     pub(crate) check: Option<RequestCheck>,
     pub(crate) max_size: Option<usize>,
     pub(crate) max_connections: Option<usize>,
+    /// How long the header of a request can take. 30 seconds without it.
+    pub(crate) header_time: Option<Duration>,
 }
 
 /// Where requests wait for the next update of the app.
@@ -424,8 +426,12 @@ async fn handle_client(
     headers: Headers,
     rules: RequestRules,
 ) -> AnyhowResult<()> {
-    http1::Builder::new()
-        .timer(SmolTimer::new())
+    let mut server = http1::Builder::new();
+    server.timer(SmolTimer::new());
+    if let Some(time) = rules.header_time {
+        server.header_read_timeout(time);
+    }
+    server
         .serve_connection(
             FuturesIo::new(client),
             service::service_fn(|request| {

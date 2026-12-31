@@ -3,7 +3,7 @@
 #![cfg(not(target_family = "wasm"))]
 
 use alloc::sync::Arc;
-use core::net::SocketAddr;
+use core::{net::SocketAddr, time::Duration};
 use std::{env, fs, io, path::PathBuf};
 
 use bevy_app::{App, Plugin, Startup};
@@ -26,6 +26,7 @@ pub const LAUNCH_REMOTE_TOKEN_VAR: &str = "BEVY_LAUNCH_REMOTE_TOKEN";
 
 const MAX_REQUEST_SIZE: usize = 4 * 1024 * 1024;
 const MAX_CONNECTIONS: usize = 16;
+const HEADER_TIME: Duration = Duration::from_secs(1);
 
 /// Answers the program that started the app over the Bevy Remote Protocol. Without
 /// [`LAUNCH_REMOTE_VAR`] and [`LAUNCH_REMOTE_TOKEN_VAR`] the plugin does nothing.
@@ -91,6 +92,7 @@ fn start_server(
         check: Some(Arc::new(check)),
         max_size: Some(MAX_REQUEST_SIZE),
         max_connections: Some(MAX_CONNECTIONS),
+        header_time: Some(HEADER_TIME),
     };
     let started = serve(
         (DEFAULT_ADDR, 0),
@@ -124,10 +126,7 @@ mod tests {
     use bevy_tasks::{block_on, poll_once};
     use bevy_time::{Time, TimePlugin, Virtual};
     use serde_json::Value;
-    use std::{
-        process, thread,
-        time::{Duration, Instant},
-    };
+    use std::{io::Read, net::TcpStream, process, thread, time::Instant};
 
     struct Launched {
         app: App,
@@ -232,6 +231,24 @@ mod tests {
         };
         assert!(answer.is_ok());
         assert_eq!(wakes.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn connections_that_send_nothing_are_closed_soon() {
+        let mut launched = Launched::new("idle", |_| {});
+        let started = Instant::now();
+        let idle = (0..MAX_CONNECTIONS)
+            .map(|_| TcpStream::connect(launched.address).unwrap())
+            .collect::<Vec<_>>();
+        for mut connection in idle {
+            let limit = Some(Duration::from_secs(10));
+            connection.set_read_timeout(limit).unwrap();
+            let mut answer = Vec::new();
+            connection.read_to_end(&mut answer).unwrap();
+        }
+        assert!(started.elapsed() < Duration::from_secs(10));
+        let client = launched.client();
+        assert!(launched.call(&client, BRP_TIME_STATUS).is_ok());
     }
 
     #[test]
