@@ -109,16 +109,17 @@ impl Compared {
         self.differences.is_empty().then(|| self.describe())
     }
 
-    /// The kinds of differences in a few words, or `None` if there are none.
-    pub fn label(&self) -> Option<String> {
-        let mut labels: Vec<&str> = Vec::new();
-        for difference in &self.differences {
-            let label = difference.change.label();
-            if !labels.contains(&label) {
-                labels.push(label);
-            }
-        }
-        (!labels.is_empty()).then(|| labels.join(", "))
+    /// What the differences have in common in a few words, or `None` if there are none.
+    pub fn label(&self) -> Option<&'static str> {
+        let first = self.differences.first()?.change.label();
+        let mut others = self.differences.iter();
+        Some(if others.all(|other| other.change.label() == first) {
+            first
+        } else if self.writable().next().is_some() {
+            "Partly writable"
+        } else {
+            "Not writable"
+        })
     }
 
     /// The fields as lines of text.

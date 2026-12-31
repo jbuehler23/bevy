@@ -9,6 +9,7 @@ mod sent;
 #[cfg(test)]
 mod tests;
 
+use alloc::sync::Arc;
 use bevy::{
     editor::{
         scene_document::{scene_root, SceneNode, SceneProblems, SceneTypes},
@@ -28,10 +29,7 @@ use bevy::{
     scene::SceneOrigin,
     transform::components::Transform,
 };
-use std::{
-    sync::Arc,
-    time::{Duration, Instant},
-};
+use std::time::{Duration, Instant};
 
 use super::{link::pause_problem, Play};
 use crate::{
@@ -311,7 +309,7 @@ fn compare_selected(world: &mut World) {
                 && let Some(text) = compared.label()
             {
                 let note = ComponentNote {
-                    text,
+                    text: text.to_owned(),
                     description: compared.describe(),
                 };
                 notes.notes.insert(type_path.as_str().into(), note);

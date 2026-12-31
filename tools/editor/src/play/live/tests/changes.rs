@@ -84,7 +84,7 @@ fn only_what_was_changed_in_the_game_alone_is_written() {
     );
     let notes = live.world().resource::<ComponentNotes>().notes.clone();
     let note = &notes[&ComponentKey::from(Spring::type_path())];
-    assert_eq!(note.text, "Differs, Scene changed, Both changed");
+    assert_eq!(note.text, "Partly writable");
     assert!(
         note.description.contains(
             "rest.x: 4.0 in the scene, 6.0 in the game. It is not written: The scene was changed too"

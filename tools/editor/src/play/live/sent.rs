@@ -1,7 +1,8 @@
 //! What the JSON that the game sent tells about a value.
 
 use bevy::reflect::{
-    serde::SerializationData, PartialReflect, ReflectRef, ReflectSerialize, TypeInfo, TypeRegistry,
+    serde::SerializationData, PartialReflect, ReflectRef, ReflectSerialize, TypeInfo,
+    TypeRegistration, TypeRegistry, UnnamedField,
 };
 use bevy_remote::schemas::{dynamic::OpaqueJson, index::TypeSchema, json_schema::SchemaKind};
 use serde_json::Value;
@@ -80,7 +81,7 @@ impl<'a> SentType<'a> {
             Self::Own(TypeInfo::Enum(info)) => {
                 let some = info.variant("Some");
                 let some = some.and_then(|some| some.as_tuple_variant().ok()?.field_at(0));
-                some.and_then(|field| field.type_info())
+                some.and_then(UnnamedField::type_info)
                     .map_or(Self::Unknown, Self::Own)
             }
             Self::Described(ty) => {
@@ -102,11 +103,11 @@ impl<'a> SentType<'a> {
             Self::Own(info) => {
                 let own = registry.get(info.type_id());
                 let is_serialized_by_itself =
-                    own.is_some_and(|own| own.contains::<ReflectSerialize>());
+                    own.is_some_and(TypeRegistration::contains::<ReflectSerialize>);
                 match info {
                     TypeInfo::Struct(info) => info.field_len() == 0,
                     TypeInfo::TupleStruct(info) if info.field_len() == 1 => {
-                        let field = info.field_at(0).and_then(|field| field.type_info());
+                        let field = info.field_at(0).and_then(UnnamedField::type_info);
                         let field = field.map_or(Self::Unknown, Self::Own);
                         field.can_be_null(registry, depth + 1)
                     }
@@ -118,13 +119,12 @@ impl<'a> SentType<'a> {
             }
             Self::Described(ty) if ty.is_asset_handle() => true,
             Self::Described(ty) => match ty.kind() {
-                SchemaKind::Struct => ty.fields().next().is_none(),
                 SchemaKind::TupleStruct if ty.is_newtype() => {
                     let field = ty.fields().next().and_then(|field| field.ty);
                     let field = field.map_or(Self::Unknown, Self::Described);
                     field.can_be_null(registry, depth + 1)
                 }
-                SchemaKind::TupleStruct => ty.fields().next().is_none(),
+                SchemaKind::Struct | SchemaKind::TupleStruct => ty.fields().next().is_none(),
                 SchemaKind::Enum => {
                     ty.is_option() || ty.reflect_types().iter().any(|name| name == "Serialize")
                 }

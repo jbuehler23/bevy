@@ -1,5 +1,6 @@
 //! Puts what the game starts with into a folder of its own.
 
+use alloc::sync::Arc;
 use bevy::{
     asset::AssetPath,
     editor::{
@@ -15,10 +16,7 @@ use std::{
     io,
     path::{Path, PathBuf},
     process,
-    sync::{
-        atomic::{AtomicU32, Ordering},
-        Arc,
-    },
+    sync::atomic::{AtomicU32, Ordering},
     time::Duration,
 };
 

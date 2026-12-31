@@ -145,7 +145,7 @@ fn values_with_a_text_are_read_again_as_they_were() {
         ("", "", |odd| odd.wide = 0.1 + 0.2),
         ("", "", |odd| odd.wide = 1.0e300),
         ("", "", |odd| {
-            odd.text = "a\"b\\c\n\t\r\0 \u{7f}\u{e9}'{}".into()
+            odd.text = "a\"b\\c\n\t\r\0 \u{7f}\u{e9}'{}".into();
         }),
         ("", "", |odd| odd.text = "\"# r#\"x\"#".into()),
         ("", "", |odd| odd.text = String::new()),
@@ -167,24 +167,24 @@ fn values_with_a_text_are_read_again_as_they_were() {
 fn values_that_are_not_certain_or_have_no_text_can_only_be_reverted() {
     check(&[
         ("limit", "more than one thing", |odd| {
-            odd.limit = Some(f32::INFINITY)
+            odd.limit = Some(f32::INFINITY);
         }),
         ("limit", "more than one thing", |odd| {
-            odd.limit = Some(f32::NAN)
+            odd.limit = Some(f32::NAN);
         }),
         ("limit", "more than one thing", |odd| odd.limit = None),
         ("gain", "not a finite number", |odd| {
-            odd.gain = f32::INFINITY
+            odd.gain = f32::INFINITY;
         }),
         ("gain", "not a finite number", |odd| odd.gain = f32::NAN),
         ("twice", "more than one thing", |odd| odd.twice = Some(None)),
         ("twice", "more than one thing", |odd| odd.twice = None),
         ("wrapped", "more than one thing", |odd| {
-            odd.wrapped = Some(Wrap(f32::NAN))
+            odd.wrapped = Some(Wrap(f32::NAN));
         }),
         ("limits", "more than one thing", |odd| odd.limits.push(None)),
         ("shape", "not a finite number", |odd| {
-            odd.shape = Shape::Ball(f32::INFINITY)
+            odd.shape = Shape::Ball(f32::INFINITY);
         }),
         ("shape", "more than one thing", |odd| {
             odd.shape = Shape::Box { x: 1.0, y: None };
@@ -199,7 +199,7 @@ fn values_that_are_not_certain_or_have_no_text_can_only_be_reverted() {
         ("pair", "A tuple", |odd| odd.pair = (0.3, 9)),
         ("inner.b", "A tuple", |odd| odd.inner.b = (3, 4)),
         ("time", "`Duration`", |odd| {
-            odd.time = Duration::from_millis(1500)
+            odd.time = Duration::from_millis(1500);
         }),
         ("map", "A map", |odd| {
             odd.map.insert("k".into(), 1.0);
