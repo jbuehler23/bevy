@@ -1,7 +1,7 @@
 use crate::{
     edit::{included_part, is_entry_of, sources_in},
     preview::include_of,
-    resolve::{component_parts, Include},
+    resolve::{component_parts, include_path, Include},
     FieldSource, SceneComponent, SceneNode, ScenePart,
 };
 use alloc::string::String;
@@ -25,6 +25,13 @@ impl EntitySnapshot {
             node: node.clone(),
             include: include_of(world, entity, node),
         })
+    }
+
+    /// Takes over the included scene of `other`, if it is one with the same path.
+    pub fn take_include(&mut self, other: &Self) {
+        if include_path(&self.node) == include_path(&other.node) {
+            self.include.clone_from(&other.include);
+        }
     }
 
     /// The component that its entries or the included scene gave the entity. `None` if there was none or
@@ -75,7 +82,7 @@ impl EntitySnapshot {
         match &self.include {
             Some(include) if include.scene.is_some() => &include.texts,
             Some(_) => &[None],
-            None if crate::resolve::include_path(&self.node).is_some() => &[None],
+            None if include_path(&self.node).is_some() => &[None],
             None => &[],
         }
     }

@@ -217,20 +217,26 @@ pub fn start_scene_field(
     })
 }
 
-/// Why the field at `path` of a component cannot be written in a scene, because of its type. `value`
-/// is the value of the component.
+/// Why the field at `path` of a component cannot be written in a scene, because of its type or that of a
+/// field it is in. `value` is the value of the component.
 pub fn unwritable_field_reason(
     world: &World,
     component: &SceneComponent,
     value: &dyn PartialReflect,
     path: &str,
 ) -> Option<String> {
-    with_type(world, component, |ty| match ty.at(value, &parse(path)) {
+    let accesses = parse(path);
+    let reason = |ty: ValueType<'_>, accesses: &[Access<'static>]| match ty.at(value, accesses) {
         ValueType::Own(registry) => {
+            let path = ParsedPath::from(accesses.to_vec());
             unwritable_value_reason(path.reflect_element(value).ok()?, registry)
         }
         ValueType::Described(Some(ty)) => unwritable_reason(ty),
         ValueType::Described(None) => Some("The project does not describe this type".to_string()),
+    };
+    with_type(world, component, |ty| {
+        let mut lengths = accesses.len().min(1)..=accesses.len();
+        lengths.find_map(|length| reason(ty, &accesses[..length]))
     })
 }
 

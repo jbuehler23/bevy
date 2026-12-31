@@ -39,7 +39,12 @@ struct Odd {
     table: HashMap<String, u8>,
     both: (u8, u8),
     size: f32,
+    held: Held<Bulb>,
 }
+
+#[derive(Reflect, Default)]
+#[reflect(Default)]
+struct Held<T: Default>(T);
 
 impl Default for Lamp {
     fn default() -> Self {
@@ -537,12 +542,23 @@ fn an_entry_follows_the_description() {
 fn what_has_no_text_has_a_reason() {
     let (fixture, root) = Fixture::described("#A\nOdd\n");
     let part = fixture.part(root);
-    let reasons = ["owner", "table", "both", "size"].map(|path| {
+    let reasons = [
+        "owner",
+        "table",
+        "both",
+        "size",
+        "held",
+        "held.0",
+        "held.0.power",
+    ]
+    .map(|path| {
         unwritable_field_reason(fixture.app.world(), &described::<Odd>(), part.value(), path)
     });
     assert!(reasons[0].as_ref().unwrap().contains("entity"));
     assert!(reasons[1].is_some() && reasons[2].is_some());
     assert_eq!(reasons[3], None);
+    let of_held = Some("A type with parameters cannot be written in a scene".to_string());
+    assert_eq!(reasons[4..], [of_held.clone(), of_held.clone(), of_held]);
 }
 
 #[test]
@@ -772,8 +788,13 @@ fn a_snapshot_keeps_what_an_entity_was_written_with() {
 fn a_snapshot_without_its_included_scene_knows_no_text() {
     let mut fixture = Fixture::of_program(&[]);
     let root = fixture.open(":\"missing.bsn\" #A Lamp");
-    let snapshot = EntitySnapshot::new(fixture.world(), root).unwrap();
+    let mut snapshot = EntitySnapshot::new(fixture.world(), root).unwrap();
     assert_eq!(snapshot.included_texts(), [None]);
+    fixture.write("missing.bsn", BASE);
+    let loaded = EntitySnapshot::new(fixture.world(), root).unwrap();
+    snapshot.take_include(&loaded);
+    let hash = bevy_scene::hash_scene_text(BASE.as_bytes());
+    assert_eq!(snapshot.included_texts(), [Some(hash)]);
     let root = fixture.open("#A Lamp { small: \"x\" }");
     let snapshot = EntitySnapshot::new(fixture.world(), root).unwrap();
     assert!(snapshot.included_texts().is_empty());
