@@ -32,7 +32,8 @@ const HEADER_TIME: Duration = Duration::from_secs(1);
 /// [`LAUNCH_REMOTE_VAR`] and [`LAUNCH_REMOTE_TOKEN_VAR`] the plugin does nothing.
 ///
 /// The server listens on a free port of 127.0.0.1 and writes its address to the file in
-/// [`LAUNCH_REMOTE_VAR`]. A request needs the header `Authorization: Bearer <token>`.
+/// [`LAUNCH_REMOTE_VAR`]. A request needs the header `Authorization: Bearer <token>`. The folder of the
+/// file should be private to the user, as whoever can write there can send the token somewhere else.
 ///
 /// It offers the methods of the app's own [`RemotePlugin`], if there is one, and the
 /// [`time.*`](crate::time_methods) methods. It works beside a
@@ -109,7 +110,8 @@ fn start_server(
 
 /// Writes the whole file at once, so that no reader finds a part of the address.
 fn write_address(launch: &LaunchRemote, address: SocketAddr) -> io::Result<()> {
-    let new = launch.address_file.with_extension("new");
+    let mut new = launch.address_file.clone().into_os_string();
+    new.push(".new");
     fs::write(&new, address.to_string())?;
     fs::rename(&new, &launch.address_file)
 }
@@ -187,6 +189,16 @@ mod tests {
         let time = launched.app.world().resource::<Time<Virtual>>();
         assert!(time.is_paused());
         assert!(launched.call(&client, "world.query").is_err());
+    }
+
+    #[test]
+    fn files_beside_the_address_are_kept() {
+        let kept = env::temp_dir().join(format!("bevy_remote_{}_named.new", process::id()));
+        fs::write(&kept, "kept").unwrap();
+        let launched = Launched::new("named.address", |_| {});
+        assert!(launched.file.exists());
+        assert_eq!(fs::read_to_string(&kept).unwrap(), "kept");
+        fs::remove_file(&kept).unwrap();
     }
 
     #[test]
