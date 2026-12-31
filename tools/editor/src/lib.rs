@@ -2,13 +2,37 @@
 //! background, lists its component types and plays it with the open scene.
 //!
 //! ```text
-//! bevy-editor [folder]
+//! bevy-editor [--extension <folder>]... [folder]
 //! ```
 //!
 //! Without a folder it asks for one.
+//!
+//! # Extensions
+//!
+//! An extension is a library that is compiled apart from the editor, see
+//! [`bevy::editor::extension`]. `bevy-editor --make-extension <library> <folder>` puts a compiled one
+//! into a folder with its metadata, and `--extension` loads such a folder.
+//!
+//! That needs an editor that shares one Bevy library with its extensions, which is what the
+//! `extensions` feature builds. Both must name the crates of Bevy alike, and Cargo names them
+//! differently for a program in Bevy's own workspace. The package in `shared` therefore builds this
+//! editor from a workspace of its own:
+//!
+//! ```text
+//! cargo build --release --manifest-path tools/editor/shared/Cargo.toml
+//! ```
+//!
+//! It fits extensions that depend on Bevy in the same folder. For a Bevy from a git repository, a
+//! package like it has to name the same repository and the same branch, tag or commit as the extensions.
+//! `cargo install --git` does not fit either.
+//!
+//! To run without Cargo, the program needs `libbevy_dylib` from the target folder and `libstd`
+//! from `rustc --print target-libdir` in its own folder.
 
 extern crate alloc;
 
+mod arguments;
+mod extensions;
 mod open;
 mod play;
 mod project;
@@ -24,7 +48,10 @@ mod tests;
 use bevy::{
     asset::UnapprovedPathMode,
     diagnostic::FrameTimeDiagnosticsPlugin,
-    editor::{EditorPlugin, EditorViewportPlugin, ProjectFilesPlugin},
+    editor::{
+        extension::{EditorExtensionAppExt, ExtensionInfo},
+        EditorPlugin, EditorViewportPlugin, ProjectFilesPlugin,
+    },
     feathers::{dark_theme::create_dark_theme, theme::UiTheme},
     inspector::overlay::InspectorOverlayPlugin,
     operations::settings::KeyBindingSettingsPlugin,
@@ -34,10 +61,12 @@ use bevy::{
 };
 use std::{
     env,
-    path::Path,
+    path::PathBuf,
     process::{Command, ExitCode},
 };
 
+use arguments::Arguments;
+use extensions::ExtensionsPlugin;
 use open::{take_next_project, OpenProjectPlugin};
 use play::PlayPlugin;
 use project::Project;
@@ -47,25 +76,38 @@ use settings::RecentProjects;
 use shell::ProjectShellPlugin;
 use types::ProjectTypesPlugin;
 
-const USAGE: &str = "usage: bevy-editor [folder]";
 const SETTINGS: &str = "org.bevy.editor";
 
-#[expect(clippy::print_stdout, reason = "The usage is the program's answer.")]
+/// Runs the editor with the arguments of the program.
+#[expect(clippy::print_stdout, reason = "This is the program's answer.")]
 #[expect(clippy::print_stderr, reason = "There is no log before the app runs.")]
-fn main() -> ExitCode {
-    let mut arguments = env::args_os().skip(1);
-    let folder = arguments.next();
-    if arguments.next().is_some() {
-        eprintln!("{USAGE}");
-        return ExitCode::FAILURE;
-    }
-    let exit = match folder {
-        Some(flag) if flag == "--help" || flag == "-h" => {
-            println!("{USAGE}");
+pub fn run() -> ExitCode {
+    let (folder, extensions) = match Arguments::parse(env::args_os().skip(1)) {
+        Some(Arguments::Edit { folder, extensions }) => (folder, extensions),
+        Some(Arguments::MakeExtension { library, folder }) => {
+            return match ExtensionInfo::write(&library, &folder) {
+                Ok(info) => {
+                    println!("{} {} is in {}", info.name, info.version, folder.display());
+                    ExitCode::SUCCESS
+                }
+                Err(error) => {
+                    eprintln!("{error}");
+                    ExitCode::FAILURE
+                }
+            };
+        }
+        Some(Arguments::Help) => {
+            println!("{}", Arguments::USAGE);
             return ExitCode::SUCCESS;
         }
-        Some(folder) => match Project::open(Path::new(&folder)) {
-            Ok(project) => editor(project).run(),
+        None => {
+            eprintln!("{}", Arguments::USAGE);
+            return ExitCode::FAILURE;
+        }
+    };
+    let exit = match folder {
+        Some(folder) => match Project::open(&folder) {
+            Ok(project) => editor(project, extensions.clone()).run(),
             Err(error) => {
                 eprintln!("{error}");
                 return ExitCode::FAILURE;
@@ -74,7 +116,7 @@ fn main() -> ExitCode {
         None => start().run(),
     };
     match (take_next_project(), exit) {
-        (Some(folder), _) => restart(&folder),
+        (Some(folder), _) => restart(folder, extensions),
         (None, AppExit::Success) => ExitCode::SUCCESS,
         (None, AppExit::Error(code)) => ExitCode::from(code.get()),
     }
@@ -82,11 +124,15 @@ fn main() -> ExitCode {
 
 /// Runs the editor again in place of this process, so that another asset folder can be used.
 #[expect(clippy::print_stderr, reason = "The app and its log have ended.")]
-fn restart(folder: &Path) -> ExitCode {
+fn restart(folder: PathBuf, extensions: Vec<PathBuf>) -> ExitCode {
+    let arguments = Arguments::Edit {
+        folder: Some(folder),
+        extensions,
+    };
     let error = match env::current_exe() {
         Ok(program) => {
             let mut command = Command::new(program);
-            command.arg(folder);
+            command.args(arguments.to_args());
             #[cfg(unix)]
             {
                 use std::os::unix::process::CommandExt;
@@ -121,7 +167,7 @@ fn project_assets(project: &Project) -> AssetPlugin {
     }
 }
 
-fn editor(project: Project) -> App {
+fn editor(project: Project, extensions: Vec<PathBuf>) -> App {
     let files = ProjectFilesPlugin::new(project.assets())
         .with_project_folder(
             &project.folder,
@@ -150,15 +196,17 @@ fn editor(project: Project) -> App {
     .add_plugins((
         FrameTimeDiagnosticsPlugin::default(),
         KeyBindingSettingsPlugin,
-        SettingsPlugin::new(SETTINGS),
         OpenProjectPlugin,
         ProjectShellPlugin,
         ProjectTypesPlugin,
         SceneFilePlugin,
         PlayPlugin,
+        ExtensionsPlugin,
         files,
         scripts,
-    ));
+    ))
+    .load_editor_extensions(extensions, bevy::editor_build!())
+    .add_plugins(SettingsPlugin::new(SETTINGS));
     app
 }
 

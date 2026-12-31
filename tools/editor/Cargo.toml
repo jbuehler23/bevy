@@ -6,6 +6,11 @@ publish = false
 license = "MIT OR Apache-2.0"
 build = "build.rs"
 
+[features]
+# Load extensions, which are compiled apart from the editor and share its Bevy library. They only fit a
+# program that is built outside of Bevy's workspace, such as the one in `shared`.
+extensions = ["bevy/bevy_editor_extensions"]
+
 [[bin]]
 name = "bevy-editor"
 path = "src/main.rs"
