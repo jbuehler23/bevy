@@ -86,7 +86,7 @@ impl Surfaces<'_, '_> {
 
     /// The first surface that a ray from `origin` meets among the visible entities on `layers` that
     /// `is_met` allows.
-    pub(crate) fn along(
+    fn along(
         &mut self,
         origin: Vec3,
         direction: Dir3,

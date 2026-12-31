@@ -83,6 +83,7 @@ pub struct EditorScenePlugin;
 mod components;
 mod drag;
 mod fields;
+mod footprint;
 mod marks;
 mod notice;
 mod operations;

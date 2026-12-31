@@ -1,10 +1,14 @@
 //! Lets entities of a scene fall on what is below them.
 
-use alloc::{format, string::ToString, vec::Vec};
+use alloc::{
+    format,
+    string::{String, ToString},
+    vec::Vec,
+};
 use core::any::TypeId;
 
 use bevy_app::App;
-use bevy_asset::Assets;
+use bevy_asset::{AssetServer, Assets, LoadState, UntypedAssetId};
 use bevy_camera::{
     primitives::Aabb,
     visibility::{InheritedVisibility, RenderLayers},
@@ -12,18 +16,21 @@ use bevy_camera::{
 use bevy_ecs::{entity::EntityHashSet, prelude::*, system::SystemParam};
 use bevy_input::keyboard::KeyCode;
 use bevy_inspector::{entity_tree::ENTITY_CONTEXT_MENU, is_marked, InspectorLocked};
-use bevy_math::{Dir3, Quat, Vec2, Vec3, Vec3Swizzles};
-use bevy_mesh::{Mesh, Mesh3d, VertexAttributeValues};
+use bevy_math::{Quat, Vec3};
+use bevy_mesh::{Mesh, Mesh2d, Mesh3d};
 use bevy_operations::{
     keys::{KeyBinding, KeyChord, OperationKeymapAppExt},
     menu::OperationContextMenuAppExt,
     prelude::*,
 };
+use bevy_picking::mesh_picking::ray_cast::{RayCastBackfaces, SimplifiedMesh};
 use bevy_scene_document::{edit_component, preview_of};
 use bevy_transform::components::{GlobalTransform, Transform};
+use bevy_world_serialization::{WorldAsset, WorldAssetRoot};
 
 use super::{
     active_scene,
+    footprint::{extent, positions, Footprint},
     notice::{clear_notice, notify},
     operations::{
         change_each, edit, label_of, label_of_all, selected_entities, targets, whole_selection,
@@ -35,16 +42,12 @@ use crate::{
     viewport::{
         bounds::corners,
         drag::ParentAxes,
-        surfaces::{turn_to, SurfacePoint, Surfaces, FLATTEST},
+        surfaces::{turn_to, FLATTEST},
     },
     EditorMenuAppExt, EditorMenuEntry, EditorPlugin, EditorSceneAppExt, EditorSnapping,
     EditorViewportCamera, ScenePaneMenus,
 };
 
-/// How far something can reach into the surface it falls on.
-const TOLERANCE: f32 = 0.05;
-/// How many points along each side of its footprint are looked at.
-const SIDE: usize = 8;
 /// How many parts of a unit the height is rounded to.
 const ROUNDING: f32 = 1000.0;
 
@@ -124,40 +127,40 @@ struct Fallen {
 }
 
 fn drop_all(world: &mut World, entities: Vec<Entity>) -> OperationOutcome {
-    let mut falling = entities
-        .iter()
-        .filter_map(|entity| {
-            let preview = preview_of(world, *entity)?;
-            let bottom = world.run_system_cached_with(bottom_of, preview).ok()?;
-            Some((*entity, preview, bottom))
-        })
-        .collect::<Vec<_>>();
+    let mut falling = Vec::new();
+    let mut staying = Vec::new();
+    for entity in entities {
+        let Some(preview) = preview_of(world, entity) else {
+            continue;
+        };
+        let bottom = world.run_system_cached_with(bottom_of, preview);
+        match bottom.ok().flatten() {
+            Some(bottom) => falling.push((entity, preview, bottom)),
+            None => staying.push((entity, Obstacle::Loading)),
+        }
+    }
     falling.sort_by(|(.., left), (.., right)| left.total_cmp(right));
     let settings = world.get_resource::<EditorSnapping>();
     let align = settings.is_some_and(|settings| settings.align);
 
-    let mut landed = EntityHashSet::default();
     let mut fallen = Vec::new();
+    let mut has_landed = false;
     for (entity, preview, _) in falling {
         let landing = world.run_system_cached_with(find_landing, (preview, align));
-        let Some((by, turn)) = landing.ok().flatten() else {
-            continue;
+        let after = match landing {
+            Ok(Ok(after)) => after,
+            Ok(Err(obstacle)) => {
+                staying.push((entity, obstacle));
+                continue;
+            }
+            Err(_) => continue,
         };
-        landed.insert(entity);
-        let parent = world.get::<ChildOf>(preview).map(ChildOf::parent);
-        let parent = parent.and_then(|parent| world.get::<GlobalTransform>(parent));
-        let parent = parent.copied().unwrap_or_default();
+        has_landed = true;
         let Some(before) = world.get::<Transform>(preview).copied() else {
             continue;
         };
-        let Some(axes) = ParentAxes::new(&parent) else {
-            continue;
-        };
-        let mut after = before;
-        after.translation += axes.to_parent * (Vec3::Y * by);
-        axes.turn(&mut after, turn);
         if after != before {
-            place_preview(world, preview, after, &parent);
+            place_preview(world, preview, after);
             fallen.push(Fallen {
                 entity,
                 preview,
@@ -167,20 +170,27 @@ fn drop_all(world: &mut World, entities: Vec<Entity>) -> OperationOutcome {
         }
     }
 
-    let stay = entities.iter().copied();
-    let stay = stay.filter(|entity| !landed.contains(entity));
-    let stay = stay.collect::<Vec<_>>();
-    let problem =
-        (!stay.is_empty()).then(|| format!("Nothing is below {}", label_of_all(world, &stay)));
-    if let Some(problem) = &problem {
+    if !staying.is_empty() {
+        let kinds = [
+            Obstacle::NothingBelow,
+            Obstacle::Loading,
+            Obstacle::FlatParent,
+        ];
+        let problems = kinds.into_iter().filter_map(|kind| {
+            let of_kind = staying.iter().filter(|(_, obstacle)| *obstacle == kind);
+            let of_kind = of_kind.map(|(entity, _)| *entity).collect::<Vec<_>>();
+            (!of_kind.is_empty()).then(|| kind.describe(world, &of_kind))
+        });
+        let problem = problems.collect::<Vec<_>>().join(". ");
         notify(world, problem.clone());
+        if !has_landed {
+            return cancel_with(world, problem);
+        }
     }
-    match problem {
-        Some(problem) if landed.is_empty() => return cancel_with(world, problem),
-        _ if fallen.is_empty() => return OperationOutcome::Finished,
-        _ => {}
+    match fallen.is_empty() {
+        true => OperationOutcome::Finished,
+        false => write(world, fallen),
     }
-    write(world, fallen)
 }
 
 fn write(world: &mut World, fallen: Vec<Fallen>) -> OperationOutcome {
@@ -214,11 +224,14 @@ fn write(world: &mut World, fallen: Vec<Fallen>) -> OperationOutcome {
 }
 
 /// Moves a preview, and what is below it at once, so that the next entity can fall on it.
-fn place_preview(world: &mut World, preview: Entity, place: Transform, parent: &GlobalTransform) {
+fn place_preview(world: &mut World, preview: Entity, place: Transform) {
+    let parent = world.get::<ChildOf>(preview).map(ChildOf::parent);
+    let parent = parent.and_then(|parent| world.get::<GlobalTransform>(parent));
+    let parent = parent.copied().unwrap_or_default();
     if let Some(mut transform) = world.get_mut::<Transform>(preview) {
         *transform = place;
     }
-    let mut open = Vec::from([(preview, *parent)]);
+    let mut open = Vec::from([(preview, parent)]);
     while let Some((entity, parent)) = open.pop() {
         let Some(transform) = world.get::<Transform>(entity) else {
             continue;
@@ -232,22 +245,59 @@ fn place_preview(world: &mut World, preview: Entity, place: Transform, parent: &
     }
 }
 
-/// The points that the meshes of an entity and those below it are made of.
+/// Why an entity stays where it is.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Obstacle {
+    NothingBelow,
+    Loading,
+    FlatParent,
+}
+
+impl Obstacle {
+    fn describe(self, world: &World, entities: &[Entity]) -> String {
+        let label = label_of_all(world, entities);
+        let is = if entities.len() == 1 { "is" } else { "are" };
+        match self {
+            Self::NothingBelow => format!("Nothing is below {label}"),
+            Self::Loading => format!("{label} {is} still loading"),
+            Self::FlatParent => format!("{label} {is} below a parent with a scale of zero"),
+        }
+    }
+}
+
+/// The meshes that something is made of, and those it can fall on.
 #[derive(SystemParam)]
 struct Shapes<'w, 's> {
     children: Query<'w, 's, &'static Children>,
     places: Query<'w, 's, &'static GlobalTransform>,
-    drawn: Query<
+    own: Query<
         'w,
         's,
         (
             Option<&'static Mesh3d>,
+            Option<&'static Aabb>,
+            &'static GlobalTransform,
+        ),
+        Or<(With<Mesh3d>, With<Aabb>)>,
+    >,
+    models: Query<'w, 's, &'static WorldAssetRoot>,
+    drawn: Query<
+        'w,
+        's,
+        (
+            Entity,
+            &'static InheritedVisibility,
             &'static Aabb,
             &'static GlobalTransform,
-            &'static InheritedVisibility,
+            Option<&'static RenderLayers>,
+            AnyOf<(&'static SimplifiedMesh, &'static Mesh3d, &'static Mesh2d)>,
+            Has<RayCastBackfaces>,
         ),
     >,
+    cameras: Query<'w, 's, &'static RenderLayers, With<EditorViewportCamera>>,
     meshes: Res<'w, Assets<Mesh>>,
+    worlds: Option<Res<'w, Assets<WorldAsset>>>,
+    server: Option<Res<'w, AssetServer>>,
 }
 
 impl Shapes<'_, '_> {
@@ -257,25 +307,37 @@ impl Shapes<'_, '_> {
             .collect()
     }
 
-    /// The origin of `entity` if nothing of it is drawn.
-    fn points(&self, entity: Entity) -> Vec<Vec3> {
+    fn is_loading(&self, all: &EntityHashSet) -> bool {
+        let is_awaited = |id: UntypedAssetId| {
+            let state = self.server.as_ref()?.get_load_state(id)?;
+            Some(!matches!(state, LoadState::Failed(_)))
+        };
+        all.iter().any(|entity| {
+            let mesh = self.own.get(*entity).ok().and_then(|(mesh, ..)| mesh);
+            let mesh = mesh.filter(|mesh| !self.meshes.contains(&mesh.0));
+            let model = self.models.get(*entity).ok().filter(|model| {
+                let worlds = self.worlds.as_ref();
+                worlds.is_some_and(|worlds| !worlds.contains(&model.0))
+            });
+            let mesh = mesh.map(|mesh| mesh.id().untyped());
+            let missing = mesh.or_else(|| model.map(|model| model.id().untyped()));
+            missing.and_then(is_awaited) == Some(true)
+        })
+    }
+
+    /// The origin of `entity` if it draws nothing.
+    fn points(&self, entity: Entity, all: &EntityHashSet) -> Vec<Vec3> {
         let mut points = Vec::new();
-        for entity in self.all(entity) {
-            let Ok((mesh, aabb, transform, visibility)) = self.drawn.get(entity) else {
-                continue;
-            };
-            if !visibility.get() {
-                continue;
-            }
+        for (mesh, aabb, transform) in all.iter().filter_map(|entity| self.own.get(*entity).ok()) {
             let mesh = mesh.and_then(|mesh| self.meshes.get(&mesh.0));
-            let vertices = mesh.and_then(|mesh| mesh.attribute(Mesh::ATTRIBUTE_POSITION));
-            match vertices {
-                Some(VertexAttributeValues::Float32x3(vertices)) => points.extend(
-                    vertices
+            match (mesh.and_then(positions), aabb) {
+                (Some(positions), _) => points.extend(
+                    positions
                         .iter()
-                        .map(|vertex| transform.transform_point(Vec3::from(*vertex))),
+                        .map(|position| transform.transform_point(Vec3::from(*position))),
                 ),
-                _ => points.extend(corners(aabb, transform)),
+                (None, Some(aabb)) => points.extend(corners(aabb, transform)),
+                _ => {}
             }
         }
         points.retain(|point| point.is_finite());
@@ -284,119 +346,79 @@ impl Shapes<'_, '_> {
         }
         points
     }
+
+    /// The footprint of `points`, with what they are part of and what is above and below them.
+    fn footprint(&self, points: &[Vec3], origin: Vec3, all: &EntityHashSet) -> Footprint {
+        let mut footprint = Footprint::new(points, origin);
+        for (mesh, aabb, transform) in all.iter().filter_map(|entity| self.own.get(*entity).ok()) {
+            let mesh = mesh.and_then(|mesh| self.meshes.get(&mesh.0));
+            footprint.add_own(mesh, aabb, transform);
+        }
+        let layers = self.cameras.iter().next().cloned().unwrap_or_default();
+        for (entity, visibility, aabb, transform, own_layers, mesh, has_backfaces) in &self.drawn {
+            if !visibility.get()
+                || !footprint.is_over(aabb, transform)
+                || !layers.intersects(own_layers.unwrap_or(&RenderLayers::default()))
+                || all.contains(&entity)
+            {
+                continue;
+            }
+            let (simplified, mesh, flat) = mesh;
+            let handle = simplified.map(|mesh| &mesh.0).or(mesh.map(|mesh| &mesh.0));
+            let handle = handle.or(flat.map(|mesh| &mesh.0));
+            if let Some(mesh) = handle.and_then(|mesh| self.meshes.get(mesh)) {
+                footprint.add_surfaces(mesh, transform, has_backfaces || flat.is_some());
+            }
+        }
+        footprint
+    }
 }
 
-fn extent(points: &[Vec3]) -> (Vec3, Vec3) {
-    points
-        .iter()
-        .fold((Vec3::INFINITY, Vec3::NEG_INFINITY), |(min, max), point| {
-            (min.min(*point), max.max(*point))
-        })
+fn bottom_of(In(entity): In<Entity>, shapes: Shapes) -> Option<f32> {
+    let all = shapes.all(entity);
+    let is_loading = shapes.is_loading(&all);
+    (!is_loading).then(|| extent(&shapes.points(entity, &all)).0.y)
 }
 
-fn bottom_of(In(entity): In<Entity>, shapes: Shapes) -> f32 {
-    extent(&shapes.points(entity)).0.y
-}
-
-/// How far `entity` has to go up to lie on what is below it, and how it is turned then. The distance is
-/// negative if it falls.
+/// Where a preview is after it fell on what is below it.
 fn find_landing(
     In((entity, align)): In<(Entity, bool)>,
+    transforms: Query<&Transform>,
+    parents: Query<&ChildOf>,
     shapes: Shapes,
-    mut surfaces: Surfaces,
-    cameras: Query<&RenderLayers, With<EditorViewportCamera>>,
-) -> Option<(f32, Quat)> {
-    let layers = cameras.iter().next().cloned().unwrap_or_default();
-    let own = shapes.all(entity);
-    let points = shapes.points(entity);
-    let place = shapes.places.get(entity).ok()?;
+) -> Result<Transform, Obstacle> {
+    const NOTHING: Obstacle = Obstacle::NothingBelow;
+    let mut after = *transforms.get(entity).map_err(|_| NOTHING)?;
+    let place = shapes.places.get(entity).map_err(|_| NOTHING)?;
+    let parent = parents.get(entity).ok();
+    let parent = parent.and_then(|parent| shapes.places.get(parent.parent()).ok());
+    let parent = ParentAxes::new(parent.unwrap_or(&GlobalTransform::IDENTITY));
+    let parent = parent.ok_or(Obstacle::FlatParent)?;
+
+    let all = shapes.all(entity);
+    let points = shapes.points(entity, &all);
     let origin = place.translation();
-    let bottom = extent(&points).0.y;
-    let under = |at: Vec2, surfaces: &mut Surfaces| {
-        let from = Vec3::new(at.x, bottom - 1.0, at.y);
-        let met = surfaces.along(from, Dir3::Y, &layers, |met| own.contains(&met));
-        met.map(|met| met.point)
-    };
-    let below = |from: Vec3, surfaces: &mut Surfaces| {
-        let from = from + Vec3::Y * TOLERANCE;
-        surfaces.along(from, Dir3::NEG_Y, &layers, |met| !own.contains(&met))
-    };
-
-    let mut nearest = None::<(f32, SurfacePoint)>;
-    for cell in footprint(&points) {
-        let point = match cell {
-            Cell::Lowest(point) => Some(point),
-            Cell::Empty(at) => under(at, &mut surfaces),
-        };
-        let Some(point) = point else {
-            continue;
-        };
-        if let Some(surface) = below(point, &mut surfaces) {
-            let by = surface.point.y - point.y;
-            if nearest.is_none_or(|(nearest, _)| by > nearest) {
-                nearest = Some((by, surface));
-            }
+    let footprint = shapes.footprint(&points, origin, &all);
+    let (mut by, surface) = footprint.landing(origin.y).ok_or(NOTHING)?;
+    if align {
+        let surface = footprint.under_origin(origin.y).unwrap_or(surface);
+        let normal = surface.normal.filter(|normal| normal.y >= FLATTEST);
+        let up = place.affine().transform_vector3(Vec3::Y);
+        let turn = normal.map_or(Quat::IDENTITY, |normal| turn_to(up, normal));
+        if let Some(normal) = normal
+            && turn != Quat::IDENTITY
+        {
+            let turned = parent.turn(&mut after, turn);
+            let heights = points
+                .iter()
+                .map(|point| (turned * (point - origin)).dot(normal));
+            let lowest = heights.fold(f32::INFINITY, f32::min);
+            by = ((surface.point - origin).dot(normal) - lowest) / normal.y;
         }
     }
-    let (by, surface) = nearest?;
-    let round = |by: f32| match by.abs() < 0.5 / ROUNDING {
-        true => 0.0,
-        false => ((origin.y + by) * ROUNDING).round() / ROUNDING - origin.y,
-    };
-    if !align {
-        return Some((round(by), Quat::IDENTITY));
+    if by.abs() >= 0.5 / ROUNDING {
+        let by = ((origin.y + by) * ROUNDING).round() / ROUNDING - origin.y;
+        after.translation += parent.to_parent * (Vec3::Y * by);
     }
-
-    let under_origin = under(origin.xz(), &mut surfaces);
-    let under_origin = under_origin.and_then(|point| below(point, &mut surfaces));
-    let surface = under_origin.unwrap_or(surface);
-    let Some(normal) = surface.normal.filter(|normal| normal.y >= FLATTEST) else {
-        return Some((round(by), Quat::IDENTITY));
-    };
-    let turn = turn_to(place.affine().transform_vector3(Vec3::Y), normal);
-    if turn == Quat::IDENTITY {
-        return Some((round(by), turn));
-    }
-    let heights = points
-        .iter()
-        .map(|point| (turn * (point - origin)).dot(normal));
-    let lowest = heights.fold(f32::INFINITY, f32::min);
-    let by = ((surface.point - origin).dot(normal) - lowest) / normal.y;
-    Some((round(by), turn))
-}
-
-/// A part of the footprint of some points.
-enum Cell {
-    Lowest(Vec3),
-    /// The middle of a part without points.
-    Empty(Vec2),
-}
-
-fn footprint(points: &[Vec3]) -> impl Iterator<Item = Cell> {
-    let (min, max) = extent(points);
-    let size = (max - min).xz() / SIDE as f32;
-    let index = |offset: f32, size: f32| match size > 0.0 {
-        true => ((offset / size) as usize).min(SIDE - 1),
-        false => 0,
-    };
-    let mut lowest = [None::<Vec3>; SIDE * SIDE];
-    for point in points {
-        let offset = (point - min).xz();
-        let cell = &mut lowest[index(offset.x, size.x) + SIDE * index(offset.y, size.y)];
-        if cell.is_none_or(|lowest| point.y < lowest.y) {
-            *cell = Some(*point);
-        }
-    }
-    let is_flat = size.min_element() <= 0.0;
-    lowest
-        .into_iter()
-        .enumerate()
-        .filter_map(move |(index, point)| match point {
-            Some(point) => Some(Cell::Lowest(point)),
-            None if is_flat => None,
-            None => {
-                let cell = Vec2::new((index % SIDE) as f32, (index / SIDE) as f32);
-                Some(Cell::Empty(min.xz() + (cell + 0.5) * size))
-            }
-        })
+    Ok(after)
 }
