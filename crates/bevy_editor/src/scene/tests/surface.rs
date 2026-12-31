@@ -5,6 +5,7 @@ use bevy_camera::{
     primitives::Aabb,
     visibility::{InheritedVisibility, ViewVisibility, Visibility},
 };
+use bevy_feathers::controls::FeathersTooltipContent;
 use bevy_input::{
     keyboard::{Key, KeyCode, KeyboardInput},
     ButtonState,
@@ -16,6 +17,7 @@ use bevy_operations::{
     args::OperationArgs,
     operation::{Operation, OperationOutcome},
 };
+use bevy_scene::prelude::*;
 use bevy_transform::components::GlobalTransform;
 use bevy_ui::{widget::Text, Display, Node};
 use bevy_ui_widgets::{ListBox, ListBoxPlugin, TreeItem, TreePlugin};
@@ -27,8 +29,8 @@ use super::{
     *,
 };
 use crate::{
-    scene::notice::NoticeText,
-    tests::single,
+    scene::notice::{notify, NoticeText},
+    tests::{single, text_under},
     viewport::tests::{all_selected, select_all},
     EditorSnapping, EditorViewport,
 };
@@ -175,6 +177,25 @@ fn an_entity_with_nothing_below_stays_and_says_so() {
     drop_selected(&mut app, &[low]);
     assert_eq!(notice(&mut app), None);
     assert_eq!(steps(&app, yard), ["Drop Low"]);
+}
+
+#[test]
+fn the_tooltip_of_a_notice_has_its_whole_text() {
+    let (mut app, _) = yard_app();
+    let long = "Nothing is below ".to_owned() + &"A Very Long Name".repeat(20);
+    notify(app.world_mut(), long.clone());
+    app.update();
+    let owner = {
+        let mut texts = app
+            .world_mut()
+            .query_filtered::<&ChildOf, With<NoticeText>>();
+        texts.single(app.world()).unwrap().parent()
+    };
+    let content = app.world().get::<FeathersTooltipContent>(owner).unwrap();
+    let content = (content.builder.clone())(owner, app.world());
+    let tooltip = bsn! { Node Children [ {content} ] };
+    let tooltip = app.world_mut().spawn_scene(tooltip).unwrap().id();
+    assert!(text_under(app.world(), tooltip).contains(&long));
 }
 
 #[test]
