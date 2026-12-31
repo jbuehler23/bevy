@@ -36,7 +36,10 @@ use bevy_time::{Real, Time};
 use serde::Deserialize;
 use serde_json::Value;
 
-use super::world::{RemoteWorld, SpawnRemoteError, TreeComponents};
+use super::{
+    apps,
+    world::{RemoteWorld, SpawnRemoteError, TreeComponents},
+};
 use crate::{
     details_panel::{DetailsCollapsed, DetailsColumnSplits, DetailsPanelSync},
     entity_tree::{clear_rows, EntityTreeSync},
@@ -476,13 +479,14 @@ fn sync_remote_source(world: &mut World, source: &RemoteSource) {
     }
     reset_inspected_world(world, source);
 
+    let client = apps::client(world, source);
     let mut remote_connections = world.resource_mut::<RemoteConnections>();
     let connection = remote_connections.get_mut(source.subapp);
     connection.pending = None;
     connection.state = RemoteConnectionState::Disconnected;
     connection.next_poll = Duration::ZERO;
     connection.next_full = Duration::ZERO;
-    connection.client = Some(BrpClient::new(source.host.0, source.port));
+    connection.client = Some(client);
     connection.source = Some(*source);
 }
 
@@ -962,6 +966,7 @@ pub(crate) mod tests {
     use super::*;
     use crate::{
         details_panel::{CollapseState, ComponentKey, DetailsCollapsed, DetailsColumnSplits},
+        remote::{RemoteApp, RemoteApps},
         WorldKind::Main,
     };
     use bevy_dev_tools::inspection::label_resolution::LabelDefinitionPriority;
@@ -1072,6 +1077,25 @@ pub(crate) mod tests {
             client: Some(BrpClient::localhost(1)),
             ..RemoteConnection::default()
         }
+    }
+
+    #[test]
+    fn a_source_is_reached_with_the_token_of_its_app() {
+        let mut world = test_world();
+        let source = remote_source(DEFAULT_PORT);
+        let app = RemoteApp {
+            label: "Game".to_string(),
+            token: Some("secret".to_string()),
+            types: None,
+        };
+        let mut apps = RemoteApps::default();
+        apps.insert(source, app);
+        world.insert_resource(apps);
+        sync_remote_source(&mut world, &source);
+        let client = world.resource::<RemoteConnections>().main.client().cloned();
+        assert!(alloc::format!("{client:?}").contains("has_token: true"));
+        let label = crate::entity_tree::header_label(&world, InspectorSource::Remote(source));
+        assert_eq!(label, "Game");
     }
 
     #[test]

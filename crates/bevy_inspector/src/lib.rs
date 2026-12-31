@@ -679,7 +679,8 @@ impl Plugin for InspectorPlugin {
         );
 
         #[cfg(feature = "remote")]
-        app.init_resource::<remote::RemoteConnections>()
+        app.init_resource::<remote::RemoteApps>()
+            .init_resource::<remote::RemoteConnections>()
             .init_resource::<remote::RemoteSnapshots>()
             .init_resource::<remote::RemoteWorlds>()
             .init_resource::<remote::stepping::RemoteStepping>()

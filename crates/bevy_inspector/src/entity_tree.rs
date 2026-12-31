@@ -1139,7 +1139,7 @@ fn diff_header_container(
     for source in expected.iter().cloned() {
         let label = match world.get_resource::<InspectorTreeRoots>() {
             Some(only) if source == InspectorSource::Local => only.label.clone(),
-            _ => header_label(source),
+            _ => header_label(world, source),
         };
         let Some(row) = existing.get(&source).copied() else {
             plan.header_spawn.push(HeaderSpawn {
@@ -1961,11 +1961,13 @@ fn visible_children(world: &World, entity: Entity) -> Vec<Entity> {
         .unwrap_or_default()
 }
 
-pub(crate) fn header_label(source: InspectorSource) -> String {
+pub(crate) fn header_label(world: &World, source: InspectorSource) -> String {
+    let _ = world;
     match source {
         InspectorSource::Local => "Local".to_string(),
         #[cfg(feature = "remote")]
-        InspectorSource::Remote(rem) => format!("{}:{} ({})", rem.host.0, rem.port, rem.subapp),
+        InspectorSource::Remote(rem) => crate::remote::source_label(world, &rem)
+            .unwrap_or_else(|| format!("{}:{} ({})", rem.host.0, rem.port, rem.subapp)),
     }
 }
 

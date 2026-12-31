@@ -17,6 +17,7 @@
 //! [`Disabled`]: bevy_ecs::entity_disabling::Disabled
 //! [`World`]: bevy_ecs::world::World
 
+mod apps;
 mod source;
 pub mod stepping;
 pub mod world;
@@ -24,6 +25,8 @@ pub mod world;
 #[cfg(test)]
 pub(crate) use source::tests;
 
+pub(crate) use apps::label as source_label;
+pub use apps::{RemoteApp, RemoteApps};
 pub use source::{
     poll_remote_connections, sync_remote_sources, sync_remote_worlds, RemoteConnection,
     RemoteConnectionState, RemoteConnections, RemoteSnapshot, RemoteSnapshots, RemoteSource,
