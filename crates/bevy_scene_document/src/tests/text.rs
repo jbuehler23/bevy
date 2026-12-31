@@ -184,3 +184,19 @@ fn a_value_set_before_the_include_is_loaded_is_written() {
     });
     assert_eq!(set, Ok(false));
 }
+
+#[test]
+fn entities_are_listed_in_the_order_they_are_written() {
+    let mut world = World::new();
+    let text = "#A Children [ #B Children [ #C ] -- #D ] LikedBy [ #E -- #F Children [ #G ] ] Observers [ ] Children [ #H ]";
+    let root = spawn_scene_text(&mut world, text).unwrap();
+    let names = |world: &World, entity| {
+        let entities = scene_entities(world, entity).into_iter();
+        let names = entities.map(|entity| world.get::<SceneNode>(entity).unwrap().label());
+        names.collect::<Vec<_>>().concat()
+    };
+    assert_eq!(names(&world, root), "ABCDEFGH");
+    let first = entities_in_list(&world, root, 0)[0];
+    assert_eq!(names(&world, first), "BC");
+    assert_eq!(names(&world, Entity::PLACEHOLDER), "");
+}

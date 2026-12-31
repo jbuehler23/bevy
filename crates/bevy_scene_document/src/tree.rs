@@ -287,6 +287,26 @@ pub fn entities_in_list(world: &World, parent: Entity, list: usize) -> Vec<Entit
         .collect()
 }
 
+/// `entity` and the entities below it in the order they are written, each before its own related
+/// entities. The position in this list is the index in the [`SceneOrigin`](bevy_scene::SceneOrigin) of
+/// what an app spawns from the text of the scene.
+pub fn scene_entities(world: &World, entity: Entity) -> Vec<Entity> {
+    let mut found = Vec::new();
+    let mut waiting = Vec::from([entity]);
+    while let Some(entity) = waiting.pop() {
+        let Some(node) = world.get::<SceneNode>(entity) else {
+            continue;
+        };
+        found.push(entity);
+        let lists = 0..node.lists().count();
+        let below = lists.flat_map(|list| entities_in_list(world, entity, list));
+        let start = waiting.len();
+        waiting.extend(below);
+        waiting[start..].reverse();
+    }
+    found
+}
+
 /// The paths of the scenes that `entity` and the entities below it include, as they are written.
 pub fn included_scenes(world: &World, entity: Entity) -> Vec<String> {
     let mut found = Vec::new();
