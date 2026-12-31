@@ -44,8 +44,8 @@ use crate::{
     cancel_with, is_unattended,
     scene::{
         change_each, changed_entities, component_name, component_of_key, details_groups, edit,
-        has_component, label_of_all, no_target, selected, type_path_of, with_target, write, ENTITY,
-        WITH_SELECTION, WITH_SELECTION_PARAM,
+        has_component, hidden_scene_problem, label_of_all, no_target, selected, type_path_of,
+        with_target, write, ENTITY, WITH_SELECTION, WITH_SELECTION_PARAM,
     },
 };
 
@@ -225,6 +225,9 @@ pub(super) fn drop_file(world: &mut World, node: Entity, path: &str) -> Result<(
     let Some(field) = world.get::<InspectorField>(node) else {
         return Ok(());
     };
+    if let Some(problem) = hidden_scene_problem(world) {
+        return Err(problem);
+    }
     let args = SetAsset::args(&*field.component.0, field.path.clone())
         .with(WITH_SELECTION, true)
         .with("path", path.to_owned());

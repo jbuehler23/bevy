@@ -742,3 +742,58 @@ fn a_number_input_that_goes_away_ends_the_step_of_its_drag() {
     undo(&mut app);
     assert!(text(&app, room).contains("power: 0.7"));
 }
+
+#[test]
+fn a_scene_that_the_panels_do_not_show_is_not_edited() {
+    let (mut app, room, lamp) = scene_app();
+    let power = |value| FieldValue::Number(NumericValue::F32(value));
+    edit(&mut app, lamp, Lamp::type_path(), "power", power(0.75));
+    let before = text(&app, room);
+    let sources = InspectorSources {
+        sources: Default::default(),
+    };
+    app.world_mut().insert_resource(sources);
+
+    let world = app.world_mut();
+    let ids = world.resource::<SceneEditOperations>().iter();
+    let mut asked = Vec::new();
+    for id in ids.collect::<Vec<_>>() {
+        if let Ok(reason) = world.operation_unavailable_reason(id, OperationArgs::new()) {
+            assert_eq!(
+                reason.as_deref(),
+                Some("The panels do not show the scene"),
+                "{id}"
+            );
+            asked.push(id);
+        }
+    }
+    for id in [AddEntity::ID, PasteEntity::ID, DeleteEntity::ID] {
+        assert!(asked.contains(&id), "{id} in {asked:?}");
+    }
+    let pasted = OperationArgs::new().with("text", String::from("#Chair"));
+    assert!(world.run_operation_with::<PasteEntity>(pasted).is_err());
+    assert!(world.run_operation_with::<DeleteEntity>(of(lamp)).is_err());
+    let added = crate::scene::operations::try_edit(world, room, "Add".into(), |world| {
+        world.despawn(lamp);
+        Ok(None)
+    });
+    assert!(added.is_err());
+    edit(&mut app, lamp, Lamp::type_path(), "power", power(2.0));
+    app.world_mut().trigger(FieldMarkEdit {
+        entity: lamp,
+        source: InspectorSource::Local,
+        component: Lamp::type_path().into(),
+        path: "power".into(),
+        set: false,
+        others: Vec::new(),
+    });
+    app.update();
+    assert_eq!(text(&app, room), before);
+
+    undo(&mut app);
+    assert!(text(&app, room).contains("power: 0.5"));
+    redo(&mut app);
+    assert_eq!(text(&app, room), before);
+    app.world_mut().insert_resource(InspectorSources::local());
+    assert!(is_available::<AddEntity>(&mut app));
+}

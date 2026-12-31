@@ -21,10 +21,10 @@ use bevy_input::{
 use bevy_input_focus::FocusedInput;
 use bevy_inspector::{
     entity_tree::{InspectorEntityRow, TreeReveal},
-    icons,
+    icons, InspectorSources,
 };
 use bevy_math::{Affine3A, Quat, Vec2, Vec3};
-use bevy_operations::run::OperationsWorldExt;
+use bevy_operations::{args::OperationArgs, run::OperationsWorldExt};
 use bevy_picking::{
     backend::{HitData, PointerHits},
     pointer::{Location, PointerAction, PointerButton, PointerId, PointerInput},
@@ -734,6 +734,26 @@ fn a_scene_cannot_include_itself() {
     ));
     let problem = place::placing_problem(app.world(), "tree.bsn", Some(house));
     assert!(problem.is_some(), "the unsaved scene includes the house");
+}
+
+#[test]
+fn nothing_is_placed_in_a_scene_that_the_panels_do_not_show() {
+    let folder = TestFolder::new(&["rock.glb"]);
+    let mut app = files_app(&folder, |_| {});
+    let scene = open(&mut app, SCENE, "room.bsn");
+    let text = scene_text(app.world(), scene).unwrap();
+    app.world_mut().insert_resource(InspectorSources {
+        sources: Default::default(),
+    });
+    let world = app.world_mut();
+    let problem = place::placing_problem(world, "rock.glb", Some(scene));
+    assert_eq!(problem.as_deref(), Some("The panels do not show the scene"));
+    for id in [OpenFile::ID, PlaceFile::ID] {
+        let args = OperationArgs::new().with("path", String::from("rock.glb"));
+        let reason = world.operation_unavailable_reason(id, args).unwrap();
+        assert_eq!(reason, problem, "{id}");
+    }
+    assert_eq!(scene_text(world, scene).unwrap(), text);
 }
 
 #[test]

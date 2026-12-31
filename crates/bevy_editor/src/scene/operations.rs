@@ -38,6 +38,7 @@ use bevy_ui_widgets::{MenuPopup, ModalDialog, TextInput};
 use super::{
     active_scene,
     drag::write_handle_drag,
+    hidden_scene_problem,
     marks::{locked_problem, with_ancestors},
     rename::open_rename_dialog,
 };
@@ -372,6 +373,9 @@ pub(crate) fn try_edit<S: IntoIterator<Item = Entity>>(
     label: String,
     change: impl FnOnce(&mut World) -> Result<S, String>,
 ) -> Result<Option<Entity>, String> {
+    if let Some(problem) = hidden_scene_problem(world) {
+        return Err(problem);
+    }
     if let Some(problem) = handles_problem(world) {
         return Err(problem.into());
     }

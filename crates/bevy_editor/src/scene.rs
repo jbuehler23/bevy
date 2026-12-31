@@ -36,10 +36,10 @@ use bevy_inspector::{
     },
     entity_tree::{sync_entity_tree, EntityTreeSync},
     icons, ComponentIcon, ComponentIconsAppExt, InspectorComponents, InspectorDetails,
-    InspectorSource, InspectorStandIn, InspectorTreeRoots,
+    InspectorSource, InspectorSources, InspectorStandIn, InspectorTreeRoots,
 };
 use bevy_log::warn;
-use bevy_operations::operation::Operation;
+use bevy_operations::{operation::Operation, run::OperationsAppExt};
 use bevy_reflect::TypePath;
 use bevy_scene_document::{
     component_of, edit_scene, end_scene_gesture, rename_scene_entity, reset_scene_field,
@@ -115,6 +115,9 @@ pub(crate) use operations::{
 /// The ids of the operations that change nothing but the open scene and the selection, so that several
 /// of them can be one step of its history. Their entities have to be in that scene.
 ///
+/// They are unavailable while the panels of the inspector do not show the scene, which is when the
+/// [`InspectorSources`] have no [`InspectorSource::Local`].
+///
 /// See [`add_scene_edit_operation`](EditorSceneAppExt::add_scene_edit_operation).
 #[derive(Resource, Clone, Debug, Default)]
 pub struct SceneEditOperations(BTreeSet<&'static str>);
@@ -146,6 +149,13 @@ impl EditorSceneAppExt for App {
     }
 }
 
+/// Why the scene cannot be edited in the panels, if they show something else.
+pub(crate) fn hidden_scene_problem(world: &World) -> Option<String> {
+    let sources = world.get_resource::<InspectorSources>()?;
+    let is_shown = sources.sources.contains(&InspectorSource::Local);
+    (!is_shown).then(|| "The panels do not show the scene".to_string())
+}
+
 /// The entities of a scene that are selected again when its tab is.
 #[derive(Component)]
 struct LastSelected(Vec<Entity>);
@@ -162,7 +172,11 @@ impl Plugin for EditorScenePlugin {
         if !app.is_plugin_added::<EditorDocumentsPlugin>() {
             app.add_plugins(EditorDocumentsPlugin);
         }
-        app.insert_resource(InspectorTreeRoots {
+        app.add_operation_guard(|world, id| {
+            let edits = world.get_resource::<SceneEditOperations>()?;
+            edits.contains(id).then(|| hidden_scene_problem(world))?
+        })
+        .insert_resource(InspectorTreeRoots {
             roots: Vec::new(),
             label: NO_SCENE.into(),
         })
@@ -378,6 +392,10 @@ fn edit_field(edit: On<FieldEdit>, nodes: Query<(), With<SceneNode>>, mut comman
     }
     let edit = edit.event().clone();
     commands.queue(move |world: &mut World| {
+        if let Some(problem) = hidden_scene_problem(world) {
+            warn!("`{}` was not changed: {problem}", edit.component);
+            return;
+        }
         let others = edit.others.iter().map(|(entity, _)| *entity);
         let entities = edited_entities(world, edit.entity, others, &edit.component);
         let label = field_label(world, &edit, &entities);
@@ -419,6 +437,10 @@ fn edit_items(edit: On<ItemEdit>, nodes: Query<(), With<SceneNode>>, mut command
     }
     let edit = edit.event().clone();
     commands.queue(move |world: &mut World| {
+        if let Some(problem) = hidden_scene_problem(world) {
+            warn!("`{}` was not changed: {problem}", edit.component);
+            return;
+        }
         let action = match edit.change {
             ItemChange::Add | ItemChange::AddKey(_) => "Add to",
             ItemChange::Remove(_) => "Remove from",
@@ -461,6 +483,10 @@ fn change_field_mark(
     }
     let edit = edit.event().clone();
     commands.queue(move |world: &mut World| {
+        if let Some(problem) = hidden_scene_problem(world) {
+            warn!("`{}` was not changed: {problem}", edit.component);
+            return;
+        }
         let action = if edit.set { "Set" } else { "Reset" };
         let component = component_name(world, &edit.component);
         let others = edit.others.iter().copied();

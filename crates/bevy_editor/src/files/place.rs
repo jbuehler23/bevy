@@ -25,7 +25,7 @@ use super::{
 };
 use crate::{
     cancel_with, keep_view,
-    scene::{active_scene, reply_with, try_edit, NO_OPEN_SCENE},
+    scene::{active_scene, hidden_scene_problem, reply_with, try_edit, NO_OPEN_SCENE},
     snap_on_ground,
     viewport::{
         drag::ParentAxes,
@@ -164,7 +164,8 @@ fn type_problem(world: &World, path: &str, scene: Option<Entity>) -> Option<Stri
 
 /// Why the file at `path` cannot be placed in `scene`, or in a new scene if that is `None`.
 pub(super) fn placing_problem(world: &World, path: &str, scene: Option<Entity>) -> Option<String> {
-    type_problem(world, path, scene).or_else(|| {
+    let problem = hidden_scene_problem(world).or_else(|| type_problem(world, path, scene));
+    problem.or_else(|| {
         let (_, ty) = world.resource::<FileTypes>().of(path)?;
         include_problem(world, &ty.entity_text(path)?, scene)
     })
