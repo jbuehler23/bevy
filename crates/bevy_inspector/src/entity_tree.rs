@@ -601,23 +601,30 @@ pub(crate) fn reveal_in_tree(world: &mut World) {
     let Some(target) = world.resource::<TreeReveal>().0 else {
         return;
     };
-    let selected = world.resource::<InspectorSelection>().0
-        == Some(InspectableEntity::new(target, InspectorSource::Local));
+    let selection = world.resource::<InspectorSelection>().0.as_ref();
+    let source = selection.filter(|selected| selected.entity == target);
+    let source = source.map(|selected| selected.source);
     // An excluded entity never gets a row, so waiting for one would retry forever.
-    if !selected || world.get_entity(target).is_err() || is_excluded(world, target) {
+    let Some(source) = source.filter(|source| {
+        let inspected = crate::world_to_inspect(world, source);
+        inspected.get_entity(target).is_ok()
+            && (*source != InspectorSource::Local || !is_excluded(world, target))
+    }) else {
         world.resource_mut::<TreeReveal>().0 = None;
         return;
-    }
+    };
 
     let mut ancestors = Vec::new();
     let mut current = target;
-    while let Some(child_of) = world.get::<ChildOf>(current) {
+    let inspected = crate::world_to_inspect(world, &source);
+    while let Some(child_of) = inspected.get::<ChildOf>(current) {
         current = child_of.parent();
         ancestors.push(current);
     }
     ancestors.reverse();
     let root = ancestors.first().unwrap_or(&target);
     if let Some(only) = world.get_resource::<InspectorTreeRoots>()
+        && source == InspectorSource::Local
         && !only.roots.contains(root)
     {
         world.resource_mut::<TreeReveal>().0 = None;
@@ -629,7 +636,7 @@ pub(crate) fn reveal_in_tree(world: &mut World) {
         let index = world.resource::<TreeRowIndex>();
         let collapsed: Vec<(Entity, Entity)> = ancestors
             .iter()
-            .map_while(|ancestor| index.row(*ancestor, InspectorSource::Local))
+            .map_while(|ancestor| index.row(*ancestor, source))
             .filter(|row| {
                 world
                     .get_entity(*row)
@@ -655,10 +662,7 @@ pub(crate) fn reveal_in_tree(world: &mut World) {
         return;
     }
 
-    let Some(row) = world
-        .resource::<TreeRowIndex>()
-        .row(target, InspectorSource::Local)
-    else {
+    let Some(row) = world.resource::<TreeRowIndex>().row(target, source) else {
         return;
     };
     let header = child_with::<FeathersTreeItemHeader>(world, row).unwrap_or(row);
@@ -2356,6 +2360,8 @@ mod tests {
         let tree = app
             .world_mut()
             .spawn((InspectorTreeView, ChildOf(panel)))
+            .observe(tree_view_expand_self_update)
+            .observe(inspector_tree_expanded)
             .id();
         let local = app.world_mut().spawn(Name::new("Local")).id();
         let parent = Entity::from_raw_u32(40).unwrap();
@@ -2383,6 +2389,23 @@ mod tests {
         let label = row_label_entity(app.world(), row).unwrap();
         assert_eq!(app.world().get::<Text>(label).unwrap().0, "Remote");
         assert!(app.world().get::<TreeItem>(row).unwrap().expandable);
+        assert!(app
+            .world()
+            .resource::<TreeRowIndex>()
+            .row(child, remote)
+            .is_none());
+
+        app.insert_resource(InspectorTreeRoots::default());
+        app.world_mut().resource_mut::<InspectorSelection>().0 =
+            Some(InspectableEntity::new(child, remote));
+        app.world_mut().resource_mut::<TreeReveal>().0 = Some(child);
+        app.update();
+        assert!(app
+            .world()
+            .resource::<TreeRowIndex>()
+            .row(child, remote)
+            .is_some());
+        app.world_mut().remove_resource::<InspectorTreeRoots>();
 
         app.insert_resource(InspectorSources::local());
         app.update();
