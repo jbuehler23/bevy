@@ -3,7 +3,7 @@ use crate::{
     preview::include_of,
     resolve::{base_of, component_parts, Base, ComponentPart, Include},
     value::{child, unwritable_value_reason, UnwritableValue, ValueType},
-    DescribedPart, RefusedEdit, SceneNode, SceneTypes,
+    DescribedPart, RefusedEdit, SceneNode, ScenePart, SceneTypes,
 };
 use alloc::{
     string::{String, ToString},
@@ -11,7 +11,8 @@ use alloc::{
 };
 use bevy_asset::AssetServer;
 use bevy_bsn::types::{
-    BsnEntry, BsnFields, BsnNamedField, BsnType, BsnValue, Commented, Comments, Path, PathSegment,
+    Bsn, BsnEntry, BsnFields, BsnNamedField, BsnType, BsnValue, Commented, Comments, Path,
+    PathSegment,
 };
 use bevy_ecs::{prelude::*, reflect::AppTypeRegistry};
 use bevy_reflect::{
@@ -238,6 +239,33 @@ pub fn unwritable_field_reason(
 pub fn is_include_unknown(world: &World, entity: Entity) -> bool {
     node_of(world, entity)
         .is_ok_and(|(node, include)| matches!(base_of(&node, include.as_ref()), Base::Unknown))
+}
+
+/// The component that `entity` gets from the scene it includes, without what its own entries change.
+pub fn included_component(
+    world: &World,
+    entity: Entity,
+    component: &SceneComponent,
+) -> Option<ScenePart> {
+    let (node, include) = node_of(world, entity).ok()?;
+    let Base::Included(included) = base_of(&node, include.as_ref()) else {
+        return None;
+    };
+    let entries = included.iter();
+    let entries = entries.filter(|entry| is_entry_of(world, &entry.node, component));
+    let entries = entries.cloned().collect::<Vec<_>>();
+    let node = SceneNode(Bsn { entries }.into());
+    let found = find_part(world, &node, None, component)?;
+    (found.mistakes == 0).then(|| match found.part {
+        FoundPart::Own(mut part) => {
+            part.entries.clear();
+            ScenePart::Component(part)
+        }
+        FoundPart::Described(mut part) => {
+            part.entries.clear();
+            ScenePart::Described(part)
+        }
+    })
 }
 
 fn edit_part(

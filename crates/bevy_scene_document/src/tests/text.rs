@@ -200,3 +200,31 @@ fn entities_are_listed_in_the_order_they_are_written() {
     assert_eq!(names(&world, first), "BC");
     assert_eq!(names(&world, Entity::PLACEHOLDER), "");
 }
+
+#[test]
+fn a_component_from_an_included_scene_has_its_value() {
+    let files = [
+        ("base.bsn", ":\"deep.bsn\" Pair(5) Mood::Angry { level: 3 }"),
+        ("deep.bsn", "Pair(1, 2.0)"),
+    ];
+    let mut fixture = Fixture::leaving_out(&files);
+    let root = fixture.open(":\"base.bsn\" #A Pair(7) Children [ #B Pair(1) ]");
+    let pair = included_component(fixture.world(), root, &own::<Pair>());
+    let Some(ScenePart::Component(pair)) = pair else {
+        panic!("there is a pair");
+    };
+    assert_eq!(pair.value().downcast_ref(), Some(&Pair(5, 2.0)));
+    let mood = included_component(fixture.world(), root, &own::<Mood>());
+    let Some(ScenePart::Component(mood)) = mood else {
+        panic!("there is a mood");
+    };
+    let expected = Mood::Angry {
+        level: 3,
+        at: Spot::default(),
+    };
+    assert_eq!(mood.value().downcast_ref(), Some(&expected));
+    let world = fixture.world();
+    assert!(included_component(world, root, &own::<Stats>()).is_none());
+    let child = entities_in_list(world, root, 0)[0];
+    assert!(included_component(world, child, &own::<Pair>()).is_none());
+}
