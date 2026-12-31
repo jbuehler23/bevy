@@ -30,6 +30,8 @@ pub enum ExtensionError {
     NoSharedBevy,
     /// The shared Bevy library is not the one the editor was built with.
     OtherSharedBevy(Vec<Difference>),
+    /// Nothing tells which source the Bevy of the editor is from.
+    UnknownBevy,
     /// The package cannot be read.
     NoPackage {
         /// The package.
@@ -111,6 +113,12 @@ impl fmt::Display for ExtensionError {
                 )?;
                 list(f, differences)
             }
+            Self::UnknownBevy => write!(
+                f,
+                "This editor cannot load extensions, because nothing tells which source its Bevy is from. \
+                Build it with Bevy from its repository, from a folder with all of its source or from \
+                crates.io."
+            ),
             Self::NoPackage { file, error } => {
                 write!(f, "{} cannot be read: {error}", file.display())
             }

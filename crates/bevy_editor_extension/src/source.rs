@@ -18,11 +18,12 @@ pub struct Source {
     pub watched: Vec<PathBuf>,
 }
 
-/// Reads the source around `package`, the folder of a crate in Bevy's `crates` folder.
+/// Reads the source around `package`, the folder of a crate in Bevy's `crates` folder. It has neither a
+/// commit nor changes when nothing tells which source that is.
 pub fn read(package: &Path) -> Source {
-    if let Some(commit) = published_commit(package) {
+    if let Ok(info) = fs::read_to_string(package.join(".cargo_vcs_info.json")) {
         return Source {
-            commit: Some(commit),
+            commit: published_commit(&info),
             ..Source::default()
         };
     }
@@ -52,9 +53,12 @@ pub fn read(package: &Path) -> Source {
     }
 }
 
-/// The commit that `cargo publish` stores in the package.
-fn published_commit(package: &Path) -> Option<String> {
-    let info = fs::read_to_string(package.join(".cargo_vcs_info.json")).ok()?;
+/// The commit that `cargo publish` stores in the package, unless it had other changes.
+fn published_commit(info: &str) -> Option<String> {
+    let dense: String = info.split_whitespace().collect();
+    if dense.contains("\"dirty\":true") {
+        return None;
+    }
     let (_, rest) = info.split_once("\"sha1\"")?;
     rest.split('"').nth(1).map(str::to_owned)
 }

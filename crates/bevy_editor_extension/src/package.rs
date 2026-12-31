@@ -53,6 +53,9 @@ impl<'a> CheckedEditor<'a> {
         extensions: &'a EditorExtensions,
     ) -> Result<Self, ExtensionError> {
         let build = build.ok_or(ExtensionError::NoSharedBevy)?;
+        if cfg!(feature = "shared") && !build.has_source() {
+            return Err(ExtensionError::UnknownBevy);
+        }
         let features: Vec<_> = build.bevy_features.iter().map(String::as_str).collect();
         let differences = build.differences(&Build::new(&BUILD, &features));
         if !differences.is_empty() {

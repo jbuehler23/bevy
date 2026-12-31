@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 pub struct Build {
     /// The version of Bevy.
     pub bevy_version: String,
-    /// The commit of Bevy, or nothing when it is not known.
+    /// The commit of Bevy, or nothing when there is none.
     pub bevy_commit: String,
     /// A hash of the files of Bevy that differ from its commit, or nothing when there are none.
     pub bevy_changes: String,
@@ -62,6 +62,11 @@ impl fmt::Display for Difference {
 }
 
 impl Build {
+    /// Whether it says which source Bevy is from. Without that, two builds can differ and look the same.
+    pub fn has_source(&self) -> bool {
+        !self.bevy_commit.is_empty() || !self.bevy_changes.is_empty()
+    }
+
     /// Lists what `extension` has different from this build of the editor.
     pub fn differences(&self, extension: &Self) -> Vec<Difference> {
         let only_in = |one: &Self, other: &Self| {

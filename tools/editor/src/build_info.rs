@@ -55,6 +55,9 @@ struct Refusal<'a> {
 /// Writes the description as JSON. A program that cannot load extensions gives the reason as `error`.
 pub fn build_info(build: Option<Build>, sources: Option<Sources>) -> String {
     let text = match (&build, sources) {
+        (Some(build), _) if !build.has_source() => {
+            refusal(&ExtensionError::UnknownBevy.to_string())
+        }
         (Some(build), Some(sources)) => serde_json::to_string_pretty(&BuildInfo {
             format: FORMAT,
             bevy: source_of_bevy(sources.crates).unwrap_or("crates.io"),
@@ -101,13 +104,21 @@ mod tests {
         lock_file: "version = 4",
     };
 
+    fn known_build() -> Build {
+        Build {
+            bevy_commit: "0a1b".to_owned(),
+            bevy_changes: String::new(),
+            ..Build::new(&BUILD, &["png"])
+        }
+    }
+
     fn read(build: Option<Build>, sources: Option<Sources>) -> serde_json::Value {
         serde_json::from_str(&build_info(build, sources)).unwrap()
     }
 
     #[test]
     fn describes_an_editor_that_loads_extensions() {
-        let build = Build::new(&BUILD, &["png"]);
+        let build = known_build();
         let info = read(Some(build.clone()), Some(SOURCES));
         assert_eq!(info["build"], serde_json::to_value(&build).unwrap());
         assert_eq!(info["format"], FORMAT);
@@ -128,8 +139,18 @@ mod tests {
         let reason = info["error"].as_str().unwrap();
         assert!(reason.contains("shared Bevy library"), "{reason}");
         assert!(info.get("build").is_none());
-        let info = read(Some(Build::new(&BUILD, &[])), None);
-        assert!(info["error"].is_string());
+        let info = read(Some(known_build()), None);
+        let reason = info["error"].as_str().unwrap();
+        assert!(reason.contains("which crates"), "{reason}");
+    }
+
+    #[test]
+    fn an_editor_whose_bevy_is_not_known_gives_the_reason() {
+        let mut build = known_build();
+        build.bevy_commit.clear();
+        let info = read(Some(build), Some(SOURCES));
+        let reason = info["error"].as_str().unwrap();
+        assert!(reason.contains("which source its Bevy is from"), "{reason}");
     }
 
     #[test]

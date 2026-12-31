@@ -985,6 +985,42 @@ fn notices_changes_in_source_without_a_repository() {
 }
 
 #[test]
+fn a_build_without_a_commit_and_a_hash_has_no_source() {
+    let build = |commit: &str, changes: &str| Build {
+        bevy_commit: commit.to_owned(),
+        bevy_changes: changes.to_owned(),
+        ..editor()
+    };
+    assert!(build("0a1b", "").has_source());
+    assert!(build("", "4567").has_source());
+    assert!(!build("", "").has_source());
+}
+
+#[test]
+#[cfg(feature = "shared")]
+fn refuses_everything_when_the_source_of_bevy_is_not_known() {
+    let editor = Build {
+        bevy_commit: String::new(),
+        bevy_changes: String::new(),
+        ..editor()
+    };
+    let error = refused_by(&package(&metadata()), Some(editor)).error;
+    assert_eq!(error, ExtensionError::UnknownBevy);
+}
+
+#[test]
+fn nothing_is_known_about_other_source() {
+    let folder = TestFolder::new();
+    let unknown = source::Source::default();
+    assert_eq!(source::read(&folder.0), unknown);
+    for state in ["\"dirty\": true", "\"dirty\":true"] {
+        let info = format!("{{\"git\": {{\"sha1\": \"0a1b\", {state}}}}}");
+        folder.write(".cargo_vcs_info.json", info);
+        assert_eq!(source::read(&folder.0), unknown);
+    }
+}
+
+#[test]
 fn reads_the_commit_of_a_published_package() {
     let folder = TestFolder::new();
     folder.write(
