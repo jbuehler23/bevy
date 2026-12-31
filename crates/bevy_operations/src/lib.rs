@@ -126,8 +126,8 @@ pub mod prelude {
         },
         registry::{OperationInfo, Operations},
         run::{
-            OperationRan, OperationRegistration, OperationsAppExt, OperationsCommandsExt,
-            OperationsWorldExt,
+            OperationGuard, OperationRan, OperationRegistration, OperationsAppExt,
+            OperationsCommandsExt, OperationsWorldExt,
         },
         OperationsPlugin,
     };

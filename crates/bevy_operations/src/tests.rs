@@ -1128,6 +1128,43 @@ fn reason_is_given_only_while_unavailable_and_receives_the_arguments() {
 }
 
 #[test]
+fn a_guard_makes_operations_unavailable_before_their_own_condition() {
+    #[derive(Resource)]
+    struct Closed;
+
+    let mut app = reason_app();
+    app.add_operation_guard(|world, id| {
+        let is_closed = world.contains_resource::<Closed>() && id == UpToWithReason::ID;
+        is_closed.then(|| "It is closed".into())
+    });
+    let world = app.world_mut();
+    let args = |limit: i64| OperationArgs::new().with("limit", limit);
+    let is_available = |world: &mut World, limit| {
+        world
+            .is_operation_available_with(UpToWithReason::ID, args(limit))
+            .unwrap()
+    };
+    assert!(is_available(world, 7));
+
+    world.insert_resource(Closed);
+    assert!(!is_available(world, 7));
+    assert!(matches!(
+        world.run_operation_with::<UpToWithReason>(args(7)),
+        Err(OperationError::Unavailable(_))
+    ));
+    for limit in [3, 7] {
+        let reason = world.operation_unavailable_reason(UpToWithReason::ID, args(limit));
+        assert_eq!(reason.unwrap().as_deref(), Some("It is closed"));
+    }
+    assert!(world.is_operation_available(Decline::ID).unwrap());
+
+    world.replace_operation::<UpToWithReason>();
+    assert!(!is_available(world, 7));
+    world.remove_resource::<Closed>();
+    assert!(is_available(world, 7));
+}
+
+#[test]
 fn operation_without_a_reason_gives_none_while_unavailable() {
     let mut app = test_app();
     app.insert_resource(Enabled(false));

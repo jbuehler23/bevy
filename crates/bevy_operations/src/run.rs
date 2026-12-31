@@ -1,11 +1,12 @@
 //! Registering operations on an [`App`] or [`World`], and running them from a [`World`] or from
 //! [`Commands`].
 
-use alloc::{borrow::Cow, string::String};
+use alloc::{borrow::Cow, string::String, vec::Vec};
 
 use bevy_app::App;
 use bevy_ecs::{
     event::Event,
+    resource::Resource,
     system::{
         BoxedSystem, Commands, IntoSystem, ReadOnlySystem, RegisteredSystemError, SystemId,
         SystemParamValidationError,
@@ -63,7 +64,8 @@ pub enum OperationError {
         /// What is wrong with it.
         problem: ArgumentProblem,
     },
-    /// The operation's [`run_if`](Operation::run_if) condition returned false or was skipped.
+    /// The operation's [`run_if`](Operation::run_if) condition returned false or was skipped, or an
+    /// [`OperationGuard`] gave a reason.
     #[error("operation `{0}` is not available")]
     Unavailable(Cow<'static, str>),
     /// The operation was run directly from its own run system. Bevy cannot run a registered
@@ -183,6 +185,14 @@ impl OperationRegistration {
     }
 }
 
+/// Says why the operation with an id is not available, before its own condition is asked.
+///
+/// See [`add_operation_guard`](OperationsAppExt::add_operation_guard).
+pub type OperationGuard = fn(&World, &str) -> Option<String>;
+
+#[derive(Resource, Default)]
+struct OperationGuards(Vec<OperationGuard>);
+
 /// Registers operations on an [`App`]. Works before or after
 /// [`OperationsPlugin`](crate::OperationsPlugin) is added.
 ///
@@ -211,6 +221,10 @@ pub trait OperationsAppExt {
     /// Registers the operation described by `registration`, replacing the operation registered
     /// under its id, if any.
     fn replace_operation_with(&mut self, registration: OperationRegistration) -> &mut Self;
+
+    /// Adds a condition for all operations, including those that are registered or replaced later.
+    /// An operation is unavailable while a guard returns a reason.
+    fn add_operation_guard(&mut self, guard: OperationGuard) -> &mut Self;
 }
 
 impl OperationsAppExt for App {
@@ -234,6 +248,13 @@ impl OperationsAppExt for App {
 
     fn replace_operation_with(&mut self, registration: OperationRegistration) -> &mut Self {
         self.world_mut().replace_operation_with(registration);
+        self
+    }
+
+    fn add_operation_guard(&mut self, guard: OperationGuard) -> &mut Self {
+        let world = self.world_mut();
+        let mut guards = world.get_resource_or_init::<OperationGuards>();
+        guards.0.push(guard);
         self
     }
 }
@@ -585,13 +606,22 @@ pub(crate) fn reason_with_checked(
     ask_reason(world, || Cow::Owned(id.into()), reason, args)
 }
 
-/// Runs the `run_if` condition, if any. A skipped condition counts as unavailable.
+fn guard_reason(world: &World, id: &dyn Fn() -> Cow<'static, str>) -> Option<String> {
+    let guards = world.get_resource::<OperationGuards>()?;
+    let id = id();
+    guards.0.iter().find_map(|guard| guard(world, &id))
+}
+
+/// Asks the guards and runs the `run_if` condition, if any. A skipped condition counts as unavailable.
 fn check_available(
     world: &mut World,
-    id: impl FnOnce() -> Cow<'static, str>,
+    id: impl Fn() -> Cow<'static, str>,
     available: Option<SystemId<OperationInput, bool>>,
     args: &OperationArgs,
 ) -> Result<bool, OperationError> {
+    if guard_reason(world, &id).is_some() {
+        return Ok(false);
+    }
     let Some(available) = available else {
         return Ok(true);
     };
@@ -603,13 +633,16 @@ fn check_available(
     }
 }
 
-/// Runs the reason system, if any. A skipped system gives no reason.
+/// Asks the guards and runs the reason system, if any. A skipped system gives no reason.
 fn ask_reason(
     world: &mut World,
-    id: impl FnOnce() -> Cow<'static, str>,
+    id: impl Fn() -> Cow<'static, str>,
     reason: Option<SystemId<OperationInput, Option<String>>>,
     args: &OperationArgs,
 ) -> Result<Option<String>, OperationError> {
+    if let Some(reason) = guard_reason(world, &id) {
+        return Ok(Some(reason));
+    }
     let Some(reason) = reason else {
         return Ok(None);
     };
