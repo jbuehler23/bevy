@@ -1,6 +1,9 @@
 use bevy_clipboard::Clipboard;
 use bevy_input::keyboard::Key;
-use bevy_operations::args::OperationArgs;
+use bevy_operations::{
+    args::OperationArgs,
+    operation::OperationOutcome,
+};
 use bevy_scene_document::{mark_scene_saved, SceneHistory};
 
 use super::{
@@ -36,6 +39,23 @@ fn save_in_memory(app: &mut App, room: Entity) {
 fn hold(app: &mut App, entities: &[Entity], x: f32) {
     select_all(app, entities);
     hold_handles(app, TransformGizmoAxis::X, |at| at.translation.x += x);
+}
+
+fn press_escape(app: &mut App) {
+    let world = app.world_mut();
+    let window = world
+        .query_filtered::<Entity, With<bevy_window::PrimaryWindow>>()
+        .single(world)
+        .unwrap();
+    world.write_message(KeyboardInput {
+        key_code: KeyCode::Escape,
+        logical_key: Key::Escape,
+        state: ButtonState::Pressed,
+        text: None,
+        repeat: false,
+        window,
+        timestamp: core::time::Duration::ZERO,
+    });
 }
 
 #[test]
@@ -102,6 +122,47 @@ fn an_operation_during_a_drag_sees_every_entity_where_it_is() {
     let mut clipboard = app.world_mut().resource_mut::<Clipboard>();
     let copied = clipboard.fetch_text().poll_result().unwrap().unwrap();
     assert!(copied.contains("x: 1.5") && copied.contains("x: 6.5"));
+}
+
+#[test]
+fn escape_brings_everything_back_after_other_steps_during_the_drag() {
+    let (mut app, room) = room_app();
+    save_in_memory(&mut app, room);
+    let [a, c] = named(&app, room, ["A", "C"]);
+    let places = |app: &App| text(app, room).replace(" { translation: Vec3 { x: 0.0 } }", "");
+    let drag = |app: &mut App, x: f32| {
+        hold_handles(app, TransformGizmoAxis::X, |at| at.translation.x += x);
+    };
+    for selected in [vec![c], vec![a, c]] {
+        for is_moved_again in [false, true] {
+            hold(&mut app, &selected, 1.0);
+            let saved = app.world_mut().run_operation::<SaveDocument>();
+            assert_eq!(saved.unwrap(), OperationOutcome::Finished);
+            assert!(text(&app, room).contains("x: 6.0"));
+            if is_moved_again {
+                drag(&mut app, 2.0);
+            }
+            press_escape(&mut app);
+            drag(&mut app, 3.0);
+            release_handles(&mut app);
+            assert_eq!(places(&app), ROOM);
+            undo(&mut app);
+            assert!(text(&app, room).contains("x: 6.0"));
+            undo(&mut app);
+            assert_eq!(text(&app, room), ROOM);
+        }
+    }
+
+    hold(&mut app, &[a, c], 1.0);
+    let rename = SceneEdit::new("Rename");
+    edit_scene(app.world_mut(), room, rename, |world| {
+        rename_scene_entity(world, c, "D").map_err(|error| error.to_string())
+    })
+    .unwrap();
+    press_escape(&mut app);
+    drag(&mut app, 3.0);
+    release_handles(&mut app);
+    assert_eq!(places(&app), ROOM.replace("#C", "#D"));
 }
 
 #[test]
@@ -244,20 +305,7 @@ fn a_drag_ended_by_escape_leaves_no_step_and_the_next_one_does() {
     select_all(&mut app, &[a, c]);
     drag(&mut app, 1.0);
     assert_eq!(steps(&app, room), ["Move 2 Entities"]);
-    let world = app.world_mut();
-    let window = world
-        .query_filtered::<Entity, With<bevy_window::PrimaryWindow>>()
-        .single(world)
-        .unwrap();
-    world.write_message(KeyboardInput {
-        key_code: KeyCode::Escape,
-        logical_key: Key::Escape,
-        state: ButtonState::Pressed,
-        text: None,
-        repeat: false,
-        window,
-        timestamp: core::time::Duration::ZERO,
-    });
+    press_escape(&mut app);
     drag(&mut app, 2.0);
     assert_eq!(text(&app, room), ROOM);
     assert!(steps(&app, room).is_empty());

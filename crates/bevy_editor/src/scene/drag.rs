@@ -18,7 +18,10 @@ use bevy_scene_document::{
 };
 use bevy_transform::components::Transform;
 
-use super::operations::{label_of, label_of_all};
+use super::{
+    fields::component_in_scene,
+    operations::{label_of, label_of_all},
+};
 use crate::HandleDrag;
 
 const GESTURE: &str = "handles";
@@ -118,7 +121,7 @@ pub(super) fn finish_drag(world: &mut World) {
     }
 }
 
-/// Takes back what the drag wrote, and its step.
+/// Takes back what the drag wrote, and its step. What is part of an earlier step gets its start again.
 fn cancel_drag(world: &mut World) {
     let Some(mut dragged) = world.resource_mut::<WrittenDrag>().0.take() else {
         return;
@@ -126,12 +129,12 @@ fn cancel_drag(world: &mut World) {
     let Some(root) = dragged.root else {
         return;
     };
-    if !restore_scene_gesture(world, root, GESTURE) {
-        for node in &mut dragged.entities {
-            node.now = node.start;
-        }
-        write_nodes(world, &mut dragged, true);
+    restore_scene_gesture(world, root, GESTURE);
+    for node in &mut dragged.entities {
+        node.now = node.start;
+        node.written = component_in_scene(world, node.entity).unwrap_or(node.start);
     }
+    write_nodes(world, &mut dragged, true);
     end_scene_gesture(world, root);
 }
 

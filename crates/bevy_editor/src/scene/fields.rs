@@ -4,6 +4,8 @@
 //! of the scene, on top of the default of its type. The type is one of the app, or one that
 //! [`SceneTypes`] describes.
 
+use core::any::TypeId;
+
 use alloc::{
     collections::BTreeMap,
     format,
@@ -13,6 +15,7 @@ use alloc::{
 
 use bevy_asset::AssetServer;
 use bevy_ecs::{
+    component::Component,
     entity::Entity,
     name::Name,
     reflect::{AppTypeRegistry, ReflectComponent},
@@ -298,6 +301,12 @@ fn value_of(part: &ScenePart) -> Option<&dyn PartialReflect> {
         ScenePart::Described(part) => Some(part.value()),
         _ => None,
     }
+}
+
+/// The component `C` that `entity` has in the scene.
+pub(super) fn component_in_scene<C: Component + Clone>(world: &World, entity: Entity) -> Option<C> {
+    let part = part_of(world, entity, &SceneComponent::Own(TypeId::of::<C>()))?;
+    value_of(&part)?.try_downcast_ref::<C>().cloned()
 }
 
 /// Whether the field at `path` of a component is known to have `value`.
