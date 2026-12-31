@@ -257,23 +257,29 @@ fn extensions_dialog(
         None => {
             let none = extensions.arguments.none;
             let off = none.then(|| "This editor was started without extensions.".to_owned());
-            let restart = "Restart the editor for the changes to take effect.".to_owned();
             let is_untrusted = !extensions.is_project_trusted;
             let untrusted =
                 "The extensions of the project are off, because you did not say that you trust \
                 the project.";
-            let is_empty = extensions.list.is_empty() && extensions.problem.is_none();
-            [
-                extensions.message.clone(),
-                extensions.problem.clone(),
+            let problems: Vec<_> = extensions.problems().map(ToOwned::to_owned).collect();
+            let restart = extensions
+                .needs_restart()
+                .then(|| match problems.is_empty() {
+                    true => "Restart the editor for the changes to take effect.".to_owned(),
+                    false => "Restart the editor when that is solved.".to_owned(),
+                });
+            let is_empty = extensions.list.is_empty() && problems.is_empty();
+            let others = [
                 off,
                 is_untrusted.then(|| untrusted.to_owned()),
-                extensions.needs_restart().then_some(restart),
+                restart,
                 is_empty.then(|| empty.to_owned()),
-            ]
-            .into_iter()
-            .flatten()
-            .collect()
+            ];
+            let message = extensions.message.clone().into_iter();
+            message
+                .chain(problems)
+                .chain(others.into_iter().flatten())
+                .collect()
         }
     };
     let notes: Vec<_> = notes.iter().map(|note| label(plain(note, 600))).collect();

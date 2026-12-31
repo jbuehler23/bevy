@@ -61,6 +61,8 @@ pub struct ProjectExtensions {
     pub unavailable: Option<String>,
     /// Why the list is not complete.
     pub problem: Option<String>,
+    /// Why no extension of the project was loaded at the start.
+    start_problem: Option<String>,
     project: Project,
     is_project_trusted: bool,
     store: Option<ExtensionStore>,
@@ -114,6 +116,7 @@ impl StartPlan {
             list: Vec::new(),
             unavailable,
             problem: None,
+            start_problem: None,
             project: project.clone(),
             is_project_trusted,
             store: store.ok(),
@@ -149,7 +152,7 @@ impl ProjectExtensions {
         let start = match start {
             Ok(start) => start,
             Err(error) => {
-                self.problem = Some(format!(
+                self.start_problem = Some(format!(
                     "The extensions of the project are off, because the editor cannot note which one it \
                      loads: {error}"
                 ));
@@ -285,14 +288,21 @@ impl ProjectExtensions {
         (!texts.is_empty()).then(|| texts.join(" "))
     }
 
+    /// What is wrong with all extensions together.
+    fn problems(&self) -> impl Iterator<Item = &str> {
+        let start_problem = self.start_problem.iter();
+        let start_problem = start_problem.filter(|_| !self.wanted().is_empty());
+        start_problem.chain(&self.problem).map(String::as_str)
+    }
+
     /// What is wrong with the extensions of the project, with their names.
     fn troubles(&self) -> Vec<(Option<&str>, String)> {
-        let problem = self.problem.iter().map(|problem| (None, problem.clone()));
+        let problems = self.problems().map(|problem| (None, problem.to_owned()));
         let troubles = self.list.iter().filter_map(|listed| {
             let trouble = self.trouble(listed)?;
             Some((Some(listed.name.as_str()), trouble))
         });
-        problem.chain(troubles).collect()
+        problems.chain(troubles).collect()
     }
 
     /// Says in one or two sentences what state the extension is in.
@@ -321,6 +331,9 @@ impl ProjectExtensions {
                 "It is off, because you did not say that you trust the project.".to_owned()
             }
             _ if is_started => "It is loaded.".to_owned(),
+            _ if self.start_problem.is_some() => {
+                "It is off, because the editor could not note that it starts.".to_owned()
+            }
             _ => "It starts with the next start.".to_owned(),
         }
     }
@@ -523,10 +536,12 @@ pub fn describe_extensions(
             "status": extensions.status(listed, &loaded),
         })
     });
+    let problems: Vec<_> = extensions.problems().collect();
+    let problem = (!problems.is_empty()).then(|| problems.join(" "));
     Ok(json!({
         "extensions": list.collect::<Vec<_>>(),
         "unavailable": extensions.unavailable,
-        "problem": extensions.problem,
+        "problem": problem,
         "off": extensions.arguments.none,
         "needs_restart": extensions.needs_restart(),
     }))

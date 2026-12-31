@@ -527,6 +527,36 @@ fn the_end_of_an_editor_is_told_even_after_starts_that_do_not_show_it() {
 }
 
 #[test]
+#[cfg(unix)]
+fn a_start_that_cannot_be_noted_is_told_for_the_whole_run() {
+    use std::os::unix::fs::PermissionsExt;
+    let user = TestUser::with_listed("1.0.0");
+    user.trust("1.0.0");
+    drop(user.store().start().unwrap());
+    let starts = user.store().packages().join("starts");
+    let set_mode = |mode| fs::set_permissions(&starts, fs::Permissions::from_mode(mode)).unwrap();
+    set_mode(0o500);
+    if fs::write(starts.join("test"), "").is_ok() {
+        return;
+    }
+    let mut app = user.app();
+    show(&mut app);
+    let (text, details) = notice(extensions(&app)).unwrap();
+    assert_eq!(text, "Check extensions");
+    assert!(details.contains("cannot note which one"), "{details}");
+    let shown = texts(&mut app);
+    for text in [
+        "cannot note which one it loads",
+        "It is off, because the editor could not note that it starts.",
+        "Restart the editor when that is solved.",
+    ] {
+        assert!(shown.contains(text), "{shown}");
+    }
+    assert!(!shown.contains("It starts with the next start"), "{shown}");
+    set_mode(0o700);
+}
+
+#[test]
 fn a_restart_ends_the_app_and_loads_extensions_again() {
     let _guard = OPENS_PROJECT.lock().unwrap_or_else(PoisonError::into_inner);
     let user = TestUser::with_listed("1.0.0");
