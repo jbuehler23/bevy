@@ -2,6 +2,16 @@
 
 use std::process::ExitCode;
 
+use editor::Sources;
+
 fn main() -> ExitCode {
-    editor::run()
+    editor::run(Some(Sources {
+        profile: env!("EDITOR_PROFILE"),
+        platform: env!("EDITOR_PLATFORM"),
+        environment: include_str!(concat!(env!("OUT_DIR"), "/environment")),
+        configuration: include_str!(concat!(env!("OUT_DIR"), "/configuration")),
+        crates: include_str!(concat!(env!("OUT_DIR"), "/crates")),
+        manifest: include_str!("../Cargo.toml"),
+        lock_file: include_str!("../Cargo.lock"),
+    }))
 }

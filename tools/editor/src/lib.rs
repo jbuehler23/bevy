@@ -26,12 +26,15 @@
 //! package like it has to name the same repository and the same branch, tag or commit as the extensions.
 //! `cargo install --git` does not fit either.
 //!
-//! To run without Cargo, the program needs `libbevy_dylib` from the target folder and `libstd`
+//! `bevy-editor --build-info` describes the source, the settings and the crates of the program as JSON.
+//!
+//! To run on another computer, the program needs `libbevy_dylib` from the target folder and `libstd`
 //! from `rustc --print target-libdir` in its own folder.
 
 extern crate alloc;
 
 mod arguments;
+mod build_info;
 mod extensions;
 mod open;
 mod play;
@@ -44,6 +47,16 @@ mod types;
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[path = "../shared/build.rs"]
+#[expect(
+    dead_code,
+    clippy::print_stdout,
+    clippy::std_instead_of_alloc,
+    reason = "It is a build script, and only parts of it are tested."
+)]
+mod shared_build;
 
 use bevy::{
     asset::UnapprovedPathMode,
@@ -66,6 +79,7 @@ use std::{
 };
 
 use arguments::Arguments;
+pub use build_info::Sources;
 use extensions::ExtensionsPlugin;
 use open::{take_next_project, OpenProjectPlugin};
 use play::PlayPlugin;
@@ -78,10 +92,10 @@ use types::ProjectTypesPlugin;
 
 const SETTINGS: &str = "org.bevy.editor";
 
-/// Runs the editor with the arguments of the program.
+/// Runs the editor with the arguments of the program. `sources` describes an editor that loads extensions.
 #[expect(clippy::print_stdout, reason = "This is the program's answer.")]
 #[expect(clippy::print_stderr, reason = "There is no log before the app runs.")]
-pub fn run() -> ExitCode {
+pub fn run(sources: Option<Sources>) -> ExitCode {
     let (folder, extensions) = match Arguments::parse(env::args_os().skip(1)) {
         Some(Arguments::Edit { folder, extensions }) => (folder, extensions),
         Some(Arguments::MakeExtension { library, folder }) => {
@@ -95,6 +109,10 @@ pub fn run() -> ExitCode {
                     ExitCode::FAILURE
                 }
             };
+        }
+        Some(Arguments::BuildInfo) => {
+            println!("{}", build_info::build_info(bevy::editor_build!(), sources));
+            return ExitCode::SUCCESS;
         }
         Some(Arguments::Help) => {
             println!("{}", Arguments::USAGE);

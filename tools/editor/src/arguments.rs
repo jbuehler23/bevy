@@ -22,6 +22,8 @@ pub enum Arguments {
         /// The folder to write.
         folder: PathBuf,
     },
+    /// Describe what the program is built from.
+    BuildInfo,
     /// Show how the program is used.
     Help,
 }
@@ -31,7 +33,8 @@ const EXTENSION: &str = "--extension";
 impl Arguments {
     /// How the program is used.
     pub const USAGE: &str = "usage: bevy-editor [--extension <folder>]... [folder]
-       bevy-editor --make-extension <library> <folder>";
+       bevy-editor --make-extension <library> <folder>
+       bevy-editor --build-info";
 
     /// Reads the arguments after the name of the program, or returns `None` when they are wrong.
     pub fn parse(arguments: impl IntoIterator<Item = OsString>) -> Option<Self> {
@@ -41,6 +44,7 @@ impl Arguments {
         while let Some(argument) = arguments.next() {
             match argument.to_str() {
                 Some("--help" | "-h") => return Some(Self::Help),
+                Some("--build-info") => return Some(Self::BuildInfo),
                 Some("--make-extension") if project.is_none() && extensions.is_empty() => {
                     let library = arguments.next()?.into();
                     let folder = arguments.next()?.into();
@@ -136,5 +140,6 @@ mod tests {
             assert_eq!(parse(arguments), None);
         }
         assert_eq!(parse(&["-h"]), Some(Arguments::Help));
+        assert_eq!(parse(&["--build-info"]), Some(Arguments::BuildInfo));
     }
 }
