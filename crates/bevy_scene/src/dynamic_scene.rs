@@ -1,6 +1,6 @@
 use crate::{
     CachedSceneAsset, DynamicSceneError, DynamicSceneErrorKind, ResolveContext, ResolveSceneError,
-    ResolvedScene, Scene, SceneDependencies,
+    ResolvedScene, Scene, SceneDependencies, SceneOrigin,
 };
 use bevy_bsn::types::Location;
 use bevy_ecs::{
@@ -40,6 +40,8 @@ pub enum DynamicSceneEntry {
     Patch(DynamicPatch),
     /// Adds related entities, such as children.
     Related(DynamicRelatedScenes),
+    /// Sets the [`SceneOrigin`] of the entity.
+    Origin(SceneOrigin),
 }
 
 impl Scene for DynamicScene {
@@ -75,6 +77,10 @@ impl Scene for DynamicSceneEntry {
             Self::CachedScene(cached) => cached.resolve(context, scene),
             Self::Patch(patch) => patch.resolve(context, scene),
             Self::Related(related) => related.resolve(context, scene),
+            Self::Origin(origin) => {
+                *scene.get_or_insert_template::<SceneOrigin>() = origin;
+                Ok(())
+            }
         }
     }
 
@@ -82,7 +88,7 @@ impl Scene for DynamicSceneEntry {
         match self {
             Self::CachedScene(cached) => cached.register_dependencies(dependencies),
             Self::Related(related) => related.register_dependencies(dependencies),
-            Self::Name(_) | Self::Patch(_) => {}
+            Self::Name(_) | Self::Patch(_) | Self::Origin(_) => {}
         }
     }
 }

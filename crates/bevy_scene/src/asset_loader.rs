@@ -1,4 +1,6 @@
-use crate::{BsnConverter, DynamicSceneError, ScenePatch};
+use crate::{
+    scene_origin::record_origins, BsnConverter, DynamicSceneError, RecordSceneOrigins, ScenePatch,
+};
 use alloc::sync::Arc;
 use bevy_asset::{io::Reader, AssetLoader, LoadContext};
 use bevy_bsn::{
@@ -38,6 +40,7 @@ pub enum UnresolvedEntries {
 pub struct BsnLoader {
     type_registry: AppTypeRegistry,
     unresolved_entries: UnresolvedEntries,
+    records_origins: bool,
 }
 
 impl FromWorld for BsnLoader {
@@ -48,6 +51,7 @@ impl FromWorld for BsnLoader {
                 .get_resource::<UnresolvedEntries>()
                 .copied()
                 .unwrap_or_default(),
+            records_origins: world.contains_resource::<RecordSceneOrigins>(),
         }
     }
 }
@@ -86,16 +90,21 @@ impl AssetLoader for BsnLoader {
         let root = ParseStream::from(Span::from(text)).parse::<BsnRoot>()?;
         let type_registry = self.type_registry.read();
         let mut asset_server = load_context.asset_server();
-        let scene = BsnConverter::new(&type_registry, &mut asset_server).convert_scene_with(
+        let mut is_whole = true;
+        let mut scene = BsnConverter::new(&type_registry, &mut asset_server).convert_scene_with(
             &root.0,
             &mut |_, error| match self.unresolved_entries {
                 UnresolvedEntries::Fail => Err(error),
                 UnresolvedEntries::LeaveOut => {
                     warn!("Left out an entry of '{}': {error}", load_context.path());
+                    is_whole = false;
                     Ok(())
                 }
             },
         )?;
+        if self.records_origins && is_whole {
+            record_origins(&mut scene, &load_context.path().to_string(), &bytes);
+        }
         let mut patch = ScenePatch::load_with(load_context, scene);
         if self.unresolved_entries == UnresolvedEntries::LeaveOut {
             patch.bsn = Some(Arc::new(root));
@@ -111,8 +120,8 @@ impl AssetLoader for BsnLoader {
 #[cfg(test)]
 mod tests {
     use crate::{
-        self as bevy_scene, bsn, CachedSceneAsset, Scene, ScenePatch, ScenePatchInstance,
-        ScenePlugin, UnresolvedEntries, WorldSceneExt,
+        self as bevy_scene, bsn, hash_scene_text, CachedSceneAsset, RecordSceneOrigins, Scene,
+        SceneOrigin, ScenePatch, ScenePatchInstance, ScenePlugin, UnresolvedEntries, WorldSceneExt,
     };
     use bevy_app::{App, TaskPoolPlugin};
     use bevy_asset::{
@@ -254,7 +263,14 @@ mod tests {
     }
 
     fn test_app_with(files: &[(&str, &str)], unresolved_entries: UnresolvedEntries) -> (App, Dir) {
-        let mut app = App::new();
+        test_app_from(App::new(), files, unresolved_entries)
+    }
+
+    fn test_app_from(
+        mut app: App,
+        files: &[(&str, &str)],
+        unresolved_entries: UnresolvedEntries,
+    ) -> (App, Dir) {
         app.insert_resource(unresolved_entries);
         let dir = Dir::default();
         for (path, text) in files {
@@ -339,6 +355,68 @@ mod tests {
         let patches = app.world().resource::<Assets<ScenePatch>>();
         let bsn = patches.get(&handle).unwrap().bsn.as_ref().unwrap();
         assert_eq!(bsn.0.entries.len(), 3);
+    }
+
+    fn recording_app(files: &[(&str, &str)], unresolved_entries: UnresolvedEntries) -> App {
+        let mut app = App::new();
+        app.insert_resource(RecordSceneOrigins);
+        test_app_from(app, files, unresolved_entries).0
+    }
+
+    fn origins(app: &mut App) -> Vec<(u32, String, u32)> {
+        let world = app.world_mut();
+        let mut origins = world
+            .query::<(&Pair, &SceneOrigin)>()
+            .iter(world)
+            .map(|(pair, origin)| (pair.0, origin.scene.clone(), origin.index))
+            .collect::<Vec<_>>();
+        origins.sort();
+        origins
+    }
+
+    #[test]
+    fn entities_know_their_place_in_the_file() {
+        let room = r#"Pair(0) Children [ #Same Pair(1) Children [ Pair(2) ] -- #Same Pair(3) ] LikedBy [ Pair(4) -- :"lamp.bsn" Pair(5) Children [ Pair(6) ] ]"#;
+        let lamp = "Pair(50) Children [ Pair(51) ]";
+        let files = [("room.bsn", room), ("lamp.bsn", lamp)];
+        let mut app = recording_app(&files, UnresolvedEntries::Fail);
+        let root = spawn(&mut app, CachedSceneAsset::from("room.bsn"));
+        let expected = [
+            (0, "room.bsn", 0),
+            (1, "room.bsn", 1),
+            (2, "room.bsn", 2),
+            (3, "room.bsn", 3),
+            (4, "room.bsn", 4),
+            (5, "room.bsn", 5),
+            (6, "room.bsn", 6),
+            (51, "lamp.bsn", 1),
+        ];
+        assert_eq!(
+            origins(&mut app),
+            expected.map(|(pair, scene, index)| (pair, scene.to_string(), index))
+        );
+        let origin = app.world().get::<SceneOrigin>(root).unwrap().clone();
+        assert_eq!(origin.text, hash_scene_text(room.as_bytes()));
+
+        let clone = app.world_mut().entity_mut(root).clone_and_spawn();
+        assert!(app.world().get::<Pair>(clone).is_some());
+        assert!(app.world().get::<SceneOrigin>(clone).is_none());
+    }
+
+    #[test]
+    fn scenes_with_left_out_entries_have_no_origins() {
+        let files = [("room.bsn", "Pair(0) Gone [ Pair(1) ] Children [ Pair(2) ]")];
+        let mut app = recording_app(&files, UnresolvedEntries::LeaveOut);
+        let root = spawn(&mut app, CachedSceneAsset::from("room.bsn"));
+        assert!(app.world().get::<Pair>(root).is_some());
+        assert!(origins(&mut app).is_empty());
+    }
+
+    #[test]
+    fn origins_are_recorded_only_on_request() {
+        let (app, root) = spawn_text("Pair(0)");
+        assert!(app.world().get::<Pair>(root).is_some());
+        assert!(app.world().get::<SceneOrigin>(root).is_none());
     }
 
     #[test]

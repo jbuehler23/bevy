@@ -976,6 +976,7 @@ mod resolved_scene;
 mod scene;
 mod scene_component;
 mod scene_list;
+mod scene_origin;
 mod scene_patch;
 mod spawn;
 mod spawn_system;
@@ -988,6 +989,7 @@ pub use resolved_scene::*;
 pub use scene::*;
 pub use scene_component::*;
 pub use scene_list::*;
+pub use scene_origin::*;
 pub use scene_patch::*;
 pub use spawn::*;
 pub use spawn_system::*;
@@ -1014,6 +1016,7 @@ impl Plugin for ScenePlugin {
             .init_asset::<SceneListPatch>()
             .init_asset_loader::<BsnLoader>()
             .register_type::<HashedStr>()
+            .register_type::<SceneOrigin>()
             .register_into_type_conversion::<String, HashedStr>()
             .add_systems(
                 SpawnScene,

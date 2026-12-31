@@ -1,4 +1,7 @@
-use crate::{CachedSceneAsset, QueuedScenes, ScenePatch, WorldSceneExt};
+use crate::{
+    CachedSceneAsset, QueuedScenes, RecordSceneOrigins, ScenePatch, WorldSceneExt,
+    RECORD_SCENE_ORIGINS_VAR,
+};
 use alloc::string::String;
 use bevy_app::{App, Last, Plugin};
 use bevy_asset::{
@@ -24,8 +27,9 @@ pub const LAUNCH_SCENE_VAR: &str = "BEVY_LAUNCH_SCENE";
 /// asset before the default asset source. An app that processes its assets while it runs does not use it.
 pub const ASSET_OVERLAY_VAR: &str = "BEVY_ASSET_OVERLAY";
 
-/// Starts an app with the scene in [`LAUNCH_SCENE_VAR`] and the files in [`ASSET_OVERLAY_VAR`]. Without
-/// these variables the plugin does nothing.
+/// Starts an app with the scene in [`LAUNCH_SCENE_VAR`] and the files in [`ASSET_OVERLAY_VAR`], and records
+/// where entities come from if [`RECORD_SCENE_ORIGINS_VAR`] is set. Without these variables the plugin does
+/// nothing.
 ///
 /// The app finds the scene in the [`LaunchScene`] resource and can spawn it where it wants. If it neither
 /// takes nor [keeps](LaunchScene::keep) the scene in its first update, the plugin spawns it at the end of
@@ -85,6 +89,9 @@ impl Plugin for LaunchScenePlugin {
         }
         if let Some(path) = variable(LAUNCH_SCENE_VAR) {
             add_launch_scene(app, &path);
+        }
+        if variable(RECORD_SCENE_ORIGINS_VAR).is_some() {
+            app.insert_resource(RecordSceneOrigins);
         }
     }
 }

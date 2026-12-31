@@ -422,7 +422,7 @@ bevy_remote_client = ["bevy_remote", "bevy_internal/bevy_remote_client"]
 # Lets tools read the types an app registers. The app writes them to the file named by the `BEVY_SCHEMA_EXPORT` environment variable and exits.
 schema_export = ["bevy_internal/schema_export"]
 
-# Lets tools start an app with a scene. The app spawns the one in the `BEVY_LAUNCH_SCENE` environment variable and looks for each asset in the folder in `BEVY_ASSET_OVERLAY` first.
+# Lets tools start an app with a scene. The app spawns the one in the `BEVY_LAUNCH_SCENE` environment variable and looks for each asset in the folder in `BEVY_ASSET_OVERLAY` first. With `BEVY_RECORD_SCENE_ORIGINS` it records which part of a scene file each entity came from.
 launch_scene = ["bevy_internal/launch_scene"]
 
 # Lets the tool that starts an app reach it over the Bevy Remote Protocol. The app listens on this machine only, and only with the `BEVY_LAUNCH_REMOTE` and `BEVY_LAUNCH_REMOTE_TOKEN` environment variables.
