@@ -2,11 +2,12 @@ use std::{
     fs,
     io::{Cursor, Write},
     sync::PoisonError,
+    time::{Duration, Instant},
 };
 
 use bevy::{
     editor::{
-        extension::{record, EditorExtensionAppExt},
+        extension::{folder, record, EditorExtensionAppExt},
         remote::RemoteRefusals,
         OpenFile, ProjectFilesPlugin, Unattended,
     },
@@ -529,10 +530,29 @@ fn no_extensions_leaves_all_of_them_off() {
         ..Default::default()
     });
     assert_eq!(plan.files, []);
+    assert!(plan.start.is_none());
+    assert!(plan.extensions.list.is_empty());
     let mut app = user.app_with(plan);
     assert_eq!(notice(extensions(&app)).unwrap().0, "Extensions are off");
     show(&mut app);
     assert!(control(&mut app, "restart").is_some());
+}
+
+#[test]
+fn no_extensions_starts_while_another_program_has_locked_them() {
+    let user = TestUser::with_listed("1.0.0");
+    user.trust("1.0.0");
+    let _lock = folder::lock_folder(user.store().packages()).unwrap();
+    let start = Instant::now();
+    user.plan(ExtensionArguments {
+        none: true,
+        ..Default::default()
+    });
+    assert!(start.elapsed() < Duration::from_secs(1));
+    let plan = user.plan(ExtensionArguments::default());
+    assert_eq!(plan.files, []);
+    let (_, details) = notice(&plan.extensions).unwrap();
+    assert!(details.contains("another program has locked"), "{details}");
 }
 
 #[test]

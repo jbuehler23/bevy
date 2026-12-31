@@ -139,6 +139,9 @@ impl StartPlan {
 impl ProjectExtensions {
     /// Adds the extensions to load to `files`.
     fn start(&mut self, files: &mut Vec<ExtensionFile>) -> Option<ExtensionStart> {
+        if self.arguments.none {
+            return None;
+        }
         let store = self.store.as_ref().filter(|_| self.unavailable.is_none())?;
         let start = store.packages().exists().then(|| store.start());
         let start = start.transpose();
@@ -153,9 +156,6 @@ impl ProjectExtensions {
                 return None;
             }
         };
-        if self.arguments.none {
-            return start;
-        }
         let ended = start.as_ref().map_or(&[][..], ExtensionStart::ended);
         let is_ended = |listed: &&ListedExtension| {
             let id = listed.installed.as_ref().map(|installed| &installed.id);
@@ -520,6 +520,7 @@ pub fn describe_extensions(
         "extensions": list.collect::<Vec<_>>(),
         "unavailable": extensions.unavailable,
         "problem": extensions.problem,
+        "off": extensions.arguments.none,
         "needs_restart": extensions.needs_restart(),
     }))
 }
