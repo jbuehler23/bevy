@@ -29,6 +29,7 @@ use bevy_log::{error, warn_once};
 #[cfg(feature = "bevy_render")]
 use bevy_render::{RenderApp, RenderStartup};
 use bevy_tasks::{futures_lite::StreamExt, IoTaskPool};
+use bevy_window::EventLoopWaker;
 use core::{
     convert::Infallible,
     net::{IpAddr, Ipv4Addr},
@@ -116,6 +117,29 @@ pub(crate) struct RequestRules {
     pub(crate) check: Option<RequestCheck>,
     pub(crate) max_size: Option<usize>,
     pub(crate) max_connections: Option<usize>,
+}
+
+/// Where requests wait for the next update of the app.
+#[derive(Clone)]
+pub(crate) struct Mailbox {
+    requests: Sender<BrpMessage>,
+    waker: Option<EventLoopWaker>,
+}
+
+impl Mailbox {
+    pub(crate) fn new(requests: &BrpSender, waker: Option<&EventLoopWaker>) -> Self {
+        Self {
+            requests: (**requests).clone(),
+            waker: waker.cloned(),
+        }
+    }
+
+    async fn send(&self, message: BrpMessage) {
+        let _ = self.requests.send(message).await;
+        if let Some(waker) = &self.waker {
+            waker.wake();
+        }
+    }
 }
 
 /// The time until the next try after a connection could not be accepted.
@@ -302,6 +326,7 @@ struct HostHeaders(pub Headers);
 /// A system that starts up the Bevy Remote Protocol HTTP server.
 fn start_http_server(
     request_sender: Res<BrpSender>,
+    waker: Option<Res<EventLoopWaker>>,
     methods: Res<RemoteMethods>,
     address: Res<HostAddress>,
     mut remote_port: ResMut<HostPort>,
@@ -309,7 +334,8 @@ fn start_http_server(
     rules: Res<RequestRules>,
 ) {
     let place = (address.0, remote_port.0);
-    match serve(place, &request_sender, &methods, &headers.0, &rules) {
+    let mailbox = Mailbox::new(&request_sender, waker.as_deref());
+    match serve(place, mailbox, &methods, &headers.0, &rules) {
         Ok(port) => {
             if remote_port.0 != port {
                 remote_port.0 = port;
@@ -325,7 +351,7 @@ fn start_http_server(
 /// Starts a server and returns the port it listens on.
 pub(crate) fn serve(
     place: (IpAddr, u16),
-    request_sender: &BrpSender,
+    mailbox: Mailbox,
     methods: &RemoteMethods,
     headers: &Headers,
     rules: &RequestRules,
@@ -335,7 +361,7 @@ pub(crate) fn serve(
     IoTaskPool::get()
         .spawn(server_main(
             listener,
-            (**request_sender).clone(),
+            mailbox,
             methods.clone(),
             headers.clone(),
             rules.clone(),
@@ -347,17 +373,17 @@ pub(crate) fn serve(
 /// The Bevy Remote Protocol server main loop.
 async fn server_main(
     listener: Async<TcpListener>,
-    request_sender: Sender<BrpMessage>,
+    mailbox: Mailbox,
     methods: RemoteMethods,
     headers: Headers,
     rules: RequestRules,
 ) {
-    listen(listener, &request_sender, &methods, &headers, &rules).await;
+    listen(listener, &mailbox, &methods, &headers, &rules).await;
 }
 
 async fn listen(
     listener: Async<TcpListener>,
-    request_sender: &Sender<BrpMessage>,
+    mailbox: &Mailbox,
     methods: &RemoteMethods,
     headers: &Headers,
     rules: &RequestRules,
@@ -378,13 +404,13 @@ async fn listen(
         }
 
         let open = Arc::clone(&open);
-        let request_sender = request_sender.clone();
+        let mailbox = mailbox.clone();
         let methods = methods.clone();
         let headers = headers.clone();
         let rules = rules.clone();
         IoTaskPool::get()
             .spawn(async move {
-                let _ = handle_client(client, request_sender, methods, headers, rules).await;
+                let _ = handle_client(client, mailbox, methods, headers, rules).await;
                 drop(open);
             })
             .detach();
@@ -393,7 +419,7 @@ async fn listen(
 
 async fn handle_client(
     client: Async<TcpStream>,
-    request_sender: Sender<BrpMessage>,
+    mailbox: Mailbox,
     methods: RemoteMethods,
     headers: Headers,
     rules: RequestRules,
@@ -403,7 +429,7 @@ async fn handle_client(
         .serve_connection(
             FuturesIo::new(client),
             service::service_fn(|request| {
-                process_request_batch(request, &request_sender, &methods, &headers, &rules)
+                process_request_batch(request, &mailbox, &methods, &headers, &rules)
             }),
         )
         .await?;
@@ -415,7 +441,7 @@ async fn handle_client(
 /// of requests coming from a client.
 async fn process_request_batch(
     request: Request<Incoming>,
-    request_sender: &Sender<BrpMessage>,
+    mailbox: &Mailbox,
     methods: &RemoteMethods,
     headers: &Headers,
     rules: &RequestRules,
@@ -440,7 +466,7 @@ async fn process_request_batch(
 
     let result = match batch {
         Ok(BrpBatch::Single(request)) => {
-            let response = process_single_request(request, request_sender, methods).await?;
+            let response = process_single_request(request, mailbox, methods).await?;
             match response {
                 BrpHttpResponse::Complete(res) => {
                     BrpHttpResponse::Complete(serde_json::to_string(&res)?)
@@ -452,7 +478,7 @@ async fn process_request_batch(
             let mut responses = Vec::new();
 
             for request in requests {
-                let response = process_single_request(request, request_sender, methods).await?;
+                let response = process_single_request(request, mailbox, methods).await?;
                 match response {
                     BrpHttpResponse::Complete(res) => responses.push(res),
                     BrpHttpResponse::Stream(BrpStream { id, .. }) => {
@@ -525,7 +551,7 @@ fn refusal(status: StatusCode) -> Response<BrpHttpBody> {
 /// request coming from a client.
 async fn process_single_request(
     request: Value,
-    request_sender: &Sender<BrpMessage>,
+    mailbox: &Mailbox,
     methods: &RemoteMethods,
 ) -> AnyhowResult<BrpHttpResponse<BrpResponse, BrpStream>> {
     // Reach in and get the request ID early so that we can report it even when parsing fails.
@@ -551,7 +577,7 @@ async fn process_single_request(
     let size = if watch { 8 } else { 1 };
     let (result_sender, result_receiver) = async_channel::bounded(size);
 
-    let _ = request_sender
+    mailbox
         .send(BrpMessage {
             method: request.method,
             params: request.params,

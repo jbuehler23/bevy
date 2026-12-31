@@ -9,9 +9,10 @@ use std::{env, fs, io, path::PathBuf};
 use bevy_app::{App, Plugin, Startup};
 use bevy_ecs::{resource::Resource, system::Res};
 use bevy_log::error;
+use bevy_window::EventLoopWaker;
 
 use crate::{
-    http::{serve, Headers, Parts, RequestRules, StatusCode, DEFAULT_ADDR},
+    http::{serve, Headers, Mailbox, Parts, RequestRules, StatusCode, DEFAULT_ADDR},
     time_methods::add_missing_time_methods,
     BrpSender, RemoteMethods, RemotePlugin,
 };
@@ -75,7 +76,12 @@ impl Plugin for LaunchRemotePlugin {
     }
 }
 
-fn start_server(launch: Res<LaunchRemote>, sender: Res<BrpSender>, methods: Res<RemoteMethods>) {
+fn start_server(
+    launch: Res<LaunchRemote>,
+    sender: Res<BrpSender>,
+    waker: Option<Res<EventLoopWaker>>,
+    methods: Res<RemoteMethods>,
+) {
     let token = format!("Bearer {}", launch.token);
     let check = move |request: &Parts| match request.headers.get("authorization") {
         Some(given) if given.as_bytes() == token.as_bytes() => Ok(()),
@@ -88,7 +94,7 @@ fn start_server(launch: Res<LaunchRemote>, sender: Res<BrpSender>, methods: Res<
     };
     let started = serve(
         (DEFAULT_ADDR, 0),
-        &sender,
+        Mailbox::new(&sender, waker.as_deref()),
         &methods,
         &Headers::new(),
         &rules,
@@ -118,7 +124,10 @@ mod tests {
     use bevy_tasks::{block_on, poll_once};
     use bevy_time::{Time, TimePlugin, Virtual};
     use serde_json::Value;
-    use std::{process, thread, time::Duration};
+    use std::{
+        process, thread,
+        time::{Duration, Instant},
+    };
 
     struct Launched {
         app: App,
@@ -194,6 +203,35 @@ mod tests {
         }
         let time = launched.app.world().resource::<Time<Virtual>>();
         assert!(!time.is_paused());
+    }
+
+    #[test]
+    fn a_request_wakes_an_app_that_waits_for_events() {
+        use core::sync::atomic::{AtomicUsize, Ordering};
+
+        let wakes = Arc::new(AtomicUsize::new(0));
+        let mut launched = Launched::new("wake", |app| {
+            let wakes = wakes.clone();
+            app.insert_resource(EventLoopWaker::new(move || {
+                wakes.fetch_add(1, Ordering::Relaxed);
+            }));
+        });
+        let mut answer = launched.client().spawn_call(BRP_TIME_PAUSE, None);
+        let started = Instant::now();
+        while wakes.load(Ordering::Relaxed) == 0 {
+            assert!(started.elapsed() < Duration::from_secs(10));
+            thread::sleep(Duration::from_millis(1));
+        }
+        launched.app.update();
+        let answer = loop {
+            if let Some(answer) = block_on(poll_once(&mut answer)) {
+                break answer;
+            }
+            assert!(started.elapsed() < Duration::from_secs(10));
+            thread::sleep(Duration::from_millis(1));
+        };
+        assert!(answer.is_ok());
+        assert_eq!(wakes.load(Ordering::Relaxed), 1);
     }
 
     #[test]
