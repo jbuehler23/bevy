@@ -7,7 +7,7 @@ use serde::Deserialize;
 use crate::{Build, ExtensionCrate, Profile};
 
 /// What this crate was built from.
-pub const BUILD: [&str; 10] = [
+pub const BUILD: [&str; 11] = [
     env!("CARGO_PKG_VERSION"),
     env!("BEVY_BUILD_COMMIT"),
     env!("BEVY_BUILD_CHANGES"),
@@ -22,6 +22,7 @@ pub const BUILD: [&str; 10] = [
         "abort"
     },
     env!("BEVY_BUILD_RUSTFLAGS"),
+    env!("BEVY_BUILD_TARGET_FEATURES"),
 ];
 
 const START: &[u8] = b"\0bevy_editor_extension\x03";
@@ -39,6 +40,7 @@ const JSON: [&str; BUILD.len() + 1] = [
     r#"","debug_assertions":""#,
     r#"","panic":""#,
     r#""},"rustflags":""#,
+    r#"","target_features":""#,
     r#"","bevy_features":["#,
 ];
 
@@ -155,7 +157,7 @@ impl Build {
     /// Reads the fields in the order of [`BUILD`].
     #[doc(hidden)]
     pub fn new(fields: &[&str; BUILD.len()], features: &[&str]) -> Self {
-        let [version, commit, changes, rustc, target, opt_level, debug_info, debug_assertions, panic, flags] =
+        let [version, commit, changes, rustc, target, opt_level, debug_info, debug_assertions, panic, flags, target_features] =
             fields.map(ToOwned::to_owned);
         Self {
             bevy_version: version,
@@ -165,6 +167,7 @@ impl Build {
             rustc,
             rustflags: flags,
             target,
+            target_features,
             profile: Profile {
                 opt_level,
                 debug_info,

@@ -8,7 +8,7 @@ use std::{env, path::Path, process::Command};
 fn main() {
     println!("cargo::rerun-if-changed=build.rs");
     println!("cargo::rerun-if-changed=src/source.rs");
-    let mut record = [""; 6].map(str::to_owned);
+    let mut record = [""; 7].map(str::to_owned);
     if env::var_os("CARGO_FEATURE_SHARED").is_some() {
         let source = source::read(Path::new(env!("CARGO_MANIFEST_DIR")));
         for path in &source.watched {
@@ -22,6 +22,7 @@ fn main() {
             variable("OPT_LEVEL"),
             variable("DEBUG"),
             variable("CARGO_ENCODED_RUSTFLAGS").replace('\x1f', " "),
+            variable("CARGO_CFG_TARGET_FEATURE"),
         ];
     }
     let names = [
@@ -31,6 +32,7 @@ fn main() {
         "OPT_LEVEL",
         "DEBUG_INFO",
         "RUSTFLAGS",
+        "TARGET_FEATURES",
     ];
     for (name, value) in names.iter().zip(record) {
         println!("cargo::rustc-env=BEVY_BUILD_{name}={value}");

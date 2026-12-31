@@ -20,6 +20,9 @@ pub struct Build {
     pub rustflags: String,
     /// The platform it runs on.
     pub target: String,
+    /// What the processor needs to have for it. A flag such as `-Ctarget-cpu=native` stands for other
+    /// features on each computer.
+    pub target_features: String,
     /// The settings of the Cargo profile.
     pub profile: Profile,
 }
@@ -96,6 +99,11 @@ impl Build {
                 or_none(&extension.rustflags),
             ),
             ("Platform", self.target.clone(), extension.target.clone()),
+            (
+                "Processor features",
+                or_none(&self.target_features),
+                or_none(&extension.target_features),
+            ),
             (
                 "Optimization level",
                 self.profile.opt_level.clone(),

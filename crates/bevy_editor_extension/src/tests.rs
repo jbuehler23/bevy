@@ -855,7 +855,7 @@ fn names_the_platforms_of_an_extension_for_others() {
 
 #[test]
 fn names_each_part_of_the_build_that_differs() {
-    let changes: [(&str, &str, &str); 10] = [
+    let changes: [(&str, &str, &str); 11] = [
         ("/bevy_version", "9.0.0", "Bevy version"),
         ("/bevy_commit", "0123", "Bevy commit"),
         ("/bevy_changes", "4567", "Uncommitted changes in Bevy"),
@@ -865,6 +865,7 @@ fn names_each_part_of_the_build_that_differs() {
         ("/profile/debug_info", "9", "Debug info"),
         ("/profile/debug_assertions", "maybe", "Debug assertions"),
         ("/target", "other-platform", "Platform"),
+        ("/target_features", "avx512f", "Processor features"),
         ("/profile/panic", "none", "Panic setting"),
     ];
     for (field, value, what) in changes {
@@ -876,6 +877,13 @@ fn names_each_part_of_the_build_that_differs() {
         let message = differences[0].to_string();
         assert!(message.contains(value), "{message}");
     }
+}
+
+#[test]
+#[cfg(all(feature = "shared", target_arch = "x86_64"))]
+fn the_build_names_the_features_of_the_processor() {
+    let features = editor().target_features;
+    assert!(features.split(',').any(|name| name == "sse2"), "{features}");
 }
 
 #[test]
