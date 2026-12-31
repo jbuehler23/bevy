@@ -223,11 +223,11 @@ fn numbers_of(value: &dyn PartialReflect) -> Option<Vec<Value>> {
 /// fields at the paths that `change` returns to the remote app. The paths have the syntax of [`GetPath`](bevy_reflect::GetPath).
 ///
 /// The new values are shown at once. If the remote app does not take them, that is logged and they are
-/// read again.
+/// read again. If `change` returns an error, nothing is sent and the shown values stay as they are.
 pub fn change_remote_component(
     world: &mut World,
     component: &str,
-    change: impl FnOnce(&mut Box<dyn PartialReflect>, RemoteType<'_>) -> Vec<String>,
+    change: impl FnOnce(&mut Box<dyn PartialReflect>, RemoteType<'_>) -> Result<Vec<String>, String>,
 ) -> Result<(), String> {
     let values = world.get_resource::<RemoteValues>();
     let values = values.and_then(|values| Some((values.entity?, values.get(component)?)));
@@ -238,7 +238,7 @@ pub fn change_remote_component(
     let registry = registry.read();
     let (mut value, ty) = read_remote_value(component, json, &registry, types.as_deref())
         .ok_or("The type of the component is not known")?;
-    let paths = change(&mut value, ty);
+    let paths = change(&mut value, ty)?;
     let schema = match ty {
         RemoteType::Own(_) => None,
         RemoteType::Described(schema) => Some(schema),
@@ -291,9 +291,8 @@ pub(crate) fn write_remote_field(world: &mut World, source: &RemoteSource, edit:
     if values.and_then(RemoteValues::entity) != Some((*source, edit.entity)) {
         return;
     }
-    let mut is_written = false;
     let result = change_remote_component(world, &edit.component, |value, ty| {
-        is_written = match ty {
+        let is_written = match ty {
             RemoteType::Own(registry) => value
                 .try_as_reflect_mut()
                 .is_some_and(|value| write_field(value, &edit.path, &edit.value, registry, None)),
@@ -302,14 +301,12 @@ pub(crate) fn write_remote_field(world: &mut World, source: &RemoteSource, edit:
             }
         };
         match is_written {
-            true => alloc::vec![edit.path.clone()],
-            false => Vec::new(),
+            true => Ok(alloc::vec![edit.path.clone()]),
+            false => Err("The value does not fit".to_string()),
         }
     });
-    let problem = match result {
-        Ok(()) if is_written => return,
-        Ok(()) => "The value does not fit".to_string(),
-        Err(problem) => problem,
+    let Err(problem) = result else {
+        return;
     };
     warn!(
         "`{}` of `{}` was not changed in the remote app: {problem}",
@@ -702,7 +699,7 @@ mod tests {
                     let new = path.reflect_element(new.as_partial_reflect()).unwrap();
                     field.try_apply(new).unwrap();
                 }
-                paths.map(String::from).to_vec()
+                Ok(paths.map(String::from).to_vec())
             });
             sent.unwrap();
             let expected = Spring {
@@ -710,6 +707,30 @@ mod tests {
                 ..spring()
             };
             pair.run_until(|pair| pair.spring(entity) == expected);
+        }
+    }
+
+    #[test]
+    fn a_change_that_fails_halfway_leaves_the_values_as_they_are() {
+        for is_described in [false, true] {
+            let mut entity = Entity::PLACEHOLDER;
+            let mut pair = Pair::new(is_described, |world| {
+                entity = world.spawn(spring()).id();
+            });
+            pair.show(entity);
+            let before = pair.world.resource::<RemoteValues>().clone();
+            let path = Spring::type_path();
+            let failed = change_remote_component(&mut pair.world, path, |value, _| {
+                let path = ParsedPath::parse("stiffness").unwrap();
+                let stiffness = path.reflect_element_mut(&mut **value).unwrap();
+                stiffness.try_apply(&9.0_f32).unwrap();
+                Err("The rest does not fit".to_string())
+            });
+            assert_eq!(failed, Err("The rest does not fit".to_string()));
+            assert_eq!(*pair.world.resource::<RemoteValues>(), before);
+            pair.edit(entity, "rest.y", number(7.5));
+            pair.run_until(|pair| pair.spring(entity).rest.y == 7.5);
+            assert_eq!(pair.spring(entity).stiffness, 0.1);
         }
     }
 
