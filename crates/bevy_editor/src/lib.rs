@@ -76,7 +76,7 @@ pub use status::EditorStatusBar;
 pub use unattended::*;
 pub use viewport::*;
 
-use documents::{leave_or_discard, DISCARD};
+use documents::{leave_or_discard, scroll_strip, DISCARD};
 use menu::{build_menu_row, EditorMenuBar, ScenePaneMenuBar};
 use rows::{
     build_rows, build_scene_pane_tools, build_status_items, build_title_items, fit_headers,
@@ -129,7 +129,7 @@ use bevy_scene::prelude::*;
 use bevy_text::{FontSourceTemplate, FontWeight};
 use bevy_ui::{
     px, widget::ImageNode, AlignItems, FlexDirection, InteractionDisabled, JustifyContent, Node,
-    Overflow, UiRect, UiSystems,
+    Overflow, ScrollPosition, UiRect, UiSystems,
 };
 use bevy_ui_widgets::{popover::PopoverSide, DockSystems};
 
@@ -371,15 +371,22 @@ fn menu_bar() -> impl Scene {
                 }
                 --
                 @caption("Bevy")
+                Node
+                HeaderBreakpoint {
+                    min: EditorTitleItems::NARROW,
+                }
             ]
             --
             EditorMenuBar
+            ScrollPosition
             Node {
                 flex_direction: FlexDirection::Row,
                 align_items: AlignItems::Center,
                 column_gap: px(2),
-                flex_shrink: 0.0,
+                min_width: px(0),
+                overflow: Overflow::scroll_x(),
             }
+            on(scroll_strip)
             --
             @document_tabs()
             --

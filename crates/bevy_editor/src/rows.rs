@@ -506,6 +506,8 @@ impl EditorTitleItems {
     /// The width of the title bar from which on there is room for everything. In a narrower one,
     /// items use a [`HeaderBreakpoint`] to leave the space to the tabs of the documents.
     pub const WIDE: f32 = 1200.0;
+    /// The width of the title bar below which the menus scroll and the name of the engine is hidden.
+    pub const NARROW: f32 = 800.0;
     /// The height of the controls in the title bar.
     pub const CONTROL_HEIGHT: f32 = 22.0;
     /// The key of the Edit and Preview toggle.

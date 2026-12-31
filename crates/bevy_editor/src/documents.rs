@@ -16,6 +16,7 @@ pub use recovery::{
     RecoveryContent, RecoveryCopy, RecoveryFolder, RecoveryProblem, RecoveryProblemText,
     RecoverySettings, RestoreRecoveryCopy, ToggleRecoveryCopies,
 };
+pub(crate) use tabs::scroll_strip;
 pub use tabs::{DocumentTab, EditorDocumentTabs};
 
 pub(crate) use leave::{leave_or_discard, DISCARD};

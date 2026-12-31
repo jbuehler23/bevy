@@ -36,7 +36,7 @@ use super::{
 };
 
 /// The width that is left to the strip when the title bar is too narrow for everything in it.
-const SMALLEST_STRIP: f32 = 130.0;
+const SMALLEST_STRIP: f32 = 60.0;
 
 const TAB_HEIGHT: f32 = 26.0;
 /// The width of a tab with a short name.
@@ -107,7 +107,7 @@ pub(crate) fn document_tabs() -> impl Scene {
             align_self: AlignSelf::Center,
             min_width: px(SMALLEST_STRIP),
             min_height: px(0),
-            flex_shrink: 1.0,
+            flex_shrink: 100.0,
             margin: UiRect::left(px(8)),
             padding: UiRect::ZERO,
             border: UiRect::ZERO,
@@ -115,7 +115,7 @@ pub(crate) fn document_tabs() -> impl Scene {
             overflow: Overflow::scroll_x(),
         }
         ThemeBackgroundColor(tokens::PANE_HEADER_BG)
-        on(scroll_tabs)
+        on(scroll_strip)
         on(|change: On<ValueChange<Option<Entity>>>, tabs: Query<&DocumentTab>, mut commands: Commands| {
             if let Some(DocumentTab(document)) = change.value.and_then(|tab| tabs.get(tab).ok()) {
                 let document = *document;
@@ -128,7 +128,7 @@ pub(crate) fn document_tabs() -> impl Scene {
 }
 
 /// Scrolls the strip with the wheel in either direction.
-fn scroll_tabs(
+pub(crate) fn scroll_strip(
     mut scroll: On<PointerScroll>,
     mut strips: Query<(&ComputedNode, &mut ScrollPosition)>,
     pixels_per_line: Res<MouseScrollPixelsPerLine>,
