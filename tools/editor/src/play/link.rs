@@ -92,8 +92,8 @@ impl GameLink {
     fn problem(&self) -> Option<&'static str> {
         match (&self.time, &self.client) {
             (Some(_), _) => None,
+            _ if self.started.elapsed() < START_LIMIT => Some("The game is starting"),
             (None, Some(_)) => Some(NO_ANSWER),
-            (None, None) if self.started.elapsed() < START_LIMIT => Some("The game is starting"),
             (None, None) => Some(NO_PLUGIN),
         }
     }
