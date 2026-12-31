@@ -16,7 +16,7 @@ use bevy_feathers::{
 };
 use bevy_inspector::InspectorMode;
 use bevy_scene::prelude::*;
-use bevy_text::{FontSourceTemplate, FontWeight};
+use bevy_text::{FontSourceTemplate, FontWeight, LineBreak, TextLayout};
 use bevy_time::{Real, Time};
 use bevy_ui::{
     auto, px, widget::Text, AlignItems, Display, FlexDirection, JustifyContent, Node, UiRect,
@@ -94,6 +94,7 @@ pub(crate) fn mode_item() -> impl Scene {
     bsn! {
         @caption("")
         StatusMode
+        TextLayout { linebreak: LineBreak::NoWrap }
     }
 }
 
@@ -101,6 +102,7 @@ pub(crate) fn frame_time_item() -> impl Scene {
     bsn! {
         @caption("")
         StatusFrameRate
+        TextLayout { linebreak: LineBreak::NoWrap }
         Node { display: Display::None }
     }
 }

@@ -95,8 +95,9 @@ fn drop_selected(app: &mut App, entities: &[Entity]) -> OperationOutcome {
 
 fn notice(app: &mut App) -> Option<String> {
     let world = app.world_mut();
-    let mut items = world.query_filtered::<(&Text, &Node), With<NoticeText>>();
-    let (text, node) = items.single(world).unwrap();
+    let mut items = world.query_filtered::<(&Text, &ChildOf), With<NoticeText>>();
+    let (text, parent) = items.single(world).unwrap();
+    let node = world.get::<Node>(parent.parent()).unwrap();
     (node.display != Display::None).then(|| text.0.clone())
 }
 
