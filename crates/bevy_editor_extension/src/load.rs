@@ -2,7 +2,7 @@ use alloc::{
     string::{String, ToString},
     vec::Vec,
 };
-use core::{error, fmt};
+use core::{error, fmt, time::Duration};
 use std::path::{Path, PathBuf};
 #[cfg(feature = "shared")]
 use {
@@ -14,68 +14,81 @@ use bevy_app::App;
 use bevy_ecs::resource::Resource;
 use bevy_log::{error, info};
 
-use crate::{metadata::CheckedLibrary, record::BUILD, Build, Difference, ExtensionInfo};
+use crate::{
+    cache,
+    package::{CheckedEditor, Package},
+    Build, Difference, ExtensionInfo,
+};
 
-/// Why an extension was not loaded, or could not be written.
+/// How long an unpacked library is kept without being used.
+const UNUSED: Duration = Duration::from_secs(30 * 24 * 60 * 60);
+
+/// Why an extension was not loaded.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ExtensionError {
     /// The editor is built without the `bevy_editor_extensions` feature.
     NoSharedBevy,
     /// The shared Bevy library is not the one the editor was built with.
     OtherSharedBevy(Vec<Difference>),
-    /// The metadata cannot be read.
-    NoMetadata {
-        /// The metadata file.
+    /// The package cannot be read.
+    NoPackage {
+        /// The package.
         file: PathBuf,
         /// What the system says.
         error: String,
     },
-    /// The metadata is not what [`ExtensionInfo::write`] writes.
-    DamagedMetadata {
-        /// The metadata file.
+    /// The package is not what `bevy extension pack` writes.
+    Damaged {
+        /// The package.
         file: PathBuf,
         /// What is wrong with it.
         error: String,
     },
-    /// The metadata is in the format of another editor.
+    /// The package is in the format of another editor.
     OtherFormat {
-        /// The metadata file.
+        /// The package.
         file: PathBuf,
         /// The number of its format.
         format: u32,
     },
+    /// The package has no library for the platform of the editor.
+    OtherPlatform {
+        /// The platform of the editor.
+        editor: String,
+        /// The platforms the package has libraries for.
+        extension: Vec<String>,
+    },
     /// The extension was built for another editor.
     OtherBuild(Vec<Difference>),
-    /// The library cannot be read.
-    NoLibrary {
-        /// The library.
-        library: PathBuf,
-        /// What the system says.
-        error: String,
-    },
     /// The library has another checksum than the one in the metadata.
     OtherLibrary {
-        /// The library.
-        library: PathBuf,
+        /// The package.
+        file: PathBuf,
     },
-    /// An extension with the same name is loaded.
-    LoadedTwice,
-    /// The system cannot open the library.
-    Open(String),
-    /// The plugin of the extension panicked while it was added.
-    Panicked(String),
-    /// The library was built without `bevy::editor_extension!`.
-    NoExtension {
-        /// The library.
-        library: PathBuf,
-    },
-    /// The folder of the extension cannot be written.
-    Write {
+    /// There is no folder for unpacked libraries that belongs to this user alone.
+    NoCacheFolder,
+    /// The library cannot be written to the cache folder.
+    Unpack {
         /// The folder.
         folder: PathBuf,
         /// What the system says.
         error: String,
     },
+    /// An extension with the same name is loaded.
+    LoadedTwice,
+    /// A loaded extension was built from other files of the same crate.
+    OtherCrate {
+        /// The name of the crate.
+        name: String,
+        /// The version of the crate.
+        version: String,
+        /// The name of the loaded extension.
+        extension: String,
+    },
+    /// The system cannot open the library.
+    Open(String),
+    /// The plugin of the extension panicked while it was added.
+    Panicked(String),
 }
 
 impl fmt::Display for ExtensionError {
@@ -98,10 +111,10 @@ impl fmt::Display for ExtensionError {
                 )?;
                 list(f, differences)
             }
-            Self::NoMetadata { file, error } => {
+            Self::NoPackage { file, error } => {
                 write!(f, "{} cannot be read: {error}", file.display())
             }
-            Self::DamagedMetadata { file, error } => {
+            Self::Damaged { file, error } => {
                 write!(f, "{} is damaged: {error}", file.display())
             }
             Self::OtherFormat { file, format } => write!(
@@ -109,20 +122,41 @@ impl fmt::Display for ExtensionError {
                 "{} has the format {format}, which this editor does not know.",
                 file.display()
             ),
+            Self::OtherPlatform { editor, extension } => write!(
+                f,
+                "It has no library for {editor}, the platform of this editor. It is for: {}",
+                extension.join(", ")
+            ),
             Self::OtherBuild(differences) => {
                 write!(f, "It was built for another editor:")?;
                 list(f, differences)
             }
-            Self::NoLibrary { library, error } => {
-                write!(f, "{} cannot be read: {error}", library.display())
-            }
-            Self::OtherLibrary { library } => write!(
+            Self::OtherLibrary { file } => write!(
                 f,
-                "{} is not the library that {} describes. One of the two was changed or damaged.",
-                library.display(),
-                ExtensionInfo::FILE
+                "The library in {} is not the one its metadata describes. One of the two was changed or \
+                damaged.",
+                file.display()
+            ),
+            Self::NoCacheFolder => write!(
+                f,
+                "There is no folder of this user to unpack its library in. Set the variable for the folder \
+                of your user or the one for its caches."
+            ),
+            Self::Unpack { folder, error } => write!(
+                f,
+                "Its library cannot be unpacked to {}: {error}",
+                folder.display()
             ),
             Self::LoadedTwice => write!(f, "An extension with this name is already loaded."),
+            Self::OtherCrate {
+                name,
+                version,
+                extension,
+            } => write!(
+                f,
+                "It has the crate `{name} {version}` in another state than the extension {extension}, which \
+                is loaded. Pack both again with the same files of `{name}`."
+            ),
             Self::Open(error) => write!(
                 f,
                 "The library does not fit this editor, although both were built from the same Bevy. This \
@@ -134,14 +168,6 @@ impl fmt::Display for ExtensionError {
                 f,
                 "Its plugin panicked while it was added: {message}\nWhat it added before that is still there."
             ),
-            Self::NoExtension { library } => write!(
-                f,
-                "{} is not an extension. It has no `bevy::editor_extension!`.",
-                library.display()
-            ),
-            Self::Write { folder, error } => {
-                write!(f, "Cannot write to {}: {error}", folder.display())
-            }
         }
     }
 }
@@ -151,8 +177,8 @@ impl error::Error for ExtensionError {}
 /// An extension that was not loaded.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RefusedExtension {
-    /// The folder it is in.
-    pub folder: PathBuf,
+    /// The package.
+    pub file: PathBuf,
     /// Its metadata, when that could be read.
     pub info: Option<ExtensionInfo>,
     /// Why it was not loaded.
@@ -160,11 +186,11 @@ pub struct RefusedExtension {
 }
 
 impl RefusedExtension {
-    /// The name of the extension, or its folder when the name is not known.
+    /// The name of the extension, or its package when the name is not known.
     pub fn name(&self) -> String {
         match &self.info {
             Some(info) => info.name.clone(),
-            None => self.folder.display().to_string(),
+            None => self.file.display().to_string(),
         }
     }
 }
@@ -178,40 +204,61 @@ pub struct EditorExtensions {
     pub refused: Vec<RefusedExtension>,
 }
 
+impl EditorExtensions {
+    /// The extensions whose code can have left something in the world.
+    pub(crate) fn opened(&self) -> impl Iterator<Item = &ExtensionInfo> {
+        let is_open =
+            |refused: &&RefusedExtension| matches!(refused.error, ExtensionError::Panicked(_));
+        let refused = self.refused.iter().filter(is_open);
+        let refused = refused.filter_map(|refused| refused.info.as_ref());
+        self.loaded.iter().chain(refused)
+    }
+}
+
 /// Loads extensions into an editor.
+#[expect(unsafe_code, reason = "The compiler cannot check the libraries.")]
 pub trait EditorExtensionAppExt {
-    /// Loads the extensions in `folders` and adds their plugins to the app. `editor` is what
-    /// `bevy::editor_build!()` returns in the program of the editor.
+    /// Loads the extensions in `packages`, which are `.bext` files, and adds their plugins to the app.
     ///
-    /// Each folder holds a library and its [`ExtensionInfo`], which are checked before the library is
-    /// opened. An extension that does not fit is listed in [`EditorExtensions::refused`]. One that fits
-    /// runs with all rights of the program, so only load what the user chose.
+    /// Libraries are unpacked in the folder `cache`, which has to belong to this user alone. Ones that were
+    /// not used for a month are removed from it. `editor` is what `bevy::editor_build!()` returns in the
+    /// program of the editor.
+    ///
+    /// A package and its library are checked before the library is opened. An extension that does not fit
+    /// is listed in [`EditorExtensions::refused`].
     ///
     /// Call it before the app runs, after the plugins that the extensions build on.
-    fn load_editor_extensions(
+    ///
+    /// # Safety
+    ///
+    /// The code in the libraries has to be trusted. It runs with all rights of the program, and nothing
+    /// keeps it from doing what is undefined in Rust. The checks find packages that are damaged or were
+    /// built for another editor. They do not protect from an author who means harm, since a library can
+    /// claim to be built like the editor.
+    unsafe fn load_editor_extensions(
         &mut self,
-        folders: impl IntoIterator<Item = PathBuf>,
+        packages: impl IntoIterator<Item = PathBuf>,
+        cache: Option<&Path>,
         editor: Option<Build>,
     ) -> &mut Self;
 }
 
+#[expect(unsafe_code, reason = "The compiler cannot check the libraries.")]
 impl EditorExtensionAppExt for App {
-    fn load_editor_extensions(
+    unsafe fn load_editor_extensions(
         &mut self,
-        folders: impl IntoIterator<Item = PathBuf>,
+        packages: impl IntoIterator<Item = PathBuf>,
+        cache: Option<&Path>,
         editor: Option<Build>,
     ) -> &mut Self {
         self.init_resource::<EditorExtensions>();
-        for folder in folders {
-            let info = ExtensionInfo::read(&folder);
-            let result = editor
-                .as_ref()
-                .ok_or(ExtensionError::NoSharedBevy)
-                .and_then(|editor| {
-                    let info = info.clone()?;
-                    load(self, &folder, &info, editor)?;
-                    Ok(info)
-                });
+        let mut is_used = false;
+        for file in packages {
+            is_used = true;
+            let package = Package::open(&file);
+            let info = package.as_ref().ok().map(|package| package.info.clone());
+            // SAFETY: The caller trusts the code in the packages.
+            let result = unsafe { load(self, package, cache, editor.as_ref()) };
             let mut extensions = self.world_mut().resource_mut::<EditorExtensions>();
             match result {
                 Ok(info) => {
@@ -219,11 +266,7 @@ impl EditorExtensionAppExt for App {
                     extensions.loaded.push(info);
                 }
                 Err(error) => {
-                    let refused = RefusedExtension {
-                        folder,
-                        info: info.ok(),
-                        error,
-                    };
+                    let refused = RefusedExtension { file, info, error };
                     error!(
                         "The extension {} was not loaded. {}",
                         refused.name(),
@@ -233,42 +276,89 @@ impl EditorExtensionAppExt for App {
                 }
             }
         }
+        if let Some(cache) = cache.filter(|_| is_used) {
+            cache::clean(cache, UNUSED);
+        }
         self
     }
 }
 
-fn load(
+/// Loads the extension in `package`.
+///
+/// # Safety
+///
+/// The code in the package has to be trusted.
+#[expect(unsafe_code, reason = "The compiler cannot check the libraries.")]
+unsafe fn load(
     app: &mut App,
-    folder: &Path,
-    info: &ExtensionInfo,
-    editor: &Build,
-) -> Result<(), ExtensionError> {
-    let features: Vec<_> = editor.bevy_features.iter().map(String::as_str).collect();
-    let shared = Build::new(&BUILD, &features);
-    let differences = editor.differences(&shared);
-    if !differences.is_empty() {
-        return Err(ExtensionError::OtherSharedBevy(differences));
-    }
-    let library = info.check(folder, editor)?;
-    let extensions = app.world().resource::<EditorExtensions>();
-    if extensions
-        .loaded
-        .iter()
-        .any(|other| other.name == info.name)
-    {
-        return Err(ExtensionError::LoadedTwice);
-    }
-    open(app, &library)
+    package: Result<Package, ExtensionError>,
+    cache: Option<&Path>,
+    editor: Option<&Build>,
+) -> Result<ExtensionInfo, ExtensionError> {
+    let editor = CheckedEditor::new(editor, app.world().resource())?;
+    let mut package = package?;
+    let library = package.unpack(&editor, cache)?;
+    // SAFETY: The library was checked for this editor, and the caller trusts its code.
+    let add_plugin = unsafe { open(&library) }?;
+    add(app, add_plugin)?;
+    Ok(package.info)
 }
 
+/// Opens the extension in the package `file` like an editor that loads it, but does not add its plugin.
+///
+/// Its library is unpacked in the folder `cache`, which is for nothing else and is emptied again.
+/// `editor` is what `bevy::editor_build!()` returns in the program of the editor.
+///
+/// # Safety
+///
+/// The code in the library has to be trusted, see [`EditorExtensionAppExt::load_editor_extensions`]. The
+/// system runs the part of it that is for the start of a library.
+#[expect(unsafe_code, reason = "The compiler cannot check the libraries.")]
+pub unsafe fn check_editor_extension(
+    file: &Path,
+    cache: Option<&Path>,
+    editor: Option<&Build>,
+) -> Result<ExtensionInfo, ExtensionError> {
+    let none = EditorExtensions::default();
+    let editor = CheckedEditor::new(editor, &none)?;
+    let mut package = Package::open(file)?;
+    let result = package.unpack(&editor, cache).and_then(|library| {
+        // SAFETY: The library was checked for this editor, and the caller trusts its code.
+        unsafe { open(&library) }.map(|_| ())
+    });
+    if let Some(cache) = cache {
+        cache::clean(cache, Duration::ZERO);
+    }
+    result.map(|()| package.info)
+}
+
+/// The function of an extension that adds its plugin.
+pub(crate) type Entry = fn(&mut App);
+
+/// Opens nothing, in an editor without the shared Bevy library.
+///
+/// # Safety
+///
+/// It is always safe.
 #[cfg(not(feature = "shared"))]
-fn open(_: &mut App, _: &CheckedLibrary) -> Result<(), ExtensionError> {
+#[expect(
+    unsafe_code,
+    reason = "It takes the place of the one that opens libraries."
+)]
+unsafe fn open(_: &crate::package::CheckedLibrary) -> Result<Entry, ExtensionError> {
     Err(ExtensionError::NoSharedBevy)
 }
 
 #[cfg(feature = "shared")]
-fn open(app: &mut App, library: &CheckedLibrary) -> Result<(), ExtensionError> {
-    let add_plugin = crate::library::open(library)?;
+use crate::library::open;
+
+#[cfg(not(feature = "shared"))]
+fn add(_: &mut App, _: Entry) -> Result<(), ExtensionError> {
+    Err(ExtensionError::NoSharedBevy)
+}
+
+#[cfg(feature = "shared")]
+fn add(app: &mut App, add_plugin: Entry) -> Result<(), ExtensionError> {
     std::panic::catch_unwind(AssertUnwindSafe(|| add_plugin(app)))
         .map_err(|panic| ExtensionError::Panicked(message(&*panic)))
 }

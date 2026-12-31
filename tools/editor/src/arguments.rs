@@ -12,18 +12,13 @@ pub enum Arguments {
     Edit {
         /// The folder of the project.
         folder: Option<PathBuf>,
-        /// The folders of the extensions to load.
+        /// The `.bext` files of the extensions to load.
         extensions: Vec<PathBuf>,
-    },
-    /// Put a compiled extension into a folder with its metadata.
-    MakeExtension {
-        /// The compiled library.
-        library: PathBuf,
-        /// The folder to write.
-        folder: PathBuf,
     },
     /// Describe what the program is built from.
     BuildInfo,
+    /// Open the extension in this `.bext` file and say whether it fits.
+    CheckExtension(PathBuf),
     /// Show how the program is used.
     Help,
 }
@@ -32,9 +27,9 @@ const EXTENSION: &str = "--extension";
 
 impl Arguments {
     /// How the program is used.
-    pub const USAGE: &str = "usage: bevy-editor [--extension <folder>]... [folder]
-       bevy-editor --make-extension <library> <folder>
-       bevy-editor --build-info";
+    pub const USAGE: &str = "usage: bevy-editor [--extension <file.bext>]... [folder]
+       bevy-editor --build-info
+       bevy-editor --check-extension <file.bext>";
 
     /// Reads the arguments after the name of the program, or returns `None` when they are wrong.
     pub fn parse(arguments: impl IntoIterator<Item = OsString>) -> Option<Self> {
@@ -45,13 +40,8 @@ impl Arguments {
             match argument.to_str() {
                 Some("--help" | "-h") => return Some(Self::Help),
                 Some("--build-info") => return Some(Self::BuildInfo),
-                Some("--make-extension") if project.is_none() && extensions.is_empty() => {
-                    let library = arguments.next()?.into();
-                    let folder = arguments.next()?.into();
-                    return arguments
-                        .next()
-                        .is_none()
-                        .then_some(Self::MakeExtension { library, folder });
+                Some("--check-extension") => {
+                    return Some(Self::CheckExtension(arguments.next()?.into()));
                 }
                 Some(EXTENSION) => extensions.push(absolute(Path::new(&arguments.next()?))),
                 Some(flag) if flag.starts_with('-') => return None,
@@ -133,13 +123,16 @@ mod tests {
         for arguments in [
             ["a", "b"].as_slice(),
             &["--extension"],
+            &["--check-extension"],
             &["--other"],
-            &["--make-extension", "library"],
-            &["--make-extension", "library", "folder", "more"],
         ] {
             assert_eq!(parse(arguments), None);
         }
         assert_eq!(parse(&["-h"]), Some(Arguments::Help));
         assert_eq!(parse(&["--build-info"]), Some(Arguments::BuildInfo));
+        assert_eq!(
+            parse(&["--check-extension", "/a"]),
+            Some(Arguments::CheckExtension("/a".into()))
+        );
     }
 }

@@ -36,6 +36,8 @@ blake3 = { version = "1.8", default-features = false }
 bytemuck = { version = "1.24", features = ["avx512_simd"], optional = true }
 crossbeam-utils = { version = "0.8", optional = true }
 disqualified = { version = "1.0", optional = true }
+# Unpacks what `zip` reads.
+flate2 = "1.1"
 glam = { version = "0.34.2", features = [
   "all-types",
   "isize",
@@ -45,6 +47,9 @@ glam = { version = "0.34.2", features = [
 libloading = { version = "0.8", optional = true }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1.0.140"
+zip = { version = "9.9", default-features = false, features = [
+  "deflate-flate2",
+] }
 
 [lints]
 workspace = true

@@ -1,8 +1,10 @@
-//! The text that a compiled extension carries, which is read without opening the library.
+//! The record that a compiled extension carries: a JSON text that tools read without opening the library.
 
-use alloc::{borrow::ToOwned, vec::Vec};
+use alloc::{borrow::ToOwned, string::String, vec::Vec};
 
-use crate::{Build, ExtensionInfo, Profile};
+use serde::Deserialize;
+
+use crate::{Build, ExtensionCrate, Profile};
 
 /// What this crate was built from.
 pub const BUILD: [&str; 10] = [
@@ -22,88 +24,131 @@ pub const BUILD: [&str; 10] = [
     env!("BEVY_BUILD_RUSTFLAGS"),
 ];
 
-const START: &[u8] = b"\0bevy_editor_extension\x02";
-const SEPARATOR: u8 = 0x1f;
-const END: u8 = 0;
+const START: &[u8] = b"\0bevy_editor_extension\x03";
+const END: &[u8] = b"\0";
 
-/// The length of the record with these fields.
-pub const fn length(groups: &[&[&str]]) -> usize {
-    let mut length = START.len() + 1;
-    let mut group = 0;
-    while group < groups.len() {
-        let mut field = 0;
-        while field < groups[group].len() {
-            length += groups[group][field].len() + 1;
-            field += 1;
-        }
-        group += 1;
-    }
-    length
+/// The JSON around the fields of [`BUILD`].
+const JSON: [&str; BUILD.len() + 1] = [
+    r#"","build":{"bevy_version":""#,
+    r#"","bevy_commit":""#,
+    r#"","bevy_changes":""#,
+    r#"","rustc":""#,
+    r#"","target":""#,
+    r#"","profile":{"opt_level":""#,
+    r#"","debug_info":""#,
+    r#"","debug_assertions":""#,
+    r#"","panic":""#,
+    r#""},"rustflags":""#,
+    r#"","bevy_features":["#,
+];
+
+/// What an extension tells about itself, next to [`BUILD`].
+pub struct About<'a> {
+    /// The name of the Cargo package.
+    pub name: &'a str,
+    /// The version of the Cargo package.
+    pub version: &'a str,
+    /// The features of Bevy.
+    pub features: &'a [&'a str],
+    /// The JSON list of [`ExtensionCrate`]s that `bevy extension pack` gives the compiler.
+    pub crates: Option<&'a str>,
 }
 
-/// Writes the fields one after the other. `N` is their [`length`].
-pub const fn write<const N: usize>(groups: &[&[&str]]) -> [u8; N] {
-    let mut record = [END; N];
-    let mut end = put(&mut record, 0, START);
-    let mut group = 0;
-    while group < groups.len() {
-        let mut field = 0;
-        while field < groups[group].len() {
-            end = put(&mut record, end, groups[group][field].as_bytes());
-            end = put(&mut record, end, &[SEPARATOR]);
-            field += 1;
-        }
-        group += 1;
+/// The length of the record.
+pub const fn length(about: &About) -> usize {
+    text::<0>(about).length
+}
+
+/// Writes the record. `N` is its [`length`].
+pub const fn write<const N: usize>(about: &About) -> [u8; N] {
+    text(about).bytes
+}
+
+/// The content of the record.
+#[derive(Deserialize, Debug, PartialEq)]
+pub(crate) struct Record {
+    pub(crate) name: String,
+    pub(crate) version: String,
+    pub(crate) build: Build,
+    pub(crate) crates: Vec<ExtensionCrate>,
+}
+
+impl Record {
+    /// Finds the record in the bytes of a library, unless there is none or more than one.
+    pub(crate) fn find(library: &[u8]) -> Option<Self> {
+        let windows = library.windows(START.len()).enumerate();
+        let mut starts = windows.filter(|(_, bytes)| *bytes == START);
+        let (Some((start, _)), None) = (starts.next(), starts.next()) else {
+            return None;
+        };
+        let mut texts = library[start + START.len()..].split(|byte| *byte == END[0]);
+        serde_json::from_slice(texts.next()?).ok()
     }
+}
+
+/// Text that is counted, and kept as far as it fits.
+struct Text<const N: usize> {
+    bytes: [u8; N],
+    length: usize,
+}
+
+const fn text<const N: usize>(about: &About) -> Text<N> {
+    let mut record = Text {
+        bytes: [0; N],
+        length: 0,
+    };
+    record.put(START);
+    record.put(br#"{"name":""#);
+    record.put_escaped(about.name.as_bytes());
+    record.put(br#"","version":""#);
+    record.put_escaped(about.version.as_bytes());
+    let mut field = 0;
+    while field < BUILD.len() {
+        record.put(JSON[field].as_bytes());
+        record.put_escaped(BUILD[field].as_bytes());
+        field += 1;
+    }
+    record.put(JSON[field].as_bytes());
+    let features = about.features;
+    let mut feature = 0;
+    while feature < features.len() {
+        record.put(if feature == 0 { b"\"" } else { b",\"" });
+        record.put_escaped(features[feature].as_bytes());
+        record.put(b"\"");
+        feature += 1;
+    }
+    record.put(br#"]},"crates":"#);
+    record.put(match about.crates {
+        Some(crates) => crates.as_bytes(),
+        None => b"null",
+    });
+    record.put(b"}");
+    record.put(END);
     record
 }
 
-const fn put(record: &mut [u8], at: usize, bytes: &[u8]) -> usize {
-    let mut index = 0;
-    while index < bytes.len() {
-        record[at + index] = bytes[index];
-        index += 1;
+impl<const N: usize> Text<N> {
+    const fn put(&mut self, bytes: &[u8]) {
+        let mut index = 0;
+        while index < bytes.len() {
+            if self.length < N {
+                self.bytes[self.length] = bytes[index];
+            }
+            self.length += 1;
+            index += 1;
+        }
     }
-    at + bytes.len()
-}
 
-/// Finds the record in the bytes of a library. The library's file name and checksum are left empty.
-pub(crate) fn read(library: &[u8]) -> Option<ExtensionInfo> {
-    let start = library
-        .windows(START.len())
-        .position(|bytes| bytes == START)?;
-    let record = library[start + START.len()..].split(|byte| *byte == END);
-    let text = str::from_utf8(record.into_iter().next()?).ok()?;
-    let mut fields = text.strip_suffix(char::from(SEPARATOR))?;
-    let mut next = || {
-        let (field, rest) = fields.split_once(char::from(SEPARATOR))?;
-        fields = rest;
-        Some(field)
-    };
-    let [name, version, authors, description] = [next()?, next()?, next()?, next()?];
-    let mut build = [""; BUILD.len()];
-    for field in &mut build[..BUILD.len() - 1] {
-        *field = next()?;
+    const fn put_escaped(&mut self, bytes: &[u8]) {
+        let mut index = 0;
+        while index < bytes.len() {
+            if matches!(bytes[index], b'"' | b'\\') {
+                self.put(b"\\");
+            }
+            self.put(&[bytes[index]]);
+            index += 1;
+        }
     }
-    let (flags, features) = fields
-        .split_once(char::from(SEPARATOR))
-        .unwrap_or((fields, ""));
-    build[BUILD.len() - 1] = flags;
-    let features = features.split(char::from(SEPARATOR));
-    let features: Vec<_> = features.filter(|name| !name.is_empty()).collect();
-    Some(ExtensionInfo {
-        name: name.to_owned(),
-        version: version.to_owned(),
-        authors: authors
-            .split(':')
-            .filter(|author| !author.is_empty())
-            .map(ToOwned::to_owned)
-            .collect(),
-        description: description.to_owned(),
-        library: Default::default(),
-        checksum: Default::default(),
-        build: Build::new(&build, &features),
-    })
 }
 
 impl Build {
@@ -114,8 +159,8 @@ impl Build {
             fields.map(ToOwned::to_owned);
         Self {
             bevy_version: version,
-            bevy_commit: Some(commit).filter(|commit| !commit.is_empty()),
-            bevy_changes: Some(changes).filter(|changes| !changes.is_empty()),
+            bevy_commit: commit,
+            bevy_changes: changes,
             bevy_features: features.iter().map(|name| (*name).to_owned()).collect(),
             rustc,
             rustflags: flags,

@@ -26,27 +26,41 @@
 //! bevy::editor_extension!(HelloPlugin);
 //! ```
 //!
-//! [`ExtensionInfo::write`] puts the compiled library into a folder, together with an
-//! [`extension.json`](ExtensionInfo::FILE) that holds its [`ExtensionInfo`]. The editor loads that
-//! folder with [`load_editor_extensions`](EditorExtensionAppExt::load_editor_extensions).
+//! `bevy extension pack` builds the library for an editor and packs it into a `.bext` file, together
+//! with its [`ExtensionInfo`]. The editor loads that file with
+//! [`load_editor_extensions`](EditorExtensionAppExt::load_editor_extensions).
 //!
 //! # Safety
 //!
 //! Rust has no stable binary interface, so a library only works in an editor built from the same
-//! source, with the same compiler and settings, where both use one shared Bevy library. The [`Build`]
-//! in the metadata is compared with the editor's before the library is opened, because opening it runs
-//! code. A library that passes runs with all rights of the editor and can do anything the editor can.
+//! source, with the same compiler and settings, where both use one shared Bevy library. A library
+//! carries a record with its [`Build`]. It is compared with the metadata and with the editor before the
+//! library is opened, because opening it runs code. A library that passes runs with all rights of the
+//! editor and can do anything the editor can, so only load ones whose author you trust.
+//!
+//! Two extensions can have a crate in common that Bevy does not have. When it is from a folder or the
+//! branch of a repository, its version does not tell which files it was built from. The metadata names
+//! the state of each such [`ExtensionCrate`], and an extension with another state than one that is
+//! loaded is refused.
 //!
 //! An extension must not set a `#[global_allocator]`. It is never unloaded, since values with its
-//! functions stay in the world.
+//! functions stay in the world. A panic while its plugin is added is reported. One in the `finish` or
+//! `cleanup` of the plugin or in one of its systems ends the editor, as it does for the editor's own.
+//!
+//! # Privacy
+//!
+//! A compiled library has the absolute paths of source files in it, for the messages of panics. They can
+//! contain the name of a user of the computer that built it.
 
 extern crate alloc;
 
 mod build_info;
+mod cache;
 #[cfg(feature = "shared")]
 mod library;
 mod load;
 mod metadata;
+mod package;
 #[doc(hidden)]
 pub mod record;
 #[cfg(test)]
@@ -71,20 +85,16 @@ use {approx as _, bytemuck as _, crossbeam_utils as _, disqualified as _, glam a
 macro_rules! __export_extension {
     ($add:expr, $features:expr) => {
         const _: () = {
-            const RECORD: &[&[&str]] = &[
-                &[
-                    env!("CARGO_PKG_NAME"),
-                    env!("CARGO_PKG_VERSION"),
-                    env!("CARGO_PKG_AUTHORS"),
-                    env!("CARGO_PKG_DESCRIPTION"),
-                ],
-                &$crate::record::BUILD,
-                $features,
-            ];
+            const ABOUT: $crate::record::About = $crate::record::About {
+                name: env!("CARGO_PKG_NAME"),
+                version: env!("CARGO_PKG_VERSION"),
+                features: $features,
+                crates: option_env!("BEVY_EXTENSION_CRATES"),
+            };
 
             #[unsafe(no_mangle)]
-            pub static BEVY_EDITOR_EXTENSION_RECORD: [u8; $crate::record::length(RECORD)] =
-                $crate::record::write(RECORD);
+            pub static BEVY_EDITOR_EXTENSION_RECORD: [u8; $crate::record::length(&ABOUT)] =
+                $crate::record::write(&ABOUT);
 
             #[unsafe(no_mangle)]
             pub fn bevy_editor_extension(app: &mut $crate::App) {

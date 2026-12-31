@@ -1,10 +1,4 @@
-use alloc::{
-    borrow::ToOwned,
-    collections::BTreeSet,
-    format,
-    string::{String, ToString},
-    vec::Vec,
-};
+use alloc::{borrow::ToOwned, collections::BTreeSet, format, string::String, vec::Vec};
 use core::fmt;
 
 use serde::{Deserialize, Serialize};
@@ -14,10 +8,10 @@ use serde::{Deserialize, Serialize};
 pub struct Build {
     /// The version of Bevy.
     pub bevy_version: String,
-    /// The commit of Bevy, when it is known.
-    pub bevy_commit: Option<String>,
-    /// A hash of the files of Bevy that differ from its commit.
-    pub bevy_changes: Option<String>,
+    /// The commit of Bevy, or nothing when it is not known.
+    pub bevy_commit: String,
+    /// A hash of the files of Bevy that differ from its commit, or nothing when there are none.
+    pub bevy_changes: String,
     /// The features of Bevy that are turned on.
     pub bevy_features: BTreeSet<String>,
     /// The version of the compiler, with its commit.
@@ -67,7 +61,6 @@ impl fmt::Display for Difference {
 impl Build {
     /// Lists what `extension` has different from this build of the editor.
     pub fn differences(&self, extension: &Self) -> Vec<Difference> {
-        let optional = |text: &Option<String>| text.clone().unwrap_or_else(|| "none".to_owned());
         let only_in = |one: &Self, other: &Self| {
             let names: Vec<_> = one.bevy_features.difference(&other.bevy_features).collect();
             match names.as_slice() {
@@ -83,13 +76,13 @@ impl Build {
             ),
             (
                 "Bevy commit",
-                optional(&self.bevy_commit),
-                optional(&extension.bevy_commit),
+                or_none(&self.bevy_commit),
+                or_none(&extension.bevy_commit),
             ),
             (
                 "Uncommitted changes in Bevy",
-                optional(&self.bevy_changes),
-                optional(&extension.bevy_changes),
+                or_none(&self.bevy_changes),
+                or_none(&extension.bevy_changes),
             ),
             (
                 "Bevy features",
@@ -99,8 +92,8 @@ impl Build {
             ("Compiler", self.rustc.clone(), extension.rustc.clone()),
             (
                 "Compiler flags",
-                quoted(&self.rustflags),
-                quoted(&extension.rustflags),
+                or_none(&self.rustflags),
+                or_none(&extension.rustflags),
             ),
             ("Platform", self.target.clone(), extension.target.clone()),
             (
@@ -141,9 +134,9 @@ fn join(names: &[&String]) -> String {
     names.join(", ")
 }
 
-fn quoted(flags: &str) -> String {
-    match flags {
+fn or_none(text: &str) -> String {
+    match text {
         "" => "none".to_owned(),
-        flags => format!("\"{flags}\"").to_string(),
+        text => text.to_owned(),
     }
 }

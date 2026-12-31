@@ -2,7 +2,7 @@
 //! background, lists its component types and plays it with the open scene.
 //!
 //! ```text
-//! bevy-editor [--extension <folder>]... [folder]
+//! bevy-editor [--extension <file.bext>]... [folder]
 //! ```
 //!
 //! Without a folder it asks for one.
@@ -10,8 +10,8 @@
 //! # Extensions
 //!
 //! An extension is a library that is compiled apart from the editor, see
-//! [`bevy::editor::extension`]. `bevy-editor --make-extension <library> <folder>` puts a compiled one
-//! into a folder with its metadata, and `--extension` loads such a folder.
+//! [`bevy::editor::extension`]. `bevy extension pack` packs one for this editor into a `.bext` file, and
+//! `--extension` loads such a file.
 //!
 //! That needs an editor that shares one Bevy library with its extensions, which is what the
 //! `extensions` feature builds. Both must name the crates of Bevy alike, and Cargo names them
@@ -27,6 +27,8 @@
 //! `cargo install --git` does not fit either.
 //!
 //! `bevy-editor --build-info` describes the source, the settings and the crates of the program as JSON.
+//! `bevy-editor --check-extension <file.bext>` opens the library of an extension without a window, to see
+//! whether it fits. `bevy extension pack` uses both.
 //!
 //! To run on another computer, the program needs `libbevy_dylib` from the target folder and `libstd`
 //! from `rustc --print target-libdir` in its own folder.
@@ -62,8 +64,7 @@ use bevy::{
     asset::UnapprovedPathMode,
     diagnostic::FrameTimeDiagnosticsPlugin,
     editor::{
-        extension::{EditorExtensionAppExt, ExtensionInfo},
-        EditorPlugin, EditorViewportPlugin, ProjectFilesPlugin,
+        extension::EditorExtensionAppExt, EditorPlugin, EditorViewportPlugin, ProjectFilesPlugin,
     },
     feathers::{dark_theme::create_dark_theme, theme::UiTheme},
     inspector::overlay::InspectorOverlayPlugin,
@@ -80,7 +81,7 @@ use std::{
 
 use arguments::Arguments;
 pub use build_info::Sources;
-use extensions::ExtensionsPlugin;
+use extensions::{cache_folder, check_extension, ExtensionsPlugin};
 use open::{take_next_project, OpenProjectPlugin};
 use play::PlayPlugin;
 use project::Project;
@@ -98,10 +99,14 @@ const SETTINGS: &str = "org.bevy.editor";
 pub fn run(sources: Option<Sources>) -> ExitCode {
     let (folder, extensions) = match Arguments::parse(env::args_os().skip(1)) {
         Some(Arguments::Edit { folder, extensions }) => (folder, extensions),
-        Some(Arguments::MakeExtension { library, folder }) => {
-            return match ExtensionInfo::write(&library, &folder) {
-                Ok(info) => {
-                    println!("{} {} is in {}", info.name, info.version, folder.display());
+        Some(Arguments::BuildInfo) => {
+            println!("{}", build_info::build_info(bevy::editor_build!(), sources));
+            return ExitCode::SUCCESS;
+        }
+        Some(Arguments::CheckExtension(file)) => {
+            return match check_extension(&file) {
+                Ok(name) => {
+                    println!("{name} fits this editor");
                     ExitCode::SUCCESS
                 }
                 Err(error) => {
@@ -109,10 +114,6 @@ pub fn run(sources: Option<Sources>) -> ExitCode {
                     ExitCode::FAILURE
                 }
             };
-        }
-        Some(Arguments::BuildInfo) => {
-            println!("{}", build_info::build_info(bevy::editor_build!(), sources));
-            return ExitCode::SUCCESS;
         }
         Some(Arguments::Help) => {
             println!("{}", Arguments::USAGE);
@@ -185,6 +186,10 @@ fn project_assets(project: &Project) -> AssetPlugin {
     }
 }
 
+#[expect(
+    unsafe_code,
+    reason = "The compiler cannot check the libraries of extensions."
+)]
 fn editor(project: Project, extensions: Vec<PathBuf>) -> App {
     let files = ProjectFilesPlugin::new(project.assets())
         .with_project_folder(
@@ -222,9 +227,13 @@ fn editor(project: Project, extensions: Vec<PathBuf>) -> App {
         ExtensionsPlugin,
         files,
         scripts,
-    ))
-    .load_editor_extensions(extensions, bevy::editor_build!())
-    .add_plugins(SettingsPlugin::new(SETTINGS));
+    ));
+    // SAFETY: The user named each file in the arguments of the program, so the code in it is trusted like
+    // a program they start.
+    unsafe {
+        app.load_editor_extensions(extensions, cache_folder().as_deref(), bevy::editor_build!());
+    }
+    app.add_plugins(SettingsPlugin::new(SETTINGS));
     app
 }
 
