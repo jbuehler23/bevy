@@ -211,6 +211,12 @@ impl<'a> TypeSchema<'a> {
         fields.into_iter()
     }
 
+    /// The names of the fields that the type has but does not serialize. [`fields`](Self::fields) leaves
+    /// them out.
+    pub fn skipped_fields(&self) -> &'a [String] {
+        &self.schema.skipped_fields
+    }
+
     /// The variants of an enum, in declaration order.
     pub fn variants(&self) -> impl Iterator<Item = SchemaVariant<'a>> + use<'a> {
         let registry = self.registry;
@@ -385,6 +391,13 @@ mod tests {
     struct Pair(#[reflect(@Step(2.0))] u8, Inner);
 
     #[derive(Reflect)]
+    struct Partial {
+        #[reflect(skip_serializing)]
+        hidden: u8,
+        shown: u8,
+    }
+
+    #[derive(Reflect)]
     struct Sparse(u8, #[reflect(skip_serializing)] u16, f32);
 
     #[derive(Reflect)]
@@ -405,6 +418,7 @@ mod tests {
             registry.register::<Labeled>();
             registry.register::<Mode>();
             registry.register::<Sparse>();
+            registry.register::<Partial>();
         }
         registry
     }
@@ -445,6 +459,23 @@ mod tests {
                 ("2".to_owned(), Some(2), "f32"),
             ]
         );
+        assert_eq!(sparse.skipped_fields(), ["1"]);
+    }
+
+    #[test]
+    fn skipped_struct_fields_are_named() {
+        let index = local_index();
+        let partial = index.get(Partial::type_path()).unwrap();
+        assert_eq!(partial.skipped_fields(), ["hidden"]);
+        assert_eq!(
+            describe_fields(partial.fields()),
+            [("shown".to_owned(), Some(1), "u8")]
+        );
+        assert!(index
+            .get(Inner::type_path())
+            .unwrap()
+            .skipped_fields()
+            .is_empty());
     }
 
     fn describe(schema: TypeSchema<'_>) -> Vec<String> {

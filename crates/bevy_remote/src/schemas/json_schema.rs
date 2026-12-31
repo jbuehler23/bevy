@@ -253,6 +253,12 @@ impl
                     })
                     .map(|(_, field)| field.name().to_owned())
                     .collect::<Vec<_>>();
+                typed_schema.skipped_fields = info
+                    .iter()
+                    .enumerate()
+                    .filter(|(index, _)| !is_serialized(*index))
+                    .map(|(_, field)| field.name().to_owned())
+                    .collect();
                 typed_schema.additional_properties = Some(false.into());
                 typed_schema.schema_type = Some(SchemaType::Object);
                 typed_schema.kind = SchemaKind::Struct;
@@ -353,6 +359,10 @@ impl
                     .filter(|(index, _)| is_serialized(*index))
                     .map(|(index, field)| field.property(index))
                     .collect::<Vec<_>>();
+                typed_schema.skipped_fields = (0..info.field_len())
+                    .filter(|index| !is_serialized(*index))
+                    .map(|index| index.to_string())
+                    .collect();
                 typed_schema.items = Some(false.into());
                 typed_schema.min_items = Some(typed_schema.prefix_items.len());
                 typed_schema.max_items = Some(typed_schema.prefix_items.len());
@@ -476,6 +486,10 @@ pub struct JsonSchemaBevyType {
     /// Keys are sorted by name. Each property's `fieldIndex` gives its declaration order.
     #[serde(skip_serializing_if = "BTreeMap::is_empty", default)]
     pub properties: BTreeMap<String, Value>,
+    /// Bevy specific field, the names of the reflected fields that are not serialized, or their positions
+    /// in a tuple struct.
+    #[serde(skip_serializing_if = "Vec::is_empty", default)]
+    pub skipped_fields: Vec<String>,
     /// An object instance is valid against this keyword if every item in the array is the name of a property in the instance.
     #[serde(skip_serializing_if = "Vec::is_empty", default)]
     pub required: Vec<String>,
