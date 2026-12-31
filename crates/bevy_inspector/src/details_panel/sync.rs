@@ -54,6 +54,7 @@ use super::{
     inspector_details_toggled,
     marks::update_mark,
     menu::menu_button,
+    notes::{note_node, show_notes},
     rows::{descendant_with, show_value, spawn_child_scene, spawn_fields, toggle_on_header_click},
     several::{compare_with, others},
     ticks::{changed_paths, rows_of, show_ticks, spawn_ticks_row, written_by_app, WRITE_BAR_WIDTH},
@@ -442,6 +443,7 @@ fn sync_groups(
         order_groups(world, body, components);
     }
     offer_context_menus(world);
+    show_notes(world);
     if let Some(control) = focused {
         refocus(world, &control);
     }
@@ -876,6 +878,8 @@ fn component_group(name: String, memory: String, icon: Option<String>, menu: boo
                     column_gap: px(6),
                 }
                 Children [
+                    @note_node()
+                    --
                     @caption(memory)
                     Node {
                         flex_shrink: 0.0,

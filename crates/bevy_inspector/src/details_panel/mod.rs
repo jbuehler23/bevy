@@ -8,6 +8,7 @@ mod filter;
 mod items;
 mod marks;
 mod menu;
+mod notes;
 mod rotation;
 mod rows;
 mod several;
@@ -33,6 +34,7 @@ pub use items::{
     ItemEdit, ItemKey, MoveItem, RemoveItem, ITEM_CONTEXT_MENU,
 };
 pub use menu::{CopyTypePath, InspectorDetailsMenuButton};
+pub use notes::{ComponentNote, ComponentNotes};
 pub use sync::sync_details_panel;
 pub(crate) use tick_log::{record_tick_time, TickLog};
 pub use walk::{described_field_entries, field_entries};

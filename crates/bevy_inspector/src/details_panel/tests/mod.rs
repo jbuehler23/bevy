@@ -61,6 +61,7 @@ mod entity_section;
 mod filter;
 mod items;
 mod menu;
+mod notes;
 mod replaced;
 mod rotation;
 mod rows;

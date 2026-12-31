@@ -100,8 +100,9 @@ pub use crate::component_icons::{ComponentIcon, ComponentIcons, ComponentIconsAp
 use crate::details_panel::{
     apply_field_edit, apply_item_edit, record_tick_time, scroll_to_shown_item,
     show_selection_count, store_column_splits, sync_details_filter_input, sync_details_panel,
-    DetailsCollapsed, DetailsColumnSplits, DetailsFilter, DetailsFilterState, DetailsIndex,
-    DetailsPanelSync, DetailsShownItems, InspectorDetailsBody, InspectorHiddenComponents, TickLog,
+    ComponentNotes, DetailsCollapsed, DetailsColumnSplits, DetailsFilter, DetailsFilterState,
+    DetailsIndex, DetailsPanelSync, DetailsShownItems, InspectorDetailsBody,
+    InspectorHiddenComponents, TickLog,
 };
 use crate::entity_tree::{
     reveal_in_tree, sync_entity_tree, sync_entity_tree_filter_input, update_tree_guides,
@@ -573,6 +574,7 @@ impl Plugin for InspectorPlugin {
             .init_resource::<DetailsPanelSync>()
             .init_resource::<DetailsShownItems>()
             .init_resource::<InspectorHiddenComponents>()
+            .init_resource::<ComponentNotes>()
             .init_resource::<TickLog>()
             .init_resource::<InspectorSettings>()
             .init_resource::<PendingResourceSelection>()
