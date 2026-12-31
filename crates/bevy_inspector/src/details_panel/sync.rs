@@ -128,7 +128,7 @@ pub fn sync_details_panel(world: &mut World) {
     }
     let shown = shown.clone();
     let inspected = crate::world_to_inspect(world, &inspector_source);
-    let mut components = inspect_components(inspected, selection.clone(), local, &shown);
+    let mut components = selected_components(world, selection.as_ref(), &shown);
     let had_components = !components.is_empty();
     let angles = compare_with(inspected, &others, local, &shown, &mut components);
     let mut empty = match had_components && components.is_empty() {
@@ -228,6 +228,34 @@ pub(super) fn find_body(world: &mut World) -> Option<Entity> {
         .query_filtered::<Entity, With<InspectorDetailsBody>>()
         .iter(world)
         .next()
+}
+
+/// The component groups of `selection` with the values that are known of it, sorted in display order.
+fn selected_components(
+    world: &World,
+    selection: Option<&InspectableEntity>,
+    shown: &DetailsShownItems,
+) -> Vec<ComponentDetails> {
+    let Some(selected) = selection else {
+        return Vec::new();
+    };
+    let inspected = crate::world_to_inspect(world, &selected.source);
+    #[cfg(feature = "remote")]
+    if let InspectorSource::Remote(source) = &selected.source
+        && inspected.get_entity(selected.entity).is_ok()
+        && let Some(components) =
+            crate::remote::remote_details(world, source, selected.entity, shown)
+    {
+        return components;
+    }
+    let local = selected.source == InspectorSource::Local;
+    let mut components = inspect_components(inspected, selection.cloned(), local, shown);
+    if !local {
+        for component in &mut components {
+            component.memory.clear();
+        }
+    }
+    components
 }
 
 /// The component groups of `selection` in the inspected `world`, sorted in display order.

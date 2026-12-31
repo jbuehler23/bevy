@@ -56,7 +56,7 @@ use super::{
     ComponentKey, DetailsIndex, FieldEdit, FieldMixed, FieldValue, FieldWidget, InspectorAngle,
     InspectorField,
 };
-use crate::{InspectorDetails, InspectorSource, InspectorSources};
+use crate::{InspectorDetails, InspectorSources};
 
 /// Records a widget's new value, writes it back into the widget and emits a [`FieldEdit`] for the
 /// entities the panel was built for.
@@ -415,7 +415,12 @@ fn write_field_edit(world: &mut World, edit: &FieldEdit) {
     let Some(inspector_sources) = world.get_resource::<InspectorSources>() else {
         return;
     };
-    if !inspector_sources.sources.contains(&edit.source) || edit.source != InspectorSource::Local {
+    if !inspector_sources.sources.contains(&edit.source) {
+        return;
+    }
+    #[cfg(feature = "remote")]
+    if let crate::InspectorSource::Remote(source) = &edit.source {
+        crate::remote::write_remote_field(world, source, edit);
         return;
     }
     for (entity, value) in edit.values() {
@@ -641,7 +646,7 @@ fn write_any(
 }
 
 /// The type of the field at `path` of `target`, which has the type `ty`.
-pub(super) fn type_at<'a>(
+pub(crate) fn type_at<'a>(
     target: &dyn PartialReflect,
     path: &ParsedPath,
     mut ty: FieldType<'a>,

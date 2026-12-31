@@ -10,6 +10,9 @@
 //! entities hold a reflected component, since the others, such as observers and systems, are not
 //! mirrored. Answers are parsed off the main thread, and only what changed is written.
 //!
+//! The components of the selected entity are read with each poll, see [`RemoteValues`]. An edit of a field
+//! is sent with `world.mutate_components`.
+//!
 //! Remote entities with the [`Disabled`] component are not shown, since `world.query` skips them.
 //!
 //! [`Name`]: bevy_ecs::name::Name
@@ -20,6 +23,7 @@
 mod apps;
 mod source;
 pub mod stepping;
+mod values;
 pub mod world;
 
 #[cfg(test)]
@@ -31,4 +35,8 @@ pub use source::{
     poll_remote_connections, sync_remote_sources, sync_remote_worlds, RemoteConnection,
     RemoteConnectionState, RemoteConnections, RemoteSnapshot, RemoteSnapshots, RemoteSource,
 };
+pub use values::{
+    change_remote_component, read_remote_value, RemoteComponent, RemoteType, RemoteValues,
+};
+pub(crate) use values::{remote_details, write_remote_field};
 pub use world::{RemoteComponents, RemoteWorld, RemoteWorlds};

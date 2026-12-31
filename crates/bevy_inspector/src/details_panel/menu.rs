@@ -116,6 +116,11 @@ fn open_menu(
 /// Returns `None` if the component's type is not registered.
 pub(super) fn type_path_of(world: &World, key: &str) -> Option<String> {
     let selection = world.get_resource::<DetailsIndex>()?.selection.clone()?;
+    #[cfg(feature = "remote")]
+    if let crate::InspectorSource::Remote(_) = selection.source {
+        let values = world.get_resource::<crate::remote::RemoteValues>()?;
+        return values.get(key).map(|component| component.type_path.clone());
+    }
     let inspected = crate::world_to_inspect(world, &selection.source);
     let registry = inspected.get_resource::<AppTypeRegistry>()?.read();
     let registration = registry.get_with_type_path(key)?;

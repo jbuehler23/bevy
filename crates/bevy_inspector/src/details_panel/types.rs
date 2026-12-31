@@ -31,7 +31,7 @@ use super::{
 
 /// The type of a value: one of the app, which the value knows, or one that is only described.
 #[derive(Clone, Copy)]
-pub(super) enum FieldType<'a> {
+pub(crate) enum FieldType<'a> {
     Reflected(&'a TypeRegistry),
     /// `None` for a type that the description does not have.
     Described(Option<TypeSchema<'a>>),

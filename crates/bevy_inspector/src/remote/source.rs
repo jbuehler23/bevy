@@ -9,7 +9,7 @@ use core::{any::TypeId, cmp::*, time::Duration};
 
 use bevy_dev_tools::inspection::label_resolution::LabelResolutionRegistry;
 use bevy_ecs::{
-    change_detection::Mut,
+    change_detection::{DetectChangesMut, Mut},
     entity::Entity,
     intern::{Interned, Interner},
     reflect::{AppTypeRegistry, ReflectComponent},
@@ -25,8 +25,9 @@ use bevy_reflect::{
 };
 use bevy_remote::{
     builtin_methods::{
-        BrpAppInfoResponse, BrpQuery, BrpQueryFilter, BrpQueryParams, BrpQueryResponse,
-        BrpQueryRow, ComponentSelector, BRP_APP_INFO_METHOD, BRP_QUERY_METHOD,
+        BrpAppInfoResponse, BrpMutateComponentsParams, BrpQuery, BrpQueryFilter, BrpQueryParams,
+        BrpQueryResponse, BrpQueryRow, ComponentSelector, BRP_APP_INFO_METHOD,
+        BRP_MUTATE_COMPONENTS_METHOD, BRP_QUERY_METHOD,
     },
     client::{BrpClient, BrpClientError},
     http::DEFAULT_PORT,
@@ -39,6 +40,7 @@ use serde_json::Value;
 
 use super::{
     apps,
+    values::{read_components, RemoteComponent, RemoteValues},
     world::{RemoteWorld, SpawnRemoteError, TreeComponents},
 };
 use crate::{
@@ -175,7 +177,34 @@ enum Request {
 #[derive(Debug)]
 enum Reply {
     Info(BrpAppInfoResponse),
-    Rows(Vec<PolledRow>),
+    Rows {
+        rows: Vec<PolledRow>,
+        /// The entity that was selected when the poll started.
+        selected: Option<Entity>,
+        values: Option<PolledValues>,
+    },
+}
+
+/// The components of a selected entity.
+#[derive(Debug)]
+struct PolledValues {
+    entity: Entity,
+    components: Vec<RemoteComponent>,
+    /// The [`RemoteConnection::change_count`] when the poll started.
+    change_count: u64,
+}
+
+/// A new value for a field of a remote component.
+struct RemoteChange {
+    entity: Entity,
+    component: String,
+    path: String,
+    value: Value,
+}
+
+struct SentChanges {
+    task: Task<Result<(), BrpClientError>>,
+    started: Duration,
 }
 
 struct PendingCall {
@@ -226,6 +255,12 @@ pub struct RemoteConnection {
     types: Arc<PollTypes>,
     next_full: Duration,
     last_full: Duration,
+    selected: Option<Entity>,
+    values: Option<PolledValues>,
+    changes: Vec<RemoteChange>,
+    sent: Option<SentChanges>,
+    /// Counts the changes that were made and those that were answered.
+    change_count: u64,
 }
 
 impl RemoteConnection {
@@ -242,6 +277,81 @@ impl RemoteConnection {
     /// Whether a poll is in flight.
     pub fn is_polling(&self) -> bool {
         self.pending.is_some()
+    }
+
+    /// Sends a new value for the field at `path` of a component. Changes arrive in the order they are made.
+    pub(super) fn change(&mut self, entity: Entity, component: &str, path: String, value: Value) {
+        self.change_count += 1;
+        if let Some(last) = self.changes.last_mut()
+            && (last.entity, &*last.component, &last.path) == (entity, component, &path)
+        {
+            last.value = value;
+            return;
+        }
+        self.changes.push(RemoteChange {
+            entity,
+            component: component.to_string(),
+            path,
+            value,
+        });
+    }
+
+    fn send_changes(&mut self, now: Duration) {
+        if let Some(mut sent) = self.sent.take() {
+            match block_on(poll_once(&mut sent.task)) {
+                Some(Ok(())) => {}
+                Some(Err(error)) => {
+                    warn!("a change was not made in the remote app: {error}");
+                }
+                None if now.saturating_sub(sent.started) >= REQUEST_TIMEOUT => {
+                    warn!("the remote app did not answer a change in time");
+                }
+                None => {
+                    self.sent = Some(sent);
+                    return;
+                }
+            }
+            self.change_count += 1;
+        }
+        let Some(client) = self.client.clone().filter(|_| !self.changes.is_empty()) else {
+            return;
+        };
+        let changes = core::mem::take(&mut self.changes);
+        self.sent = Some(SentChanges {
+            task: spawn(send_all(client, changes)),
+            started: now,
+        });
+    }
+
+    /// Lets the changes that were made so far reach the app without waiting for the answers.
+    fn leave_changes(&mut self) {
+        if let Some(sent) = self.sent.take() {
+            sent.task.detach();
+        }
+        let changes = core::mem::take(&mut self.changes);
+        if let Some(client) = self.client.clone().filter(|_| !changes.is_empty()) {
+            spawn(send_all(client, changes)).detach();
+        }
+    }
+
+    /// Reads the components of `selected` with the next poll, which is due at once if it is another
+    /// entity than before.
+    fn select(&mut self, selected: Option<Entity>, now: Duration) {
+        if self.selected == selected {
+            return;
+        }
+        self.selected = selected;
+        let is_connected = matches!(self.state, RemoteConnectionState::Connected { .. });
+        if selected.is_some() && is_connected {
+            self.next_poll = now;
+        }
+    }
+
+    /// The components that were read last, if nothing was changed since.
+    fn take_values(&mut self) -> Option<(Entity, Vec<RemoteComponent>)> {
+        let values = self.values.take()?;
+        (self.selected == Some(values.entity) && self.change_count == values.change_count)
+            .then_some((values.entity, values.components))
     }
 
     /// Whether a poll started at `now` is a full poll.
@@ -486,7 +596,9 @@ fn sync_remote_source(world: &mut World, source: &RemoteSource) {
     let client = apps::client(world, source);
     let mut remote_connections = world.resource_mut::<RemoteConnections>();
     let connection = remote_connections.get_mut(source.subapp);
+    connection.leave_changes();
     connection.pending = None;
+    connection.values = None;
     connection.state = RemoteConnectionState::Disconnected;
     connection.next_poll = Duration::ZERO;
     connection.next_full = Duration::ZERO;
@@ -505,7 +617,9 @@ fn clear_remote_source(world: &mut World, source: &RemoteSource) {
 
     let mut remote_connections = world.resource_mut::<RemoteConnections>();
     let connection = remote_connections.get_mut(source.subapp);
+    connection.leave_changes();
     connection.pending = None;
+    connection.values = None;
     connection.state = RemoteConnectionState::Disconnected;
     connection.next_poll = Duration::ZERO;
     connection.next_full = Duration::ZERO;
@@ -545,6 +659,23 @@ fn reset_inspected_world(world: &mut World, kind: &RemoteSource) {
     world.resource_mut::<DetailsPanelSync>().set_dirty();
 }
 
+async fn send_all(client: BrpClient, changes: Vec<RemoteChange>) -> Result<(), BrpClientError> {
+    let mut result = Ok(());
+    for change in changes {
+        let params = serde_json::to_value(BrpMutateComponentsParams {
+            entity: change.entity,
+            component: change.component,
+            path: change.path,
+            value: change.value,
+        })?;
+        let answer = client
+            .call(BRP_MUTATE_COMPONENTS_METHOD, Some(params))
+            .await;
+        result = result.and(answer.map(|_| ()));
+    }
+    result
+}
+
 /// Polls the request in flight and starts the next one when it is due.
 pub fn poll_remote_connections(
     time: Option<Res<Time<Real>>>,
@@ -552,6 +683,9 @@ pub fn poll_remote_connections(
     priorities: Option<Res<LabelResolutionRegistry>>,
     connection: ResMut<RemoteConnections>,
     snapshot: ResMut<RemoteSnapshots>,
+    selection: Option<Res<InspectorSelection>>,
+    values: Option<ResMut<RemoteValues>>,
+    panel: Option<ResMut<DetailsPanelSync>>,
 ) {
     let now = time
         .map(|time: Res<'_, Time<Real>>| time.elapsed())
@@ -568,6 +702,17 @@ pub fn poll_remote_connections(
         render: render_snapshot,
     } = snapshot.into_inner();
 
+    let selected = selection.and_then(|selection| selection.0.clone());
+    let selected = selected.and_then(|selected| match selected.source {
+        InspectorSource::Local => None,
+        InspectorSource::Remote(source) => Some((source, selected.entity)),
+    });
+    for connection in [&mut *main_connection, &mut *render_connection] {
+        let selected = selected.filter(|(source, _)| connection.source.as_ref() == Some(source));
+        connection.select(selected.map(|(_, entity)| entity), now);
+        connection.send_changes(now);
+    }
+
     poll_remote_connection(now, registry, priorities, main_connection, main_snapshot);
     poll_remote_connection(
         now,
@@ -576,6 +721,24 @@ pub fn poll_remote_connections(
         render_connection,
         render_snapshot,
     );
+
+    let Some(mut values) = values else {
+        return;
+    };
+    let read = [main_connection, render_connection]
+        .into_iter()
+        .find_map(|connection| Some((connection.source?, connection.take_values()?)));
+    let changed = match read {
+        Some((source, (entity, components))) => values.set_if_neq(RemoteValues {
+            entity: Some((source, entity)),
+            components,
+        }),
+        None if values.entity != selected => values.set_if_neq(RemoteValues::default()),
+        None => false,
+    };
+    if changed && let Some(mut panel) = panel {
+        panel.set_dirty();
+    }
 }
 
 fn poll_remote_connection(
@@ -611,10 +774,29 @@ fn poll_remote_connection(
         ),
         Request::Query { params, full } => {
             let types = connection.types.clone();
+            let selected = connection.selected;
+            let change_count = connection.change_count;
             (
                 spawn(async move {
                     let value = client.call(BRP_QUERY_METHOD, Some(params)).await?;
-                    Ok(Reply::Rows(parse_rows(value, &types, full)?))
+                    let rows = parse_rows(value, &types, full)?;
+                    let values = match selected {
+                        Some(entity) => {
+                            read_components(&client, entity)
+                                .await?
+                                .map(|components| PolledValues {
+                                    entity,
+                                    components,
+                                    change_count,
+                                })
+                        }
+                        None => None,
+                    };
+                    Ok(Reply::Rows {
+                        rows,
+                        selected,
+                        values,
+                    })
                 }),
                 full,
             )
@@ -832,7 +1014,12 @@ fn finish_call(
             connection.next_poll = now;
             connection.next_full = now;
         }
-        Ok(Reply::Rows(rows)) => {
+        Ok(Reply::Rows {
+            rows,
+            selected,
+            values,
+        }) => {
+            connection.values = values;
             let unseen = snapshot.set(rows, full);
             if full {
                 connection.last_full = now;
@@ -842,7 +1029,10 @@ fn finish_call(
                     .next_full
                     .min(connection.last_full + FULL_MIN_INTERVAL);
             }
-            connection.next_poll = now + POLL_INTERVAL.max(elapsed * 2);
+            connection.next_poll = match selected == connection.selected {
+                true => now + POLL_INTERVAL.max(elapsed * 2),
+                false => now,
+            };
         }
     }
 }
@@ -1059,16 +1249,20 @@ pub(crate) mod tests {
         )
     }
 
+    fn polled(rows: Result<Vec<PolledRow>, serde_json::Error>) -> Reply {
+        Reply::Rows {
+            rows: rows.unwrap(),
+            selected: None,
+            values: None,
+        }
+    }
+
     fn rows(rows: Value) -> Result<Reply, BrpClientError> {
-        Ok(Reply::Rows(
-            parse_rows(rows, &PollTypes::default(), false).unwrap(),
-        ))
+        Ok(polled(parse_rows(rows, &PollTypes::default(), false)))
     }
 
     fn full_rows(rows: Value) -> Result<Reply, BrpClientError> {
-        Ok(Reply::Rows(
-            parse_rows(rows, &PollTypes::default(), true).unwrap(),
-        ))
+        Ok(polled(parse_rows(rows, &PollTypes::default(), true)))
     }
 
     fn info() -> Result<Reply, BrpClientError> {

@@ -685,6 +685,7 @@ impl Plugin for InspectorPlugin {
             .init_resource::<remote::RemoteConnections>()
             .init_resource::<remote::RemoteSnapshots>()
             .init_resource::<remote::RemoteWorlds>()
+            .init_resource::<remote::RemoteValues>()
             .init_resource::<remote::stepping::RemoteStepping>()
             .init_resource::<remote::stepping::SteppingStatus>()
             .add_systems(

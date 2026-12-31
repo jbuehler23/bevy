@@ -54,6 +54,27 @@ fn copying_the_type_path_puts_it_on_the_clipboard() {
     assert_eq!(text, key);
 }
 
+#[cfg(feature = "remote")]
+#[test]
+fn a_remote_component_has_a_type_path_to_copy_without_its_type() {
+    use crate::remote::{RemoteComponent, RemoteSource, RemoteValues};
+
+    let mut app = test_app();
+    let mut values = RemoteValues::default();
+    values.components.push(RemoteComponent {
+        type_path: "game::Spring".into(),
+        value: None,
+    });
+    app.insert_resource(values);
+    let source = InspectorSource::Remote(RemoteSource::localhost(1));
+    let selection = InspectableEntity::new(Entity::PLACEHOLDER, source);
+    app.world_mut().resource_mut::<DetailsIndex>().selection = Some(selection);
+
+    let path = type_path_of(app.world(), "game::Spring");
+    assert_eq!(path.as_deref(), Some("game::Spring"));
+    assert!(type_path_of(app.world(), "game::Door").is_none());
+}
+
 #[test]
 fn unreflected_components_have_no_type_path_to_copy() {
     let mut app = test_app();

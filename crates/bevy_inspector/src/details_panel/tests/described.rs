@@ -1,9 +1,9 @@
 use super::*;
-use crate::details_panel::shown::Shown;
 use crate::details_panel::{
     described_field_entries, walk::walk_entries, write_described_field, FieldMark, FieldMarkEdit,
     InspectorFieldMark,
 };
+use crate::details_panel::{shown::Shown, types::FieldType};
 use crate::{DetailsGroup, InspectorDetails};
 use bevy_annotations::Precision;
 use bevy_camera::visibility::Visibility;
@@ -281,7 +281,7 @@ fn a_target_limits_the_rows_of_a_described_value() {
     let (_, schemas) = describe::<Whole>();
     let schema = schemas.get(Whole::type_path()).unwrap();
     let value = default_dynamic(schema);
-    let ty = types::FieldType::Described(Some(schema));
+    let ty = FieldType::Described(Some(schema));
     let paths = walk_entries(&*value, ty, Shown::To("part.time"));
     let paths = paths.iter().map(|entry| entry.path.as_str());
     assert_eq!(paths.collect::<Vec<_>>(), ["part", "part.time"]);

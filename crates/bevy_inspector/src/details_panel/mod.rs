@@ -44,8 +44,12 @@ pub use marks::{FieldMark, FieldMarkEdit, InspectorFieldMark};
 pub use several::{compare_fields, FieldMixed};
 pub(crate) use shown::scroll_to_shown_item;
 pub use shown::{DetailsShownItems, InspectorShowItemsButton, ShownItems};
+#[cfg(feature = "remote")]
+pub(crate) use types::FieldType;
 
 pub(crate) use edit::apply_field_edit;
+#[cfg(feature = "remote")]
+pub(crate) use edit::type_at;
 pub(crate) use items::apply_item_edit;
 #[cfg(test)]
 pub(crate) use sync::inspect_components;
@@ -302,9 +306,8 @@ impl FieldValue {
 
 /// A request to write a new value into one field of a component on an inspected entity.
 ///
-/// The edit is applied through commands, and only when the [`InspectorSource`] is
-/// [`InspectorSource::Local`]; it is ignored otherwise. [`FieldValue::Label`] values are not
-/// supported. An edit that cannot be applied logs a warning and leaves the component unchanged.
+/// The edit is applied through commands. One of an entity of a remote app is sent to that app.
+/// [`FieldValue::Label`] values are not supported. An edit that cannot be applied logs a warning and leaves the component unchanged.
 ///
 /// While several entities are selected, one edit is for all of them. An entity without the field is
 /// left as it is. Typing or choosing a value sets it on all of them. Dragging a number, or a click on one
