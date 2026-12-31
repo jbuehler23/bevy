@@ -78,7 +78,7 @@ impl Scene for DynamicSceneEntry {
             Self::Patch(patch) => patch.resolve(context, scene),
             Self::Related(related) => related.resolve(context, scene),
             Self::Origin(origin) => {
-                *scene.get_or_insert_template::<SceneOrigin>() = origin;
+                origin.replace(scene.get_or_insert_template::<SceneOrigin>());
                 Ok(())
             }
         }

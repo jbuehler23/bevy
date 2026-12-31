@@ -987,6 +987,12 @@ fn scene_origin(json: &Value) -> Option<SceneOrigin> {
         scene: json.get("scene")?.as_str()?.to_string(),
         text: json.get("text")?.as_u64()?,
         index: json.get("index")?.as_u64()?.try_into().ok()?,
+        included: json
+            .get("included")?
+            .as_array()?
+            .iter()
+            .map(Value::as_u64)
+            .collect::<Option<_>>()?,
     })
 }
 
@@ -1312,9 +1318,11 @@ pub(crate) mod tests {
             scene: "room.bsn".to_string(),
             text: u64::MAX - 1,
             index: 3,
+            included: alloc::vec![7],
         };
         let mut world = test_world();
-        let sent = json!({ "scene": "room.bsn", "text": u64::MAX - 1, "index": 3 });
+        let sent =
+            json!({ "scene": "room.bsn", "text": u64::MAX - 1, "index": 3, "included": [7] });
         for (sent, expected) in [
             (json!({ NAME: "A", SCENE_ORIGIN: sent }), Some(&origin)),
             (json!({ NAME: "A", SCENE_ORIGIN: { "scene": 1 } }), None),

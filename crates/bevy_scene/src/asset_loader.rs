@@ -1,5 +1,6 @@
 use crate::{
-    scene_origin::record_origins, BsnConverter, DynamicSceneError, RecordSceneOrigins, ScenePatch,
+    hash_scene_text, scene_origin::record_origins, BsnConverter, DynamicSceneError,
+    RecordSceneOrigins, ScenePatch,
 };
 use alloc::sync::Arc;
 use bevy_asset::{io::Reader, AssetLoader, LoadContext};
@@ -106,6 +107,7 @@ impl AssetLoader for BsnLoader {
             record_origins(&mut scene, &load_context.path().to_string(), &bytes);
         }
         let mut patch = ScenePatch::load_with(load_context, scene);
+        patch.text = Some(hash_scene_text(&bytes));
         if self.unresolved_entries == UnresolvedEntries::LeaveOut {
             patch.bsn = Some(Arc::new(root));
         }
@@ -397,10 +399,38 @@ mod tests {
         );
         let origin = app.world().get::<SceneOrigin>(root).unwrap().clone();
         assert_eq!(origin.text, hash_scene_text(room.as_bytes()));
+        assert!(origin.included.is_empty());
 
         let clone = app.world_mut().entity_mut(root).clone_and_spawn();
         assert!(app.world().get::<Pair>(clone).is_some());
         assert!(app.world().get::<SceneOrigin>(clone).is_none());
+    }
+
+    #[test]
+    fn entities_know_the_texts_that_they_include() {
+        let room = r#"Pair(0) Children [ :"lamp.bsn" Pair(1) -- Pair(2) ]"#;
+        let lamp = r#":"bulb.bsn" Pair(50) Children [ Pair(51) ]"#;
+        let files = [
+            ("room.bsn", room),
+            ("lamp.bsn", lamp),
+            ("bulb.bsn", "Pair(60)"),
+        ];
+        let mut app = recording_app(&files, UnresolvedEntries::Fail);
+        let handle: Handle<ScenePatch> = app.world().resource::<AssetServer>().load("lamp.bsn");
+        spawn(&mut app, CachedSceneAsset::from("room.bsn"));
+        let world = app.world_mut();
+        let mut origins = world.query::<(&Pair, &SceneOrigin)>();
+        for (pair, origin) in origins.iter(world) {
+            let expected: &[&str] = match pair.0 {
+                1 => &[lamp, "Pair(60)"],
+                _ => &[],
+            };
+            let expected = expected.iter().map(|text| hash_scene_text(text.as_bytes()));
+            assert_eq!(origin.included, expected.collect::<Vec<_>>(), "{pair:?}");
+        }
+        let patches = world.resource::<Assets<ScenePatch>>();
+        let patch = patches.get(&handle).unwrap();
+        assert_eq!(patch.text, Some(hash_scene_text(lamp.as_bytes())));
     }
 
     #[test]

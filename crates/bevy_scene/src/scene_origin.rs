@@ -1,5 +1,5 @@
 use crate::{DynamicScene, DynamicSceneEntry};
-use alloc::string::String;
+use alloc::{string::String, vec::Vec};
 use bevy_annotations::ReadOnly;
 use bevy_ecs::{component::Component, reflect::ReflectComponent, resource::Resource};
 use bevy_reflect::{std_traits::ReflectDefault, Reflect};
@@ -31,6 +31,20 @@ pub struct SceneOrigin {
     /// The number of the entity in the file. The root is 0. The others follow in the order they are written,
     /// each before its own related entities.
     pub index: u32,
+    /// The [`hash_scene_text`] of the file that the entity includes, then of the file that one includes, and
+    /// so on.
+    pub included: Vec<u64>,
+}
+
+impl SceneOrigin {
+    /// Replaces the origin that the entity has from the file it includes.
+    pub(crate) fn replace(self, included: &mut Self) {
+        let inner = core::mem::replace(included, self);
+        if !inner.scene.is_empty() {
+            included.included.push(inner.text);
+            included.included.extend(inner.included);
+        }
+    }
 }
 
 /// A hash of the text of a scene that is the same in every app and on every platform.
@@ -59,6 +73,7 @@ pub(crate) fn record_origins(scene: &mut DynamicScene, path: &str, text: &[u8]) 
         scene: path.into(),
         text: hash_scene_text(text),
         index: 0,
+        included: Vec::new(),
     };
     record(scene, &mut origin);
 }

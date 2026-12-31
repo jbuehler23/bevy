@@ -30,6 +30,8 @@ pub struct ScenePatch {
     pub resolved: Option<Arc<ResolvedSceneRoot>>,
     /// The BSN of a `.bsn` file, if it was loaded with [`UnresolvedEntries::LeaveOut`](crate::UnresolvedEntries::LeaveOut).
     pub bsn: Option<Arc<BsnRoot>>,
+    /// The [`hash_scene_text`](crate::hash_scene_text) of the `.bsn` file that it was loaded from.
+    pub text: Option<u64>,
 }
 
 impl ScenePatch {
@@ -53,6 +55,7 @@ impl ScenePatch {
             dependencies,
             resolved: None,
             bsn: None,
+            text: None,
         }
     }
 
