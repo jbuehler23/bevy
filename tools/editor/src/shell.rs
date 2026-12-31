@@ -226,13 +226,13 @@ pub fn spawn_dialog(commands: &mut Commands, overlay: Entity, dialog: impl Scene
 }
 
 /// Lets a text go on in the next line inside of a word, so that long names stay in their dialog.
+/// It leaves `min_width` alone, since a text is measured with that width if it has one.
 pub fn break_anywhere() -> impl Scene {
     bsn! {
         TextLayout {
             linebreak: LineBreak::WordOrCharacter,
         }
         Node {
-            min_width: px(0),
             flex_shrink: 1.0,
         }
     }

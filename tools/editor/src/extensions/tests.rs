@@ -843,12 +843,13 @@ fn long_names_can_break_anywhere() {
     let mut app = user.app();
     let check = |app: &mut App| {
         let world = app.world_mut();
-        let mut texts = world.query::<(&Text, &TextLayout)>();
+        let mut texts = world.query::<(&Text, &TextLayout, &Node)>();
         let mut found = 0;
-        for (text, layout) in texts.iter(world) {
+        for (text, layout, node) in texts.iter(world) {
             let longest = text.0.split(' ').map(str::len).max().unwrap();
             if longest > 30 {
                 assert_eq!(layout.linebreak, LineBreak::WordOrCharacter, "{}", text.0);
+                assert_eq!(node.min_width, Val::Auto, "{}", text.0);
                 found += 1;
             }
         }
