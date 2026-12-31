@@ -24,7 +24,7 @@ use super::{
     files::{asset_file, Stamp},
     not_a_scene, save_scene, show_problem, SceneFile,
 };
-use crate::types::Problem;
+use crate::{play::forget_played_scene, types::Problem};
 
 const CHANGED: &str = "changed on disk";
 const GONE: &str = "not on disk";
@@ -193,6 +193,7 @@ pub fn replace_scene(
     text: &str,
     label: String,
 ) -> Result<(), Problem> {
+    forget_played_scene(world, scene);
     let selected = world.resource::<InspectorSelection>().0.clone();
     let selected = selected
         .filter(|selected| selected.source == InspectorSource::Local)

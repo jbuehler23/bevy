@@ -33,7 +33,7 @@ use files::{is_inside, is_same_file, replace_file, scene_files, Stamp};
 use session::{add_recent, restore_marks, ProjectScenes};
 
 mod dialogs;
-mod disk;
+pub mod disk;
 pub mod files;
 mod recovery;
 mod session;
@@ -118,6 +118,13 @@ pub struct SceneFile {
     stamp: Stamp,
     /// What another program did to the file since.
     change: Option<DiskChange>,
+}
+
+impl SceneFile {
+    /// The bytes the scene was read from or saved as last.
+    pub fn content(&self) -> &[u8] {
+        &self.content
+    }
 }
 
 /// What is wrong with scene files, for the Problems panel.

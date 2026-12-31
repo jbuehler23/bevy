@@ -4,6 +4,7 @@ mod controls;
 mod game;
 mod launch;
 mod link;
+mod live;
 pub mod output;
 mod panel;
 mod settings;
@@ -22,7 +23,7 @@ use bevy::{
         prelude::*,
     },
     prelude::*,
-    scene::{ASSET_OVERLAY_VAR, LAUNCH_SCENE_VAR},
+    scene::{ASSET_OVERLAY_VAR, LAUNCH_SCENE_VAR, RECORD_SCENE_ORIGINS_VAR},
     settings::SaveSettingsDeferred,
 };
 use std::{fs, io, mem, path::PathBuf, time::Duration};
@@ -80,6 +81,7 @@ impl Plugin for PlayPlugin {
                 save_choice.run_if(resource_exists_and_changed::<PlaySettings>),
             );
         controls::build(app);
+        live::build(app);
         panel::build(app);
     }
 }
@@ -324,6 +326,15 @@ fn active_file(world: &World) -> Option<String> {
     Some(file.path.clone())
 }
 
+/// Forgets which entities of `scene` the game was started with, for when another text takes its place.
+pub fn forget_played_scene(world: &mut World, scene: Entity) {
+    if let Some(mut play) = world.get_resource_mut::<Play>()
+        && let Some(launch) = &mut play.bypass_change_detection().launch
+    {
+        launch.played.forget(scene);
+    }
+}
+
 /// Removes the problem of the last game, and closes the Problems panel if it showed nothing else.
 /// Returns whether it was closed.
 fn forget_problem(world: &mut World) -> bool {
@@ -418,7 +429,10 @@ fn start(
         );
     }
     let link = match built.takes_remote {
-        true => Some(GameLink::new(&mut command, &launch.folder.address_file())?),
+        true => {
+            command.env(RECORD_SCENE_ORIGINS_VAR, "1");
+            Some(GameLink::new(&mut command, &launch.folder.address_file())?)
+        }
         false => None,
     };
     let game = Game::start(command, &play.output, patience)?;

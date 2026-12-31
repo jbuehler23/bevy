@@ -48,6 +48,7 @@ pub struct GameLink {
     token: String,
     started: Instant,
     client: Option<BrpClient>,
+    port: u16,
     requests: VecDeque<&'static str>,
     call: Option<Call>,
     next_status: Instant,
@@ -77,6 +78,7 @@ impl GameLink {
             token,
             started: now,
             client: None,
+            port: 0,
             requests: VecDeque::new(),
             call: None,
             next_status: now,
@@ -87,6 +89,11 @@ impl GameLink {
     /// Whether the time of the game stands still, or `None` if the game does not say it.
     pub fn is_paused(&self) -> Option<bool> {
         Some(self.time?.paused)
+    }
+
+    /// The port on this machine and the token that the game takes requests with.
+    pub fn address(&self) -> Option<(u16, &str)> {
+        self.client.is_some().then_some((self.port, &*self.token))
     }
 
     fn problem(&self) -> Option<&'static str> {
@@ -102,9 +109,10 @@ impl GameLink {
         if self.client.is_none() {
             let address = fs::read_to_string(&self.address_file).ok();
             let address = address.and_then(|text| text.trim().parse::<SocketAddr>().ok());
-            self.client = address
-                .filter(|address| address.ip().is_loopback())
-                .map(|address| BrpClient::localhost(address.port()).with_token(&self.token));
+            let address = address.filter(|address| address.ip().is_loopback());
+            self.port = address.map_or(0, |address| address.port());
+            self.client =
+                address.map(|address| BrpClient::localhost(address.port()).with_token(&self.token));
         }
         let Some(client) = &self.client else {
             return;
@@ -162,8 +170,8 @@ pub fn follow_link(mut play: ResMut<Play>) {
     }
 }
 
-/// Why the game cannot be paused.
-fn pause_problem(play: &Play) -> Option<&'static str> {
+/// Why the game cannot be paused or shown.
+pub fn pause_problem(play: &Play) -> Option<&'static str> {
     match (play.state, &play.link) {
         (PlayState::Playing, Some(link)) => link.problem(),
         (PlayState::Playing, None) => Some(NO_FEATURE),

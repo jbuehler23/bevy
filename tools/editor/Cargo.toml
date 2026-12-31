@@ -22,6 +22,7 @@ bevy = { path = "../..", features = [
   "bevy_editor",
   "bevy_editor_remote",
   "bevy_remote",
+  "bevy_remote_client",
   "bevy_settings",
   "file_watcher",
   "reflect_documentation",

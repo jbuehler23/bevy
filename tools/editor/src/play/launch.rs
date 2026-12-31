@@ -4,7 +4,7 @@ use bevy::{
     asset::AssetPath,
     editor::{
         scene_document::{included_scenes, spawn_scene_text},
-        write_handle_drag,
+        write_handle_drag, EditorDocuments,
     },
     platform::collections::HashSet,
     prelude::*,
@@ -18,7 +18,10 @@ use std::{
     time::Duration,
 };
 
-use super::settings::{PlaySettings, PlayStart};
+use super::{
+    live::origin::PlayedScenes,
+    settings::{PlaySettings, PlayStart},
+};
 use crate::{
     project::Project,
     scene::{active_scene, asset_file, edited_scenes, EditedScene, SceneFile},
@@ -41,6 +44,8 @@ pub struct Launch {
     /// What the user should know about it.
     pub notes: Vec<String>,
     pub folder: LaunchFolder,
+    /// The open scenes as the game reads them.
+    pub played: PlayedScenes,
 }
 
 impl Launch {
@@ -86,6 +91,15 @@ impl Launch {
         };
         let folder = LaunchFolder::new(&project).map_err(failed)?;
         let mut has_scenes = false;
+        let mut played = PlayedScenes::default();
+        let is_edited = |scene| edited.iter().any(|edited| edited.scene == scene);
+        for scene in world.resource::<EditorDocuments>().iter() {
+            if !is_edited(scene)
+                && let Some(file) = world.get::<SceneFile>(scene)
+            {
+                played.add(world, scene, &file.path, file.content());
+            }
+        }
         for edited in edited {
             let path = match edited.path {
                 Some(path) => path,
@@ -105,6 +119,8 @@ impl Launch {
                     continue;
                 }
             };
+            played.add(world, edited.scene, &path, text.as_bytes());
+            played.add_unsaved(&path);
             let file = folder.scenes().join(path);
             fs::create_dir_all(file.parent().unwrap_or(Path::new(""))).map_err(failed)?;
             fs::write(file, text).map_err(failed)?;
@@ -115,6 +131,7 @@ impl Launch {
             has_scenes,
             notes,
             folder,
+            played,
         })
     }
 }

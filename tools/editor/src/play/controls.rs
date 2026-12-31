@@ -30,6 +30,7 @@ use bevy::{
 
 use super::{
     link::{PauseGame, StepGame},
+    live::operations::ShowGame,
     settings::{PlayOfProject, PlaySettings, PlayStart},
     Play, PlayGame, PlayState, SetPlayStart, SetStartScene, StopGame,
 };
@@ -67,8 +68,12 @@ pub fn build(app: &mut App) {
         .insert(1, EditorMenuEntry::operation::<PauseGame>())
         .insert(2, EditorMenuEntry::operation::<StepGame>())
         .insert(3, EditorMenuEntry::operation::<StopGame>())
-        .insert(4, EditorMenuEntry::submenu("What to Play", choices))
-        .insert(5, EditorMenuEntry::Separator);
+        .insert(
+            4,
+            EditorMenuEntry::operation::<ShowGame>().with_label("Switch Between Scene and Game"),
+        )
+        .insert(5, EditorMenuEntry::submenu("What to Play", choices))
+        .insert(6, EditorMenuEntry::Separator);
     let mut operations = world.get_resource_or_init::<Operations>();
     for (id, label) in [
         (PlayTime::ID, "Resume Time of the Editor"),
