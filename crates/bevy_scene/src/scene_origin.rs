@@ -1,5 +1,6 @@
 use crate::{DynamicScene, DynamicSceneEntry};
 use alloc::string::String;
+use bevy_annotations::ReadOnly;
 use bevy_ecs::{component::Component, reflect::ReflectComponent, resource::Resource};
 use bevy_reflect::{std_traits::ReflectDefault, Reflect};
 
@@ -16,8 +17,11 @@ pub struct RecordSceneOrigins;
 /// The place in a `.bsn` file that an entity was spawned from. See [`RecordSceneOrigins`].
 ///
 /// An entity that includes another file has the place that includes it. A clone of the entity has no origin.
+///
+/// This is only for the time the app runs. An app that saves its entities through reflection should
+/// leave this component out.
 #[derive(Component, Reflect, Clone, Debug, Default, PartialEq, Eq, Hash)]
-#[reflect(Component, Default, Clone, PartialEq)]
+#[reflect(Component, Default, Clone, PartialEq, @ReadOnly)]
 #[component(clone_behavior = Ignore)]
 pub struct SceneOrigin {
     /// The asset path of the file.

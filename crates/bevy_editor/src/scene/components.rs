@@ -7,6 +7,7 @@ use alloc::{
     vec::Vec,
 };
 
+use bevy_annotations::ReadOnly;
 use bevy_app::Propagate;
 use bevy_asset::AssetServer;
 use bevy_ecs::{
@@ -31,7 +32,7 @@ use bevy_operations::{
 };
 use bevy_picking::Pickable;
 use bevy_reflect::{
-    prelude::ReflectDefault, PartialReflect, ReflectRef, TypePath, TypeRegistration,
+    prelude::ReflectDefault, PartialReflect, ReflectRef, TypeInfo, TypePath, TypeRegistration,
 };
 use bevy_remote::schemas::{
     docs::type_description,
@@ -231,6 +232,17 @@ fn is_addable(registration: &TypeRegistration) -> bool {
         && (registration.contains::<ReflectDefault>()
             || registration.contains::<ReflectFromTemplate>())
         && registration.type_info().type_path() != Name::type_path()
+        && !is_read_only(registration.type_info())
+}
+
+fn is_read_only(ty: &TypeInfo) -> bool {
+    let attributes = match ty {
+        TypeInfo::Struct(info) => info.custom_attributes(),
+        TypeInfo::TupleStruct(info) => info.custom_attributes(),
+        TypeInfo::Enum(info) => info.custom_attributes(),
+        _ => return false,
+    };
+    attributes.contains::<ReadOnly>()
 }
 
 fn is_described_addable(ty: &TypeSchema) -> bool {
@@ -238,7 +250,8 @@ fn is_described_addable(ty: &TypeSchema) -> bool {
     let is_relationship = ty
         .component_info()
         .is_some_and(|info| info.relationship_kind.is_some());
-    reflects("Component") && !reflects("Resource") && !is_relationship
+    let is_read_only = ty.annotations().is_some_and(|own| own.read_only);
+    reflects("Component") && !reflects("Resource") && !is_relationship && !is_read_only
 }
 
 /// The names of the components that come with one, or `None` if it is a relationship, which a scene

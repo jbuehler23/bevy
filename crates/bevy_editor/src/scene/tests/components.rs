@@ -1,4 +1,4 @@
-use bevy_annotations::Tooltip;
+use bevy_annotations::{ReadOnly, Tooltip};
 use bevy_ecs::component::Component;
 use bevy_inspector::details_panel::{CopyTypePath, COMPONENT_CONTEXT_MENU};
 use bevy_operations::{
@@ -32,6 +32,10 @@ pub(super) struct Shelf;
 #[derive(Component, Reflect, Default)]
 #[reflect(Component, Default, @Tooltip("Lights a room"))]
 struct Candle;
+
+#[derive(Component, Reflect, Default)]
+#[reflect(Component, Default, @ReadOnly)]
+struct Trace;
 
 #[derive(Component, Reflect, Default)]
 #[reflect(Component, Default)]
@@ -84,6 +88,28 @@ fn components_of_the_project_and_the_app_can_be_added() {
     let (mut app, hall) = door_app(TEXT);
     furnish(&mut app);
     assert_eq!(names(&mut app, hall), ["Shelf", "Table"]);
+}
+
+#[test]
+fn components_that_tools_should_not_edit_are_not_listed() {
+    let (mut app, hall) = door_app("#Hall\n");
+    app.world_mut().insert_resource(SceneTypes::default());
+    app.register_type::<Trace>()
+        .register_type::<Candle>()
+        .register_type::<bevy_scene::SceneOrigin>();
+    let own = names(&mut app, hall);
+    assert!(own.contains(&"Candle".into()));
+    assert!(!own.contains(&"Trace".into()) && !own.contains(&"SceneOrigin".into()));
+
+    let (mut app, hall) = door_app("#Hall\n");
+    let types = describe(|types| {
+        types.register::<Trace>();
+        types.register::<Shelf>();
+        types.register::<bevy_scene::SceneOrigin>();
+    });
+    app.world_mut().insert_resource(types);
+    settle(&mut app);
+    assert_eq!(names(&mut app, hall), ["Shelf"]);
 }
 
 #[test]
