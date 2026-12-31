@@ -773,7 +773,7 @@ fn a_scene_that_the_panels_do_not_show_is_not_edited() {
     let pasted = OperationArgs::new().with("text", String::from("#Chair"));
     assert!(world.run_operation_with::<PasteEntity>(pasted).is_err());
     assert!(world.run_operation_with::<DeleteEntity>(of(lamp)).is_err());
-    let added = crate::scene::operations::try_edit(world, room, "Add".into(), |world| {
+    let added = try_edit(world, room, "Add".into(), |world| {
         world.despawn(lamp);
         Ok(None)
     });
