@@ -20,6 +20,7 @@ use crate::{
     },
     project::Project,
     scene::SceneFileProblems,
+    trust::{is_trusted, ProjectTrust},
     types::{Activity, GameProblem, Problem, ProjectTypes},
 };
 
@@ -71,6 +72,7 @@ fn describe_project(
     project: Res<Project>,
     play: Res<Play>,
     types: Res<ProjectTypes>,
+    trust: Option<Res<ProjectTrust>>,
 ) -> BrpResult {
     let NoParams {} = read_params(params)?;
     let game = match play.state {
@@ -81,7 +83,9 @@ fn describe_project(
         PlayState::Stopping => "stopping",
         PlayState::Crashed => "crashed",
     };
+    let is_trusted = is_trusted(trust);
     let build = match types.activity {
+        _ if !is_trusted => "off",
         Activity::Waiting => "waiting",
         Activity::Building(_) => "building",
         Activity::Asking => "asking",
@@ -96,6 +100,7 @@ fn describe_project(
         "assets": project.assets(),
         "game": game,
         "build": build,
+        "trusted": is_trusted,
         "next_output": next_output,
     }))
 }

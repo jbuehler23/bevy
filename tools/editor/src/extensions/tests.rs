@@ -124,7 +124,8 @@ impl TestUser {
     }
 
     fn plan(&self, arguments: ExtensionArguments) -> StartPlan {
-        StartPlan::with_store(&self.project, arguments, Some(build()), Ok(self.store()))
+        let store = Ok(self.store());
+        StartPlan::with_store(&self.project, true, arguments, Some(build()), store)
     }
 
     /// The files that a start loads.
@@ -275,6 +276,43 @@ fn the_file_of_a_project_alone_loads_nothing() {
     let files = user.files();
     assert_eq!(files.len(), 1);
     assert_eq!(files[0].checksum, Some(id.checksum));
+}
+
+#[test]
+fn the_extensions_of_a_project_wait_until_the_project_is_trusted() {
+    let user = TestUser::with_listed("1.0.0");
+    let id = user.trust("1.0.0");
+    let plan = |user: &TestUser| {
+        let store = Ok(user.store());
+        let arguments = ExtensionArguments::default();
+        StartPlan::with_store(&user.project, false, arguments, Some(build()), store)
+    };
+    let untrusted = plan(&user);
+    assert_eq!(untrusted.files, []);
+    let mut app = user.app_with(untrusted);
+    assert!(!extensions(&app).needs_restart());
+    show(&mut app);
+    let shown = texts(&mut app);
+    assert!(
+        shown.contains("because you did not say that you trust the project"),
+        "{shown}"
+    );
+    assert!(control(&mut app, "project").is_some());
+    let world = app.world_mut();
+    let answer = world.run_system_cached_with(describe_extensions, None);
+    assert_eq!(answer.unwrap().unwrap()["extensions"][0]["ready"], false);
+    let mut list = app.world_mut().resource_mut::<ProjectExtensions>();
+    list.trust_project(&user.project);
+    assert!(list.needs_restart());
+
+    user.store().answer(&id, false).unwrap();
+    user.install("1.1.0");
+    let mut app = user.app_with(plan(&user));
+    assert_eq!(count::<ModalDialog>(&mut app), 0);
+    let mut list = app.world_mut().resource_mut::<ProjectExtensions>();
+    list.trust_project(&user.project);
+    update(&mut app);
+    assert_eq!(count::<TrustDialog>(&mut app), 1);
 }
 
 #[test]
@@ -651,7 +689,7 @@ fn an_editor_without_a_shared_library_says_that_it_cannot_use_extensions() {
     let user = TestUser::with_listed("1.0.0");
     user.trust("1.0.0");
     let arguments = ExtensionArguments::default();
-    let plan = StartPlan::with_store(&user.project, arguments, None, Ok(user.store()));
+    let plan = StartPlan::with_store(&user.project, true, arguments, None, Ok(user.store()));
     assert_eq!(plan.files, []);
     let mut app = user.app_with(plan);
     assert_eq!(count::<ModalDialog>(&mut app), 0);

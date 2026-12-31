@@ -62,6 +62,7 @@ pub struct ProjectExtensions {
     /// Why the list is not complete.
     pub problem: Option<String>,
     project: Project,
+    is_project_trusted: bool,
     store: Option<ExtensionStore>,
     build: Option<Build>,
     arguments: ExtensionArguments,
@@ -86,13 +87,19 @@ pub struct StartPlan {
 
 impl StartPlan {
     /// Chooses the extensions that `project` and the arguments of the program want. Those of the project
-    /// are only loaded if the user has installed and trusted them.
-    pub fn new(project: &Project, arguments: ExtensionArguments, build: Option<Build>) -> Self {
-        Self::with_store(project, arguments, build, own_store())
+    /// are only loaded if the user has installed and trusted them, and trusts the project.
+    pub fn new(
+        project: &Project,
+        is_project_trusted: bool,
+        arguments: ExtensionArguments,
+        build: Option<Build>,
+    ) -> Self {
+        Self::with_store(project, is_project_trusted, arguments, build, own_store())
     }
 
     fn with_store(
         project: &Project,
+        is_project_trusted: bool,
         arguments: ExtensionArguments,
         build: Option<Build>,
         store: Result<ExtensionStore, String>,
@@ -108,6 +115,7 @@ impl StartPlan {
             unavailable,
             problem: None,
             project: project.clone(),
+            is_project_trusted,
             store: store.ok(),
             build,
             named: named.map(|info| info.name).collect(),
@@ -158,12 +166,28 @@ impl ProjectExtensions {
         let wanted = self.wanted();
         self.started = wanted.iter().map(|(id, _)| id.clone()).collect();
         files.extend(wanted.into_iter().map(|(_, file)| file));
+        self.ask_about_unknown();
+        start
+    }
+
+    fn ask_about_unknown(&mut self) {
         let is_unknown = |listed: &&ListedExtension| {
             listed.used.is_some() && listed.obstacle == Some(ExtensionObstacle::NotAsked)
         };
         let unknown = self.list.iter().filter(is_unknown);
+        let unknown = unknown.filter(|_| self.is_project_trusted);
         self.questions = unknown.map(|listed| listed.name.clone()).collect();
-        start
+    }
+
+    /// Lets the extensions of `project` load with the next start and asks about the ones the user does not
+    /// know.
+    pub fn trust_project(&mut self, project: &Project) {
+        self.project = project.clone();
+        self.is_project_trusted = true;
+        self.refresh();
+        if !self.arguments.none {
+            self.ask_about_unknown();
+        }
     }
 
     /// Reads the file of the project and the folder of the user again.
@@ -193,7 +217,7 @@ impl ProjectExtensions {
 
     /// The extensions of the project that the next start would load.
     fn wanted(&self) -> Vec<(ExtensionId, ExtensionFile)> {
-        let wanted = self.list.iter();
+        let wanted = self.list.iter().filter(|_| self.is_project_trusted);
         let wanted = wanted.filter(|listed| !self.named.contains(&listed.name));
         let wanted = wanted.filter_map(|listed| {
             let id = listed.installed.as_ref()?.id.clone();
@@ -224,6 +248,9 @@ impl ProjectExtensions {
     /// the user does not trust is off by choice.
     fn trouble(&self, listed: &ListedExtension) -> Option<String> {
         let used = listed.used.as_deref()?;
+        if !self.is_project_trusted {
+            return None;
+        }
         let name = &listed.name;
         let state = match &listed.obstacle {
             Some(ExtensionObstacle::NotInstalled) => {
@@ -283,6 +310,9 @@ impl ProjectExtensions {
             }
             _ if listed.used.is_none() && is_started => "It stops with the next start.".to_owned(),
             _ if listed.used.is_none() => "It fits this editor.".to_owned(),
+            _ if !self.is_project_trusted => {
+                "It is off, because you did not say that you trust the project.".to_owned()
+            }
             _ if is_started => "It is loaded.".to_owned(),
             _ => "It starts with the next start.".to_owned(),
         }
@@ -482,7 +512,7 @@ pub fn describe_extensions(
             "authors": installed.map(|installed| &installed.info.authors),
             "description": installed.map(|installed| &installed.info.description),
             "checksum": installed.map(|installed| &installed.id.checksum),
-            "ready": listed.obstacle.is_none(),
+            "ready": listed.obstacle.is_none() && extensions.is_project_trusted,
             "status": extensions.status(listed, &loaded),
         })
     });

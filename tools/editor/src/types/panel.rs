@@ -5,7 +5,7 @@ use bevy::{
     ecs::reflect::AppTypeRegistry,
     feathers::{
         containers::subpane_body,
-        controls::{FeathersTreeItem, FeathersTreeView},
+        controls::{FeathersButton, FeathersTreeItem, FeathersTreeView},
         display::caption,
         theme::ThemeTextColor,
         tokens,
@@ -13,6 +13,7 @@ use bevy::{
     inspector::overlay::{
         InspectorPanel, InspectorPanelAppExt, InspectorPanelPlacement, InspectorPanels,
     },
+    operations::operation::Operation,
     platform::collections::HashSet,
     prelude::*,
     remote::schemas::{
@@ -26,7 +27,10 @@ use bevy::{
 };
 
 use super::{Activity, ProjectTypes};
-use crate::project::Project;
+use crate::{
+    project::Project,
+    trust::{is_trusted, trust_button, ProjectTrust, TrustProject, NOT_TRUSTED},
+};
 
 /// The key of the Types panel.
 pub const TYPES_PANEL: &str = "project.types";
@@ -92,6 +96,10 @@ struct TypesTree {
 #[derive(Component, Default, Clone)]
 struct TypesNote;
 
+/// The button that is shown while the project is not trusted.
+#[derive(Component, Default, Clone)]
+struct TrustButton;
+
 /// A row of the panel. Holds the name of a crate or the path of a type.
 #[derive(Component, Clone)]
 struct TypesRow(String);
@@ -106,6 +114,17 @@ pub(super) fn types_panel() -> impl Scene {
             @caption("")
             TypesNote
             ThemeTextColor(tokens::LISTROW_TEXT_DISABLED)
+            --
+            @FeathersButton {
+                @caption: bsn! { @caption(TrustProject::LABEL) },
+            }
+            Node {
+                display: Display::None,
+                flex_grow: 0.0,
+                align_self: AlignSelf::Start,
+            }
+            TrustButton
+            @trust_button()
             --
             @FeathersTreeView
             TypesTree
@@ -393,14 +412,27 @@ fn type_row(label: String, detail: String, expandable: bool) -> impl Scene {
 fn show_note(
     types: Res<ProjectTypes>,
     listed: Res<ListedCrates>,
+    trust: Option<Res<ProjectTrust>>,
     mut notes: Query<&mut Text, With<TypesNote>>,
+    mut buttons: Query<&mut Node, With<TrustButton>>,
 ) {
+    let is_trusted = is_trusted(trust);
+    let display = match is_trusted {
+        true => Display::None,
+        false => Display::Flex,
+    };
+    for mut node in &mut buttons {
+        if node.display != display {
+            node.display = display;
+        }
+    }
     let count: usize = listed
         .crates
         .iter()
         .map(|listed| listed.components.len())
         .sum();
     let note = match (&types.types, &types.activity) {
+        _ if !is_trusted => NOT_TRUSTED.to_owned(),
         (None, Activity::Failed) => "The build failed, so no types are known yet".to_owned(),
         (None, _) => "The project is built once to read its types".to_owned(),
         (Some(_), Activity::Failed) => {

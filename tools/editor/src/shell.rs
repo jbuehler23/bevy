@@ -21,6 +21,7 @@ use crate::{
     open::OpenProject,
     project::{BevyVersion, Project},
     settings::RecentProjects,
+    trust::{is_trusted, ProjectTrust},
     types::{Activity, ProjectTypes},
 };
 
@@ -146,6 +147,7 @@ fn compare_versions(
     project: Res<Project>,
     editor: Res<EditorBevyVersion>,
     types: Option<Res<ProjectTypes>>,
+    trust: Option<Res<ProjectTrust>>,
     mut compared: Local<Option<bool>>,
     mut mismatch: ResMut<VersionMismatch>,
 ) {
@@ -160,7 +162,7 @@ fn compare_versions(
     }
     *compared = Some(true);
     let other = project
-        .bevy_version()
+        .bevy_version(is_trusted(trust))
         .filter(|version| !version.matches(&editor.0));
     mismatch.set_if_neq(VersionMismatch(other));
 }

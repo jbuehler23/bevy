@@ -24,7 +24,10 @@ use bevy::{
     remote::schemas::index::SchemaRegistry,
 };
 
-use crate::project::Project;
+use crate::{
+    project::Project,
+    trust::{is_trusted, ProjectTrust, NOT_TRUSTED},
+};
 pub use answer::program_command;
 pub use build::{Built, Place, Problem};
 pub use problems::{GameProblem, PROBLEMS_PANEL};
@@ -32,7 +35,7 @@ pub use process::{hide_console, Group};
 use worker::Report;
 pub use worker::Worker;
 
-/// Builds the open [`Project`] and keeps [`ProjectTypes`] up to date. It adds the Types and
+/// Builds the open [`Project`] if the user trusts it, and keeps [`ProjectTypes`] up to date. It adds the Types and
 /// Problems panels, a status item and an entry to the Project menu.
 pub struct ProjectTypesPlugin;
 
@@ -46,7 +49,7 @@ impl Plugin for ProjectTypesPlugin {
                 EditorMenuEntry::operation::<BuildProject>(),
             )
             .add_editor_status_item("project.build", EditorStatusItem::right(-10, build_status))
-            .add_systems(Startup, start_worker)
+            .add_systems(Startup, start_worker.run_if(is_trusted))
             .add_systems(PreUpdate, read_reports.run_if(resource_exists::<Worker>))
             .add_systems(Update, (show_build_status, describe_scene_types));
         panel::build(app);
@@ -155,7 +158,7 @@ fn describe_scene_types(types: Res<ProjectTypes>, mut shown: Local<u32>, mut com
 }
 
 /// Builds the project again and reads its types.
-struct BuildProject;
+pub struct BuildProject;
 
 impl Operation for BuildProject {
     const ID: &'static str = "project.types.build";
@@ -178,9 +181,14 @@ impl Operation for BuildProject {
     }
 
     fn unavailable_reason() -> Option<ReasonSystem> {
-        Some(ReasonSystem::new(|_: InRef<OperationArgs>| {
-            Some("The project is being built".to_owned())
-        }))
+        Some(ReasonSystem::new(
+            |_: InRef<OperationArgs>, trust: Option<Res<ProjectTrust>>| {
+                Some(match is_trusted(trust) {
+                    true => "The project is being built".to_owned(),
+                    false => NOT_TRUSTED.to_owned(),
+                })
+            },
+        ))
     }
 }
 

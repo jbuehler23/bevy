@@ -28,6 +28,7 @@ use super::{
 use crate::{
     project::Project,
     tests::{fake_game, TestFolder},
+    trust::{ProjectTrust, NOT_TRUSTED},
     types::{describe_scene_types, panel, problems, Activity, ProjectTypes},
 };
 
@@ -392,6 +393,7 @@ fn panel_app<S: Scene>(scene: S, build: fn(&mut App)) -> App {
     .init_asset::<Font>()
     .insert_resource(project)
     .insert_resource(AppTypeRegistry::default())
+    .insert_resource(ProjectTrust::TRUSTED)
     .init_resource::<ProjectTypes>();
     build(&mut app);
     app.world_mut().queue_spawn_scene(scene);
@@ -471,6 +473,10 @@ fn expand(app: &mut App, name: &str) {
 fn the_types_panel_lists_components_and_shows_fields_when_a_row_is_expanded() {
     let mut app = panel_app(panel::types_panel(), panel::build);
     assert!(texts(&mut app)[0].contains("built once"));
+    let trust = app.world_mut().remove_resource::<ProjectTrust>().unwrap();
+    app.update();
+    assert_eq!(texts(&mut app)[0], NOT_TRUSTED);
+    app.insert_resource(trust);
 
     {
         let mut types = app.world_mut().resource_mut::<ProjectTypes>();

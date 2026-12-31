@@ -2,11 +2,18 @@
 //! background, lists its component types and plays it with the open scene.
 //!
 //! ```text
-//! bevy-editor [--extension <file.bext>]... [folder]
-//! bevy-editor --no-extensions [folder]
+//! bevy-editor [--trust-project] [--extension <file.bext>]... [folder]
+//! bevy-editor [--trust-project] --no-extensions [folder]
 //! ```
 //!
 //! Without a folder it asks for one.
+//!
+//! # Trust
+//!
+//! Building a project runs its code, such as its build scripts, with all rights of the user. The editor
+//! asks once for each project whether the user trusts it, and keeps the answer in the settings of the user.
+//! Without trust the scenes can be edited, but nothing of the project runs. `--trust-project` with the
+//! folder says that the user trusts it, for scripts that start the editor.
 //!
 //! # Extensions
 //!
@@ -58,6 +65,7 @@ mod remote;
 mod scene;
 mod settings;
 mod shell;
+mod trust;
 mod types;
 
 #[cfg(test)]
@@ -102,6 +110,7 @@ use remote::ScriptsPlugin;
 use scene::SceneFilePlugin;
 use settings::RecentProjects;
 use shell::ProjectShellPlugin;
+use trust::{open_project, ProjectTrust, ProjectTrustPlugin};
 use types::ProjectTypesPlugin;
 
 const SETTINGS: &str = "org.bevy.editor";
@@ -110,8 +119,12 @@ const SETTINGS: &str = "org.bevy.editor";
 #[expect(clippy::print_stdout, reason = "This is the program's answer.")]
 #[expect(clippy::print_stderr, reason = "There is no log before the app runs.")]
 pub fn run(sources: Option<Sources>) -> ExitCode {
-    let (folder, extensions) = match Arguments::parse(env::args_os().skip(1)) {
-        Some(Arguments::Edit { folder, extensions }) => (folder, extensions),
+    let (folder, extensions, trusts) = match Arguments::parse(env::args_os().skip(1)) {
+        Some(Arguments::Edit {
+            folder,
+            extensions,
+            trusts,
+        }) => (folder, extensions, trusts),
         Some(Arguments::BuildInfo) => {
             println!("{}", build_info::build_info(bevy::editor_build!(), sources));
             return ExitCode::SUCCESS;
@@ -138,8 +151,8 @@ pub fn run(sources: Option<Sources>) -> ExitCode {
         }
     };
     let exit = match folder {
-        Some(folder) => match Project::open(&folder) {
-            Ok(project) => editor(project, extensions.clone()).run(),
+        Some(folder) => match open_project(&folder, trusts) {
+            Ok((project, trust)) => editor(project, trust, extensions.clone()).run(),
             Err(error) => {
                 eprintln!("{error}");
                 return ExitCode::FAILURE;
@@ -163,6 +176,7 @@ fn restart(folder: PathBuf, extensions: ExtensionArguments) -> ExitCode {
     let arguments = Arguments::Edit {
         folder: Some(folder),
         extensions,
+        trusts: false,
     };
     let error = match env::current_exe() {
         Ok(program) => {
@@ -206,9 +220,9 @@ fn project_assets(project: &Project) -> AssetPlugin {
     unsafe_code,
     reason = "The compiler cannot check the libraries of extensions."
 )]
-fn editor(project: Project, extensions: ExtensionArguments) -> App {
+fn editor(project: Project, trust: ProjectTrust, extensions: ExtensionArguments) -> App {
     let build = bevy::editor_build!();
-    let plan = StartPlan::new(&project, extensions, build.clone());
+    let plan = StartPlan::new(&project, trust.is_trusted(), extensions, build.clone());
     let files = ProjectFilesPlugin::new(project.assets())
         .with_project_folder(
             &project.folder,
@@ -234,11 +248,13 @@ fn editor(project: Project, extensions: ExtensionArguments) -> App {
             }),
     )
     .insert_resource(project)
+    .insert_resource(trust)
     .add_plugins((
         FrameTimeDiagnosticsPlugin::default(),
         KeyBindingSettingsPlugin,
         OpenProjectPlugin,
         ProjectShellPlugin,
+        ProjectTrustPlugin,
         ProjectTypesPlugin,
         SceneFilePlugin,
         PlayPlugin,

@@ -48,7 +48,11 @@ use super::{
     },
     ProjectExtensions,
 };
-use crate::{open::from_home, shell::spawn_dialog};
+use crate::{
+    open::from_home,
+    shell::spawn_dialog,
+    trust::{trust_button, TrustProject},
+};
 
 /// The most files that the dialog for a new extension lists.
 const MOST_FILES: usize = 200;
@@ -254,11 +258,16 @@ fn extensions_dialog(
             let none = extensions.arguments.none;
             let off = none.then(|| "This editor was started without extensions.".to_owned());
             let restart = "Restart the editor for the changes to take effect.".to_owned();
+            let is_untrusted = !extensions.is_project_trusted;
+            let untrusted =
+                "The extensions of the project are off, because you did not say that you trust \
+                the project.";
             let is_empty = extensions.list.is_empty() && extensions.problem.is_none();
             [
                 extensions.message.clone(),
                 extensions.problem.clone(),
                 off,
+                is_untrusted.then(|| untrusted.to_owned()),
                 extensions.needs_restart().then_some(restart),
                 is_empty.then(|| empty.to_owned()),
             ]
@@ -281,6 +290,15 @@ fn extensions_dialog(
             on(|_: On<Activate>, mut commands: Commands| {
                 commands.queue(|world: &mut World| act(world, RestartEditor::ID, OperationArgs::new()));
             })
+        }
+    });
+    let trust = (!extensions.is_project_trusted).then(|| {
+        bsn_list! {
+            @FeathersButton {
+                @caption: bsn! { @caption(TrustProject::LABEL) },
+            }
+            RowControl({"project".to_owned()})
+            @trust_button()
         }
     });
     let install = is_available.then(|| {
@@ -347,6 +365,8 @@ fn extensions_dialog(
                     {install}
                     --
                     {restart}
+                    --
+                    {trust}
                     --
                     @FeathersButton {
                         @caption: bsn! { @caption("Close") },

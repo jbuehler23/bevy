@@ -31,6 +31,7 @@ use crate::{
     project::Project,
     scene::{active_scene, SceneFile, SceneFileProblems},
     shell::show_panel,
+    trust::{is_trusted, ProjectTrust, NOT_TRUSTED},
     types::{
         program_command, Built, GameProblem, Problem, ProgramAnswer, ProjectTypes, Worker,
         PROBLEMS_PANEL,
@@ -72,7 +73,7 @@ impl Plugin for PlayPlugin {
         ] {
             app.add_key_binding(binding.in_context(EditorPlugin::KEY_CONTEXT));
         }
-        app.add_systems(Startup, launch::remove_old_folders)
+        app.add_systems(Startup, launch::remove_old_folders.run_if(is_trusted))
             .add_systems(Update, (start_program, follow_game, follow_link).chain())
             .add_systems(
                 Update,
@@ -172,8 +173,9 @@ impl Operation for PlayGame {
 
     fn unavailable_reason() -> Option<ReasonSystem> {
         Some(ReasonSystem::new(
-            |_: InRef<OperationArgs>, play: Res<Play>| {
+            |_: InRef<OperationArgs>, play: Res<Play>, trust: Option<Res<ProjectTrust>>| {
                 Some(match play.state {
+                    _ if trust.is_some_and(|trust| !trust.is_trusted()) => NOT_TRUSTED.to_owned(),
                     PlayState::Building => "The game is being built".to_owned(),
                     PlayState::Playing => "The game is running".to_owned(),
                     PlayState::Stopping => "The game is ending".to_owned(),

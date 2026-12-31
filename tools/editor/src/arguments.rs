@@ -14,6 +14,8 @@ pub enum Arguments {
         folder: Option<PathBuf>,
         /// Which extensions to load.
         extensions: ExtensionArguments,
+        /// Whether the user says that they trust the project.
+        trusts: bool,
     },
     /// Describe what the program is built from.
     BuildInfo,
@@ -33,12 +35,14 @@ pub struct ExtensionArguments {
 }
 
 const EXTENSION: &str = "--extension";
+const TRUST_PROJECT: &str = "--trust-project";
 const NO_EXTENSIONS: &str = "--no-extensions";
 
 impl Arguments {
     /// How the program is used.
-    pub const USAGE: &str = "usage: bevy-editor [--extension <file.bext>]... [folder]
-       bevy-editor --no-extensions [folder]
+    pub const USAGE: &str =
+        "usage: bevy-editor [--trust-project] [--extension <file.bext>]... [folder]
+       bevy-editor [--trust-project] --no-extensions [folder]
        bevy-editor --build-info
        bevy-editor --check-extension <file.bext>";
 
@@ -47,6 +51,7 @@ impl Arguments {
         let mut arguments = arguments.into_iter();
         let mut project = None;
         let mut extensions = ExtensionArguments::default();
+        let mut trusts = false;
         while let Some(argument) = arguments.next() {
             match argument.to_str() {
                 Some("--help" | "-h") => return Some(Self::Help),
@@ -58,33 +63,47 @@ impl Arguments {
                     let file = arguments.next()?;
                     extensions.files.push(absolute(Path::new(&file)));
                 }
+                Some(TRUST_PROJECT) => trusts = true,
                 Some(NO_EXTENSIONS) => extensions.none = true,
                 Some(flag) if flag.starts_with('-') => return None,
                 _ if project.is_some() => return None,
                 _ => project = Some(argument.into()),
             }
         }
-        if extensions.none && !extensions.files.is_empty() {
+        let has_both = extensions.none && !extensions.files.is_empty();
+        if has_both || (trusts && project.is_none()) {
             return None;
         }
         Some(Self::Edit {
             folder: project,
             extensions,
+            trusts,
         })
     }
 
     /// The arguments that [`parse`](Self::parse) reads as the same project and extensions.
     pub fn to_args(&self) -> Vec<OsString> {
-        let Self::Edit { folder, extensions } = self else {
+        let Self::Edit {
+            folder,
+            extensions,
+            trusts,
+        } = self
+        else {
             return Vec::new();
         };
+        let trust = trusts.then(|| TRUST_PROJECT.into());
         let none = extensions.none.then(|| NO_EXTENSIONS.into());
         let files = extensions
             .files
             .iter()
             .flat_map(|extension| [EXTENSION.into(), extension.clone().into()]);
         let folder = folder.iter().map(|folder| absolute(folder).into());
-        none.into_iter().chain(files).chain(folder).collect()
+        trust
+            .into_iter()
+            .chain(none)
+            .chain(files)
+            .chain(folder)
+            .collect()
     }
 }
 
@@ -109,6 +128,7 @@ mod tests {
                 files: vec!["/a".into(), "/b".into()],
                 none: false,
             },
+            trusts: false,
         };
         for arguments in [
             ["--extension", "/a", "--extension", "/b", "/game"],
@@ -119,6 +139,7 @@ mod tests {
         let none = Arguments::Edit {
             folder: None,
             extensions: ExtensionArguments::default(),
+            trusts: false,
         };
         assert_eq!(parse(&[]), Some(none));
     }
@@ -137,6 +158,7 @@ mod tests {
         let next = Arguments::Edit {
             folder: Some("/second".into()),
             extensions,
+            trusts: false,
         };
         assert_eq!(Arguments::parse(next.to_args()), Some(next));
     }
@@ -145,6 +167,14 @@ mod tests {
     fn a_restart_keeps_that_no_extensions_are_loaded() {
         let arguments = parse(&["--no-extensions", "/first"]).unwrap();
         assert_eq!(Arguments::parse(arguments.to_args()), Some(arguments));
+    }
+
+    #[test]
+    fn trust_is_only_for_a_named_project() {
+        let arguments = parse(&["--trust-project", "/first"]).unwrap();
+        assert!(matches!(arguments, Arguments::Edit { trusts: true, .. }));
+        assert_eq!(Arguments::parse(arguments.to_args()), Some(arguments));
+        assert_eq!(parse(&["--trust-project"]), None);
     }
 
     #[test]

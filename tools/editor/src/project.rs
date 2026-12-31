@@ -31,22 +31,47 @@ pub struct Project {
 }
 
 impl Project {
-    /// Opens the project in `folder`, or the one `folder` is part of.
+    /// Opens the project in `folder`, or the one `folder` is part of, without running anything in it. The
+    /// toolchain and the configuration of Cargo that it names are not used, since both can name programs.
     pub fn open(folder: &Path) -> Result<Self, ProjectError> {
-        let folder = fs::canonicalize(folder)
-            .map_err(|error| ProjectError::Folder(folder.to_owned(), error))?;
-        if !folder.is_dir() {
-            let error = io::ErrorKind::NotADirectory.into();
-            return Err(ProjectError::Folder(folder, error));
-        }
-        let output = cargo(&folder)
-            .args([
-                "metadata",
-                "--no-deps",
-                "--offline",
-                "--format-version",
-                "1",
-            ])
+        let folder = real_folder(folder)?;
+        let manifest = manifest_around(&folder).ok_or_else(|| {
+            ProjectError::Cargo(format!(
+                "there is no Cargo.toml in {} or in a folder around it",
+                folder.display()
+            ))
+        })?;
+        let mut cargo = cargo(&neutral_folder(&folder));
+        cargo.args(["metadata", "--manifest-path"]).arg(manifest);
+        let project = Self::describe(&folder, cargo);
+        project.map_err(|error| match error {
+            ProjectError::Cargo(message) if names_toolchain(&folder) => {
+                ProjectError::Cargo(format!(
+                    "{message}\nThe toolchain that the project names is only used for a project that you \
+                    trust. `bevy-editor --trust-project` with its folder says that you do."
+                ))
+            }
+            error => error,
+        })
+    }
+
+    /// Opens a project whose code may run, with the toolchain and the configuration that it names.
+    pub fn open_trusted(folder: &Path) -> Result<Self, ProjectError> {
+        let folder = real_folder(folder)?;
+        let mut cargo = cargo(&folder);
+        cargo.arg("metadata");
+        Self::describe(&folder, cargo)
+    }
+
+    /// The folder of the package around `folder`.
+    pub fn package_folder(folder: &Path) -> Option<PathBuf> {
+        let manifest = manifest_around(&real_folder(folder).ok()?)?;
+        manifest.parent().map(Path::to_owned)
+    }
+
+    fn describe(folder: &Path, mut cargo: Command) -> Result<Self, ProjectError> {
+        let output = cargo
+            .args(["--no-deps", "--offline", "--format-version", "1"])
             .output()
             .map_err(ProjectError::NoCargo)?;
         if !output.status.success() {
@@ -55,7 +80,7 @@ impl Project {
         }
         let metadata = serde_json::from_slice(&output.stdout)
             .map_err(|error| ProjectError::Cargo(error.to_string()))?;
-        Self::from_metadata(&folder, metadata)
+        Self::from_metadata(folder, metadata)
     }
 
     fn from_metadata(folder: &Path, metadata: Metadata) -> Result<Self, ProjectError> {
@@ -116,17 +141,49 @@ impl Project {
     }
 
     /// Reads the Bevy version the project uses from its lock file. `None` when there is no lock
-    /// file yet or it holds no Bevy.
-    pub fn bevy_version(&self) -> Option<BevyVersion> {
+    /// file yet or it holds no Bevy. With `asks_git`, git tells the commit of a Bevy on disk.
+    pub fn bevy_version(&self, asks_git: bool) -> Option<BevyVersion> {
         let lock = fs::read_to_string(self.lock_file()).ok()?;
         let mut version = BevyVersion::from_lock(&lock, &self.name)?;
-        if version.commit.is_none()
+        if asks_git
+            && version.commit.is_none()
             && let Some(folder) = &self.bevy_folder
         {
             version.commit = checked_out_commit(folder);
         }
         Some(version)
     }
+}
+
+fn real_folder(folder: &Path) -> Result<PathBuf, ProjectError> {
+    let folder =
+        fs::canonicalize(folder).map_err(|error| ProjectError::Folder(folder.to_owned(), error))?;
+    if !folder.is_dir() {
+        let error = io::ErrorKind::NotADirectory.into();
+        return Err(ProjectError::Folder(folder, error));
+    }
+    Ok(folder)
+}
+
+fn manifest_around(folder: &Path) -> Option<PathBuf> {
+    let mut manifests = folder.ancestors().map(|folder| folder.join("Cargo.toml"));
+    manifests.find(|manifest| manifest.is_file())
+}
+
+fn names_toolchain(folder: &Path) -> bool {
+    let mut files = folder
+        .ancestors()
+        .flat_map(|folder| ["rust-toolchain.toml", "rust-toolchain"].map(|name| folder.join(name)));
+    files.any(|file| file.is_file())
+}
+
+/// A folder that `project` is not in or around, so that Cargo finds no files of the project there: the
+/// home folder, or the root of the disk.
+fn neutral_folder(project: &Path) -> PathBuf {
+    let home = env::home_dir().and_then(|home| fs::canonicalize(home).ok());
+    let home = home.filter(|home| home.is_dir() && !home.starts_with(project));
+    let root = project.ancestors().last().unwrap_or(project);
+    home.unwrap_or_else(|| root.to_owned())
 }
 
 fn choose_package<'a>(folder: &Path, packages: &'a [Package]) -> Result<&'a Package, ProjectError> {

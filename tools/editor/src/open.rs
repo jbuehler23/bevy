@@ -25,7 +25,7 @@ use std::{
     sync::{Mutex, PoisonError},
 };
 
-use crate::{project::Project, settings::RecentProjects, shell::spawn_dialog};
+use crate::{project::Project, settings::RecentProjects, shell::spawn_dialog, trust::open_project};
 
 static NEXT: Mutex<Option<NextProject>> = Mutex::new(None);
 
@@ -99,8 +99,8 @@ impl Operation for OpenProject {
              mut commands: Commands| {
                 problem.0.clear();
                 if let Some(folder) = args.get::<String>("folder") {
-                    match Project::open(&from_home(folder.trim())) {
-                        Ok(project) => {
+                    match open_project(&from_home(folder.trim()), false) {
+                        Ok((project, _)) => {
                             let next = NextProject {
                                 folder: project.folder,
                                 with_extensions: false,

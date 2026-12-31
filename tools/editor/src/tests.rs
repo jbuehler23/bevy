@@ -86,7 +86,7 @@ fn version_of(lock: &str) -> Option<BevyVersion> {
     folder
         .package(".", "game", "src/main.rs", "bevy = \"*\"")
         .write("Cargo.lock", lock);
-    Project::open(&folder.0).unwrap().bevy_version()
+    Project::open(&folder.0).unwrap().bevy_version(true)
 }
 
 #[test]
@@ -99,7 +99,7 @@ fn opens_a_package_and_finds_its_program_and_folders() {
     assert_eq!(project.crates, ["my_game"]);
     assert_eq!(project.bevy_dependency.as_deref(), Some("bevy"));
     assert_eq!(project.assets(), folder.0.join("assets"));
-    assert_eq!(project.bevy_version(), None);
+    assert_eq!(project.bevy_version(true), None);
 }
 
 #[test]
@@ -206,7 +206,7 @@ fn reads_the_commit_checked_out_in_the_folder_of_a_path_dependency() {
         );
     let project = Project::open(&folder.0.join("game")).unwrap();
     assert_eq!(project.bevy_folder, Some(folder.0.join("bevy")));
-    let version = project.bevy_version().unwrap();
+    let version = project.bevy_version(true).unwrap();
     assert_eq!((version.version.as_str(), version.commit), ("0.1.0", None));
 
     let git = |arguments: &[&str]| {
@@ -220,10 +220,12 @@ fn reads_the_commit_checked_out_in_the_folder_of_a_path_dependency() {
             .status;
         assert!(status.success());
     };
+    assert_eq!(project.bevy_version(false).unwrap().commit, None);
     git(&["init", "--quiet"]);
     git(&["commit", "--quiet", "--allow-empty", "--message", "test"]);
-    let commit = project.bevy_version().unwrap().commit.unwrap();
+    let commit = project.bevy_version(true).unwrap().commit.unwrap();
     assert_eq!(commit.len(), 40);
+    assert_eq!(project.bevy_version(false).unwrap().commit, None);
 }
 
 #[test]
