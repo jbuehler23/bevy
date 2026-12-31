@@ -12,6 +12,12 @@ use bevy_log::error;
 use bevy_window::EventLoopWaker;
 
 use crate::{
+    builtin_methods::{
+        process_remote_app_info_request_main, process_remote_get_components_request,
+        process_remote_list_components_request, process_remote_mutate_components_request,
+        process_remote_query_request, BRP_APP_INFO_METHOD, BRP_GET_COMPONENTS_METHOD,
+        BRP_LIST_COMPONENTS_METHOD, BRP_MUTATE_COMPONENTS_METHOD, BRP_QUERY_METHOD,
+    },
     http::{serve, Headers, Mailbox, Parts, RequestRules, StatusCode, DEFAULT_ADDR},
     time_methods::add_missing_time_methods,
     BrpSender, RemoteMethods, RemotePlugin,
@@ -35,9 +41,11 @@ const HEADER_TIME: Duration = Duration::from_secs(1);
 /// [`LAUNCH_REMOTE_VAR`]. A request needs the header `Authorization: Bearer <token>`. The folder of the
 /// file should be private to the user, as whoever can write there can send the token somewhere else.
 ///
-/// It offers the methods of the app's own [`RemotePlugin`], if there is one, and the
-/// [`time.*`](crate::time_methods) methods. It works beside a
-/// [`RemoteHttpPlugin`](crate::http::RemoteHttpPlugin) of the app.
+/// It offers the methods of the app's own [`RemotePlugin`] and the [`time.*`](crate::time_methods) methods.
+/// In an app without a [`RemotePlugin`], these methods read and change the components of its entities:
+/// `app.info`, `world.query`, `world.get_components`, `world.list_components` and
+/// `world.mutate_components`. It works beside a [`RemoteHttpPlugin`](crate::http::RemoteHttpPlugin) of the
+/// app.
 ///
 /// `DefaultPlugins` and `MinimalPlugins` contain this plugin with the `launch_remote` feature of `bevy`.
 #[derive(Default)]
@@ -71,11 +79,29 @@ impl Plugin for LaunchRemotePlugin {
             return;
         }
         if !app.is_plugin_added::<RemotePlugin>() {
-            RemotePlugin::empty().build(app);
+            component_methods().build(app);
         }
         add_missing_time_methods(app.world_mut());
         app.add_systems(Startup, start_server);
     }
+}
+
+fn component_methods() -> RemotePlugin {
+    RemotePlugin::empty()
+        .with_method_main(BRP_APP_INFO_METHOD, process_remote_app_info_request_main)
+        .with_method_main(BRP_QUERY_METHOD, process_remote_query_request)
+        .with_method_main(
+            BRP_GET_COMPONENTS_METHOD,
+            process_remote_get_components_request,
+        )
+        .with_method_main(
+            BRP_LIST_COMPONENTS_METHOD,
+            process_remote_list_components_request,
+        )
+        .with_method_main(
+            BRP_MUTATE_COMPONENTS_METHOD,
+            process_remote_mutate_components_request,
+        )
 }
 
 fn start_server(
@@ -120,15 +146,27 @@ fn write_address(launch: &LaunchRemote, address: SocketAddr) -> io::Result<()> {
 mod tests {
     use super::*;
     use crate::{
+        builtin_methods::{
+            BRP_DESPAWN_COMPONENTS_METHOD, BRP_INSERT_RESOURCE_METHOD, BRP_SPAWN_ENTITY_METHOD,
+            BRP_TRIGGER_EVENT_METHOD,
+        },
         client::{BrpClient, BrpClientError},
         http::RemoteHttpPlugin,
         time_methods::{BrpTimeResponse, BRP_TIME_PAUSE, BRP_TIME_STATUS},
     };
     use bevy_app::TaskPoolPlugin;
+    use bevy_ecs::{component::Component, entity::Entity, reflect::ReflectComponent};
+    use bevy_reflect::{Reflect, TypePath};
     use bevy_tasks::{block_on, poll_once};
     use bevy_time::{Time, TimePlugin, Virtual};
-    use serde_json::Value;
+    use serde_json::{json, Value};
     use std::{io::Read, net::TcpStream, process, thread, time::Instant};
+
+    #[derive(Component, Reflect)]
+    #[reflect(Component)]
+    struct Spring {
+        stiffness: f32,
+    }
 
     struct Launched {
         app: App,
@@ -158,7 +196,16 @@ mod tests {
         }
 
         fn call(&mut self, client: &BrpClient, method: &str) -> Result<Value, BrpClientError> {
-            let mut answer = client.spawn_call(method, None);
+            self.call_with(client, method, None)
+        }
+
+        fn call_with(
+            &mut self,
+            client: &BrpClient,
+            method: &str,
+            params: Option<Value>,
+        ) -> Result<Value, BrpClientError> {
+            let mut answer = client.spawn_call(method, params);
             loop {
                 if let Some(answer) = block_on(poll_once(&mut answer)) {
                     return answer;
@@ -188,7 +235,50 @@ mod tests {
         );
         let time = launched.app.world().resource::<Time<Virtual>>();
         assert!(time.is_paused());
-        assert!(launched.call(&client, "world.query").is_err());
+    }
+
+    #[test]
+    fn an_app_without_a_remote_plugin_lets_its_starter_change_components() {
+        let mut entity = Entity::PLACEHOLDER;
+        let mut launched = Launched::new("components", |app| {
+            app.register_type::<Spring>();
+            entity = app.world_mut().spawn(Spring { stiffness: 1.0 }).id();
+        });
+        let client = launched.client();
+        let info = launched.call(&client, BRP_APP_INFO_METHOD).unwrap();
+        assert!(info["bevy_version"].is_string(), "{info}");
+        let spring = Spring::type_path();
+        let query = json!({ "data": { "components": [spring] } });
+        let found = launched.call_with(&client, BRP_QUERY_METHOD, Some(query));
+        assert_eq!(found.unwrap()[0]["components"][spring]["stiffness"], 1.0);
+        let change = json!({
+            "entity": entity,
+            "component": spring,
+            "path": ".stiffness",
+            "value": 2.5,
+        });
+        let changed = launched.call_with(&client, BRP_MUTATE_COMPONENTS_METHOD, Some(change));
+        changed.unwrap();
+        let world = launched.app.world();
+        assert_eq!(world.get::<Spring>(entity).unwrap().stiffness, 2.5);
+        for method in [
+            BRP_DESPAWN_COMPONENTS_METHOD,
+            BRP_SPAWN_ENTITY_METHOD,
+            BRP_INSERT_RESOURCE_METHOD,
+            BRP_TRIGGER_EVENT_METHOD,
+        ] {
+            assert!(!world.resource::<RemoteMethods>().contains(method));
+        }
+    }
+
+    #[test]
+    fn an_app_with_its_own_methods_offers_no_others() {
+        let mut launched = Launched::new("own", |app| {
+            app.add_plugins(RemotePlugin::empty());
+        });
+        let client = launched.client();
+        assert!(launched.call(&client, BRP_TIME_STATUS).is_ok());
+        assert!(launched.call(&client, BRP_QUERY_METHOD).is_err());
     }
 
     #[test]
