@@ -46,7 +46,10 @@ use super::{
         viewport_not_shown, viewport_shown, EditorGrid, SetGridCell, SetGridDistance, ToggleGrid,
     },
     overlays::{EditorOverlays, OverlayMenu, ToggleOverlays},
-    snapping::{EditorSnapping, SetMoveStep, SetScaleStep, SetTurnStep, ToggleSnapping},
+    snapping::{
+        EditorSnapping, SetMoveStep, SetScaleStep, SetTurnStep, ToggleNormalAlignment,
+        ToggleSnapping, ToggleSurfaceSnapping,
+    },
     EditorViewportCamera,
 };
 use crate::{EditorShellAppExt, ScenePaneTool, ScenePaneTools};
@@ -355,6 +358,8 @@ pub(super) enum ToolChoice {
     Space(TransformGizmoSpace),
     Pivot(EditorPivot),
     Snapping,
+    Surface,
+    Align,
     MoveStep(f32),
     TurnStep(f32),
     ScaleStep(f32),
@@ -384,6 +389,8 @@ impl ToolChoice {
             Self::Space(space) => handles.space == space,
             Self::Pivot(pivot) => handles.pivot == pivot,
             Self::Snapping => snapping.enabled,
+            Self::Surface => snapping.surface,
+            Self::Align => snapping.align,
             Self::MoveStep(step) => snapping.move_step == step,
             Self::TurnStep(step) => snapping.turn_step == step,
             Self::ScaleStep(step) => snapping.scale_step == step,
@@ -424,8 +431,13 @@ pub(super) fn scale_label(step: f32) -> String {
 
 /// What the tooltip of the menu with the steps says.
 pub(super) fn steps_text(snapping: &EditorSnapping) -> String {
+    let surface = match (snapping.surface, snapping.align) {
+        (true, true) => ", follows surfaces and their normals",
+        (true, false) => ", follows surfaces",
+        (false, _) => "",
+    };
     format!(
-        "Moves by {}, rotates by {}, scales by {}",
+        "Moves by {}, rotates by {}, scales by {}{surface}",
         move_label(snapping.move_step),
         turn_label(snapping.turn_step),
         scale_label(snapping.scale_step),
@@ -618,6 +630,10 @@ fn step_menu() -> impl Scene {
         })
         .into_iter()
         .collect::<Vec<_>>();
+    let surface =
+        item::<ToggleSurfaceSnapping>("Snap to Surface", ToolChoice::Surface, OperationArgs::new());
+    let align =
+        item::<ToggleNormalAlignment>("Align to Normal", ToolChoice::Align, OperationArgs::new());
     bsn! {
         @FeathersMenu
         Node { height: size::ICON_BUTTON }
@@ -629,6 +645,12 @@ fn step_menu() -> impl Scene {
             --
             @FeathersMenuPopup
             Children [
+                {alloc::vec![surface]}
+                --
+                {alloc::vec![align]}
+                --
+                @FeathersMenuDivider
+                --
                 {moves}
                 --
                 @FeathersMenuDivider

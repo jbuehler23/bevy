@@ -1219,6 +1219,7 @@ impl Operation for ClearSelection {
             |_: InRef<OperationArgs>,
              selection: Res<InspectorSelection>,
              pointers: Option<Res<PointerState>>,
+             gizmo: Option<Res<TransformGizmoState>>,
              focus: Option<Res<InputFocus>>,
              dialogs: Query<(), With<ModalDialog>>,
              takes_escape: Query<(), Or<(With<MenuPopup>, With<TextInput>)>>,
@@ -1227,6 +1228,7 @@ impl Operation for ClearSelection {
                     let mut buttons = pointers.pointer_buttons.values();
                     buttons.any(|button| !button.dragging.is_empty())
                 });
+                let is_dragging = is_dragging || gizmo.is_some_and(|gizmo| gizmo.active);
                 let is_taken = focus.and_then(|focus| focus.get()).is_some_and(|focus| {
                     core::iter::once(focus)
                         .chain(parents.iter_ancestors(focus))

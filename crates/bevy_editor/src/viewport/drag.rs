@@ -2,11 +2,13 @@
 
 use alloc::vec::Vec;
 
+use bevy_camera::{primitives::Aabb, visibility::InheritedVisibility};
 use bevy_ecs::{
     change_detection::DetectChangesMut,
     component::Component,
     entity::{Entity, EntityHashSet},
-    hierarchy::ChildOf,
+    hierarchy::{ChildOf, Children},
+    message::MessageReader,
     query::With,
     resource::Resource,
     system::{ParamSet, Query, Res, ResMut, SystemParam},
@@ -15,25 +17,33 @@ use bevy_gizmos::transform_gizmo::{
     TransformGizmoAxis, TransformGizmoMode, TransformGizmoSettings, TransformGizmoSpace,
     TransformGizmoState,
 };
+use bevy_input::keyboard::{KeyCode, KeyboardInput};
 use bevy_inspector::{
     entity_tree::InspectorUi, InspectorAlsoSelected, InspectorSelection, InspectorSource,
     LockedEntities, StandIns,
 };
-use bevy_math::{Mat3, Quat, Vec3};
+use bevy_math::{Mat3, Quat, Vec2, Vec3};
+use bevy_picking::pointer::PointerLocation;
 use bevy_transform::{
     components::{GlobalTransform, Transform},
     helper::TransformHelper,
 };
 
 use super::{
+    bounds::corners,
+    gizmo::EditorGizmo,
     snapping::{snap, Snapping},
+    surfaces::{rest_on, Surfaces},
     tools::{EditorHandles, EditorPivot},
+    EditorViewport, EditorViewportCamera,
 };
 
 /// The shortest way a drag has to go before it moves something to the grid.
 const SHORTEST_MOVE: f32 = 1e-4;
 /// The coordinates of something that was snapped are rounded to one over this.
 const ROUNDING: f64 = 1e5;
+/// How many parts of a unit the place of something on a surface is rounded to.
+const SURFACE_ROUNDING: f32 = 1e3;
 
 /// The entity the handles are on. It is at the point the selection turns around.
 #[derive(Component)]
@@ -48,7 +58,18 @@ pub(crate) struct DraggedEntities {
     pub(crate) mode: TransformGizmoMode,
     pub(crate) entities: Vec<DraggedEntity>,
     pub(crate) primary: Entity,
+    /// Whether everything is back where it was until the button is released.
+    pub(crate) is_canceled: bool,
     primary_position: Vec3,
+    primary_up: Vec3,
+    /// The corners of the bounds of all entities, as seen from the primary one.
+    corners: Vec<Vec3>,
+    /// The entities and all that are below them.
+    all: EntityHashSet,
+    /// Where the pointer was when the drag began.
+    pointer: Option<Vec2>,
+    /// The last place of the primary entity on a surface, and how all were turned.
+    rested: Option<(Vec3, Quat)>,
 }
 
 pub(crate) struct DraggedEntity {
@@ -71,6 +92,16 @@ pub(super) struct MovableSelection<'w, 's> {
     parents: Query<'w, 's, &'static ChildOf>,
     transforms: Query<'w, 's, (&'static Transform, &'static GlobalTransform)>,
     helper: TransformHelper<'w, 's>,
+    children: Query<'w, 's, &'static Children>,
+    bounds: Query<
+        'w,
+        's,
+        (
+            &'static Aabb,
+            &'static GlobalTransform,
+            &'static InheritedVisibility,
+        ),
+    >,
 }
 
 impl MovableSelection<'_, '_> {
@@ -140,9 +171,24 @@ impl MovableSelection<'_, '_> {
     fn start_drag(&self, mode: TransformGizmoMode) -> Option<DraggedEntities> {
         let selected = self.entities();
         let primary = *selected.last()?;
-        let primary_position = self.global(primary)?.translation();
-        let entities = self
-            .topmost(&selected)
+        let primary_place = self.global(primary)?;
+        let primary_position = primary_place.translation();
+        let topmost = self.topmost(&selected);
+        let all = topmost
+            .iter()
+            .flat_map(|entity| {
+                core::iter::once(*entity).chain(self.children.iter_descendants(*entity))
+            })
+            .collect::<EntityHashSet>();
+        let corners = all
+            .iter()
+            .filter_map(|entity| self.bounds.get(*entity).ok())
+            .filter(|(.., visibility)| visibility.get())
+            .flat_map(|(aabb, transform, _)| corners(aabb, transform))
+            .filter(|corner| corner.is_finite())
+            .map(|corner| corner - primary_position)
+            .collect();
+        let entities = topmost
             .into_iter()
             .filter_map(|entity| {
                 let global = self.global(entity)?;
@@ -171,24 +217,84 @@ impl MovableSelection<'_, '_> {
             mode,
             entities,
             primary,
+            is_canceled: false,
             primary_position,
+            primary_up: primary_place
+                .affine()
+                .transform_vector3(Vec3::Y)
+                .normalize_or_zero(),
+            corners,
+            all,
+            pointer: None,
+            rested: None,
         })
     }
 }
 
-/// Moves the selected entities along with the handles, and the handles to where the selection snaps.
+/// The surface under the pointer of the viewport with the handles.
+#[derive(SystemParam)]
+pub(super) struct PointedSurface<'w, 's> {
+    gizmo: Res<'w, EditorGizmo>,
+    cameras: Query<'w, 's, &'static EditorViewportCamera>,
+    pointers: Query<'w, 's, &'static PointerLocation, With<EditorViewport>>,
+    surfaces: Surfaces<'w, 's>,
+}
+
+impl PointedSurface<'_, '_> {
+    fn pointer(&self) -> Option<Vec2> {
+        let camera = self.cameras.get(self.gizmo.camera?).ok()?;
+        let location = self.pointers.get(camera.viewport).ok()?.location.as_ref()?;
+        Some(location.position)
+    }
+
+    /// Where the primary entity of `dragged` rests on the surface and how all are turned. This is where
+    /// it was last if there is no surface.
+    fn rest(
+        &mut self,
+        dragged: &DraggedEntities,
+        align: bool,
+        step: Option<f32>,
+    ) -> Option<(Vec3, Quat)> {
+        let pointer = self.pointer();
+        if dragged.rested.is_none() && pointer == dragged.pointer {
+            return None;
+        }
+        let mut place = || {
+            let camera = self.gizmo.camera?;
+            let mut surface = self.surfaces.seen(camera, Some(pointer?), &dragged.all)?;
+            surface.normal?;
+            if let Some(step) = step {
+                let at = Vec2::new(snap(surface.point.x, step), snap(surface.point.z, step));
+                let surfaces = &mut self.surfaces;
+                surface = surfaces.beside(surface, at, step, camera, &dragged.all);
+            }
+            let up = align.then_some(dragged.primary_up);
+            let (place, turn) = rest_on(surface.point, surface.normal?, up, &dragged.corners);
+            Some(((place * SURFACE_ROUNDING).round() / SURFACE_ROUNDING, turn))
+        };
+        place().or(dragged.rested)
+    }
+}
+
+/// Moves the selected entities along with the handles or the surface under the pointer, and the handles
+/// to where the selection snaps. Escape brings everything back.
 pub(super) fn drag_selection(
     state: Res<TransformGizmoState>,
     settings: Res<TransformGizmoSettings>,
     handles: Res<EditorHandles>,
     snapping: Snapping,
+    mut keys: MessageReader<KeyboardInput>,
     mut drag: ResMut<HandleDrag>,
+    mut surface: PointedSurface,
     mut entities: ParamSet<(
         MovableSelection,
         Query<&mut Transform>,
         Query<&mut Transform, With<HandlePivot>>,
     )>,
 ) {
+    let is_escaped = keys
+        .read()
+        .any(|key| key.key_code == KeyCode::Escape && key.state.is_pressed());
     let handle = state.entity.filter(|_| state.active);
     let place = handle.and_then(|handle| entities.p2().get(handle).ok().copied());
     let (Some(handle), Some(mut pivot), Some(axis)) = (handle, place, state.axis) else {
@@ -197,11 +303,56 @@ pub(super) fn drag_selection(
         }
         return;
     };
-    let Some(dragged) = &drag.0 else {
+    let Some(dragged) = &mut drag.0 else {
         drag.0 = entities.p0().start_drag(settings.mode);
+        if let Some(dragged) = &mut drag.0 {
+            dragged.pointer = surface.pointer();
+        }
         return;
     };
     let start = state.start_transform;
+    let mut transforms = entities.p1();
+    dragged.is_canceled |= is_escaped;
+    if dragged.is_canceled {
+        let starts = dragged.entities.iter();
+        let starts = starts.map(|entity| (entity.entity, entity.start));
+        for (entity, start) in starts.chain([(handle, start)]) {
+            if let Ok(mut transform) = transforms.get_mut(entity) {
+                transform.set_if_neq(start);
+            }
+        }
+        return;
+    }
+
+    let is_moved = dragged.mode == TransformGizmoMode::Translate;
+    let rested = if is_moved && snapping.is_on_surface() {
+        surface.rest(dragged, snapping.is_aligned(), snapping.move_step())
+    } else {
+        None
+    };
+    if dragged.rested != rested {
+        dragged.rested = rested;
+    }
+    if let Some((place, turn)) = rested {
+        let offset = start.translation - dragged.primary_position;
+        pivot.translation = place + turn * offset;
+        pivot.rotation = (turn * start.rotation).normalize();
+        if let Ok(mut transform) = transforms.get_mut(handle) {
+            transform.set_if_neq(pivot);
+        }
+        for entity in &dragged.entities {
+            if let Ok(mut transform) = transforms.get_mut(entity.entity) {
+                let offset = entity.position - dragged.primary_position;
+                let mut moved = entity.start;
+                entity.shift(&mut moved, place + turn * offset - entity.position);
+                entity.turn(&mut moved, turn);
+                entity.round(&mut moved);
+                transform.set_if_neq(moved);
+            }
+        }
+        return;
+    }
+
     let is_snapped = match dragged.mode {
         TransformGizmoMode::Translate => {
             let moved = pivot.translation - start.translation;
@@ -213,6 +364,7 @@ pub(super) fn drag_selection(
                 None => moved,
             };
             pivot.translation = start.translation + moved;
+            pivot.rotation = start.rotation;
             step.is_some()
         }
         TransformGizmoMode::Rotate => snapping.turn_step().is_some(),
@@ -224,7 +376,6 @@ pub(super) fn drag_selection(
             step.is_some()
         }
     };
-    let mut transforms = entities.p1();
     if let Ok(mut transform) = transforms.get_mut(handle) {
         transform.set_if_neq(pivot);
     }
@@ -315,13 +466,7 @@ impl DraggedEntity {
                 }
                 let turn = (pivot.rotation * start.rotation.inverse()).normalize();
                 self.shift(&mut transform, turn * offset - offset);
-                let (axis, angle) = turn.to_axis_angle();
-                let axis = (self.world_to_parent * axis).normalize_or_zero();
-                if axis != Vec3::ZERO {
-                    let angle = angle * self.world_to_parent.determinant().signum();
-                    let turn = Quat::from_axis_angle(axis, angle);
-                    transform.rotation = (turn * transform.rotation).normalize();
-                }
+                self.turn(&mut transform, turn);
             }
             TransformGizmoMode::Scale => {
                 if pivot.scale == start.scale {
@@ -359,6 +504,20 @@ impl DraggedEntity {
             }
         }
         transform
+    }
+
+    /// Turns `transform` around its origin by a rotation in the world.
+    fn turn(&self, transform: &mut Transform, turn: Quat) {
+        if turn == Quat::IDENTITY {
+            return;
+        }
+        let (axis, angle) = turn.to_axis_angle();
+        let axis = (self.world_to_parent * axis).normalize_or_zero();
+        if axis != Vec3::ZERO {
+            let angle = angle * self.world_to_parent.determinant().signum();
+            let turn = Quat::from_axis_angle(axis, angle);
+            transform.rotation = (turn * transform.rotation).normalize();
+        }
     }
 
     /// Moves `transform` by a distance in the world.

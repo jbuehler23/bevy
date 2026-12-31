@@ -13,12 +13,15 @@ use bevy_ecs::{
 use bevy_gizmos::transform_gizmo::TransformGizmoMode;
 use bevy_log::warn;
 use bevy_scene_document::{
-    edit_component, edit_scene, end_scene_gesture, scene_root, PreviewOf, SceneEdit,
+    edit_component, edit_scene, end_scene_gesture, restore_scene_gesture, scene_root, PreviewOf,
+    SceneEdit,
 };
 use bevy_transform::components::Transform;
 
 use super::operations::{label_of, label_of_all};
 use crate::HandleDrag;
+
+const GESTURE: &str = "handles";
 
 /// What the handles drag now and what of it is in the scene already.
 #[derive(Resource, Default)]
@@ -66,6 +69,12 @@ pub(crate) fn write_dragged_transforms(
         }
         return;
     };
+    if drag.is_canceled {
+        if written.0.is_some() {
+            commands.queue(cancel_drag);
+        }
+        return;
+    }
     let dragged = written.0.get_or_insert_with(|| {
         let entities = drag.entities.iter().filter_map(|dragged| {
             let (preview, _) = previews.get(dragged.entity).ok()?;
@@ -109,6 +118,23 @@ pub(super) fn finish_drag(world: &mut World) {
     }
 }
 
+/// Takes back what the drag wrote, and its step.
+fn cancel_drag(world: &mut World) {
+    let Some(mut dragged) = world.resource_mut::<WrittenDrag>().0.take() else {
+        return;
+    };
+    let Some(root) = dragged.root else {
+        return;
+    };
+    if !restore_scene_gesture(world, root, GESTURE) {
+        for node in &mut dragged.entities {
+            node.now = node.start;
+        }
+        write_nodes(world, &mut dragged, true);
+    }
+    end_scene_gesture(world, root);
+}
+
 /// Writes the entities that are not in the scene as they are seen, only the primary one unless `all` is
 /// set.
 fn write(world: &mut World, all: bool) {
@@ -148,7 +174,7 @@ fn write_nodes(world: &mut World, dragged: &mut Dragged, all: bool) -> Option<En
         TransformGizmoMode::Scale => "Scale",
     };
     let label = format!("{action} {}", label_of_all(world, &entities));
-    let step = SceneEdit::new(label).in_gesture(root, "handles");
+    let step = SceneEdit::new(label).in_gesture(root, GESTURE);
     let result = edit_scene(world, root, step, |world| {
         for (entity, preview, start, now) in changed {
             let written = edit_component(world, entity, TypeId::of::<Transform>(), |value| {

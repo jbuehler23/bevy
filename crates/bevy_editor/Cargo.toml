@@ -51,6 +51,7 @@ bevy_remote = { path = "../bevy_remote", version = "0.20.0-dev", default-feature
 ] }
 bevy_scene = { path = "../bevy_scene", version = "0.20.0-dev" }
 bevy_scene_document = { path = "../bevy_scene_document", version = "0.20.0-dev" }
+bevy_shape = { path = "../bevy_shape", version = "0.20.0-dev" }
 bevy_tasks = { path = "../bevy_tasks", version = "0.20.0-dev" }
 bevy-settings = { path = "../bevy_settings", version = "0.20.0-dev", optional = true }
 bevy_text = { path = "../bevy_text", version = "0.20.0-dev" }
@@ -91,7 +92,6 @@ bevy_annotations = { path = "../bevy_annotations", version = "0.20.0-dev" }
 bevy_image = { path = "../bevy_image", version = "0.20.0-dev", features = ["png"] }
 bevy_pbr = { path = "../bevy_pbr", version = "0.20.0-dev" }
 bevy_shader = { path = "../bevy_shader", version = "0.20.0-dev" }
-bevy_shape = { path = "../bevy_shape", version = "0.20.0-dev" }
 
 [lints]
 workspace = true

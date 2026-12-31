@@ -1,4 +1,5 @@
 use bevy_clipboard::Clipboard;
+use bevy_input::keyboard::Key;
 use bevy_operations::args::OperationArgs;
 use bevy_scene_document::{mark_scene_saved, SceneHistory};
 
@@ -231,4 +232,44 @@ Children [
         undo(&mut app);
         assert_eq!(text(&app, room), broken);
     }
+}
+
+#[test]
+fn a_drag_ended_by_escape_leaves_no_step_and_the_next_one_does() {
+    let (mut app, room) = room_app();
+    let [a, c] = named(&app, room, ["A", "C"]);
+    let drag = |app: &mut App, x: f32| {
+        hold_handles(app, TransformGizmoAxis::X, |at| at.translation.x += x);
+    };
+    select_all(&mut app, &[a, c]);
+    drag(&mut app, 1.0);
+    assert_eq!(steps(&app, room), ["Move 2 Entities"]);
+    let world = app.world_mut();
+    let window = world
+        .query_filtered::<Entity, With<bevy_window::PrimaryWindow>>()
+        .single(world)
+        .unwrap();
+    world.write_message(KeyboardInput {
+        key_code: KeyCode::Escape,
+        logical_key: Key::Escape,
+        state: ButtonState::Pressed,
+        text: None,
+        repeat: false,
+        window,
+        timestamp: core::time::Duration::ZERO,
+    });
+    drag(&mut app, 2.0);
+    assert_eq!(text(&app, room), ROOM);
+    assert!(steps(&app, room).is_empty());
+    drag(&mut app, 3.0);
+    release_handles(&mut app);
+    assert_eq!(text(&app, room), ROOM);
+    assert!(steps(&app, room).is_empty());
+
+    select_all(&mut app, &[a, c]);
+    drag(&mut app, 1.5);
+    release_handles(&mut app);
+    assert_eq!(steps(&app, room), ["Move 2 Entities"]);
+    undo(&mut app);
+    assert_eq!(text(&app, room), ROOM);
 }

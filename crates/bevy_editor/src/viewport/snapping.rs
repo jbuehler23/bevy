@@ -33,7 +33,8 @@ use crate::{EditorMenuAppExt, EditorMenuEntry, ScenePaneMenus};
 
 /// The steps in which the handles of a viewport move, turn and scale, and in which something is placed.
 ///
-/// Holding Ctrl during a drag turns [`enabled`](Self::enabled) the other way round.
+/// Holding Ctrl during a drag turns [`enabled`](Self::enabled) the other way round, and holding Shift
+/// does so for [`surface`](Self::surface).
 ///
 /// It is saved between runs with the `bevy_settings` feature and `SettingsPlugin`.
 #[derive(Resource, Reflect, Clone, Debug, PartialEq)]
@@ -53,6 +54,10 @@ pub struct EditorSnapping {
     pub turn_step: f32,
     /// The step of a scale.
     pub scale_step: f32,
+    /// Whether what the handles move follows the surface under the pointer.
+    pub surface: bool,
+    /// Whether something that is placed on a surface is turned so that its up axis is the normal.
+    pub align: bool,
 }
 
 impl EditorSnapping {
@@ -71,6 +76,8 @@ impl Default for EditorSnapping {
             move_step: 0.5,
             turn_step: 15.0,
             scale_step: 0.1,
+            surface: false,
+            align: false,
         }
     }
 }
@@ -99,6 +106,14 @@ pub(super) struct Snapping<'w> {
 impl Snapping<'_> {
     fn step(&self, step: f32) -> Option<f32> {
         (self.settings.enabled != self.held.0.ctrl && is_step(step)).then_some(step)
+    }
+
+    pub(super) fn is_on_surface(&self) -> bool {
+        self.settings.surface != self.held.0.shift
+    }
+
+    pub(super) fn is_aligned(&self) -> bool {
+        self.settings.align
     }
 
     pub(super) fn move_step(&self) -> Option<f32> {
@@ -141,32 +156,60 @@ pub(super) fn snap(value: f32, step: f32) -> f32 {
     snapped as f32 + 0.0
 }
 
-/// Turns [`EditorSnapping`] on or off.
-pub struct ToggleSnapping;
+macro_rules! toggle_operation {
+    ($(#[$doc:meta])* $name:ident, $id:literal, $label:literal, $description:literal, $field:ident) => {
+        $(#[$doc])*
+        pub struct $name;
 
-impl Operation for ToggleSnapping {
-    const ID: &'static str = "editor.snapping.toggle";
-    const LABEL: &'static str = "Toggle Snapping";
-    const DESCRIPTION: &'static str =
-        "Moves, turns and scales in steps. Hold Ctrl while dragging for the opposite";
+        impl Operation for $name {
+            const ID: &'static str = $id;
+            const LABEL: &'static str = $label;
+            const DESCRIPTION: &'static str = $description;
 
-    fn system() -> OperationSystem {
-        OperationSystem::new(
-            |_: InRef<OperationArgs>, mut snapping: ResMut<EditorSnapping>| {
-                snapping.enabled = !snapping.enabled;
-                OperationOutcome::Finished
-            },
-        )
-    }
+            fn system() -> OperationSystem {
+                OperationSystem::new(
+                    |_: InRef<OperationArgs>, mut snapping: ResMut<EditorSnapping>| {
+                        snapping.$field = !snapping.$field;
+                        OperationOutcome::Finished
+                    },
+                )
+            }
 
-    fn run_if() -> Option<AvailabilitySystem> {
-        Some(viewport_shown())
-    }
+            fn run_if() -> Option<AvailabilitySystem> {
+                Some(viewport_shown())
+            }
 
-    fn unavailable_reason() -> Option<ReasonSystem> {
-        Some(viewport_not_shown())
-    }
+            fn unavailable_reason() -> Option<ReasonSystem> {
+                Some(viewport_not_shown())
+            }
+        }
+    };
 }
+
+toggle_operation!(
+    /// Turns [`EditorSnapping::enabled`] on or off.
+    ToggleSnapping,
+    "editor.snapping.toggle",
+    "Toggle Snapping",
+    "Moves, turns and scales in steps. Hold Ctrl while dragging for the opposite",
+    enabled
+);
+toggle_operation!(
+    /// Turns [`EditorSnapping::surface`] on or off.
+    ToggleSurfaceSnapping,
+    "editor.snapping.toggle_surface",
+    "Snap to Surface",
+    "Moves things over the surface under the pointer. Hold Shift while dragging for the opposite",
+    surface
+);
+toggle_operation!(
+    /// Turns [`EditorSnapping::align`] on or off.
+    ToggleNormalAlignment,
+    "editor.snapping.toggle_align",
+    "Align to Normal",
+    "Turns things that are placed on a surface so that they stand upright on it",
+    align
+);
 
 macro_rules! step_operation {
     ($(#[$doc:meta])* $name:ident, $id:literal, $label:literal, $description:literal, $param:literal, $field:ident) => {
@@ -244,12 +287,22 @@ pub(super) fn add_snapping(app: &mut App) {
         .register_type::<EditorSnapping>()
         .init_resource::<HeldModifiers>()
         .register_operation::<ToggleSnapping>()
+        .register_operation::<ToggleSurfaceSnapping>()
+        .register_operation::<ToggleNormalAlignment>()
         .register_operation::<SetMoveStep>()
         .register_operation::<SetTurnStep>()
         .register_operation::<SetScaleStep>()
         .add_scene_pane_menu_entry(
             ScenePaneMenus::VIEW,
             EditorMenuEntry::operation::<ToggleSnapping>(),
+        )
+        .add_scene_pane_menu_entry(
+            ScenePaneMenus::VIEW,
+            EditorMenuEntry::operation::<ToggleSurfaceSnapping>(),
+        )
+        .add_scene_pane_menu_entry(
+            ScenePaneMenus::VIEW,
+            EditorMenuEntry::operation::<ToggleNormalAlignment>(),
         );
     for step in EditorSnapping::MOVE_STEPS {
         app.add_palette_entry(

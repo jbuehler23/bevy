@@ -57,6 +57,7 @@ mod markers;
 mod overlays;
 pub(crate) mod selection;
 mod snapping;
+mod surfaces;
 
 const SIZE: UVec2 = UVec2::new(400, 300);
 pub(crate) const CENTER: Vec2 = Vec2::new(200.0, 150.0);

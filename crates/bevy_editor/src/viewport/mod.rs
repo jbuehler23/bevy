@@ -12,6 +12,7 @@ mod markers;
 mod operations;
 mod overlays;
 mod snapping;
+pub(crate) mod surfaces;
 mod tools;
 
 #[cfg(test)]
@@ -23,7 +24,10 @@ pub use operations::{
     EditorGrid, FrameSelection, SetGridCell, SetGridDistance, ToggleGrid, NO_VIEWPORT,
 };
 pub use overlays::{EditorOverlayAppExt, EditorOverlays, ToggleOverlay, ToggleOverlays};
-pub use snapping::{EditorSnapping, SetMoveStep, SetScaleStep, SetTurnStep, ToggleSnapping};
+pub use snapping::{
+    EditorSnapping, SetMoveStep, SetScaleStep, SetTurnStep, ToggleNormalAlignment, ToggleSnapping,
+    ToggleSurfaceSnapping,
+};
 pub use tools::{
     EditorHandles, EditorPivot, EditorTool, MoveTool, RotateTool, ScaleTool, SelectTool, SetPivot,
     SetTransformSpace,
