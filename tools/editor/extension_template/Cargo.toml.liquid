@@ -1,0 +1,17 @@
+[package]
+name = "{{project-name}}"
+version = "0.1.0"
+edition = "2024"
+description = "An extension of the Bevy editor"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+# `bevy extension pack` takes Bevy from where the editor has it.
+bevy = { git = "https://github.com/bevyengine/bevy", features = [
+  "bevy_editor_extensions",
+] }
+
+# An extension is compiled apart from the editor, in a workspace of its own.
+[workspace]
