@@ -2,13 +2,13 @@ use bevy_clipboard::Clipboard;
 use bevy_input::keyboard::Key;
 use bevy_operations::{
     args::OperationArgs,
-    operation::OperationOutcome,
+    operation::{Operation, OperationOutcome},
 };
 use bevy_scene_document::{mark_scene_saved, SceneHistory};
 
 use super::{
     operations::{run, steps, undo},
-    several::{find, named, names, names_below, open_room, room_app, ROOM},
+    several::{named, names, names_below, open_room, room_app, ROOM},
     *,
 };
 use crate::{
@@ -94,34 +94,37 @@ fn a_scene_closed_during_a_drag_is_unsaved() {
 }
 
 #[test]
-fn an_operation_during_a_drag_sees_every_entity_where_it_is() {
+fn an_entity_copied_during_a_drag_is_where_it_is_seen() {
     let (mut app, room) = room_app();
     app.init_resource::<Clipboard>();
     let [a, c] = named(&app, room, ["A", "C"]);
-    hold(&mut app, &[a, c], 1.5);
-    run::<DeleteEntity>(&mut app, OperationArgs::new());
-    release_handles(&mut app);
-    assert!(find(&app, room, "A").is_none());
-    undo(&mut app);
-    let moved = text(&app, room);
-    assert!(moved.contains("x: 1.5") && moved.contains("x: 6.5"));
-    undo(&mut app);
-    assert_eq!(text(&app, room), ROOM);
-
-    hold(&mut app, &[a, c], 1.5);
-    run::<DuplicateEntity>(&mut app, OperationArgs::new());
-    release_handles(&mut app);
-    assert_eq!(text(&app, room).matches("x: 1.5").count(), 2);
-    undo(&mut app);
-    undo(&mut app);
-    assert_eq!(text(&app, room), ROOM);
-
     hold(&mut app, &[a, c], 1.5);
     run::<CopyEntity>(&mut app, OperationArgs::new());
     release_handles(&mut app);
     let mut clipboard = app.world_mut().resource_mut::<Clipboard>();
     let copied = clipboard.fetch_text().poll_result().unwrap().unwrap();
     assert!(copied.contains("x: 1.5") && copied.contains("x: 6.5"));
+}
+
+#[test]
+fn the_scene_is_not_changed_by_operations_during_a_drag() {
+    let (mut app, room) = room_app();
+    let [a, c] = named(&app, room, ["A", "C"]);
+    for id in [DeleteEntity::ID, DuplicateEntity::ID, AddEntity::ID] {
+        hold(&mut app, &[a, c], 1.5);
+        let world = app.world_mut();
+        let (outcome, reply) = world
+            .run_operation_for_reply(id, OperationArgs::new())
+            .unwrap();
+        assert_eq!(outcome, OperationOutcome::Canceled, "{id}");
+        let problem = "The handles are being dragged";
+        assert_eq!(reply.problem.as_deref(), Some(problem), "{id}");
+        release_handles(&mut app);
+        assert_eq!(steps(&app, room), ["Move 2 Entities"], "{id}");
+        assert!(text(&app, room).contains("x: 1.5"));
+        undo(&mut app);
+        assert_eq!(text(&app, room), ROOM);
+    }
 }
 
 #[test]

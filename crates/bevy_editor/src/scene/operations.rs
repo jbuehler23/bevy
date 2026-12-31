@@ -363,14 +363,18 @@ fn add<S: IntoIterator<Item = Entity>>(
     outcome
 }
 
-/// Like [`edit`], but returns the last entity, or why the change was taken back. The selection stays as
-/// it is while the app is [`Unattended`](crate::Unattended).
+/// Like [`edit`], but returns the last entity, or why nothing was changed. The selection stays as it is
+/// while the app is [`Unattended`](crate::Unattended). Nothing can be changed while the handles are
+/// dragged.
 pub(crate) fn try_edit<S: IntoIterator<Item = Entity>>(
     world: &mut World,
     entity: Entity,
     label: String,
     change: impl FnOnce(&mut World) -> Result<S, String>,
 ) -> Result<Option<Entity>, String> {
+    if let Some(problem) = handles_problem(world) {
+        return Err(problem.into());
+    }
     write_handle_drag(world);
     edit_scene(world, entity, SceneEdit::new(label), |world| {
         let changed = change(world)?.into_iter().collect::<Vec<_>>();
@@ -501,12 +505,15 @@ impl Operation for RedoSceneEdit {
     }
 }
 
-fn drag_problem(world: &World) -> Option<&'static str> {
+fn handles_problem(world: &World) -> Option<&'static str> {
     let gizmo = world.get_resource::<TransformGizmoState>();
-    if gizmo.is_some_and(|gizmo| gizmo.active) {
-        return Some("The handles are being dragged");
-    }
-    is_dragging_field(world).then_some("A value is being dragged")
+    let is_dragged = gizmo.is_some_and(|gizmo| gizmo.active);
+    is_dragged.then_some("The handles are being dragged")
+}
+
+fn drag_problem(world: &World) -> Option<&'static str> {
+    let field_problem = || is_dragging_field(world).then_some("A value is being dragged");
+    handles_problem(world).or_else(field_problem)
 }
 
 /// Whether a pointer drags in a field of the details panel that still exists.

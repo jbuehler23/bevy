@@ -19,7 +19,7 @@ use bevy_picking::{
     pointer::{PointerButton, PointerId},
 };
 use bevy_scene_document::{
-    insert_entry, mark_scene_saved, scene_place, undo_scene_edit, SceneHistory,
+    insert_entry, mark_scene_saved, remove_scene_entity, scene_place, undo_scene_edit, SceneHistory,
 };
 use bevy_text::EditableText;
 use bevy_ui::UiLayer;
@@ -253,8 +253,11 @@ fn a_drag_ends_its_step_when_another_tab_is_shown() {
 fn a_drag_ends_when_its_entity_is_deleted_or_its_scene_is_closed() {
     let (mut app, room, lamp) = scene_app();
     hold(&mut app, lamp, 1.0);
-    let outcome = app.world_mut().run_operation::<DeleteEntity>();
-    assert_eq!(outcome.unwrap(), OperationOutcome::Finished);
+    let deleted = SceneEdit::new("Delete");
+    edit_scene(app.world_mut(), room, deleted, |world| {
+        remove_scene_entity(world, lamp).ok_or(String::new())
+    })
+    .unwrap();
     release_handles(&mut app);
     undo(&mut app);
     drag(&mut app, lamp, &[4.0, 5.0]);
