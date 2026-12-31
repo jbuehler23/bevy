@@ -24,7 +24,7 @@ use bevy::{
     world_serialization::WorldAsset,
 };
 use core::{any::TypeId, time::Duration};
-use std::path::PathBuf;
+use std::{path::PathBuf, sync::PoisonError};
 
 use super::{
     dialogs::{accept_path, ChangeDialog, SaveAsDialog, SavePathInput},
@@ -36,7 +36,7 @@ use crate::{
     project_assets,
     settings::RecentProjects,
     shell::ProjectShellPlugin,
-    tests::TestFolder,
+    tests::{TestFolder, OPENS_PROJECT},
 };
 
 const ROOM: &str = "// A room.
@@ -742,6 +742,7 @@ fn scenes_are_remembered_for_each_project() {
 
 #[test]
 fn every_way_out_asks_about_unsaved_edits_first() {
+    let _guard = OPENS_PROJECT.lock().unwrap_or_else(PoisonError::into_inner);
     let folder = project_folder();
     let other = project_folder();
     let mut app = app_with(&folder, Duration::MAX, ProjectScenes::default(), |app| {

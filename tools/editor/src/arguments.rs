@@ -12,8 +12,8 @@ pub enum Arguments {
     Edit {
         /// The folder of the project.
         folder: Option<PathBuf>,
-        /// The `.bext` files of the extensions to load.
-        extensions: Vec<PathBuf>,
+        /// Which extensions to load.
+        extensions: ExtensionArguments,
     },
     /// Describe what the program is built from.
     BuildInfo,
@@ -23,11 +23,22 @@ pub enum Arguments {
     Help,
 }
 
+/// Which extensions the editor loads.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ExtensionArguments {
+    /// The `.bext` files to load besides the extensions of the project.
+    pub files: Vec<PathBuf>,
+    /// Whether to load none.
+    pub none: bool,
+}
+
 const EXTENSION: &str = "--extension";
+const NO_EXTENSIONS: &str = "--no-extensions";
 
 impl Arguments {
     /// How the program is used.
     pub const USAGE: &str = "usage: bevy-editor [--extension <file.bext>]... [folder]
+       bevy-editor --no-extensions [folder]
        bevy-editor --build-info
        bevy-editor --check-extension <file.bext>";
 
@@ -35,7 +46,7 @@ impl Arguments {
     pub fn parse(arguments: impl IntoIterator<Item = OsString>) -> Option<Self> {
         let mut arguments = arguments.into_iter();
         let mut project = None;
-        let mut extensions = Vec::new();
+        let mut extensions = ExtensionArguments::default();
         while let Some(argument) = arguments.next() {
             match argument.to_str() {
                 Some("--help" | "-h") => return Some(Self::Help),
@@ -43,11 +54,18 @@ impl Arguments {
                 Some("--check-extension") => {
                     return Some(Self::CheckExtension(arguments.next()?.into()));
                 }
-                Some(EXTENSION) => extensions.push(absolute(Path::new(&arguments.next()?))),
+                Some(EXTENSION) => {
+                    let file = arguments.next()?;
+                    extensions.files.push(absolute(Path::new(&file)));
+                }
+                Some(NO_EXTENSIONS) => extensions.none = true,
                 Some(flag) if flag.starts_with('-') => return None,
                 _ if project.is_some() => return None,
                 _ => project = Some(argument.into()),
             }
+        }
+        if extensions.none && !extensions.files.is_empty() {
+            return None;
         }
         Some(Self::Edit {
             folder: project,
@@ -60,11 +78,13 @@ impl Arguments {
         let Self::Edit { folder, extensions } = self else {
             return Vec::new();
         };
-        let extensions = extensions
+        let none = extensions.none.then(|| NO_EXTENSIONS.into());
+        let files = extensions
+            .files
             .iter()
             .flat_map(|extension| [EXTENSION.into(), extension.clone().into()]);
         let folder = folder.iter().map(|folder| absolute(folder).into());
-        extensions.chain(folder).collect()
+        none.into_iter().chain(files).chain(folder).collect()
     }
 }
 
@@ -85,7 +105,10 @@ mod tests {
     fn reads_the_project_and_the_extensions_in_any_order() {
         let expected = Arguments::Edit {
             folder: Some("/game".into()),
-            extensions: vec!["/a".into(), "/b".into()],
+            extensions: ExtensionArguments {
+                files: vec!["/a".into(), "/b".into()],
+                none: false,
+            },
         };
         for arguments in [
             ["--extension", "/a", "--extension", "/b", "/game"],
@@ -95,7 +118,7 @@ mod tests {
         }
         let none = Arguments::Edit {
             folder: None,
-            extensions: Vec::new(),
+            extensions: ExtensionArguments::default(),
         };
         assert_eq!(parse(&[]), Some(none));
     }
@@ -108,7 +131,7 @@ mod tests {
             panic!("the arguments are right");
         };
         assert_eq!(
-            extensions[0],
+            extensions.files[0],
             std::env::current_dir().unwrap().join("relative")
         );
         let next = Arguments::Edit {
@@ -119,10 +142,17 @@ mod tests {
     }
 
     #[test]
+    fn a_restart_keeps_that_no_extensions_are_loaded() {
+        let arguments = parse(&["--no-extensions", "/first"]).unwrap();
+        assert_eq!(Arguments::parse(arguments.to_args()), Some(arguments));
+    }
+
+    #[test]
     fn wrong_arguments_are_not_read() {
         for arguments in [
             ["a", "b"].as_slice(),
             &["--extension"],
+            &["--no-extensions", "--extension", "/a"],
             &["--check-extension"],
             &["--other"],
         ] {

@@ -1,5 +1,19 @@
-//! Shows which extensions could not be loaded and why.
+//! The extensions that are installed, the ones the project uses, and whether the user trusts them.
+//!
+//! # Where things are
+//!
+//! - `bevy_editor.toml` in the folder of the project lists the extensions it uses. It is meant to be
+//!   shared with the project, and it can neither install nor trust anything.
+//! - The data folder of the user has the installed packages and what was starting when an editor ended.
+//! - The settings folder of the user has the answers about trust, by the checksum of the package.
 
+mod dialogs;
+mod operations;
+mod project_file;
+#[cfg(test)]
+mod tests;
+
+use alloc::collections::VecDeque;
 use std::{
     env,
     ffi::OsString,
@@ -8,47 +22,283 @@ use std::{
 
 use bevy::{
     editor::{
-        extension::{check_editor_extension, EditorExtensions, RefusedExtension},
+        extension::{
+            check_editor, check_editor_extension, Build, EditorExtensions, ExtensionFile,
+            ExtensionId, ExtensionInfo, ExtensionObstacle, ExtensionStart, ExtensionStore,
+            InstallError, InstalledExtension, ListedExtension,
+        },
+        is_unattended,
         remote::{EditorProblem, EditorRemoteAppExt},
     },
-    feathers::{
-        controls::{
-            ButtonVariant, FeathersButton, FeathersDialog, FeathersDialogBody, FeathersDialogClose,
-            FeathersDialogFooter, FeathersDialogHeader,
-        },
-        display::{caption, label, label_dim},
-    },
-    inspector::overlay::InspectorOverlay,
+    operations::remote::read_params,
+    platform::dirs::preferences_dir,
     prelude::*,
-    ui_widgets::{Activate, RequestClose},
+    remote::BrpResult,
 };
+use serde_json::{json, Value};
 
-use crate::{shell::spawn_dialog, SETTINGS};
+use crate::{arguments::ExtensionArguments, project::Project, SETTINGS};
 
-/// Shows a dialog with the [`EditorExtensions`] that were refused and lists them as problems.
+/// Lists the extensions of the user and the project, and lets the user install, use and trust them.
+/// [`ProjectExtensions`] and [`EditorExtensions`] have to be there when the app runs.
 pub struct ExtensionsPlugin;
 
 impl Plugin for ExtensionsPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<EditorExtensions>()
-            .add_editor_problems(extension_problems)
-            .add_systems(Update, show_refused);
+            .add_editor_problems(extension_problems);
+        operations::build(app);
+        dialogs::build(app);
     }
 }
 
-/// Marker for the dialog that lists the extensions that were not loaded.
-#[derive(Component, Default, Clone)]
-pub struct RefusedDialog;
+/// What the editor knows about the extensions of the user and the project.
+#[derive(Resource)]
+pub struct ProjectExtensions {
+    /// The extensions that the project uses, in the order of its file, and then the other installed ones.
+    pub list: Vec<ListedExtension>,
+    /// Why this editor cannot use extensions.
+    pub unavailable: Option<String>,
+    /// Why the list is not complete.
+    pub problem: Option<String>,
+    project: Project,
+    store: Option<ExtensionStore>,
+    build: Option<Build>,
+    arguments: ExtensionArguments,
+    /// The names of the extensions in the arguments.
+    named: Vec<String>,
+    /// The extensions of the project that were loaded at the start.
+    started: Vec<ExtensionId>,
+    /// What happened last, for the dialog.
+    message: Option<String>,
+    /// The names of the extensions to tell about, which are off since an editor ended.
+    ended: Vec<String>,
+    /// The names of the extensions to ask about.
+    questions: VecDeque<String>,
+}
+
+/// What to do with the extensions when the editor starts.
+pub struct StartPlan {
+    pub extensions: ProjectExtensions,
+    pub files: Vec<ExtensionFile>,
+    pub start: Option<ExtensionStart>,
+}
+
+impl StartPlan {
+    /// Chooses the extensions that `project` and the arguments of the program want. Those of the project
+    /// are only loaded if the user has installed and trusted them.
+    pub fn new(project: &Project, arguments: ExtensionArguments, build: Option<Build>) -> Self {
+        Self::with_store(project, arguments, build, own_store())
+    }
+
+    fn with_store(
+        project: &Project,
+        arguments: ExtensionArguments,
+        build: Option<Build>,
+        store: Result<ExtensionStore, String>,
+    ) -> Self {
+        let unavailable = check_editor(build.as_ref())
+            .map_err(|error| error.to_string())
+            .and(store.as_ref().map(|_| ()).map_err(Clone::clone))
+            .err();
+        let named = arguments.files.iter();
+        let named = named.filter_map(|file| ExtensionInfo::read(file).ok());
+        let mut extensions = ProjectExtensions {
+            list: Vec::new(),
+            unavailable,
+            problem: None,
+            project: project.clone(),
+            store: store.ok(),
+            build,
+            named: named.map(|info| info.name).collect(),
+            arguments,
+            started: Vec::new(),
+            message: None,
+            ended: Vec::new(),
+            questions: VecDeque::new(),
+        };
+        let mut files = Vec::new();
+        let start = extensions.start(&mut files);
+        files.extend(extensions.arguments.files.iter().cloned().map(Into::into));
+        Self {
+            extensions,
+            files,
+            start,
+        }
+    }
+}
+
+impl ProjectExtensions {
+    /// Adds the extensions to load to `files`.
+    fn start(&mut self, files: &mut Vec<ExtensionFile>) -> Option<ExtensionStart> {
+        let store = self.store.as_ref().filter(|_| self.unavailable.is_none())?;
+        let start = store.packages().exists().then(|| store.start());
+        let start = start.transpose();
+        self.refresh();
+        let start = match start {
+            Ok(start) => start,
+            Err(error) => {
+                self.problem = Some(format!(
+                    "The extensions of the project are off, because the editor cannot note which one it \
+                     loads: {error}"
+                ));
+                return None;
+            }
+        };
+        if self.arguments.none {
+            return start;
+        }
+        let ended = start.as_ref().map_or(&[][..], ExtensionStart::ended);
+        let is_ended = |listed: &&ListedExtension| {
+            let id = listed.installed.as_ref().map(|installed| &installed.id);
+            listed.used.is_some() && id.is_some_and(|id| ended.contains(id))
+        };
+        let is_off = self.list.iter().filter(is_ended);
+        self.ended = is_off.map(|listed| listed.name.clone()).collect();
+        let wanted = self.wanted();
+        self.started = wanted.iter().map(|(id, _)| id.clone()).collect();
+        files.extend(wanted.into_iter().map(|(_, file)| file));
+        let is_unknown = |listed: &&ListedExtension| {
+            listed.used.is_some() && listed.obstacle == Some(ExtensionObstacle::NotAsked)
+        };
+        let unknown = self.list.iter().filter(is_unknown);
+        self.questions = unknown.map(|listed| listed.name.clone()).collect();
+        start
+    }
+
+    /// Reads the file of the project and the folder of the user again.
+    pub fn refresh(&mut self) {
+        self.problem = None;
+        self.list.clear();
+        let Some(store) = self.store.as_ref().filter(|_| self.unavailable.is_none()) else {
+            return;
+        };
+        let used = project_file::read(&self.project).unwrap_or_else(|problem| {
+            self.problem = Some(problem);
+            Vec::new()
+        });
+        match store.list(&used, self.build.as_ref()) {
+            Ok(list) => self.list = list,
+            Err(error) => {
+                let folder = store.packages().display();
+                self.problem = Some(format!("{folder} cannot be read: {error}"));
+            }
+        }
+    }
+
+    /// The extension `name`, if it is installed or used.
+    pub fn get(&self, name: &str) -> Option<&ListedExtension> {
+        self.list.iter().find(|listed| listed.name == name)
+    }
+
+    /// The extensions of the project that the next start would load.
+    fn wanted(&self) -> Vec<(ExtensionId, ExtensionFile)> {
+        let wanted = self.list.iter();
+        let wanted = wanted.filter(|listed| !self.named.contains(&listed.name));
+        let wanted = wanted.filter_map(|listed| {
+            let id = listed.installed.as_ref()?.id.clone();
+            Some((id, listed.to_load()?))
+        });
+        wanted.collect()
+    }
+
+    /// Whether the next start would load other extensions than this one did.
+    pub fn needs_restart(&self) -> bool {
+        let mut wanted: Vec<_> = self
+            .wanted()
+            .into_iter()
+            .map(|(id, _)| id.checksum)
+            .collect();
+        let mut started: Vec<_> = self.started.iter().map(|id| id.checksum.clone()).collect();
+        wanted.sort();
+        started.sort();
+        wanted != started
+    }
+
+    fn is_started(&self, listed: &ListedExtension) -> bool {
+        let installed = listed.installed.as_ref();
+        installed.is_some_and(|installed| self.started.contains(&installed.id))
+    }
+
+    /// Why an extension that the project uses is off or is another one than it names. An extension that
+    /// the user does not trust is off by choice.
+    fn trouble(&self, listed: &ListedExtension) -> Option<String> {
+        let used = listed.used.as_deref()?;
+        let name = &listed.name;
+        let state = match &listed.obstacle {
+            Some(ExtensionObstacle::NotInstalled) => {
+                return Some(format!(
+                    "The project uses {name} {used}, which is not installed."
+                ));
+            }
+            Some(ExtensionObstacle::NotTrusted) => return None,
+            Some(ExtensionObstacle::Unfit(error)) => Some(error.to_string()),
+            Some(ExtensionObstacle::NotAsked) => {
+                Some("It is off until you say that you trust it.".to_owned())
+            }
+            Some(ExtensionObstacle::EndedEditor) => Some(
+                "It is off, because an editor ended while it was starting. \
+                The editor may also have ended for another reason."
+                    .to_owned(),
+            ),
+            None => None,
+        };
+        let version = listed.installed.as_ref().map(|it| &it.id.version);
+        let other = version
+            .filter(|version| *version != used)
+            .map(|version| format!("The project uses {name} {used}, and {version} is installed."));
+        let texts: Vec<_> = other.into_iter().chain(state).collect();
+        (!texts.is_empty()).then(|| texts.join(" "))
+    }
+
+    /// What is wrong with the extensions of the project, with their names.
+    fn troubles(&self) -> Vec<(Option<&str>, String)> {
+        let problem = self.problem.iter().map(|problem| (None, problem.clone()));
+        let troubles = self.list.iter().filter_map(|listed| {
+            let trouble = self.trouble(listed)?;
+            Some((Some(listed.name.as_str()), trouble))
+        });
+        problem.chain(troubles).collect()
+    }
+
+    /// Says in one or two sentences what state the extension is in.
+    fn status(&self, listed: &ListedExtension, loaded: &EditorExtensions) -> String {
+        if let Some(trouble) = self.trouble(listed) {
+            return trouble;
+        }
+        let file = listed.installed.as_ref().map(|installed| &installed.file);
+        let mut refused = loaded.refused.iter();
+        let refused = refused.find(|refused| Some(&refused.file) == file);
+        let is_started = self.is_started(listed);
+        match &listed.obstacle {
+            _ if self.named.contains(&listed.name) => {
+                "Another file was named for it when the editor was started.".to_owned()
+            }
+            Some(ExtensionObstacle::Unfit(error)) => error.to_string(),
+            Some(ExtensionObstacle::NotTrusted) => {
+                "It is off, because you do not trust it.".to_owned()
+            }
+            _ if is_started && let Some(refused) = refused => {
+                format!("It was not loaded. {}", refused.error)
+            }
+            _ if listed.used.is_none() && is_started => "It stops with the next start.".to_owned(),
+            _ if listed.used.is_none() => "It fits this editor.".to_owned(),
+            _ if is_started => "It is loaded.".to_owned(),
+            _ => "It starts with the next start.".to_owned(),
+        }
+    }
+}
 
 /// The folder that the libraries of extensions are unpacked in.
 pub fn cache_folder() -> Option<PathBuf> {
-    Some(own_caches(|name| env::var_os(name))?.join("extensions"))
+    Some(own_folder(Place::Cache, |name| env::var_os(name))?.join("extensions"))
 }
 
 /// Opens the extension in `file` without adding its plugin. Returns its name, or why it does not fit.
 #[expect(unsafe_code, reason = "The compiler cannot check the library.")]
 pub fn check_extension(file: &Path) -> Result<String, String> {
-    let cache = own_caches(|name| env::var_os(name)).map(|caches| caches.join("checked"));
+    let cache =
+        own_folder(Place::Cache, |name| env::var_os(name)).map(|caches| caches.join("checked"));
     let editor = bevy::editor_build!();
     // SAFETY: The user named the file to open it, so its code is trusted like a program they start.
     let result = unsafe { check_editor_extension(file, cache.as_deref(), editor.as_ref()) };
@@ -57,179 +307,189 @@ pub fn check_extension(file: &Path) -> Result<String, String> {
         .map_err(|error| error.to_string())
 }
 
-/// The folder for files the editor can make again. There is none when `variable` names no folder of the
-/// user.
-fn own_caches(variable: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
+/// The packages that the user has installed and the answers about them.
+fn own_store() -> Result<ExtensionStore, String> {
+    let data = own_folder(Place::Data, |name| env::var_os(name));
+    let settings = preferences_dir().map(|folder| folder.join(SETTINGS));
+    let folders = data.zip(settings).ok_or("No folder of the user is known")?;
+    Ok(ExtensionStore::new(
+        folders.0.join("extensions"),
+        folders.1.join("extensions"),
+    ))
+}
+
+/// What a folder of the user is for.
+#[derive(Clone, Copy)]
+enum Place {
+    /// Files the editor can make again.
+    Cache,
+    /// Files it cannot make again.
+    Data,
+}
+
+/// The folder of the editor for such files. There is none when `variable` names no folder of the user.
+fn own_folder(place: Place, variable: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
     let folder = |name: &str| {
         let folder = variable(name).map(PathBuf::from);
         folder.filter(|folder| folder.is_absolute())
     };
-    let caches = if cfg!(windows) {
-        folder("LOCALAPPDATA")
-    } else if cfg!(target_vendor = "apple") {
-        folder("HOME").map(|home| home.join("Library/Caches"))
-    } else {
-        folder("XDG_CACHE_HOME").or_else(|| Some(folder("HOME")?.join(".cache")))
+    let (windows, apple, name, unix) = match place {
+        Place::Cache => ("LOCALAPPDATA", "Library/Caches", "XDG_CACHE_HOME", ".cache"),
+        Place::Data => (
+            "APPDATA",
+            "Library/Application Support",
+            "XDG_DATA_HOME",
+            ".local/share",
+        ),
     };
-    Some(caches?.join(SETTINGS))
+    let parent = if cfg!(windows) {
+        folder(windows)
+    } else if cfg!(target_vendor = "apple") {
+        folder("HOME").map(|home| home.join(apple))
+    } else {
+        folder(name).or_else(|| Some(folder("HOME")?.join(unix)))
+    };
+    Some(parent?.join(SETTINGS))
+}
+
+/// Copies the package `file` to the folder of the user.
+fn install(
+    world: &mut World,
+    file: &Path,
+    replace: bool,
+) -> Result<InstalledExtension, InstallError> {
+    let mut extensions = world.resource_mut::<ProjectExtensions>();
+    let store = extensions.store.as_ref();
+    let store = store.ok_or_else(|| InstallError::NotWritten("there is no folder".to_owned()))?;
+    let installed = store.install(file, replace)?;
+    let ExtensionId { name, version, .. } = &installed.id;
+    extensions.message = Some(format!("{name} {version} is installed."));
+    extensions.refresh();
+    Ok(installed)
+}
+
+fn remove(world: &mut World, name: &str) -> Result<(), String> {
+    let mut extensions = world.resource_mut::<ProjectExtensions>();
+    let store = extensions.store.as_ref().ok_or("There is no folder")?;
+    let removed = store.remove(name);
+    removed.map_err(|error| format!("{name} cannot be removed: {error}"))?;
+    extensions.message = None;
+    extensions.refresh();
+    Ok(())
+}
+
+/// Lets the project use an extension or not. A person is asked first whether they trust it.
+fn set_used(world: &mut World, name: &str, is_used: bool) -> Result<(), String> {
+    let asks_nobody = is_unattended(world);
+    let mut extensions = world.resource_mut::<ProjectExtensions>();
+    extensions.refresh();
+    let mut version = None;
+    if is_used {
+        let listed = extensions.get(name);
+        let installed = listed.and_then(|listed| Some((listed, listed.installed.as_ref()?)));
+        let (listed, installed) = installed.ok_or_else(|| format!("{name} is not installed"))?;
+        match &listed.obstacle {
+            Some(ExtensionObstacle::Unfit(error)) => {
+                return Err(format!("{name} does not fit this editor. {error}"));
+            }
+            Some(ExtensionObstacle::NotAsked | ExtensionObstacle::NotTrusted) if asks_nobody => {
+                return Err(format!(
+                    "Nobody said yet that they trust {name}. Only a person can, in the window of the editor"
+                ));
+            }
+            Some(ExtensionObstacle::NotAsked | ExtensionObstacle::NotTrusted) => {
+                dialogs::ask_about_trust(world, name, true);
+                return Ok(());
+            }
+            _ => version = Some(installed.id.version.clone()),
+        }
+    }
+    extensions.write_used(name, version.as_deref())
+}
+
+impl ProjectExtensions {
+    fn write_used(&mut self, name: &str, version: Option<&str>) -> Result<(), String> {
+        project_file::write(&self.project, name, version)?;
+        self.message = None;
+        self.refresh();
+        Ok(())
+    }
+
+    fn installed(&self, name: &str) -> Result<(&ExtensionStore, &InstalledExtension), String> {
+        let listed = self.get(name);
+        let installed = listed.and_then(|listed| listed.installed.as_ref());
+        let found = self.store.as_ref().zip(installed);
+        found.ok_or_else(|| format!("{name} is not installed"))
+    }
+}
+
+/// Lets an extension start again that was starting when an editor ended.
+fn try_again(world: &mut World, name: &str) -> Result<(), String> {
+    let mut extensions = world.resource_mut::<ProjectExtensions>();
+    let (store, installed) = extensions.installed(name)?;
+    let written = store.try_again(&installed.id.checksum);
+    written.map_err(|error| format!("{name} stays off: {error}"))?;
+    extensions.message = None;
+    extensions.refresh();
+    Ok(())
 }
 
 fn extension_problems(world: &mut World) -> Vec<EditorProblem> {
+    let problem = |message: String, details: String, file: Option<String>| EditorProblem {
+        kind: "extension".into(),
+        message,
+        details,
+        file,
+        line: None,
+        column: None,
+        entity: None,
+    };
     let refused = world.resource::<EditorExtensions>().refused.iter();
-    refused
-        .map(|refused| EditorProblem {
-            kind: "extension".into(),
-            message: format!("The extension {} was not loaded", refused.name()),
-            details: refused.error.to_string(),
-            file: Some(refused.file.display().to_string()),
-            line: None,
-            column: None,
-            entity: None,
+    let refused = refused.map(|refused| {
+        let message = format!("The extension {} was not loaded", refused.name());
+        let file = refused.file.display().to_string();
+        problem(message, refused.error.to_string(), Some(file))
+    });
+    let extensions = world.get_resource::<ProjectExtensions>();
+    let troubles = extensions.into_iter().flat_map(ProjectExtensions::troubles);
+    let troubles = troubles.map(|(name, details)| match name {
+        Some(name) => problem(
+            format!("The extension {name} needs attention"),
+            details,
+            None,
+        ),
+        None => problem("The extensions cannot all be listed".into(), details, None),
+    });
+    refused.chain(troubles).collect()
+}
+
+/// Answers `editor.extensions`.
+pub fn describe_extensions(
+    In(params): In<Option<Value>>,
+    extensions: Res<ProjectExtensions>,
+    loaded: Res<EditorExtensions>,
+) -> BrpResult {
+    #[derive(serde::Deserialize, Default)]
+    #[serde(default, deny_unknown_fields)]
+    struct NoParams {}
+    let NoParams {} = read_params(params)?;
+    let list = extensions.list.iter().map(|listed| {
+        let installed = listed.installed.as_ref();
+        json!({
+            "name": listed.name,
+            "installed": installed.map(|installed| &installed.id.version),
+            "used": listed.used,
+            "authors": installed.map(|installed| &installed.info.authors),
+            "description": installed.map(|installed| &installed.info.description),
+            "checksum": installed.map(|installed| &installed.id.checksum),
+            "ready": listed.obstacle.is_none(),
+            "status": extensions.status(listed, &loaded),
         })
-        .collect()
-}
-
-fn show_refused(
-    extensions: Res<EditorExtensions>,
-    overlay: Single<Entity, With<InspectorOverlay>>,
-    mut shown: Local<bool>,
-    mut commands: Commands,
-) {
-    if !*shown && !extensions.refused.is_empty() {
-        spawn_dialog(&mut commands, *overlay, refused_dialog(&extensions.refused));
-    }
-    *shown = true;
-}
-
-fn refused_dialog(refused: &[RefusedExtension]) -> impl Scene + use<> {
-    let rows: Vec<_> = refused
-        .iter()
-        .map(|refused| refused_row(refused.name(), refused.error.to_string()))
-        .collect();
-    bsn! {
-        @FeathersDialog {
-            @width: px(620),
-            @contents: bsn_list! {
-                @FeathersDialogHeader Children [
-                    @caption("Extensions that were not loaded")
-                    --
-                    @FeathersDialogClose
-                ]
-                --
-                @FeathersDialogBody
-                Node {
-                    row_gap: px(12),
-                }
-                Children [
-                    {rows}
-                ]
-                --
-                @FeathersDialogFooter Children [
-                    @FeathersButton {
-                        @caption: bsn! { @caption("Continue") },
-                        @variant: ButtonVariant::Primary,
-                    }
-                    on(|activate: On<Activate>, mut commands: Commands| {
-                        commands.trigger(RequestClose { source: activate.event_target() });
-                    })
-                ]
-            }
-        }
-        RefusedDialog
-        on(|close: On<RequestClose>, mut commands: Commands| {
-            commands.entity(close.event_target()).despawn();
-        })
-    }
-}
-
-fn refused_row(name: String, reason: String) -> impl Scene {
-    bsn! {
-        Node {
-            flex_direction: FlexDirection::Column,
-            row_gap: px(4),
-        }
-        Children [
-            @label(name)
-            --
-            @label_dim(reason)
-        ]
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use bevy::editor::extension::EditorExtensionAppExt;
-
-    use super::*;
-
-    #[test]
-    #[cfg(not(any(windows, target_vendor = "apple")))]
-    fn libraries_are_only_unpacked_in_a_folder_of_the_user() {
-        let folder = |variables: &'static [(&str, &str)]| {
-            own_caches(|name| {
-                let found = variables.iter().find(|(other, _)| *other == name);
-                found.map(|(_, value)| value.into())
-            })
-        };
-        let expected = |start: &str| Some(Path::new(start).join(SETTINGS));
-        assert_eq!(
-            folder(&[("HOME", "/home/ann")]),
-            expected("/home/ann/.cache")
-        );
-        let both = &[("HOME", "/home/ann"), ("XDG_CACHE_HOME", "/caches")];
-        assert_eq!(folder(both), expected("/caches"));
-        assert_eq!(folder(&[]), None);
-        assert_eq!(folder(&[("HOME", ""), ("XDG_CACHE_HOME", "caches")]), None);
-    }
-
-    #[test]
-    fn a_check_names_what_is_wrong() {
-        let error = check_extension(Path::new("missing.bext")).unwrap_err();
-        assert!(error.contains("cannot load extensions"), "{error}");
-    }
-
-    #[test]
-    #[expect(
-        unsafe_code,
-        reason = "The function that loads extensions trusts them."
-    )]
-    fn a_refused_extension_is_shown_with_its_reason_and_the_editor_goes_on() {
-        let mut app = App::new();
-        app.add_plugins((
-            MinimalPlugins,
-            AssetPlugin::default(),
-            bevy::scene::ScenePlugin,
-            ExtensionsPlugin,
-        ))
-        .init_asset::<Image>()
-        .init_asset::<bevy::image::Svg>()
-        .init_asset::<Font>();
-        // SAFETY: There is no such file, so no code runs.
-        unsafe {
-            app.load_editor_extensions([PathBuf::from("missing")], None, bevy::editor_build!());
-        }
-        app.world_mut().spawn((Node::default(), InspectorOverlay));
-        for _ in 0..3 {
-            app.update();
-        }
-
-        let reason = app.world().resource::<EditorExtensions>().refused[0]
-            .error
-            .to_string();
-        let world = app.world_mut();
-        let texts: Vec<_> = world.query::<&Text>().iter(world).collect();
-        assert!(texts.iter().any(|text| text.0 == "missing"));
-        assert!(texts.iter().any(|text| text.0 == reason));
-
-        let problems = extension_problems(world);
-        assert_eq!(problems[0].message, "The extension missing was not loaded");
-        assert_eq!(problems[0].details, reason);
-
-        let mut dialogs = world.query_filtered::<Entity, With<RefusedDialog>>();
-        let dialog = dialogs.single(world).unwrap();
-        world.trigger(RequestClose { source: dialog });
-        app.update();
-        app.update();
-        assert!(dialogs.iter(app.world()).next().is_none());
-    }
+    });
+    Ok(json!({
+        "extensions": list.collect::<Vec<_>>(),
+        "unavailable": extensions.unavailable,
+        "problem": extensions.problem,
+        "needs_restart": extensions.needs_restart(),
+    }))
 }

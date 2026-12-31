@@ -2,7 +2,10 @@ use std::{
     env, fs,
     path::PathBuf,
     process,
-    sync::atomic::{AtomicU32, Ordering},
+    sync::{
+        atomic::{AtomicU32, Ordering},
+        Mutex,
+    },
 };
 
 use bevy::{
@@ -18,6 +21,9 @@ use crate::{
     settings::RecentProjects,
     shell::{EditorBevyVersion, ProjectShellPlugin, VersionDialog, VersionMismatch, VersionStatus},
 };
+
+/// Held by tests that open another project, which is noted for the whole process.
+pub static OPENS_PROJECT: Mutex<()> = Mutex::new(());
 
 /// A folder that is removed when the test ends.
 pub struct TestFolder(pub PathBuf);

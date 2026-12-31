@@ -3,6 +3,7 @@
 //!
 //! ```text
 //! bevy-editor [--extension <file.bext>]... [folder]
+//! bevy-editor --no-extensions [folder]
 //! ```
 //!
 //! Without a folder it asks for one.
@@ -10,8 +11,20 @@
 //! # Extensions
 //!
 //! An extension is a library that is compiled apart from the editor, see
-//! [`bevy::editor::extension`]. `bevy extension pack` packs one for this editor into a `.bext` file, and
-//! `--extension` loads such a file.
+//! [`bevy::editor::extension`]. `bevy extension pack` packs one for this editor into a `.bext` file.
+//!
+//! "Extensions" in the Project menu installs such files for the user and lets the project use them. The
+//! project lists them in the file `bevy_editor.toml` in its folder, by name and version:
+//!
+//! ```toml
+//! [extensions]
+//! hello-tools = "0.1.0"
+//! ```
+//!
+//! The editor loads the ones that are installed and that the user trusts when it starts. An extension that
+//! was starting when an editor ended stays off until the user tries it again. `--no-extensions` loads none.
+//! `--extension` loads a file that is not installed, for the authors of an extension. Naming it there
+//! counts as trust for this run.
 //!
 //! That needs an editor that shares one Bevy library with its extensions, which is what the
 //! `extensions` feature builds. Both must name the crates of Bevy alike, and Cargo names them
@@ -79,9 +92,9 @@ use std::{
     process::{Command, ExitCode},
 };
 
-use arguments::Arguments;
+use arguments::{Arguments, ExtensionArguments};
 pub use build_info::Sources;
-use extensions::{cache_folder, check_extension, ExtensionsPlugin};
+use extensions::{cache_folder, check_extension, ExtensionsPlugin, StartPlan};
 use open::{take_next_project, OpenProjectPlugin};
 use play::PlayPlugin;
 use project::Project;
@@ -135,7 +148,10 @@ pub fn run(sources: Option<Sources>) -> ExitCode {
         None => start().run(),
     };
     match (take_next_project(), exit) {
-        (Some(folder), _) => restart(folder, extensions),
+        (Some(next), _) => {
+            let none = extensions.none && !next.with_extensions;
+            restart(next.folder, ExtensionArguments { none, ..extensions })
+        }
         (None, AppExit::Success) => ExitCode::SUCCESS,
         (None, AppExit::Error(code)) => ExitCode::from(code.get()),
     }
@@ -143,7 +159,7 @@ pub fn run(sources: Option<Sources>) -> ExitCode {
 
 /// Runs the editor again in place of this process, so that another asset folder can be used.
 #[expect(clippy::print_stderr, reason = "The app and its log have ended.")]
-fn restart(folder: PathBuf, extensions: Vec<PathBuf>) -> ExitCode {
+fn restart(folder: PathBuf, extensions: ExtensionArguments) -> ExitCode {
     let arguments = Arguments::Edit {
         folder: Some(folder),
         extensions,
@@ -190,7 +206,9 @@ fn project_assets(project: &Project) -> AssetPlugin {
     unsafe_code,
     reason = "The compiler cannot check the libraries of extensions."
 )]
-fn editor(project: Project, extensions: Vec<PathBuf>) -> App {
+fn editor(project: Project, extensions: ExtensionArguments) -> App {
+    let build = bevy::editor_build!();
+    let plan = StartPlan::new(&project, extensions, build.clone());
     let files = ProjectFilesPlugin::new(project.assets())
         .with_project_folder(
             &project.folder,
@@ -228,10 +246,14 @@ fn editor(project: Project, extensions: Vec<PathBuf>) -> App {
         files,
         scripts,
     ));
-    // SAFETY: The user named each file in the arguments of the program, so the code in it is trusted like
-    // a program they start.
+    app.insert_resource(plan.extensions);
+    if let Some(start) = plan.start {
+        app.insert_resource(start);
+    }
+    // SAFETY: The user named the file in the arguments of the program, or installed it and said that they
+    // trust the content with its checksum. The code in it is trusted like a program they start.
     unsafe {
-        app.load_editor_extensions(extensions, cache_folder().as_deref(), bevy::editor_build!());
+        app.load_editor_extensions(plan.files, cache_folder().as_deref(), build);
     }
     app.add_plugins(SettingsPlugin::new(SETTINGS));
     app

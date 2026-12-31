@@ -34,7 +34,7 @@ use session::{add_recent, restore_marks, ProjectScenes};
 
 mod dialogs;
 mod disk;
-mod files;
+pub mod files;
 mod recovery;
 mod session;
 

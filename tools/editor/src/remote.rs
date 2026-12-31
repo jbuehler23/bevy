@@ -12,6 +12,7 @@ use serde_json::{json, Value};
 use std::path::PathBuf;
 
 use crate::{
+    extensions::describe_extensions,
     open::OpenProject,
     play::{
         output::{Level, Line},
@@ -27,8 +28,8 @@ const ADDRESS_FILE: &str = "remote.json";
 /// The number of lines in one answer of `editor.output`.
 const MOST_LINES: usize = 1000;
 
-/// Adds [`EditorRemotePlugin`] with the methods `editor.project` and `editor.output` and the problems of
-/// the project.
+/// Adds [`EditorRemotePlugin`] with the methods `editor.project`, `editor.output` and
+/// `editor.extensions` and the problems of the project.
 pub struct ScriptsPlugin {
     address_file: PathBuf,
 }
@@ -46,6 +47,7 @@ impl Plugin for ScriptsPlugin {
         app.add_plugins(EditorRemotePlugin::new(self.address_file.clone()))
             .add_editor_method("editor.project", describe_project)
             .add_editor_method("editor.output", output)
+            .add_editor_method("editor.extensions", describe_extensions)
             .add_editor_problems(project_problems)
             .refuse_remote_operation(
                 OpenProject::ID,

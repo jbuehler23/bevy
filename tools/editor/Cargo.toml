@@ -15,6 +15,8 @@ extensions = ["bevy/bevy_editor_extensions"]
 name = "bevy-editor"
 path = "src/main.rs"
 
+# A crate that Bevy uses too must not get other features here. Extensions are built without them and would
+# not fit the editor.
 [dependencies]
 bevy = { path = "../..", features = [
   "bevy_editor",
@@ -41,6 +43,9 @@ toml = { version = "1.1", default-features = false, features = [
   "serde",
   "std",
 ] }
+
+[dev-dependencies]
+zip = { version = "9.9", default-features = false }
 
 [lints]
 workspace = true

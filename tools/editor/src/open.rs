@@ -27,11 +27,28 @@ use std::{
 
 use crate::{project::Project, settings::RecentProjects, shell::spawn_dialog};
 
-static NEXT: Mutex<Option<PathBuf>> = Mutex::new(None);
+static NEXT: Mutex<Option<NextProject>> = Mutex::new(None);
 
-/// The folder of the project to open once the running app has ended.
-pub fn take_next_project() -> Option<PathBuf> {
+/// The project to open once the running app has ended.
+#[derive(Debug, PartialEq)]
+pub struct NextProject {
+    /// The folder of the project.
+    pub folder: PathBuf,
+    /// Whether its extensions are loaded even if this editor was told to load none.
+    pub with_extensions: bool,
+}
+
+/// The project to open once the running app has ended.
+pub fn take_next_project() -> Option<NextProject> {
     NEXT.lock().unwrap_or_else(PoisonError::into_inner).take()
+}
+
+/// Ends the app and opens `next`, unless the user wants to keep unsaved changes.
+pub fn open_next_project(world: &mut World, next: NextProject) {
+    leave_all_documents(world, |world| {
+        *NEXT.lock().unwrap_or_else(PoisonError::into_inner) = Some(next);
+        world.write_message(AppExit::Success);
+    });
 }
 
 /// Adds the operation, the dialog and the menu entries that open another project.
@@ -84,13 +101,11 @@ impl Operation for OpenProject {
                 if let Some(folder) = args.get::<String>("folder") {
                     match Project::open(&from_home(folder.trim())) {
                         Ok(project) => {
-                            commands.queue(|world: &mut World| {
-                                leave_all_documents(world, |world| {
-                                    *NEXT.lock().unwrap_or_else(PoisonError::into_inner) =
-                                        Some(project.folder);
-                                    world.write_message(AppExit::Success);
-                                });
-                            });
+                            let next = NextProject {
+                                folder: project.folder,
+                                with_extensions: false,
+                            };
+                            commands.queue(|world: &mut World| open_next_project(world, next));
                             return OperationOutcome::Finished;
                         }
                         Err(error) => problem.0 = error.to_string(),
@@ -109,7 +124,7 @@ impl Operation for OpenProject {
 }
 
 /// Replaces a leading `~` by the home folder.
-fn from_home(folder: &str) -> PathBuf {
+pub fn from_home(folder: &str) -> PathBuf {
     let home = || env::var_os("HOME").or_else(|| env::var_os("USERPROFILE"));
     match folder.strip_prefix('~') {
         Some(rest) if rest.is_empty() || rest.starts_with(['/', '\\']) => match home() {
