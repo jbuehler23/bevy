@@ -1,0 +1,17 @@
+[package]
+name = "object_origins"
+version = "0.1.0"
+edition = "2024"
+authors = ["Bevy Contributors"]
+description = "Marks the origins of the objects in the scene, as an example of an extension"
+publish = false
+license = "MIT OR Apache-2.0"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+bevy = { path = "../..", features = ["bevy_editor_extensions"] }
+
+# An extension is compiled apart from the editor, in a workspace of its own.
+[workspace]
