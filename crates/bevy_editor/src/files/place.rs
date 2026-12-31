@@ -6,12 +6,9 @@ use alloc::{
 use core::any::TypeId;
 
 use bevy_bsn::types::{BsnEntry, BsnScene};
-use bevy_camera::{visibility::RenderLayers, Camera};
-use bevy_camera_controller::pan_orbit_camera::prelude::PanOrbitCamera;
 use bevy_ecs::{entity::EntityHashSet, prelude::*};
 use bevy_math::{Vec2, Vec3};
 use bevy_operations::prelude::*;
-use bevy_picking::mesh_picking::ray_cast::{MeshRayCast, MeshRayCastSettings};
 use bevy_reflect::PartialReflect;
 use bevy_scene_document::{
     add_scene_component, children_list, edit_scene_component, free_scene_name, has_scene_component,
@@ -29,11 +26,11 @@ use super::{
 use crate::{
     cancel_with, keep_view,
     scene::{active_scene, reply_with, try_edit, NO_OPEN_SCENE},
-    snap_on_ground, EditorViewport, EditorViewportCamera,
+    snap_on_ground,
+    viewport::surfaces::{turn_to, SurfacePoint, Surfaces},
+    EditorSnapping, EditorViewport, EditorViewportCamera,
 };
 
-/// How far from the camera a file can be placed on the grid.
-const FARTHEST: f32 = 1000.0;
 /// How many parts of a unit a point is rounded to.
 const ROUNDING: f32 = 1000.0;
 
@@ -78,6 +75,11 @@ impl Operation for PlaceFile {
             "The point of the world to place it at, in place of a transform",
         )
         .optional(),
+        OperationParam::new::<Vec3>(
+            "normal",
+            "The direction in the world that its up axis is turned to, together with a point",
+        )
+        .optional(),
     ];
 
     fn system() -> OperationSystem {
@@ -88,11 +90,15 @@ impl Operation for PlaceFile {
             let parent = args.get::<Entity>("parent").copied();
             let transform = args.get::<Transform>("transform").copied();
             let point = args.get::<Vec3>("point").copied();
+            let normal = args.get::<Vec3>("normal").copied();
             let place = match (transform, point, parent) {
                 (Some(transform), ..) => Place::Local(transform),
-                (None, Some(point), _) => Place::Point(point),
+                (None, Some(point), _) => Place::Point(SurfacePoint { point, normal }),
                 (None, None, Some(_)) => Place::Origin,
-                (None, None, None) => Place::Point(point_ahead(world).unwrap_or_default()),
+                (None, None, None) => Place::Point(point_ahead(world).unwrap_or(SurfacePoint {
+                    point: Vec3::ZERO,
+                    normal: None,
+                })),
             };
             if let Some(problem) = placing_problem(world, &path, active_scene(world)) {
                 world.resource_mut::<ProjectFiles>().refuse(&path, &problem);
@@ -173,9 +179,9 @@ pub(super) fn scene_or_new(world: &mut World) -> Option<Entity> {
 
 /// Where a file is placed.
 pub(super) enum Place {
-    /// At a point of the world, with its own rotation and scale. While its file is not loaded these are
-    /// not known, and it takes on those of the parent too.
-    Point(Vec3),
+    /// At a point of the world, with its own rotation and scale, turned to the normal if there is one.
+    /// While its file is not loaded these are not known, and it takes on those of the parent too.
+    Point(SurfacePoint),
     /// Relative to the parent.
     Local(Transform),
     /// Where the parent is.
@@ -222,12 +228,18 @@ fn place_file(
                         Ok(own.with_translation(place.translation))
                     })?;
                 }
+                let rotation = point.normal.map(|_| ROTATION);
+                for field in rotation.into_iter().flatten() {
+                    set_transform(world, entity, Some(field), |own| {
+                        Ok(own.with_rotation(place.rotation))
+                    })?;
+                }
             }
             Place::Point(point) => set_transform(world, entity, None, |own| {
                 transform_at(point, own, &parent_transform)
             })?,
             Place::Local(transform) => {
-                for field in TRANSLATION.into_iter().chain(ROTATION_AND_SCALE) {
+                for field in TRANSLATION.into_iter().chain(ROTATION).chain(SCALE) {
                     set_transform(world, entity, Some(field), |_| Ok(transform))?;
                 }
             }
@@ -299,15 +311,8 @@ fn entity_name(path: &str, type_label: &str) -> String {
 }
 
 const TRANSLATION: [&str; 3] = ["translation.x", "translation.y", "translation.z"];
-const ROTATION_AND_SCALE: [&str; 7] = [
-    "rotation.x",
-    "rotation.y",
-    "rotation.z",
-    "rotation.w",
-    "scale.x",
-    "scale.y",
-    "scale.z",
-];
+const ROTATION: [&str; 4] = ["rotation.x", "rotation.y", "rotation.z", "rotation.w"];
+const SCALE: [&str; 3] = ["scale.x", "scale.y", "scale.z"];
 
 /// Changes the transform of an entity. `field` is also written if it stays the same while the scene that
 /// the entity includes is not loaded.
@@ -343,13 +348,17 @@ pub(super) fn transform_in_preview(world: &World, entity: Entity) -> GlobalTrans
 }
 
 /// The transform below `parent` that puts something at a point of the world with the rotation and the
-/// scale of `own`.
+/// scale of `own`. If the point has a normal, the up axis is turned to it.
 pub(super) fn transform_at(
-    point: Vec3,
+    place: SurfacePoint,
     own: Transform,
     parent: &GlobalTransform,
 ) -> Result<Transform, String> {
-    let placed = own.with_translation(point);
+    let mut placed = own.with_translation(place.point);
+    if let Some(normal) = place.normal {
+        let turn = turn_to(own.rotation * Vec3::Y, normal);
+        placed.rotation = (turn * own.rotation).normalize();
+    }
     if *parent == GlobalTransform::IDENTITY {
         return Ok(placed);
     }
@@ -362,11 +371,14 @@ pub(super) fn transform_at(
 }
 
 /// What the middle of the first viewport shows, on the grid if snapping is on.
-fn point_ahead(world: &mut World) -> Option<Vec3> {
+fn point_ahead(world: &mut World) -> Option<SurfacePoint> {
     let mut cameras = world.query_filtered::<Entity, With<EditorViewportCamera>>();
     let camera = cameras.iter(world).next()?;
-    let point = point_in_view(world, camera, None, EntityHashSet::default())?;
-    Some(snap_on_ground(world, point, false))
+    let seen = point_in_view(world, camera, None, EntityHashSet::default())?;
+    Some(SurfacePoint {
+        point: snap_on_ground(world, seen.point, false),
+        ..seen
+    })
 }
 
 /// Moves an entity with a [`Transform`] to what the middle of the first viewport shows.
@@ -375,7 +387,7 @@ pub(crate) fn place_ahead(world: &mut World, entity: Entity) -> Result<(), Strin
     if !has_scene_component(world, entity, &transform) {
         return Ok(());
     }
-    let Some(point) = point_ahead(world) else {
+    let Some(place) = point_ahead(world) else {
         return Ok(());
     };
     let parent = world.get::<ChildOf>(entity).map(ChildOf::parent);
@@ -383,56 +395,33 @@ pub(crate) fn place_ahead(world: &mut World, entity: Entity) -> Result<(), Strin
         transform_in_preview(world, parent)
     });
     set_transform(world, entity, None, |own| {
-        Ok(own.with_translation(transform_at(point, own, &parent)?.translation))
+        let place = SurfacePoint {
+            normal: None,
+            ..place
+        };
+        Ok(own.with_translation(transform_at(place, own, &parent)?.translation))
     })
 }
 
-/// The point that is seen at `position` of a viewport, or in its middle: on a drawn mesh, on the
-/// ground, or else at the distance that the camera turns around. `ignored` meshes are looked through.
+/// What is seen at `position` of a viewport, or in its middle, see [`Surfaces::seen`]. It has a normal
+/// only if things are aligned to it.
 pub(super) fn point_in_view(
     world: &mut World,
     camera: Entity,
     position: Option<Vec2>,
     ignored: EntityHashSet,
-) -> Option<Vec3> {
-    let point = world.run_system_cached_with(cast_ray, (camera, position, ignored));
-    let point = point.ok().flatten()?;
-    Some((point * ROUNDING).round() / ROUNDING)
-}
-
-fn cast_ray(
-    In((camera, position, ignored)): In<(Entity, Option<Vec2>, EntityHashSet)>,
-    cameras: Query<(&Camera, &GlobalTransform, &RenderLayers, &PanOrbitCamera)>,
-    layers: Query<&RenderLayers>,
-    mut ray_cast: MeshRayCast,
-) -> Option<Vec3> {
-    let (camera, transform, camera_layers, orbit) = cameras.get(camera).ok()?;
-    let position = match position {
-        Some(position) => position,
-        None => camera.logical_viewport_size()? / 2.0,
-    };
-    let ray = camera.viewport_to_world(transform, position).ok()?;
-    let seen = |entity: Entity| {
-        let layers = layers.get(entity);
-        !ignored.contains(&entity)
-            && camera_layers.intersects(layers.unwrap_or(&RenderLayers::default()))
-    };
-    let settings = MeshRayCastSettings::default().with_filter(&seen);
-    if let Some((_, hit)) = ray_cast.cast_ray(ray, &settings).first() {
-        return Some(hit.point);
-    }
-    let to_ground = -ray.origin.y / ray.direction.y;
-    let distance = if to_ground > 0.0 && to_ground < FARTHEST {
-        to_ground
-    } else {
-        let ahead = transform.forward().dot(*ray.direction).max(0.1);
-        (orbit.last_anchor_depth.abs() as f32) / ahead
-    };
-    let point = ray.origin + ray.direction * distance;
-    Some(if distance == to_ground {
-        point.with_y(0.0)
-    } else {
-        point
+) -> Option<SurfacePoint> {
+    let seen = world.run_system_cached_with(
+        |In((camera, position, ignored)): In<(Entity, Option<Vec2>, EntityHashSet)>,
+         mut surfaces: Surfaces| surfaces.seen(camera, position, &ignored),
+        (camera, position, ignored),
+    );
+    let seen = seen.ok().flatten()?;
+    let settings = world.get_resource::<EditorSnapping>();
+    let is_aligned = settings.is_some_and(|settings| settings.align);
+    Some(SurfacePoint {
+        point: (seen.point * ROUNDING).round() / ROUNDING,
+        normal: seen.normal.filter(|_| is_aligned),
     })
 }
 

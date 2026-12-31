@@ -18,7 +18,7 @@ use bevy_inspector::{
     InspectorSource,
 };
 use bevy_log::warn;
-use bevy_math::{Vec2, Vec3};
+use bevy_math::Vec2;
 use bevy_operations::run::OperationsWorldExt;
 use bevy_picking::{
     events::PointerDragStart,
@@ -41,7 +41,7 @@ use super::{
     },
     FileTypes, PlaceFile, ProjectFiles,
 };
-use crate::{scene::active_scene, snap_on_ground};
+use crate::{scene::active_scene, snap_on_ground, viewport::surfaces::SurfacePoint};
 
 const LABEL_OFFSET: Vec2 = Vec2::new(14.0, 10.0);
 /// The label is above panels and menus.
@@ -70,7 +70,7 @@ enum Target {
     #[default]
     None,
     /// A point of the world that is seen in a viewport.
-    Point(Vec3),
+    Point(SurfacePoint),
     /// The entity of a row of the entity tree.
     Row { row: Entity, entity: Entity },
     /// The node of a field that points to an asset.
@@ -224,9 +224,13 @@ pub(super) fn follow_drag(world: &mut World) {
             None
         }
         _ if problem.is_some() => None,
-        Target::Point(point) => {
-            scene_or_new(world).map(|scene| args.with("parent", scene).with("point", point))
-        }
+        Target::Point(SurfacePoint { point, normal }) => scene_or_new(world).map(|scene| {
+            let args = args.with("parent", scene).with("point", point);
+            match normal {
+                Some(normal) => args.with("normal", normal),
+                None => args,
+            }
+        }),
         Target::Row { entity, .. } => Some(args.with("parent", entity)),
     };
     if let Some(args) = args
@@ -281,8 +285,12 @@ impl FileDrag {
                     continue;
                 };
                 let ignored = self.shown_entities(world);
-                let point = point_in_view(world, camera, Some(position), ignored)
-                    .map(|point| snap_on_ground(world, point, true));
+                let point = point_in_view(world, camera, Some(position), ignored).map(|seen| {
+                    SurfacePoint {
+                        point: snap_on_ground(world, seen.point, true),
+                        ..seen
+                    }
+                });
                 return point.map(Target::Point).unwrap_or_default();
             }
             if let Some(target) = row_of(world, hit) {

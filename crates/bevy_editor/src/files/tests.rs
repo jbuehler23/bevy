@@ -54,7 +54,9 @@ use crate::{
     activate_document,
     scene::active_scene,
     tests::single,
-    viewport::tests::{app_of, cube, point, select, selected, viewport_camera, CENTER},
+    viewport::tests::{
+        app_of, cube, point, select, selected, selection::screen, viewport_camera, CENTER,
+    },
     EditorDocument, EditorScenePlugin, EditorSnapping, EditorViewportCamera, RedoSceneEdit,
     UndoSceneEdit,
 };
@@ -477,6 +479,51 @@ fn a_dragged_scene_lands_where_it_was_shown_as_it_is_in_its_file() {
         !tree.contains("scale") && !tree.contains("rotation"),
         "{tree}"
     );
+}
+
+#[test]
+fn a_dropped_file_stands_upright_on_a_slope_only_if_it_is_aligned() {
+    let folder = TestFolder::new(&["rock.glb"]);
+    folder.write("tree.bsn", TREE);
+    let mut app = files_app(&folder, |_| {});
+    let scene = open(&mut app, SCENE, "");
+    let tilt = Quat::from_rotation_z(0.5);
+    let slope = cube(&mut app, Vec3::ZERO);
+    app.world_mut()
+        .get_mut::<Transform>(slope)
+        .unwrap()
+        .rotation = tilt;
+    app.update();
+
+    for (align, up) in [(false, Vec3::Y), (true, tilt * Vec3::Y)] {
+        app.world_mut().resource_mut::<EditorSnapping>().align = align;
+        let on_top = screen(&mut app, tilt * Vec3::Y * 0.5);
+        start_drag(&mut app, "rock.glb");
+        drag_over_viewport(&mut app, on_top);
+        let shown = shown_model(&mut app).unwrap();
+        let shown = place_of(&app, shown);
+        assert!(shown.up().abs_diff_eq(up, 1e-3), "{shown:?}");
+        let viewport = viewport(&mut app);
+        mouse(&mut app, viewport, RELEASE);
+        app.update();
+        let rock = *app.world().get::<Children>(scene).unwrap().last().unwrap();
+        let landed = place_of(&app, preview_of(app.world(), rock).unwrap());
+        assert!(is_near(&landed, &shown), "{landed:?} {shown:?}");
+    }
+
+    let args = PlaceFile::args("tree.bsn")
+        .with("point", Vec3::X)
+        .with("normal", Vec3::X);
+    app.world_mut()
+        .run_operation_with::<PlaceFile>(args)
+        .unwrap();
+    let tree = *app.world().get::<Children>(scene).unwrap().last().unwrap();
+    wait_until(&mut app, |app| {
+        is_tree_loaded(app, preview_of(app.world(), tree))
+    });
+    let landed = place_of(&app, preview_of(app.world(), tree).unwrap());
+    assert!(landed.up().abs_diff_eq(Vec3::X, 1e-3), "{landed:?}");
+    assert!(landed.translation().abs_diff_eq(Vec3::X, 1e-3));
 }
 
 #[test]
