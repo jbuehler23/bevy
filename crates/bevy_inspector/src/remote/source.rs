@@ -31,6 +31,7 @@ use bevy_remote::{
     client::{BrpClient, BrpClientError},
     http::DEFAULT_PORT,
 };
+use bevy_scene::SceneOrigin;
 use bevy_tasks::{block_on, poll_once, IoTaskPool, Task, TaskPool};
 use bevy_time::{Real, Time};
 use serde::Deserialize;
@@ -49,6 +50,9 @@ use crate::{
 
 const NAME: &str = "bevy_ecs::name::Name";
 const CHILD_OF: &str = "bevy_ecs::hierarchy::ChildOf";
+const SCENE_ORIGIN: &str = "bevy_scene::scene_origin::SceneOrigin";
+/// The components the [`RemoteWorld`] holds itself.
+const HELD: [&str; 3] = [NAME, CHILD_OF, SCENE_ORIGIN];
 const IS_RESOURCE: &str = "bevy_ecs::resource::IsResource";
 
 /// The shortest time between two `world.query` polls.
@@ -154,7 +158,7 @@ pub enum RemoteConnectionState {
 /// The component types a poll asks for.
 #[derive(Debug, Default)]
 struct PollTypes {
-    /// [`NAME`], [`CHILD_OF`] and the serializable label-defining types, read on every poll.
+    /// [`HELD`] and the serializable label-defining types, read on every poll.
     read: Vec<String>,
     /// The label-defining types that cannot be serialized, asked for with `has` on full polls.
     has: Vec<String>,
@@ -635,7 +639,7 @@ fn spawn<T: Send + 'static>(future: impl Future<Output = T> + Send + 'static) ->
 /// every entity, it is only asked for on full polls.
 fn poll_types(registry: &TypeRegistry, priorities: Option<&LabelResolutionRegistry>) -> PollTypes {
     let mut types = PollTypes {
-        read: alloc::vec![NAME.to_string(), CHILD_OF.to_string()],
+        read: HELD.map(ToString::to_string).to_vec(),
         ..PollTypes::default()
     };
     for registration in registry.iter() {
@@ -774,7 +778,7 @@ fn polled_row(row: BrpQueryRow, types: &PollTypes, full: bool) -> Option<PolledR
     let reflected = !components.is_empty() || !detected.is_empty();
     let mut labels: Vec<String> = components
         .keys()
-        .filter(|path| *path != NAME && *path != CHILD_OF && types.read.binary_search(path).is_ok())
+        .filter(|path| !HELD.contains(&path.as_str()) && types.read.binary_search(path).is_ok())
         .cloned()
         .collect();
     labels.sort_unstable();
@@ -788,10 +792,19 @@ fn polled_row(row: BrpQueryRow, types: &PollTypes, full: bool) -> Option<PolledR
             parent: components
                 .get(CHILD_OF)
                 .and_then(|parent| Entity::deserialize(parent).ok()),
+            origin: components.get(SCENE_ORIGIN).and_then(scene_origin),
             labels,
             detected: full.then_some(detected),
         },
         reflected,
+    })
+}
+
+fn scene_origin(json: &Value) -> Option<SceneOrigin> {
+    Some(SceneOrigin {
+        scene: json.get("scene")?.as_str()?.to_string(),
+        text: json.get("text")?.as_u64()?,
+        index: json.get("index")?.as_u64()?.try_into().ok()?,
     })
 }
 
@@ -1099,6 +1112,25 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn mirrored_entities_have_their_place_in_a_scene_file() {
+        assert_eq!(SCENE_ORIGIN, SceneOrigin::type_path());
+        let origin = SceneOrigin {
+            scene: "room.bsn".to_string(),
+            text: u64::MAX - 1,
+            index: 3,
+        };
+        let mut world = test_world();
+        let sent = json!({ "scene": "room.bsn", "text": u64::MAX - 1, "index": 3 });
+        for (sent, expected) in [
+            (json!({ NAME: "A", SCENE_ORIGIN: sent }), Some(&origin)),
+            (json!({ NAME: "A", SCENE_ORIGIN: { "scene": 1 } }), None),
+        ] {
+            apply(&mut world, alloc::vec![row(remote(9), sent)]);
+            assert_eq!(mirrored(&world).get::<SceneOrigin>(remote(9)), expected);
+        }
+    }
+
+    #[test]
     fn entities_are_serialized_in_display_form() {
         let row = row(remote(5), json!({ CHILD_OF: remote(2) }));
         assert_eq!(row["entity"], json!("5v0"));
@@ -1210,6 +1242,7 @@ pub(crate) mod tests {
                 NAME.to_string(),
                 Labeled::type_path().to_string(),
                 Plain::type_path().to_string(),
+                SCENE_ORIGIN.to_string(),
             ]
         );
         assert_eq!(types.has, [Holder::type_path().to_string()]);
@@ -1256,6 +1289,7 @@ pub(crate) mod tests {
             TreeComponents {
                 name: Some("Cube".to_string()),
                 parent: Some(remote(3)),
+                origin: None,
                 labels: alloc::vec![Labeled::type_path().to_string()],
                 detected: None,
             }

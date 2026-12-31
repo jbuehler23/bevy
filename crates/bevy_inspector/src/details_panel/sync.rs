@@ -305,7 +305,14 @@ pub(crate) fn inspect_components(
         })
         .collect();
     #[cfg(feature = "remote")]
-    if let Some(record) = world.component_id::<crate::remote::RemoteComponents>() {
+    for record in [
+        world.component_id::<crate::remote::RemoteComponents>(),
+        world.component_id::<bevy_scene::SceneOrigin>(),
+    ]
+    .into_iter()
+    .filter(|_| !local)
+    .flatten()
+    {
         let record = ComponentKey::of(world, record);
         components.retain(|component| component.key != record);
     }

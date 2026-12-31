@@ -1,7 +1,7 @@
 //! A [`World`] mirroring the entities of the remote app.
 //!
 //! Remote entities are spawned at their remote ids, so the entity tree reads the mirror like any
-//! other world. Only their [`Name`] and [`ChildOf`] are inserted. The other components the tree
+//! other world. Only their [`Name`], [`ChildOf`] and [`SceneOrigin`] are inserted. The other components the tree
 //! labels entities with are recorded on the entity's [`RemoteComponents`].
 //!
 //! Spawning at the remote ids keeps every id, such as the selection or a [`ChildOf`] target, the
@@ -26,6 +26,7 @@ use bevy_ecs::{
 };
 use bevy_log::warn_once;
 use bevy_platform::collections::HashMap;
+use bevy_scene::SceneOrigin;
 
 use crate::WorldKind;
 
@@ -107,6 +108,8 @@ pub(crate) struct TreeComponents {
     pub(crate) name: Option<String>,
     /// The entity's [`ChildOf`] target.
     pub(crate) parent: Option<Entity>,
+    /// The entity's [`SceneOrigin`].
+    pub(crate) origin: Option<SceneOrigin>,
     /// The sorted type paths of the label-defining components read with a value.
     pub(crate) labels: Vec<String>,
     /// The sorted type paths of the label-defining components `has` reported present, or `None`
@@ -122,6 +125,7 @@ impl RemoteWorld {
         world.register_component::<Name>();
         world.register_component::<ChildOf>();
         world.register_component::<Children>();
+        world.register_component::<SceneOrigin>();
         world.register_component::<RemoteComponents>();
         Self {
             world,
@@ -193,6 +197,13 @@ impl RemoteWorld {
             match components.name {
                 Some(name) => entity.insert(Name::new(name)),
                 None => entity.remove::<Name>(),
+            };
+            changed = true;
+        }
+        if entity.get::<SceneOrigin>() != components.origin.as_ref() {
+            match components.origin {
+                Some(origin) => entity.insert(origin),
+                None => entity.remove::<SceneOrigin>(),
             };
             changed = true;
         }
