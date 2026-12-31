@@ -35,6 +35,8 @@
 //! [`ProjectFilesPlugin`] adds a panel with the files of a folder. Models and other files are dragged
 //! from it into the open scene.
 //!
+//! [`extension`] loads extensions, which are compiled apart from the program.
+//!
 //! With the `remote` feature, `EditorRemotePlugin` lets scripts on the same machine use the editor.
 //!
 //! [`InspectorMode`]: bevy_inspector::InspectorMode
@@ -58,6 +60,7 @@ mod viewport;
 #[cfg(test)]
 mod tests;
 
+pub use bevy_editor_extension as extension;
 pub use bevy_operations as operations;
 pub use bevy_scene_document as scene_document;
 pub use documents::*;

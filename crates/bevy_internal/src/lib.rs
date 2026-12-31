@@ -125,3 +125,70 @@ pub use bevy_window as window;
 pub use bevy_winit as winit;
 #[cfg(feature = "bevy_world_serialization")]
 pub use bevy_world_serialization as world_serialization;
+
+/// The features of this crate that are turned on.
+#[cfg(feature = "bevy_editor_extensions")]
+#[doc(hidden)]
+pub const ENABLED_FEATURES: &[&str] = bevy_derive::enabled_features!();
+
+/// Registers the types that derive `Reflect` again, for a library that was opened after the app was made.
+#[cfg(feature = "bevy_editor_extensions")]
+#[doc(hidden)]
+pub fn register_derived_types(app: &app::App) {
+    let types = app.world().resource::<ecs::reflect::AppTypeRegistry>();
+    types.write().register_derived_types();
+}
+
+/// Makes a library an extension of the editor, which adds the plugin given to it. The library needs the
+/// crate type `cdylib` and the `bevy_editor_extensions` feature of `bevy`.
+///
+/// ```ignore
+/// bevy::editor_extension!(HelloPlugin);
+/// ```
+#[cfg(feature = "bevy_editor_extensions")]
+#[macro_export]
+macro_rules! editor_extension {
+    ($plugin:expr) => {
+        $crate::editor::extension::__export_extension!(
+            |app: &mut $crate::app::App| {
+                $crate::register_derived_types(app);
+                app.add_plugins($plugin);
+            },
+            $crate::ENABLED_FEATURES
+        );
+    };
+}
+
+/// Makes a library an extension of the editor. It needs the `bevy_editor_extensions` feature.
+#[cfg(not(feature = "bevy_editor_extensions"))]
+#[macro_export]
+macro_rules! editor_extension {
+    ($plugin:expr) => {
+        compile_error!(
+            "an extension of the editor needs the `bevy_editor_extensions` feature of `bevy`"
+        );
+    };
+}
+
+/// The build of the program that calls it, for loading extensions. It is `None` without the
+/// `bevy_editor_extensions` feature.
+#[cfg(feature = "bevy_editor_extensions")]
+#[macro_export]
+macro_rules! editor_build {
+    () => {
+        Some($crate::editor::extension::Build::new(
+            &$crate::editor::extension::record::BUILD,
+            $crate::ENABLED_FEATURES,
+        ))
+    };
+}
+
+/// The build of the program that calls it, for loading extensions. It is `None` without the
+/// `bevy_editor_extensions` feature.
+#[cfg(all(feature = "bevy_editor", not(feature = "bevy_editor_extensions")))]
+#[macro_export]
+macro_rules! editor_build {
+    () => {
+        None::<$crate::editor::extension::Build>
+    };
+}

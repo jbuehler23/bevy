@@ -471,6 +471,21 @@ bevy_editor_remote = [
   "bevy_remote",
 ]
 
+# Everything an editor that loads separately compiled extensions is built with, including `dynamic_linking`. An extension that turns on this feature fits that editor.
+bevy_editor_extensions = [
+  "bevy_internal/bevy_editor_extensions",
+  "bevy_editor_remote",
+  "bevy_settings",
+  "bmp",
+  "dds",
+  "dynamic_linking",
+  "file_watcher",
+  "jpeg",
+  "reflect_documentation",
+  "tga",
+  "webp",
+]
+
 # Adds an entity inspector to `DefaultPlugins`, hidden until F12 is pressed.
 inspector = [
   "bevy_internal/inspector",

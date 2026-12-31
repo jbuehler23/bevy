@@ -82,6 +82,7 @@ This is the complete `bevy` cargo feature list, without "profiles" or "collectio
 |bevy_debug_stepping|Enable stepping-based debugging of Bevy systems|
 |bevy_dev_tools|Provides a collection of developer tools|
 |bevy_editor|Adds the editor presentation of the inspector, with a menu bar and a status bar, to `DefaultPlugins`.|
+|bevy_editor_extensions|Everything an editor that loads separately compiled extensions is built with, including `dynamic_linking`. An extension that turns on this feature fits that editor.|
 |bevy_editor_remote|Lets scripts on the same machine use the editor over the Bevy Remote Protocol, with `EditorRemotePlugin`.|
 |bevy_extract|Provides the ability to extract entities from an ECS main world to a sub world|
 |bevy_feathers|Feathers widget collection.|
