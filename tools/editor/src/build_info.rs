@@ -47,12 +47,13 @@ fn states<S: serde::Serializer>(list: &str, serializer: S) -> Result<S::Ok, S::E
 
 /// The build of this program with its crates, unless it cannot load extensions.
 pub fn own_build(sources: Option<&Sources>) -> Option<Build> {
-    let crates = sources.map(|sources| serde_json::from_str(sources.states));
-    let crates = crates.transpose().ok()?.unwrap_or_default();
-    Some(Build {
-        crates,
-        ..bevy::editor_build!()?
-    })
+    with_crates(bevy::editor_build!()?, sources)
+}
+
+fn with_crates(build: Build, sources: Option<&Sources>) -> Option<Build> {
+    let states = sources.map_or("[]", |sources| sources.states);
+    let crates = serde_json::from_str(states).ok()?;
+    Some(Build { crates, ..build })
 }
 
 #[derive(Serialize)]
@@ -152,6 +153,14 @@ mod tests {
         assert_eq!(info["environment"]["CARGO_INCREMENTAL"], "0");
         let flags = &info["environment"]["CARGO_ENCODED_RUSTFLAGS"];
         assert_eq!(flags, "-Cx=1\x1f-Cy");
+    }
+
+    #[test]
+    fn the_build_for_the_loader_has_the_crates_of_the_program() {
+        let build = with_crates(known_build(), Some(&SOURCES)).unwrap();
+        assert_eq!(build.crates.len(), 1);
+        assert_eq!(build.crates[0].name, "common");
+        assert_eq!(with_crates(known_build(), None), Some(known_build()));
     }
 
     #[test]
