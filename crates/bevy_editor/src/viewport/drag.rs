@@ -206,10 +206,7 @@ impl MovableSelection<'_, '_> {
                         axes.y_axis.normalize_or_zero(),
                         axes.z_axis.normalize_or_zero(),
                     ),
-                    world_to_parent: Mat3::from(parent.affine().matrix3)
-                        .try_inverse()
-                        .filter(Mat3::is_finite)
-                        .unwrap_or(Mat3::IDENTITY),
+                    world_to_parent: world_to_parent(&parent),
                 })
             })
             .collect();
@@ -345,7 +342,7 @@ pub(super) fn drag_selection(
                 let offset = entity.position - dragged.primary_position;
                 let mut moved = entity.start;
                 entity.shift(&mut moved, place + turn * offset - entity.position);
-                entity.turn(&mut moved, turn);
+                turn_in(&mut moved, &entity.world_to_parent, turn);
                 entity.round(&mut moved);
                 transform.set_if_neq(moved);
             }
@@ -466,7 +463,7 @@ impl DraggedEntity {
                 }
                 let turn = (pivot.rotation * start.rotation.inverse()).normalize();
                 self.shift(&mut transform, turn * offset - offset);
-                self.turn(&mut transform, turn);
+                turn_in(&mut transform, &self.world_to_parent, turn);
             }
             TransformGizmoMode::Scale => {
                 if pivot.scale == start.scale {
@@ -506,20 +503,6 @@ impl DraggedEntity {
         transform
     }
 
-    /// Turns `transform` around its origin by a rotation in the world.
-    fn turn(&self, transform: &mut Transform, turn: Quat) {
-        if turn == Quat::IDENTITY {
-            return;
-        }
-        let (axis, angle) = turn.to_axis_angle();
-        let axis = (self.world_to_parent * axis).normalize_or_zero();
-        if axis != Vec3::ZERO {
-            let angle = angle * self.world_to_parent.determinant().signum();
-            let turn = Quat::from_axis_angle(axis, angle);
-            transform.rotation = (turn * transform.rotation).normalize();
-        }
-    }
-
     /// Moves `transform` by a distance in the world.
     fn shift(&self, transform: &mut Transform, distance: Vec3) {
         let is_zero = distance.length() <= f32::EPSILON * self.position.length().max(1.0) * 4.0;
@@ -548,6 +531,28 @@ impl DraggedEntity {
                 round(transform.translation, self.start.translation, |_| ROUNDING);
         }
         transform.scale = round(transform.scale, self.start.scale, digits_of_scale);
+    }
+}
+
+/// Brings a direction in the world to one below `parent`.
+pub(crate) fn world_to_parent(parent: &GlobalTransform) -> Mat3 {
+    Mat3::from(parent.affine().matrix3)
+        .try_inverse()
+        .filter(Mat3::is_finite)
+        .unwrap_or(Mat3::IDENTITY)
+}
+
+/// Turns `transform` around its origin by a rotation in the world.
+pub(crate) fn turn_in(transform: &mut Transform, world_to_parent: &Mat3, turn: Quat) {
+    if turn == Quat::IDENTITY {
+        return;
+    }
+    let (axis, angle) = turn.to_axis_angle();
+    let axis = (*world_to_parent * axis).normalize_or_zero();
+    if axis != Vec3::ZERO {
+        let angle = angle * world_to_parent.determinant().signum();
+        let turn = Quat::from_axis_angle(axis, angle);
+        transform.rotation = (turn * transform.rotation).normalize();
     }
 }
 

@@ -17,7 +17,7 @@ use bevy_transform::components::GlobalTransform;
 const FARTHEST_GROUND: f32 = 1000.0;
 /// The smallest upward part of the normal of a surface that something stands on. It is pushed away from
 /// steeper ones.
-const FLATTEST: f32 = 0.5;
+pub(crate) const FLATTEST: f32 = 0.5;
 
 /// A point that something can be placed at.
 #[derive(Clone, Copy, Debug, PartialEq)]

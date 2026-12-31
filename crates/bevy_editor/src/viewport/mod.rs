@@ -5,7 +5,7 @@
 pub(crate) mod bounds;
 mod box_select;
 mod camera;
-mod drag;
+pub(crate) mod drag;
 mod gizmo;
 mod light;
 mod markers;

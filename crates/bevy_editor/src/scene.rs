@@ -84,8 +84,10 @@ mod components;
 mod drag;
 mod fields;
 mod marks;
+mod notice;
 mod operations;
 mod rename;
+mod surface;
 
 pub use components::{AddComponent, RemoveComponent, SetComponent};
 pub use drag::write_handle_drag;
@@ -96,6 +98,7 @@ pub use operations::{
     AddEntity, ClearSelection, CopyEntity, DeleteEntity, DuplicateEntity, MoveEntity, PasteEntity,
     RedoSceneEdit, RenameEntity, SelectEntities, SelectSiblings, UndoSceneEdit,
 };
+pub use surface::DropToSurface;
 
 #[cfg(feature = "remote")]
 pub(crate) use components::addable_components;
@@ -197,6 +200,8 @@ impl Plugin for EditorScenePlugin {
         );
         operations::add_scene_operations(app);
         marks::add_marks(app);
+        surface::add_drop_to_surface(app);
+        notice::add_notice(app);
         components::add_component_operations(app);
     }
 }
