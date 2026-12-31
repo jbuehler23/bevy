@@ -475,6 +475,7 @@ bevy_editor_remote = [
 bevy_editor_extensions = [
   "bevy_internal/bevy_editor_extensions",
   "bevy_editor_remote",
+  "bevy_remote_client",
   "bevy_settings",
   "bmp",
   "dds",

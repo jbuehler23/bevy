@@ -302,7 +302,7 @@ bevy_editor_extensions = [
   "bevy_editor_remote",
   "bevy_curve?/approx",
   "bevy_editor/extensions",
-  "bevy_remote/client",
+  "bevy_remote_client",
   "bevy_shape/approx",
   "reflect_auto_register",
 ]
