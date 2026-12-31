@@ -973,3 +973,13 @@ fn a_refused_extension_is_shown_with_its_reason_and_the_editor_goes_on() {
     app.update();
     assert!(dialogs.iter(app.world()).next().is_none());
 }
+
+#[test]
+fn a_long_file_name_keeps_its_end() {
+    let name = format!("{}-1.2.0.bext", "a".repeat(64));
+    let short = dialogs::short_file_name(&name);
+    assert_eq!(short.len(), 48);
+    assert!(short.ends_with("a-1.2.0.bext"), "{short}");
+    let name = "hello-1.2.0.bext";
+    assert_eq!(dialogs::short_file_name(name), name);
+}

@@ -163,6 +163,16 @@ fn plain(text: &str, most: usize) -> String {
     }
 }
 
+/// The name of a file in a button. A long one keeps its end, where the version is.
+pub(super) fn short_file_name(name: &str) -> String {
+    let name: Vec<char> = plain(name, usize::MAX).chars().collect();
+    let text = |part: &[char]| part.iter().collect::<String>();
+    match name.len() {
+        ..=48 => text(&name),
+        length => format!("{}...{}", text(&name[..24]), text(&name[length - 21..])),
+    }
+}
+
 /// The name of an extension with its version.
 fn title(name: &str, version: &str) -> String {
     [plain(name, 64), plain(version, 64)].join(" ")
@@ -1022,7 +1032,7 @@ fn choice_row(choice: Choice) -> impl Scene {
         path,
         is_folder,
     } = choice;
-    let name = plain(&name, 80);
+    let name = short_file_name(&name);
     let shown = match is_folder {
         true => format!("{name}/"),
         false => name,

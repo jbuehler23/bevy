@@ -137,9 +137,9 @@ impl Folder {
         let arguments = "tree --offline --edges no-dev --prefix depth --format {p}\t{f}";
         let crates = run("cargo", &arguments.split(' ').collect::<Vec<_>>());
         let compiler = run("rustc", &["-vV"]);
-        let line = |start| {
+        let line = |start: &str| {
             let mut lines = compiler.lines();
-            lines.find_map(|line| line.starts_with(start).then_some(line))
+            lines.find(|line| line.starts_with(start))
         };
         let version = format!("{}, {}", line("rustc ").unwrap(), line("LLVM").unwrap());
         let mut info = json!({
