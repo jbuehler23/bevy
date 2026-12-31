@@ -62,6 +62,7 @@ use async_io::Async;
 use bevy_ecs::error::ErrorChain;
 use bevy_tasks::{IoTaskPool, Task, TaskPool};
 use core::{
+    fmt,
     net::SocketAddr,
     sync::atomic::{AtomicU64, Ordering},
 };
@@ -77,13 +78,23 @@ use smol_hyper::rt::FuturesIo;
 use std::net::{TcpStream, ToSocketAddrs as _};
 
 /// A client for one Bevy Remote Protocol HTTP endpoint.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct BrpClient {
     host: String,
     port: u16,
     path: String,
     token: Option<String>,
     request_id: Arc<AtomicU64>,
+}
+
+/// Shows whether there is a token, but not the token.
+impl fmt::Debug for BrpClient {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("BrpClient")
+            .field("url", &self.url())
+            .field("has_token", &self.token.is_some())
+            .finish_non_exhaustive()
+    }
 }
 
 impl BrpClient {
@@ -221,8 +232,8 @@ impl From<serde_json::Error> for BrpClientError {
     }
 }
 
-impl core::fmt::Display for BrpClientError {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+impl fmt::Display for BrpClientError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Io(error) => write!(f, "I/O error: {}", ErrorChain(error)),
             Self::Http(error) => write!(f, "HTTP error: {}", ErrorChain(error)),
@@ -246,6 +257,15 @@ mod tests {
     use bevy_tasks::futures_lite::future;
     use core::time::Duration;
     use std::net::TcpListener as StdTcpListener;
+
+    #[test]
+    fn the_token_is_not_printed() {
+        let client = BrpClient::localhost(15702);
+        assert!(format!("{client:?}").contains("has_token: false"));
+        let text = format!("{:?}", client.with_token("secret"));
+        assert!(text.contains("15702") && text.contains("has_token: true"));
+        assert!(!text.contains("secret"));
+    }
 
     fn free_port() -> u16 {
         let listener = StdTcpListener::bind("127.0.0.1:0").unwrap();
