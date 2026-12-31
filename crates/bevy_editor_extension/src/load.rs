@@ -276,7 +276,7 @@ pub trait EditorExtensionAppExt {
     ///
     /// With an [`ExtensionStart`] in the app, an extension that has a checksum is left out of later starts
     /// if the editor ends while the extension starts. When extensions without a checksum are loaded too,
-    /// nobody is blamed for an end in the first frames.
+    /// nobody is blamed for an end after the loading.
     ///
     /// Call it before the app runs, after the plugins that the extensions build on.
     ///
@@ -302,58 +302,71 @@ impl EditorExtensionAppExt for App {
         cache: Option<&Path>,
         editor: Option<Build>,
     ) -> &mut Self {
-        self.init_resource::<EditorExtensions>();
-        let mut opened = Vec::new();
-        let mut is_used = false;
-        for package in packages {
-            is_used = true;
-            let ExtensionFile { file, checksum } = package.into();
-            let package = Package::open(&file).and_then(|package| match &checksum {
-                Some(checksum) if *checksum != package.checksum => {
-                    Err(ExtensionError::Changed { file: file.clone() })
-                }
-                _ => Ok(package),
-            });
-            let info = package.as_ref().ok().map(|package| package.info.clone());
-            let id = package.as_ref().ok().filter(|_| checksum.is_some());
-            let id = id.map(Package::id);
-            let noted = suspect(self, id.as_slice());
-            self.add_plugins(Suspects(id.iter().cloned().collect()));
+        let packages: Vec<_> = packages.into_iter().map(Into::into).collect();
+        let is_used = !packages.is_empty();
+        load_all(self, packages, |app, package| {
             // SAFETY: The caller trusts the code in the packages.
-            let result =
-                noted.and_then(|()| unsafe { load(self, package, cache, editor.as_ref()) });
-            let is_open = matches!(result, Ok(_) | Err(ExtensionError::Panicked(_)));
-            opened.extend(is_open.then_some(id));
-            let mut extensions = self.world_mut().resource_mut::<EditorExtensions>();
-            match result {
-                Ok(info) => {
-                    info!("Loaded the extension {} {}", info.name, info.version);
-                    extensions.loaded.push(info);
-                }
-                Err(error) => {
-                    let refused = RefusedExtension { file, info, error };
-                    error!(
-                        "The extension {} was not loaded. {}",
-                        refused.name(),
-                        refused.error
-                    );
-                    extensions.refused.push(refused);
-                }
-            }
-        }
-        if is_used {
-            let all: Option<Vec<_>> = opened.into_iter().collect();
-            let all = all.unwrap_or_default();
-            let _ = suspect(self, &all);
-            self.add_plugins(Suspects(all));
-        }
-        if self.world().contains_resource::<ExtensionStart>() {
-            start::add_systems(self);
-        }
+            unsafe { load(app, package, cache, editor.as_ref()) }
+        });
         if let Some(cache) = cache.filter(|_| is_used) {
             cache::clean(cache, UNUSED);
         }
         self
+    }
+}
+
+/// Loads each of `packages` with `load` and notes before which one is to blame if the editor ends.
+pub(crate) fn load_all(
+    app: &mut App,
+    packages: Vec<ExtensionFile>,
+    mut load: impl FnMut(
+        &mut App,
+        Result<Package, ExtensionError>,
+    ) -> Result<ExtensionInfo, ExtensionError>,
+) {
+    app.init_resource::<EditorExtensions>();
+    let mut opened = Vec::new();
+    let is_used = !packages.is_empty();
+    for ExtensionFile { file, checksum } in packages {
+        let package = Package::open(&file).and_then(|package| match &checksum {
+            Some(checksum) if *checksum != package.checksum => {
+                Err(ExtensionError::Changed { file: file.clone() })
+            }
+            _ => Ok(package),
+        });
+        let info = package.as_ref().ok().map(|package| package.info.clone());
+        let id = package.as_ref().ok().filter(|_| checksum.is_some());
+        let id = id.map(Package::id);
+        let noted = suspect(app, id.as_slice());
+        app.add_plugins(Suspects(id.iter().cloned().collect()));
+        let result = noted.and_then(|()| load(app, package));
+        let is_open = matches!(result, Ok(_) | Err(ExtensionError::Panicked(_)));
+        opened.extend(is_open.then_some(id));
+        let mut extensions = app.world_mut().resource_mut::<EditorExtensions>();
+        match result {
+            Ok(info) => {
+                info!("Loaded the extension {} {}", info.name, info.version);
+                extensions.loaded.push(info);
+            }
+            Err(error) => {
+                let refused = RefusedExtension { file, info, error };
+                error!(
+                    "The extension {} was not loaded. {}",
+                    refused.name(),
+                    refused.error
+                );
+                extensions.refused.push(refused);
+            }
+        }
+    }
+    if is_used {
+        let all: Option<Vec<_>> = opened.into_iter().collect();
+        let all = all.unwrap_or_default();
+        let _ = suspect(app, &all);
+        app.add_plugins(Suspects(all));
+    }
+    if app.world().contains_resource::<ExtensionStart>() {
+        start::add_systems(app);
     }
 }
 

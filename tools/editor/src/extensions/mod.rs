@@ -72,8 +72,8 @@ pub struct ProjectExtensions {
     started: Vec<ExtensionId>,
     /// What happened last, for the dialog.
     message: Option<String>,
-    /// The names of the extensions to tell about, which are off since an editor ended.
-    ended: Vec<String>,
+    /// The extensions to tell about, which are off since an editor ended.
+    ended: Vec<ExtensionId>,
     /// The names of the extensions to ask about.
     questions: VecDeque<String>,
 }
@@ -156,26 +156,33 @@ impl ProjectExtensions {
                 return None;
             }
         };
-        let ended = start.as_ref().map_or(&[][..], ExtensionStart::ended);
-        let is_ended = |listed: &&ListedExtension| {
-            let id = listed.installed.as_ref().map(|installed| &installed.id);
-            listed.used.is_some() && id.is_some_and(|id| ended.contains(id))
-        };
-        let is_off = self.list.iter().filter(is_ended);
-        self.ended = is_off.map(|listed| listed.name.clone()).collect();
         let wanted = self.wanted();
         self.started = wanted.iter().map(|(id, _)| id.clone()).collect();
         files.extend(wanted.into_iter().map(|(_, file)| file));
-        self.ask_about_unknown();
+        self.find_news();
         start
     }
 
-    fn ask_about_unknown(&mut self) {
+    /// Finds the extensions of the project to tell or ask about.
+    fn find_news(&mut self) {
+        self.ended.clear();
+        self.questions.clear();
+        let Some(store) = self.store.as_ref().filter(|_| self.is_project_trusted) else {
+            return;
+        };
+        let untold = store.untold();
+        let is_untold = |listed: &&ListedExtension| {
+            let id = listed.installed.as_ref().map(|installed| &installed.id);
+            listed.used.is_some() && id.is_some_and(|id| untold.contains(id))
+        };
+        let ended = self.list.iter().filter(is_untold);
+        self.ended = ended
+            .filter_map(|listed| Some(listed.installed.as_ref()?.id.clone()))
+            .collect();
         let is_unknown = |listed: &&ListedExtension| {
             listed.used.is_some() && listed.obstacle == Some(ExtensionObstacle::NotAsked)
         };
         let unknown = self.list.iter().filter(is_unknown);
-        let unknown = unknown.filter(|_| self.is_project_trusted);
         self.questions = unknown.map(|listed| listed.name.clone()).collect();
     }
 
@@ -186,7 +193,7 @@ impl ProjectExtensions {
         self.is_project_trusted = true;
         self.refresh();
         if !self.arguments.none {
-            self.ask_about_unknown();
+            self.find_news();
         }
     }
 

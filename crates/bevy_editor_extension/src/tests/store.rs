@@ -5,11 +5,23 @@ use bevy_app::{AppExit, Plugin};
 
 use super::*;
 use crate::{
-    folder::is_own_file, start::Suspects, ExtensionFile, ExtensionId, ExtensionObstacle,
-    ExtensionStart, ExtensionStore, InstallError, ListedExtension,
+    folder::is_own_file,
+    load::load_all,
+    start::{Note, Suspects, FRAMES},
+    ExtensionFile, ExtensionId, ExtensionObstacle, ExtensionStart, ExtensionStore, InstallError,
+    ListedExtension,
 };
 
 const NAME: &str = "hello";
+
+fn read_notes(starts: &Path) -> Vec<Note> {
+    let notes = fs::read_dir(starts).into_iter().flatten().flatten();
+    let texts = notes.map(|note| fs::read_to_string(note.path()).unwrap());
+    let texts = texts.filter(|text| !text.is_empty());
+    texts
+        .map(|text| serde_json::from_str(&text).unwrap())
+        .collect()
+}
 
 /// A store in a folder that is removed when the test ends.
 struct TestStore {
@@ -62,9 +74,9 @@ impl TestStore {
     /// of a note for a moment.
     fn start_until_blamed(&self) {
         for _ in 0..100 {
-            let start = self.store.start().unwrap();
+            drop(self.store.start().unwrap());
             if self.used().obstacle == Some(ExtensionObstacle::EndedEditor) {
-                assert_eq!(start.ended().len(), 1);
+                assert_eq!(self.store.untold().len(), 1);
                 return;
             }
             std::thread::sleep(Duration::from_millis(20));
@@ -72,12 +84,8 @@ impl TestStore {
         panic!("the extension is not blamed");
     }
 
-    fn notes(&self) -> Vec<String> {
-        let notes = fs::read_dir(self.store.packages().join("starts"));
-        let notes = notes.into_iter().flatten().flatten();
-        notes
-            .map(|note| fs::read_to_string(note.path()).unwrap())
-            .collect()
+    fn notes(&self) -> Vec<Note> {
+        read_notes(&self.store.packages().join("starts"))
     }
 }
 
@@ -359,6 +367,62 @@ fn an_extension_that_ends_the_editor_is_left_off_until_it_is_tried_again() {
 
     test.store.try_again(&id.checksum).unwrap();
     assert!(test.used().to_load().is_some());
+    for _ in 0..3 {
+        drop(test.store.start().unwrap());
+        assert_eq!(test.used().obstacle, None);
+    }
+}
+
+/// Starts editors until the notes that are left over were read.
+fn start_until_read(test: &TestStore) {
+    let is_read = || {
+        drop(test.store.start().unwrap());
+        test.notes().iter().all(|note| note.suspects.is_empty())
+    };
+    let mut tries = 0..100;
+    while !is_read() {
+        tries.next().unwrap();
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn an_end_after_the_first_frames_blames_when_it_happens_twice_in_a_row() {
+    let test = TestStore::new();
+    let id = test.trusted();
+    let end_by_force = || {
+        let mut start = test.store.start().unwrap();
+        start.suspect(core::slice::from_ref(&id)).unwrap();
+        start.run().unwrap();
+        drop(start);
+        start_until_read(&test);
+    };
+    end_by_force();
+    assert_eq!(test.used().obstacle, None);
+    assert!(test.store.untold().is_empty());
+
+    let mut start = test.store.start().unwrap();
+    start.suspect(core::slice::from_ref(&id)).unwrap();
+    start.finish();
+    end_by_force();
+    assert_eq!(test.used().obstacle, None);
+    end_by_force();
+    assert_eq!(test.used().obstacle, Some(ExtensionObstacle::EndedEditor));
+}
+
+#[test]
+fn an_extension_that_is_off_is_told_until_the_user_has_seen_it() {
+    let test = TestStore::new();
+    let id = test.trusted();
+    let mut start = test.store.start().unwrap();
+    start.suspect(core::slice::from_ref(&id)).unwrap();
+    drop(start);
+    test.start_until_blamed();
+    drop(test.store.start().unwrap());
+    assert_eq!(test.store.untold(), core::slice::from_ref(&id));
+    test.store.set_told(&[id]).unwrap();
+    assert!(test.store.untold().is_empty());
+    assert_eq!(test.used().obstacle, Some(ExtensionObstacle::EndedEditor));
 }
 
 #[test]
@@ -368,7 +432,6 @@ fn another_editor_that_is_starting_blames_nobody() {
     let mut first = test.store.start().unwrap();
     first.suspect(core::slice::from_ref(&id)).unwrap();
     let second = test.store.start().unwrap();
-    assert!(second.ended().is_empty());
     assert_eq!(test.used().obstacle, None);
     drop(second);
     drop(test.store.start().unwrap());
@@ -407,17 +470,16 @@ fn a_shorter_note_replaces_a_longer_one() {
     let mut start = test.store.start().unwrap();
     start.suspect(&[id.clone(), id.clone()]).unwrap();
     start.suspect(&[]).unwrap();
-    assert_eq!(test.notes(), ["[]\n"]);
+    assert_eq!(test.notes(), [Note::default()]);
 }
 
 /// Keeps the text of the note when it is finished and cleaned up.
-struct ReadNote(Arc<Mutex<Vec<String>>>, PathBuf);
+struct ReadNote(Arc<Mutex<Vec<Note>>>, PathBuf);
 
 impl ReadNote {
     fn read(&self) {
         let mut found = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        let note = fs::read_dir(&self.1).unwrap().next().unwrap().unwrap();
-        found.push(fs::read_to_string(note.path()).unwrap());
+        found.extend(read_notes(&self.1));
     }
 }
 
@@ -457,12 +519,64 @@ fn the_extension_whose_plugin_is_finished_is_noted() {
     app.finish();
     app.cleanup();
     let read = read.lock().unwrap();
-    let noted: Vec<Vec<ExtensionId>> = read
-        .iter()
-        .map(|text| serde_json::from_str(text).unwrap())
-        .collect();
+    let noted: Vec<_> = read.iter().map(|note| note.suspects.clone()).collect();
     let expected = ["one", "two", "one", "two"].map(|name| vec![id(name)]);
     assert_eq!(noted, expected);
+}
+
+/// Loads two extensions, of which the last can be one without a checksum, and returns who is noted while
+/// they load, afterwards, and in the `finish` of their plugins and at its end.
+fn noted_while_loading(is_last_named: bool) -> Vec<Vec<String>> {
+    let test = TestStore::new();
+    let starts = test.store.packages().join("starts");
+    let mut files: Vec<_> = ["one", "two"]
+        .into_iter()
+        .map(|name| {
+            let file = test.package(name, "1.0.0");
+            let id = test.store.install(&file, false).unwrap().id;
+            test.store.answer(&id, true).unwrap();
+            let used = [(name.to_owned(), "1.0.0".to_owned())];
+            let listed = test.store.list(&used, Some(&editor())).unwrap();
+            listed[0].to_load().unwrap()
+        })
+        .collect();
+    if is_last_named {
+        files[1].checksum = None;
+    }
+    let read = Arc::new(Mutex::new(Vec::new()));
+    let note = || ReadNote(read.clone(), starts.clone());
+    let mut app = App::new();
+    app.insert_resource(test.store.start().unwrap());
+    load_all(&mut app, files, |app, package| {
+        note().read();
+        app.add_plugins(note());
+        package.map(|package| package.info)
+    });
+    note().read();
+    app.add_plugins(note());
+    app.finish();
+    let read = read.lock().unwrap();
+    let names = |note: &Note| note.suspects.iter().map(|id| id.name.clone()).collect();
+    read.iter().map(names).collect()
+}
+
+#[test]
+fn each_extension_is_noted_while_it_loads_and_all_of_them_afterwards() {
+    let expected: [&[&str]; 6] = [
+        &["one"],
+        &["two"],
+        &["one", "two"],
+        &["one"],
+        &["two"],
+        &["one", "two"],
+    ];
+    assert_eq!(noted_while_loading(false), expected);
+}
+
+#[test]
+fn nobody_is_blamed_beside_an_extension_without_a_checksum() {
+    let expected: [&[&str]; 6] = [&["one"], &[], &[], &["one"], &[], &[]];
+    assert_eq!(noted_while_loading(true), expected);
 }
 
 fn app_that_starts(test: &TestStore) -> App {
@@ -475,15 +589,25 @@ fn app_that_starts(test: &TestStore) -> App {
 }
 
 #[test]
-fn the_note_is_removed_after_the_first_frames() {
+fn the_note_is_removed_when_the_editor_has_run_for_some_time() {
     let test = TestStore::new();
     test.trusted();
     let mut app = app_that_starts(&test);
-    app.update();
-    assert_eq!(test.notes().len(), 1);
-    for _ in 0..10 {
+    let is_running = |test: &TestStore| test.notes()[0].runs;
+    for _ in 1..FRAMES {
         app.update();
     }
+    assert!(!is_running(&test));
+    app.update();
+    assert!(is_running(&test));
+    for _ in 0..FRAMES {
+        app.update();
+    }
+    assert!(is_running(&test));
+    let mut start = app.world_mut().resource_mut::<ExtensionStart>();
+    assert!(start.watched >= Duration::from_secs(5));
+    start.watched = Duration::ZERO;
+    app.update();
     assert!(test.notes().is_empty());
     assert!(!app.world().contains_resource::<ExtensionStart>());
 }
@@ -503,7 +627,10 @@ fn nothing_is_opened_when_the_note_cannot_be_written() {
     let test = TestStore::new();
     test.trusted();
     let mut app = App::new();
-    app.insert_resource(ExtensionStart::read_only(&test.folder.write("note", "")));
+    app.insert_resource(ExtensionStart::read_only(
+        &test.store,
+        &test.folder.write("note", ""),
+    ));
     let cache = test.folder.0.join("cache");
     load_file(&mut app, test.used().to_load().unwrap(), &cache);
     let refused = &app.world().resource::<EditorExtensions>().refused[0];

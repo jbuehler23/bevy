@@ -639,11 +639,18 @@ fn ask_next(world: &mut World) {
     let mut extensions = world.resource_mut::<ProjectExtensions>();
     let ended = core::mem::take(&mut extensions.ended);
     if let Some(first) = ended.first() {
+        let names: Vec<_> = ended.iter().map(|id| id.name.as_str()).collect();
         extensions.message = Some(format!(
-            "The editor ended the last time it was starting. These extensions are off now: {}.",
-            ended.join(", ")
+            "An editor ended while it was starting. These extensions are off now: {}.",
+            names.join(", ")
         ));
-        show_extensions(world, Some(&control_key(first, "retry")));
+        let store = extensions.store.clone();
+        let is_shown = show_extensions(world, Some(&control_key(&first.name, "retry"))).is_some();
+        if let Some(store) = store.filter(|_| is_shown)
+            && let Err(error) = store.set_told(&ended)
+        {
+            warn!("The editor tells about the extensions again next time: {error}");
+        }
         return;
     }
     if let Some(name) = extensions.questions.pop_front() {

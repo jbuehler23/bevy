@@ -129,6 +129,14 @@ impl TestUser {
         StartPlan::with_store(&self.project, true, arguments, Some(build()), store)
     }
 
+    /// Leaves the note of an editor that ended while it loaded the extension.
+    fn leave_note(&self, id: &ExtensionId) {
+        drop(self.store().start().unwrap());
+        let starts = self.store().packages().join("starts");
+        let note = json!({ "suspects": [id], "runs": false });
+        fs::write(starts.join("left.json"), note.to_string()).unwrap();
+    }
+
     /// The files that a start loads.
     fn files(&self) -> Vec<ExtensionFile> {
         self.plan(ExtensionArguments::default()).files
@@ -466,11 +474,7 @@ fn a_script_cannot_trust_an_extension() {
 fn an_extension_that_ended_an_editor_is_off_until_it_is_tried_again() {
     let user = TestUser::with_listed("1.0.0");
     let id = user.trust("1.0.0");
-    let starts = user.store().packages().join("starts");
-    let note = serde_json::to_string(&[&id]).unwrap();
-    user.store().start().unwrap();
-    fs::write(starts.join("left.json"), note).unwrap();
-
+    user.leave_note(&id);
     let plan = user.plan(ExtensionArguments::default());
     assert_eq!(plan.files, []);
     let mut app = user.app_with(plan);
@@ -499,6 +503,27 @@ fn an_extension_that_ended_an_editor_is_off_until_it_is_tried_again() {
     assert_eq!(obstacle(&app), None);
     assert!(control(&mut app, "restart").is_some());
     assert_eq!(user.files().len(), 1);
+}
+
+#[test]
+fn the_end_of_an_editor_is_told_even_after_starts_that_do_not_show_it() {
+    let user = TestUser::with_listed("1.0.0");
+    let id = user.trust("1.0.0");
+    user.leave_note(&id);
+    let plan = user.plan(ExtensionArguments {
+        none: true,
+        ..Default::default()
+    });
+    let mut app = user.app_with(plan);
+    assert_eq!(count::<ModalDialog>(&mut app), 0);
+    let listed = user.listed().unwrap();
+    user.list("");
+    assert_eq!(count::<ModalDialog>(&mut user.app()), 0);
+    user.list(&listed);
+    for shown in [1, 0] {
+        assert_eq!(count::<ExtensionsDialog>(&mut user.app()), shown);
+        assert_eq!(user.files(), []);
+    }
 }
 
 #[test]

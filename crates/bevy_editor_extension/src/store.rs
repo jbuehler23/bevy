@@ -17,6 +17,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     folder::{create_private_folder, is_private, lock_folder, read_own_file, write_file},
     package::{is_name, Package},
+    start::Note,
     Build, ExtensionError, ExtensionFile, ExtensionInfo,
 };
 
@@ -129,6 +130,19 @@ struct Answer {
     #[serde(flatten)]
     id: ExtensionId,
     trusted: bool,
+}
+
+/// An extension that was starting when an editor ended.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+struct Ended {
+    #[serde(flatten)]
+    id: ExtensionId,
+    /// Whether it is not blamed yet, since that can have had another reason.
+    #[serde(default)]
+    is_doubtful: bool,
+    /// Whether the user was told that it is off.
+    #[serde(default)]
+    is_told: bool,
 }
 
 /// The content of a file with a list.
@@ -265,8 +279,26 @@ impl ExtensionStore {
     pub fn try_again(&self, checksum: &str) -> io::Result<()> {
         let _lock = self.lock()?;
         let mut ended = self.ended_editor();
-        ended.retain(|id| id.checksum != checksum);
+        ended.retain(|ended| ended.id.checksum != checksum);
         write_list(&self.packages, ENDED, ended)
+    }
+
+    /// The extensions that are off since an editor ended, without the ones in
+    /// [`set_told`](Self::set_told).
+    pub fn untold(&self) -> Vec<ExtensionId> {
+        let ended = self.ended_editor().into_iter();
+        let untold = ended.filter(|ended| !ended.is_doubtful && !ended.is_told);
+        untold.map(|ended| ended.id).collect()
+    }
+
+    /// Notes that the user was told that these extensions are off.
+    pub fn set_told(&self, ids: &[ExtensionId]) -> io::Result<()> {
+        let _lock = self.lock()?;
+        let mut all = self.ended_editor();
+        for ended in &mut all {
+            ended.is_told |= ids.contains(&ended.id);
+        }
+        write_list(&self.packages, ENDED, all)
     }
 
     fn forget(&self, checksum: &str) -> io::Result<()> {
@@ -276,8 +308,8 @@ impl ExtensionStore {
             answers.retain(|answer| answer.id.checksum != checksum);
             write_list(&self.settings, TRUSTED, answers)?;
         }
-        if ended.iter().any(|id| id.checksum == checksum) {
-            ended.retain(|id| id.checksum != checksum);
+        if ended.iter().any(|ended| ended.id.checksum == checksum) {
+            ended.retain(|ended| ended.id.checksum != checksum);
             write_list(&self.packages, ENDED, ended)?;
         }
         Ok(())
@@ -287,24 +319,41 @@ impl ExtensionStore {
         read_list(&self.settings, TRUSTED)
     }
 
-    /// The extensions that were starting when an editor ended.
-    pub(crate) fn ended_editor(&self) -> Vec<ExtensionId> {
+    fn ended_editor(&self) -> Vec<Ended> {
         read_list(&self.packages, ENDED)
     }
 
-    /// Adds extensions that were starting when an editor ended.
-    pub(crate) fn add_ended_editor(&self, ids: Vec<ExtensionId>) -> io::Result<()> {
-        let mut ended = self.ended_editor();
-        let before = ended.len();
-        for id in ids {
-            if !ended.iter().any(|known| known.checksum == id.checksum) {
-                ended.push(id);
+    /// Blames the extensions in notes that are left over.
+    pub(crate) fn blame(&self, notes: Vec<Note>) -> io::Result<()> {
+        if notes.iter().all(|note| note.suspects.is_empty()) {
+            return Ok(());
+        }
+        let mut all = self.ended_editor();
+        for Note { suspects, runs } in notes {
+            for id in suspects {
+                match all.iter_mut().find(|known| known.id == id) {
+                    Some(known) => known.is_doubtful = false,
+                    None => all.push(Ended {
+                        id,
+                        is_doubtful: runs,
+                        is_told: false,
+                    }),
+                }
             }
         }
-        match ended.len() == before {
-            true => Ok(()),
-            false => write_list(&self.packages, ENDED, ended),
+        write_list(&self.packages, ENDED, all)
+    }
+
+    /// Takes back the doubts about extensions that have started.
+    pub(crate) fn acquit(&self, ids: &[ExtensionId]) -> io::Result<()> {
+        let is_acquitted = |ended: &Ended| ended.is_doubtful && ids.contains(&ended.id);
+        if !self.ended_editor().iter().any(is_acquitted) {
+            return Ok(());
         }
+        let _lock = self.lock()?;
+        let mut all = self.ended_editor();
+        all.retain(|ended| !is_acquitted(ended));
+        write_list(&self.packages, ENDED, all)
     }
 
     /// Keeps other editors from changing something while the file exists.
@@ -344,7 +393,7 @@ fn obstacle(
     installed: &InstalledExtension,
     editor: Option<&Build>,
     answers: &[Answer],
-    ended: &[ExtensionId],
+    ended: &[Ended],
 ) -> Option<ExtensionObstacle> {
     let build = editor.ok_or(ExtensionError::NoSharedBevy);
     let fits = build.and_then(|editor| installed.info.library_for(editor));
@@ -358,7 +407,8 @@ fn obstacle(
         Some(answer) if !answer.trusted => return Some(ExtensionObstacle::NotTrusted),
         Some(_) => {}
     }
-    let is_ended = ended.iter().any(|id| id.checksum == *checksum);
+    let mut ended = ended.iter().filter(|ended| !ended.is_doubtful);
+    let is_ended = ended.any(|ended| ended.id.checksum == *checksum);
     is_ended.then_some(ExtensionObstacle::EndedEditor)
 }
 
