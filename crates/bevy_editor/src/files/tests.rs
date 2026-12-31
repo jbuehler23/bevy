@@ -1292,6 +1292,33 @@ fn search_and_types_are_kept_when_the_whole_project_is_shown() {
 }
 
 #[test]
+fn a_type_can_open_files_outside_the_asset_folder() {
+    let folder = TestFolder::new(&PROJECT_FILES);
+    folder.write("tool.bext", "");
+    folder.write("assets/tool.bext", "");
+    let mut app = project_app(&folder, |app| {
+        let ty = FileType::new("Extensions", ["bext"]).on_open(|world, path| {
+            let place = world.resource::<ProjectFiles>().place(path);
+            world.insert_resource(Opened(place.display().to_string()));
+        });
+        let mut types = app.world_mut().resource_mut::<FileTypes>();
+        types.register("extension", ty.with_files_outside_assets());
+    });
+    show(&mut app, FilesScope::Project);
+    for (path, file) in [
+        ("/tool.bext", "tool.bext"),
+        ("tool.bext", "assets/tool.bext"),
+    ] {
+        app.world_mut()
+            .run_operation_with::<OpenFile>(OpenFile::args(path))
+            .unwrap();
+        app.update();
+        let expected = folder.0.join(file).display().to_string();
+        assert_eq!(app.world().resource::<Opened>().0, expected);
+    }
+}
+
+#[test]
 fn a_file_outside_the_asset_folder_is_refused_with_a_reason() {
     let folder = TestFolder::new(&PROJECT_FILES);
     folder.write("assets/room.bsn", "#Inside");

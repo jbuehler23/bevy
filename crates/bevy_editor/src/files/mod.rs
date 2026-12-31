@@ -297,7 +297,7 @@ impl ProjectFiles {
     }
 
     /// Where the file at `path` is on the disk.
-    fn place(&self, path: &str) -> PathBuf {
+    pub fn place(&self, path: &str) -> PathBuf {
         match (path.strip_prefix(PROJECT), &self.project) {
             (Some(path), Some(project)) => project.folder.join(path),
             _ => self.folder.join(path),
@@ -561,6 +561,7 @@ fn cannot_open(world: &World, args: &OperationArgs) -> Option<String> {
     };
     let ty = world.resource::<FileTypes>().of(&path);
     match ty {
+        Some((_, ty)) if ty.opens_outside_assets() => None,
         Some((_, ty)) if !is_asset(&path) && (ty.opener().is_some() || ty.is_placeable()) => {
             Some(OUTSIDE.to_owned())
         }

@@ -45,6 +45,7 @@ pub struct FileType {
     /// The type paths of the assets in a file, with their labels.
     pub(super) assets: Vec<(String, String)>,
     open: Option<Open>,
+    opens_outside: bool,
     entity: Option<EntityText>,
     drop: Option<Drop>,
 }
@@ -90,6 +91,7 @@ impl FileType {
             picture: None,
             assets: Vec::new(),
             open: None,
+            opens_outside: false,
             entity: None,
             drop: None,
         }
@@ -139,6 +141,13 @@ impl FileType {
     /// the [`OperationReply`](bevy_operations::prelude::OperationReply) if it cannot be opened.
     pub fn on_open(mut self, open: impl Fn(&mut World, &str) + Send + Sync + 'static) -> Self {
         self.open = Some(Arc::new(open));
+        self
+    }
+
+    /// Lets [`on_open`](Self::on_open) open files outside of the asset folder too. Their paths start with a
+    /// `/`, see [`ProjectFiles::place`](super::ProjectFiles::place).
+    pub fn with_files_outside_assets(mut self) -> Self {
+        self.opens_outside = true;
         self
     }
 
@@ -194,6 +203,10 @@ impl FileType {
 
     pub(super) fn opener(&self) -> Option<Open> {
         self.open.clone()
+    }
+
+    pub(super) fn opens_outside_assets(&self) -> bool {
+        self.opens_outside && self.open.is_some()
     }
 
     pub(super) fn entity_text(&self, path: &str) -> Option<String> {
