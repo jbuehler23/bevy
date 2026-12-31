@@ -46,11 +46,11 @@ use super::{
         named, RemoveExtension, RestartEditor, RetryExtension, ShowExtensions, TrustExtension,
         UseExtension,
     },
-    ProjectExtensions,
+    remove, ProjectExtensions,
 };
 use crate::{
     open::from_home,
-    shell::spawn_dialog,
+    shell::{break_anywhere, spawn_dialog},
     trust::{trust_button, TrustProject},
 };
 
@@ -95,6 +95,14 @@ pub struct TrustDialog {
     pub id: ExtensionId,
     /// Whether the project shall use the extension if it is trusted.
     uses: bool,
+    /// Whether the list of the extensions was open before.
+    returns: bool,
+}
+
+/// The dialog that asks whether to remove an extension.
+#[derive(Component)]
+pub struct RemoveDialog {
+    name: String,
     /// Whether the list of the extensions was open before.
     returns: bool,
 }
@@ -153,6 +161,11 @@ fn plain(text: &str, most: usize) -> String {
         Some((end, _)) => format!("{}...", &line[..end]),
         None => line,
     }
+}
+
+/// The name of an extension with its version.
+fn title(name: &str, version: &str) -> String {
+    [plain(name, 64), plain(version, 64)].join(" ")
 }
 
 /// Runs an operation for a button and shows its problem in the list.
@@ -282,7 +295,16 @@ fn extensions_dialog(
                 .collect()
         }
     };
-    let notes: Vec<_> = notes.iter().map(|note| label(plain(note, 600))).collect();
+    let notes: Vec<_> = notes
+        .iter()
+        .map(|note| {
+            let note = plain(note, 600);
+            bsn! {
+                @label(note)
+                @break_anywhere()
+            }
+        })
+        .collect();
     let rows = extensions.list.iter();
     let rows: Vec<_> = rows
         .map(|listed| extension_row(extensions, listed, loaded))
@@ -400,13 +422,19 @@ fn extension_row(
     let installed = listed.installed.as_ref();
     let name = listed.name.clone();
     let version = installed.map(|installed| installed.id.version.as_str());
-    let title = [plain(&name, 64), plain(version.unwrap_or_default(), 64)].join(" ");
+    let title = title(&name, version.unwrap_or_default());
     let details = installed.map_or_else(Vec::new, |installed| {
         let authors = installed.info.authors.join(", ");
         [&installed.info.description, &authors]
             .into_iter()
             .filter(|text| !text.trim().is_empty())
-            .map(|text| label_dim(plain(text, 300)))
+            .map(|text| {
+                let text = plain(text, 300);
+                bsn! {
+                    @label_dim(text)
+                    @break_anywhere()
+                }
+            })
             .collect()
     });
     let status = plain(&extensions.status(listed, loaded), 600);
@@ -420,7 +448,7 @@ fn extension_row(
         version.filter(|version| listed.used.as_deref().is_some_and(|used| used != *version));
     let buttons = [
         is_other.map(|version| {
-            let text = format!("Use {}", plain(version, 64));
+            let text = format!("Use {}", plain(version, 16));
             (
                 text,
                 "version",
@@ -465,6 +493,7 @@ fn extension_row(
             }
             Children [
                 @label(title)
+                @break_anywhere()
                 --
                 Node {
                     align_items: AlignItems::Center,
@@ -496,9 +525,7 @@ fn extension_row(
             }
             Children [
                 @label(status)
-                Node {
-                    flex_shrink: 1.0,
-                }
+                @break_anywhere()
                 --
                 Node {
                     flex_shrink: 0.0,
@@ -534,9 +561,11 @@ fn row_button(text: String, key: String, id: &'static str, args: OperationArgs) 
 pub fn ask_about_trust(world: &mut World, name: &str, uses: bool) -> Option<Entity> {
     let mut extensions = world.resource_mut::<ProjectExtensions>();
     extensions.questions.retain(|other| other != name);
-    let installed = extensions.get(name)?.installed.as_ref()?;
+    let listed = extensions.get(name)?;
+    let installed = listed.installed.as_ref()?;
     let id = installed.id.clone();
-    let scene = trust_dialog(&id, &installed.info.authors);
+    let trusted_before = listed.trusted_before.as_deref();
+    let scene = trust_dialog(&id, &installed.info.authors, trusted_before);
     let dialog = open_editor_dialog(world, scene)?;
     close::<TrustDialog>(world);
     let returns = close::<ExtensionsDialog>(world);
@@ -546,8 +575,20 @@ pub fn ask_about_trust(world: &mut World, name: &str, uses: bool) -> Option<Enti
     Some(dialog)
 }
 
-fn trust_dialog(id: &ExtensionId, authors: &[String]) -> impl Scene + use<> {
-    let title = format!("{} {}", plain(&id.name, 64), plain(&id.version, 64));
+fn trust_dialog(
+    id: &ExtensionId,
+    authors: &[String],
+    trusted_before: Option<&str>,
+) -> impl Scene + use<> {
+    let before = trusted_before.map(|before| {
+        let name = title(&id.name, before);
+        let text = format!("You trusted {name} before. This is another file with other content.");
+        bsn_list! {
+            @label(text)
+            @break_anywhere()
+        }
+    });
+    let title = title(&id.name, &id.version);
     let authors = plain(&authors.join(", "), 300);
     let authors = match authors.is_empty() {
         true => "Its file names no authors.".to_owned(),
@@ -569,8 +610,12 @@ fn trust_dialog(id: &ExtensionId, authors: &[String]) -> impl Scene + use<> {
                 }
                 Children [
                     @label(title)
+                    @break_anywhere()
                     --
                     @label_dim(authors)
+                    @break_anywhere()
+                    --
+                    {before}
                     --
                     @label("An extension is a program that runs with all of your rights. It can read, change \
                         and delete your files and use the network.")
@@ -628,6 +673,103 @@ fn answer(world: &mut World, trusted: Option<bool>) {
     let is_last = extensions.questions.is_empty();
     if returns || (is_last && trusted == Some(true)) {
         show_extensions(world, Some(&control_key(&id.name, "use")));
+    }
+}
+
+/// Asks whether to remove the installed extension `name`, with what is lost. Returns the dialog.
+pub fn ask_about_removal(world: &mut World, listed: &ListedExtension) -> Option<Entity> {
+    let dialog = open_editor_dialog(world, remove_dialog(listed))?;
+    close::<RemoveDialog>(world);
+    let returns = close::<ExtensionsDialog>(world);
+    let name = listed.name.clone();
+    world
+        .entity_mut(dialog)
+        .insert(RemoveDialog { name, returns });
+    Some(dialog)
+}
+
+fn remove_dialog(listed: &ListedExtension) -> impl Scene + use<> {
+    let installed = listed.installed.as_ref();
+    let version = installed.map_or("", |installed| installed.id.version.as_str());
+    let title = title(&listed.name, version);
+    let used = listed.used.as_ref().map(|_| {
+        bsn_list! {
+            @label("This project uses it. It still names the extension then, which is off until it is \
+                installed again.")
+        }
+    });
+    let trusted = listed.is_trusted.then(|| {
+        bsn_list! {
+            @label("You trust it. The editor asks again when it is installed again.")
+        }
+    });
+    bsn! {
+        @FeathersDialog {
+            @width: px(460),
+            @contents: bsn_list! {
+                @FeathersDialogHeader Children [
+                    @caption("Remove this extension?")
+                    --
+                    @FeathersDialogClose
+                ]
+                --
+                @FeathersDialogBody
+                Node {
+                    row_gap: px(6),
+                }
+                Children [
+                    @label(title)
+                    @break_anywhere()
+                    --
+                    @label_dim("It is removed for all of your projects.")
+                    --
+                    {used}
+                    --
+                    {trusted}
+                ]
+                --
+                @FeathersDialogFooter Children [
+                    @FeathersButton {
+                        @caption: bsn! { @caption("Remove") },
+                    }
+                    RowControl({"remove".to_owned()})
+                    on(|_: On<Activate>, mut commands: Commands| {
+                        commands.queue(|world: &mut World| end_removal(world, true));
+                    })
+                    --
+                    @FeathersButton {
+                        @caption: bsn! { @caption("Keep") },
+                        @variant: ButtonVariant::Primary,
+                    }
+                    RowControl({"keep".to_owned()})
+                    AutoFocus
+                    on(|_: On<Activate>, mut commands: Commands| {
+                        commands.queue(|world: &mut World| end_removal(world, false));
+                    })
+                ]
+            }
+        }
+        on(|_: On<RequestClose>, mut commands: Commands| {
+            commands.queue(|world: &mut World| end_removal(world, false));
+        })
+    }
+}
+
+fn end_removal(world: &mut World, removes: bool) {
+    let Some(entity) = dialogs::<RemoveDialog>(world).first().copied() else {
+        return;
+    };
+    let Some(RemoveDialog { name, returns }) = world.entity_mut(entity).take() else {
+        return;
+    };
+    world.despawn(entity);
+    let error = removes.then(|| remove(world, &name).err()).flatten();
+    let is_failed = error.is_some();
+    if is_failed {
+        world.resource_mut::<ProjectExtensions>().message = error;
+    }
+    if returns || is_failed {
+        show_extensions(world, Some(&control_key(&name, "remove")));
     }
 }
 
@@ -728,6 +870,7 @@ fn install_dialog(path: String) -> impl Scene {
                     ]
                     --
                     @label("")
+                    @break_anywhere()
                     InstallProblem
                     Node {
                         display: Display::None,
@@ -1102,8 +1245,10 @@ fn refused_row(name: String, reason: String) -> impl Scene {
         }
         Children [
             @label(name)
+            @break_anywhere()
             --
             @label_dim(reason)
+            @break_anywhere()
         ]
     }
 }

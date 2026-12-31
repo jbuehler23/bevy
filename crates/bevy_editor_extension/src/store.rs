@@ -70,6 +70,10 @@ pub struct ListedExtension {
     pub installed: Option<InstalledExtension>,
     /// Why the extension cannot be loaded.
     pub obstacle: Option<ExtensionObstacle>,
+    /// Whether the user trusts the package.
+    pub is_trusted: bool,
+    /// The version of another package of this extension that the user trusted before.
+    pub trusted_before: Option<String>,
 }
 
 /// Why the extension of a project is not loaded.
@@ -130,6 +134,9 @@ struct Answer {
     #[serde(flatten)]
     id: ExtensionId,
     trusted: bool,
+    /// Whether another package took the place of this one. The answer no longer counts then.
+    #[serde(default)]
+    is_replaced: bool,
 }
 
 /// An extension that was starting when an editor ended.
@@ -194,11 +201,20 @@ impl ExtensionStore {
                 Some(Err(error)) => Some(ExtensionObstacle::Unfit(error.clone())),
                 Some(Ok(installed)) => obstacle(installed, editor, &answers, &ended),
             };
+            let installed = installed.and_then(Result::ok);
+            let checksum = installed.as_ref().map(|installed| &installed.id.checksum);
+            let is_this = |answer: &&Answer| Some(&answer.id.checksum) == checksum;
+            let mut trusted = answers.iter().filter(|answer| answer.trusted);
+            let is_trusted = trusted.clone().any(|it| is_this(&it) && !it.is_replaced);
+            let before = trusted.find(|it| it.id.name == *name && !is_this(it));
+            let before = before.map(|answer| answer.id.version.clone());
             ListedExtension {
                 name: name.clone(),
                 used: used.map(|(_, version)| version.clone()),
-                installed: installed.and_then(Result::ok),
+                trusted_before: before.filter(|_| installed.is_some()),
+                installed,
                 obstacle,
+                is_trusted,
             }
         });
         Ok(list.collect())
@@ -237,7 +253,7 @@ impl ExtensionStore {
                 fs::remove_file(other).map_err(not_written)?;
             }
             if let Some(installed) = installed {
-                self.forget(&installed.id.checksum).map_err(not_written)?;
+                self.replace(&installed.id).map_err(not_written)?;
             }
         }
         Ok(InstalledExtension {
@@ -256,8 +272,9 @@ impl ExtensionStore {
         let file = self.packages.join(format!("{name}.{PACKAGE}"));
         let installed = read_installed(file.clone(), name);
         fs::remove_file(file)?;
+        self.change_answers(|answers| answers.retain(|answer| answer.id.name != name))?;
         match installed {
-            Ok(installed) => self.forget(&installed.id.checksum),
+            Ok(installed) => self.pardon(&installed.id.checksum),
             Err(_) => Ok(()),
         }
     }
@@ -266,21 +283,20 @@ impl ExtensionStore {
     /// window.
     pub fn answer(&self, id: &ExtensionId, trusted: bool) -> io::Result<()> {
         let _lock = self.lock()?;
-        let mut answers = self.answers();
-        answers.retain(|answer| answer.id.checksum != id.checksum);
-        answers.push(Answer {
-            id: id.clone(),
-            trusted,
-        });
-        write_list(&self.settings, TRUSTED, answers)
+        self.change_answers(|answers| {
+            answers.retain(|answer| answer.id.checksum != id.checksum && answer.id.name != id.name);
+            answers.push(Answer {
+                id: id.clone(),
+                trusted,
+                is_replaced: false,
+            });
+        })
     }
 
     /// Lets an extension start again that was starting when an editor ended.
     pub fn try_again(&self, checksum: &str) -> io::Result<()> {
         let _lock = self.lock()?;
-        let mut ended = self.ended_editor();
-        ended.retain(|ended| ended.id.checksum != checksum);
-        write_list(&self.packages, ENDED, ended)
+        self.pardon(checksum)
     }
 
     /// The extensions that are off since an editor ended, without the ones in
@@ -301,18 +317,35 @@ impl ExtensionStore {
         write_list(&self.packages, ENDED, all)
     }
 
-    fn forget(&self, checksum: &str) -> io::Result<()> {
-        let mut answers = self.answers();
-        let mut ended = self.ended_editor();
-        if answers.iter().any(|answer| answer.id.checksum == checksum) {
-            answers.retain(|answer| answer.id.checksum != checksum);
-            write_list(&self.settings, TRUSTED, answers)?;
+    /// Notes that another package takes the place of `id`.
+    fn replace(&self, id: &ExtensionId) -> io::Result<()> {
+        self.change_answers(|answers| {
+            answers.retain(|answer| answer.trusted || answer.id.checksum != id.checksum);
+            for answer in answers {
+                answer.is_replaced |= answer.id.checksum == id.checksum;
+            }
+        })?;
+        self.pardon(&id.checksum)
+    }
+
+    fn change_answers(&self, change: impl FnOnce(&mut Vec<Answer>)) -> io::Result<()> {
+        let old = self.answers();
+        let mut answers = old.clone();
+        change(&mut answers);
+        match answers == old {
+            true => Ok(()),
+            false => write_list(&self.settings, TRUSTED, answers),
         }
-        if ended.iter().any(|ended| ended.id.checksum == checksum) {
-            ended.retain(|ended| ended.id.checksum != checksum);
-            write_list(&self.packages, ENDED, ended)?;
+    }
+
+    fn pardon(&self, checksum: &str) -> io::Result<()> {
+        let old = self.ended_editor();
+        let mut ended = old.clone();
+        ended.retain(|ended| ended.id.checksum != checksum);
+        match ended == old {
+            true => Ok(()),
+            false => write_list(&self.packages, ENDED, ended),
         }
-        Ok(())
     }
 
     fn answers(&self) -> Vec<Answer> {
@@ -402,7 +435,7 @@ fn obstacle(
     }
     let checksum = &installed.id.checksum;
     let mut answers = answers.iter();
-    match answers.find(|answer| answer.id.checksum == *checksum) {
+    match answers.find(|answer| answer.id.checksum == *checksum && !answer.is_replaced) {
         None => return Some(ExtensionObstacle::NotAsked),
         Some(answer) if !answer.trusted => return Some(ExtensionObstacle::NotTrusted),
         Some(_) => {}

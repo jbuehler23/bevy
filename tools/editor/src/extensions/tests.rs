@@ -14,7 +14,7 @@ use bevy::{
     input_focus::{FocusCause, InputFocus},
     inspector::overlay::InspectorOverlay,
     operations::{prelude::*, OperationsPlugin},
-    text::EditableText,
+    text::{EditableText, LineBreak},
     ui::Checked,
     ui_widgets::{Activate, ModalDialog, RequestClose, ValueChange},
 };
@@ -22,8 +22,8 @@ use zip::{write::SimpleFileOptions, CompressionMethod, ZipWriter};
 
 use super::{
     dialogs::{
-        control_key, notice, ExtensionsDialog, FileInput, InstallDialog, RefusedDialog, RowControl,
-        TrustDialog,
+        control_key, notice, ExtensionsDialog, FileInput, InstallDialog, RefusedDialog,
+        RemoveDialog, RowControl, TrustDialog,
     },
     operations::{
         named, InstallExtension, RemoveExtension, RestartEditor, RetryExtension, ShowExtensions,
@@ -342,6 +342,14 @@ fn a_changed_package_is_asked_about_again() {
     assert_eq!(user.files(), []);
     let mut app = user.app();
     assert_eq!(count::<TrustDialog>(&mut app), 1);
+    let shown = texts(&mut app);
+    assert!(
+        shown.contains("You trusted hello 1.0.0 before. This is another file"),
+        "{shown}"
+    );
+    press(&mut app, "trust");
+    user.install("1.1.0");
+    assert!(texts(&mut user.app()).contains("You trusted hello 1.0.0 before"));
 }
 
 #[test]
@@ -359,6 +367,7 @@ fn the_user_is_asked_at_the_start_and_can_say_no() {
         assert!(shown.contains(text), "{shown}");
     }
     assert!(!shown.contains('\u{202e}'));
+    assert!(!shown.contains("You trusted"), "{shown}");
     assert_eq!(focused(&app), Some("distrust"));
     close::<TrustDialog>(&mut app);
     assert_eq!(obstacle(&app), Some(ExtensionObstacle::NotAsked));
@@ -787,6 +796,92 @@ fn removing_an_extension_moves_the_focus_to_a_button_that_is_left() {
     press(&mut app, "hello/remove");
     assert!(extensions(&app).list.is_empty());
     assert_eq!(focused(&app), Some("install"));
+}
+
+#[test]
+fn removing_an_extension_that_is_wanted_asks_first() {
+    for (is_used, is_trusted) in [(true, false), (false, true)] {
+        let user = match is_used {
+            true => TestUser::with_listed("1.0.0"),
+            false => TestUser::new(),
+        };
+        let id = user.install("1.0.0");
+        if is_trusted {
+            user.store().answer(&id, true).unwrap();
+        }
+        let mut app = user.app();
+        if is_used {
+            close::<TrustDialog>(&mut app);
+        }
+        show(&mut app);
+        press(&mut app, "hello/remove");
+        assert_eq!(count::<RemoveDialog>(&mut app), 1);
+        assert_eq!(count::<ExtensionsDialog>(&mut app), 0);
+        assert_eq!(focused(&app), Some("keep"));
+        let shown = texts(&mut app);
+        assert_eq!(shown.contains("This project uses it"), is_used);
+        assert_eq!(shown.contains("You trust it"), is_trusted);
+        press(&mut app, "keep");
+        assert_eq!(focused(&app), Some("hello/remove"));
+        press(&mut app, "hello/remove");
+        close::<RemoveDialog>(&mut app);
+        assert!(extensions(&app).get(NAME).unwrap().installed.is_some());
+
+        press(&mut app, "hello/remove");
+        press(&mut app, "remove");
+        assert_eq!(count::<RemoveDialog>(&mut app), 0);
+        assert_eq!(count::<ExtensionsDialog>(&mut app), 1);
+        assert_eq!(user.store().list(&[], None).unwrap(), []);
+    }
+}
+
+#[test]
+fn long_names_can_break_anywhere() {
+    let long = format!("1.0.0-{}", "a".repeat(58));
+    let user = TestUser::with_listed("1.0.0");
+    user.install(&long);
+    let mut app = user.app();
+    let check = |app: &mut App| {
+        let world = app.world_mut();
+        let mut texts = world.query::<(&Text, &TextLayout)>();
+        let mut found = 0;
+        for (text, layout) in texts.iter(world) {
+            let longest = text.0.split(' ').map(str::len).max().unwrap();
+            if longest > 30 {
+                assert_eq!(layout.linebreak, LineBreak::WordOrCharacter, "{}", text.0);
+                found += 1;
+            }
+        }
+        assert!(found > 0);
+    };
+    check(&mut app);
+    press(&mut app, "trust");
+    check(&mut app);
+    press(&mut app, "hello/remove");
+    check(&mut app);
+}
+
+#[test]
+fn a_script_removes_an_extension_without_a_question() {
+    let user = TestUser::with_listed("1.0.0");
+    user.trust("1.0.0");
+    let mut app = user.app();
+    assert_eq!(script(&mut app, RemoveExtension::ID, named(NAME)), None);
+    assert_eq!(count::<ModalDialog>(&mut app), 0);
+    assert_eq!(user.store().list(&[], None).unwrap(), []);
+}
+
+#[test]
+fn an_answer_is_only_for_the_file_that_was_shown() {
+    let user = TestUser::with_listed("1.0.0");
+    user.install("1.0.0");
+    let mut app = user.app();
+    assert_eq!(count::<TrustDialog>(&mut app), 1);
+    let other = user.package_that("1.0.0", &build(), "Says something else");
+    fs::copy(other, user.store().packages().join("hello.bext")).unwrap();
+    press(&mut app, "trust");
+    assert_eq!(obstacle(&app), Some(ExtensionObstacle::NotAsked));
+    assert_eq!(user.files(), []);
 }
 
 #[test]

@@ -36,6 +36,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     extensions::ProjectExtensions,
     project::{Project, ProjectError},
+    shell::break_anywhere,
     types::Worker,
     SETTINGS,
 };
@@ -310,19 +311,6 @@ fn answer_button(trusted: bool) -> impl Scene {
         on(move |_: On<Activate>, mut commands: Commands| {
             commands.queue(move |world: &mut World| answer(world, Some(trusted)));
         })
-    }
-}
-
-/// Lets a text go on in the next line inside of a word, so that long names stay in their dialog.
-pub fn break_anywhere() -> impl Scene {
-    bsn! {
-        TextLayout {
-            linebreak: LineBreak::WordOrCharacter,
-        }
-        Node {
-            min_width: px(0),
-            flex_shrink: 1.0,
-        }
     }
 }
 

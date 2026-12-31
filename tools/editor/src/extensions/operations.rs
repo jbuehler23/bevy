@@ -2,7 +2,10 @@
 
 use bevy::{
     editor::{
-        cancel_with, extension::InstallError, is_unattended, remote::EditorRemoteAppExt,
+        cancel_with,
+        extension::{InstallError, ListedExtension},
+        is_unattended,
+        remote::EditorRemoteAppExt,
         EditorMenuAppExt, EditorMenuEntry, EditorMenus,
     },
     operations::prelude::*,
@@ -136,7 +139,7 @@ impl Operation for InstallExtension {
     }
 }
 
-/// Removes an installed extension.
+/// Removes an installed extension. The user is asked first if the project uses it or they trust it.
 pub struct RemoveExtension;
 
 impl Operation for RemoveExtension {
@@ -148,7 +151,21 @@ impl Operation for RemoveExtension {
 
     fn system() -> OperationSystem {
         OperationSystem::new(|InRef(args): InRef<OperationArgs>, world: &mut World| {
-            let result = remove(world, args.required::<String>("name"));
+            let name = args.required::<String>("name");
+            let extensions = world.resource::<ProjectExtensions>();
+            let listed = extensions.get(name).cloned();
+            let is_wanted = |listed: &ListedExtension| {
+                listed.installed.is_some() && (listed.used.is_some() || listed.is_trusted)
+            };
+            if let Some(listed) = listed.filter(is_wanted)
+                && !is_unattended(world)
+            {
+                return match dialogs::ask_about_removal(world, &listed) {
+                    Some(_) => OperationOutcome::Finished,
+                    None => cancel_with(world, format!("Nobody can be asked about {name}")),
+                };
+            }
+            let result = remove(world, name);
             finish(world, result)
         })
     }

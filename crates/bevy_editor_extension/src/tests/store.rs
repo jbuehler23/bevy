@@ -174,6 +174,40 @@ fn another_package_is_only_replaced_when_that_is_wanted() {
 
     test.store.install(&same, true).unwrap();
     assert_eq!(test.used().obstacle, Some(ExtensionObstacle::NotAsked));
+    assert!(!test.used().is_trusted);
+}
+
+#[test]
+fn another_package_than_the_trusted_one_is_told() {
+    let test = TestStore::new();
+    let trusted = |test: &TestStore| {
+        let used = test.used();
+        (used.is_trusted, used.trusted_before)
+    };
+    let old = test.install("1.0.0");
+    assert_eq!(trusted(&test), (false, None));
+    test.store.answer(&old, true).unwrap();
+    assert_eq!(trusted(&test), (true, None));
+
+    let place = test.store.packages().join("hello.bext");
+    let original = fs::read(&place).unwrap();
+    fs::copy(test.package(NAME, "1.1.0"), &place).unwrap();
+    assert_eq!(trusted(&test), (false, Some("1.0.0".into())));
+    fs::write(&place, original).unwrap();
+    assert_eq!(trusted(&test), (true, None));
+
+    let newer = test.install("1.1.0");
+    assert_eq!(trusted(&test), (false, Some("1.0.0".into())));
+    test.store.answer(&newer, false).unwrap();
+    assert_eq!(trusted(&test), (false, None));
+    test.install("1.2.0");
+    assert_eq!(trusted(&test), (false, None));
+
+    let newest = test.trusted();
+    fs::copy(test.package(NAME, "1.3.0"), &place).unwrap();
+    test.store.remove(NAME).unwrap();
+    test.install(&newest.version);
+    assert_eq!(trusted(&test), (false, None));
 }
 
 #[test]

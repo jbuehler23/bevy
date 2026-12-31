@@ -225,6 +225,19 @@ pub fn spawn_dialog(commands: &mut Commands, overlay: Entity, dialog: impl Scene
         .queue_spawn_related_scenes::<Children>(vec![dialog]);
 }
 
+/// Lets a text go on in the next line inside of a word, so that long names stay in their dialog.
+pub fn break_anywhere() -> impl Scene {
+    bsn! {
+        TextLayout {
+            linebreak: LineBreak::WordOrCharacter,
+        }
+        Node {
+            min_width: px(0),
+            flex_shrink: 1.0,
+        }
+    }
+}
+
 fn version_dialog(
     project: &str,
     version: &BevyVersion,
@@ -248,6 +261,7 @@ fn version_dialog(
                 }
                 Children [
                     @label(project_line)
+                    @break_anywhere()
                     --
                     @label(editor_line)
                     --
