@@ -34,6 +34,7 @@ const FRAMES: u32 = 10;
 pub struct ExtensionStart {
     path: PathBuf,
     file: File,
+    ended: Vec<ExtensionId>,
 }
 
 impl ExtensionStore {
@@ -62,13 +63,13 @@ impl ExtensionStore {
             ended.extend(serde_json::from_str::<Vec<ExtensionId>>(line).unwrap_or_default());
             left.push(path);
         }
-        self.add_ended_editor(ended)?;
+        self.add_ended_editor(ended.clone())?;
         for path in left {
             let _ = fs::remove_file(path);
         }
         let (path, file) = create_new_file(&folder, NOTE)?;
         let _ = file.try_lock();
-        Ok(ExtensionStart { path, file })
+        Ok(ExtensionStart { path, file, ended })
     }
 }
 
@@ -78,7 +79,13 @@ impl ExtensionStart {
         Self {
             path: path.to_owned(),
             file: File::open(path).unwrap(),
+            ended: Vec::new(),
         }
+    }
+
+    /// The extensions in the notes that were left over when this start began.
+    pub fn ended(&self) -> &[ExtensionId] {
+        &self.ended
     }
 
     /// Notes that one of `suspects` is to blame if the editor ends now.

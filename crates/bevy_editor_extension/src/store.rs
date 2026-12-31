@@ -89,7 +89,7 @@ pub enum ExtensionObstacle {
 /// Why a package was not installed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum InstallError {
-    /// The package cannot be read or does not fit the editor.
+    /// The package cannot be read.
     Package(ExtensionError),
     /// Another package of the extension is installed.
     InUse {
@@ -190,8 +190,8 @@ impl ExtensionStore {
         Ok(list.collect())
     }
 
-    /// Copies the package `file` to the folder of the user. That does not make it trusted. Unless `replace`
-    /// is set, another package of the same extension stays.
+    /// Copies the package `file` to the folder of the user. That does not make it trusted, and it can be for
+    /// another editor. Unless `replace` is set, another package of the same extension stays.
     pub fn install(&self, file: &Path, replace: bool) -> Result<InstalledExtension, InstallError> {
         let not_written = |error: io::Error| InstallError::NotWritten(error.to_string());
         let package = Package::open(file).map_err(InstallError::Package)?;

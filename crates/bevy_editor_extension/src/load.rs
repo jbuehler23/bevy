@@ -257,6 +257,11 @@ impl From<PathBuf> for ExtensionFile {
     }
 }
 
+/// Checks whether an editor with the build `editor` can load extensions at all.
+pub fn check_editor(editor: Option<&Build>) -> Result<(), ExtensionError> {
+    CheckedEditor::new(editor, &EditorExtensions::default()).map(|_| ())
+}
+
 /// Loads extensions into an editor.
 #[expect(unsafe_code, reason = "The compiler cannot check the libraries.")]
 pub trait EditorExtensionAppExt {

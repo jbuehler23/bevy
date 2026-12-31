@@ -62,8 +62,9 @@ impl TestStore {
     /// of a note for a moment.
     fn start_until_blamed(&self) {
         for _ in 0..100 {
-            drop(self.store.start().unwrap());
+            let start = self.store.start().unwrap();
             if self.used().obstacle == Some(ExtensionObstacle::EndedEditor) {
+                assert_eq!(start.ended().len(), 1);
                 return;
             }
             std::thread::sleep(Duration::from_millis(20));
@@ -209,7 +210,10 @@ fn a_package_needs_a_name_and_a_version_that_are_harmless() {
         assert!(error.contains("is not a version"), "{error}");
     }
     assert!(test.list(&[]).is_empty());
-    assert!(test.store.remove("../settings").is_err());
+    let outside = test.folder.write("outside.bext", "");
+    fs::create_dir_all(test.store.packages()).unwrap();
+    assert!(test.store.remove("../outside").is_err());
+    assert!(outside.exists());
     for name in ["hello-tools", "_a", "comet1"] {
         let file = test.package(name, "1.0.0");
         test.store.install(&file, false).unwrap();
@@ -340,13 +344,13 @@ fn another_editor_that_is_starting_blames_nobody() {
     let mut first = test.store.start().unwrap();
     first.suspect(core::slice::from_ref(&id)).unwrap();
     let second = test.store.start().unwrap();
+    assert!(second.ended().is_empty());
     assert_eq!(test.used().obstacle, None);
     drop(second);
     drop(test.store.start().unwrap());
     assert_eq!(test.used().obstacle, None);
     drop(first);
-    drop(test.store.start().unwrap());
-    assert_eq!(test.used().obstacle, Some(ExtensionObstacle::EndedEditor));
+    test.start_until_blamed();
 }
 
 #[test]
