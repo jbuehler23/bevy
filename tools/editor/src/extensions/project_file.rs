@@ -2,7 +2,7 @@
 
 use core::ops::Range;
 use std::{
-    fs::{self, File},
+    fs::File,
     io::{self, Read},
     path::PathBuf,
 };
@@ -11,10 +11,7 @@ use toml::{
     Table,
 };
 
-use crate::{
-    project::Project,
-    scene::files::{is_inside, replace_file},
-};
+use crate::{project::Project, scene::files::replace_file};
 
 pub const FILE: &str = "bevy_editor.toml";
 
@@ -54,13 +51,11 @@ fn read_text(project: &Project) -> Result<Option<String>, String> {
     match file.symlink_metadata() {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(unreadable(error)),
+        Ok(found) if found.is_symlink() => {
+            return Err(format!("{FILE} is a link, and only a file is read"));
+        }
+        Ok(found) if !found.is_file() => return Err(format!("{FILE} is not a file")),
         Ok(_) => {}
-    }
-    if !is_inside(&file, &project.workspace) {
-        return Err(format!("{FILE} leads to a file outside of the project"));
-    }
-    if !fs::metadata(&file).map_err(unreadable)?.is_file() {
-        return Err(format!("{FILE} is not a file"));
     }
     let mut text = String::new();
     let opened = File::open(&file).map_err(unreadable)?;
@@ -238,25 +233,38 @@ fn without(text: &str, name: &str) -> Result<String, String> {
     let line = text[..key.start].rfind('\n').map_or(0, |end| end + 1);
     let next = next_line(text, value.end.max(key.end));
     let mut section = next;
-    while section < text.len() && !text[section..].trim_start().starts_with('[') {
-        section = next_line(text, section);
+    let mut place = next;
+    for content in text[next..].split_inclusive('\n') {
+        place += content.len();
+        match content.trim_start().chars().next() {
+            Some('[') => break,
+            None | Some('#') => {}
+            Some(_) => section = place,
+        }
     }
-    let after = value.end + text[value.end..].find(',').map_or(0, |comma| comma + 1);
-    let after = after + text[after..].len() - text[after..].trim_start().len();
-    let before = text[..key.start].rfind(',').unwrap_or(key.start);
+    let with_comma_before = text[..key.start].trim_end();
+    let with_comma_before = with_comma_before.strip_suffix(',').map(str::len);
+    let with_comma_after = text[value.end..].trim_start().strip_prefix(',');
+    let with_comma_after = with_comma_after.map(|rest| text.len() - rest.trim_start().len());
     let cuts = [
-        line..next,
-        key.start..after,
-        before..value.end,
-        line..section,
+        Some(line..next),
+        with_comma_before.map(|start| start..value.end),
+        with_comma_after.map(|end| key.start..end),
+        Some(key.start..value.end),
+        Some(line..section),
     ];
-    let changes = cuts.into_iter().filter(|cut| cut.start <= cut.end);
+    let changes = cuts
+        .into_iter()
+        .flatten()
+        .filter(|cut| cut.start <= cut.end);
     let changes = changes.map(|cut| replaced(text, cut, ""));
     choose(text, changes, |table| _ = table.remove(name))
 }
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+
     use super::*;
     use crate::tests::TestFolder;
 
@@ -354,6 +362,43 @@ mod tests {
     }
 
     #[test]
+    fn lines_after_a_removed_table_stay() {
+        for after in [
+            "\n# about more\n[more]\nkey = 1\n",
+            "\n# the end\n",
+            "# the end",
+            "\n\n",
+        ] {
+            for end in ["\n", "\r\n"] {
+                let before = "[extensions.one]\nversion = \"1.0.0\"\n\n".replace('\n', end);
+                let table = "[extensions.two]\n# why\nversion = \"2.0.0\"\n".replace('\n', end);
+                let after = after.replace('\n', end);
+                let new = without(&format!("{before}{table}{after}"), "two").unwrap();
+                assert_eq!(new, format!("{before}{after}"));
+            }
+        }
+    }
+
+    #[test]
+    fn no_comma_is_left_at_the_end_of_an_inline_table() {
+        let old = "key = [1, 2] # a, b\nextensions = { one = \"1\", two = \"2\", three = \"3\" }\n";
+        for (name, left) in [
+            ("one", "{ two = \"2\", three = \"3\" }"),
+            ("two", "{ one = \"1\", three = \"3\" }"),
+            ("three", "{ one = \"1\", two = \"2\" }"),
+        ] {
+            let new = without(old, name).unwrap();
+            assert_eq!(new, format!("key = [1, 2] # a, b\nextensions = {left}\n"));
+        }
+        let first = without(old, "one").unwrap();
+        let second = without(&first, "three").unwrap();
+        assert!(
+            second.ends_with("extensions = { two = \"2\" }\n"),
+            "{second}"
+        );
+    }
+
+    #[test]
     fn a_table_that_is_empty_or_ends_without_a_line_break_gets_an_entry() {
         for (old, new) in [
             (
@@ -409,26 +454,26 @@ mod tests {
 
     #[test]
     #[cfg(unix)]
-    fn a_link_out_of_the_project_is_neither_read_nor_written() {
+    fn a_link_is_neither_read_nor_written() {
         use std::os::unix::fs::symlink;
         let (folder, project) = project();
         let other = TestFolder::new();
         other.write("own.toml", "key = 1\n");
-        for target in [other.0.join("own.toml"), "/dev/zero".into()] {
+        folder.write("shared.toml", "key = 1\n");
+        for target in [
+            other.0.join("own.toml"),
+            "shared.toml".into(),
+            "missing.toml".into(),
+            "/dev/zero".into(),
+        ] {
             symlink(&target, folder.0.join(FILE)).unwrap();
-            assert!(read(&project).is_err());
+            assert!(read(&project).unwrap_err().contains("is a link"));
             assert!(write(&project, "hello", Some("1.0.0")).is_err());
             fs::remove_file(folder.0.join(FILE)).unwrap();
         }
-        assert_eq!(
-            fs::read_to_string(other.0.join("own.toml")).unwrap(),
-            "key = 1\n"
-        );
-
-        folder.write("shared.toml", "# shared\n");
-        symlink("shared.toml", folder.0.join(FILE)).unwrap();
-        write(&project, "hello", Some("1.0.0")).unwrap();
-        assert!(folder.0.join(FILE).is_symlink());
-        assert!(text(&folder).starts_with("# shared\n"));
+        assert!(!folder.0.join("missing.toml").exists());
+        for file in [other.0.join("own.toml"), folder.0.join("shared.toml")] {
+            assert_eq!(fs::read_to_string(file).unwrap(), "key = 1\n");
+        }
     }
 }
