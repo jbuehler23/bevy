@@ -206,7 +206,7 @@ mod tests {
         .init_asset::<Font>();
         // SAFETY: There is no such file, so no code runs.
         unsafe {
-            app.load_editor_extensions(["missing".into()], None, bevy::editor_build!());
+            app.load_editor_extensions([PathBuf::from("missing")], None, bevy::editor_build!());
         }
         app.world_mut().spawn((Node::default(), InspectorOverlay));
         for _ in 0..3 {

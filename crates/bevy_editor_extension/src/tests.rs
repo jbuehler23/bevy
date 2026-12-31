@@ -27,6 +27,8 @@ use crate::{
     RefusedExtension,
 };
 
+mod store;
+
 /// A folder that is removed when the test ends.
 struct TestFolder(PathBuf);
 
@@ -740,9 +742,8 @@ fn refuses_files_that_are_too_large_or_too_many() {
 
 /// Reads the file in `package` when no more than 100 bytes are allowed.
 fn read_a_little(package: &[u8]) -> Result<Vec<u8>, String> {
-    let folder = TestFolder::new();
-    let file = fs::File::open(folder.write("package", package)).unwrap();
-    read(&mut ZipArchive::new(file).unwrap(), "file", 100)
+    let archive = ZipArchive::new(Cursor::new(package.into()));
+    read(&mut archive.unwrap(), "file", 100)
 }
 
 #[test]

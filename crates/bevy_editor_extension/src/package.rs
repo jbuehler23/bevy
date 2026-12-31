@@ -2,11 +2,12 @@ use alloc::{
     borrow::ToOwned,
     format,
     string::{String, ToString},
+    sync::Arc,
     vec::Vec,
 };
 use std::{
     fs::File,
-    io::Read,
+    io::{Cursor, Read},
     path::{Path, PathBuf},
 };
 
@@ -16,15 +17,20 @@ use zip::{read::ZipFile, result::ZipError, ZipArchive};
 use crate::{
     cache::{is_checksum, Cache},
     record::{Record, BUILD},
-    Build, EditorExtensions, ExtensionError, ExtensionInfo,
+    Build, EditorExtensions, ExtensionError, ExtensionId, ExtensionInfo,
 };
 
 /// The number that is raised when the package or the entry point of extensions changes.
 const FORMAT: u32 = 1;
 
 const MOST_FILES: usize = 1000;
+const LONGEST_NAME: usize = 64;
 const LARGEST_METADATA: u64 = 1 << 20;
 const LARGEST_LIBRARY: u64 = 1 << 29;
+const LARGEST_PACKAGE: u64 = 1 << 30;
+
+type Bytes = Arc<[u8]>;
+type Archive = ZipArchive<Cursor<Bytes>>;
 
 /// The start of the metadata, which stays readable in later formats.
 #[derive(Deserialize)]
@@ -36,8 +42,11 @@ struct Format {
 /// trusted.
 pub(crate) struct Package {
     file: PathBuf,
-    archive: ZipArchive<File>,
+    pub(crate) bytes: Bytes,
+    archive: Archive,
     pub(crate) info: ExtensionInfo,
+    /// The BLAKE3 hash of the whole file.
+    pub(crate) checksum: String,
 }
 
 /// An editor whose program and shared Bevy library belong together, with the extensions in it.
@@ -107,17 +116,20 @@ impl CheckedLibrary {
 }
 
 impl Package {
-    /// Checks the list of files in the package and reads its metadata.
+    /// Reads the package into memory, so that later changes of the file have no effect. Checks its list of
+    /// files and reads its metadata.
     pub(crate) fn open(file: &Path) -> Result<Self, ExtensionError> {
         let damaged = |error: String| ExtensionError::Damaged {
             file: file.to_owned(),
             error,
         };
-        let opened = File::open(file).map_err(|error| ExtensionError::NoPackage {
+        let bytes = read_package(file).map_err(|error| ExtensionError::NoPackage {
             file: file.to_owned(),
-            error: error.to_string(),
+            error,
         })?;
-        let mut archive = ZipArchive::new(opened).map_err(|error| damaged(error.to_string()))?;
+        let checksum = checksum(&bytes);
+        let mut archive = ZipArchive::new(Cursor::new(bytes.clone()))
+            .map_err(|error| damaged(error.to_string()))?;
         check_files(&mut archive).map_err(damaged)?;
 
         let metadata = read(&mut archive, ExtensionInfo::FILE, LARGEST_METADATA);
@@ -134,9 +146,20 @@ impl Package {
         check_info(&info, &archive).map_err(damaged)?;
         Ok(Self {
             file: file.to_owned(),
+            bytes,
             archive,
             info,
+            checksum,
         })
+    }
+
+    /// What tells the package apart from others.
+    pub(crate) fn id(&self) -> ExtensionId {
+        ExtensionId {
+            checksum: self.checksum.clone(),
+            name: self.info.name.clone(),
+            version: self.info.version.clone(),
+        }
     }
 
     /// Checks the library for `editor` and puts it into a folder of `cache` that is named by its checksum,
@@ -199,8 +222,19 @@ impl Package {
     }
 }
 
+fn read_package(file: &Path) -> Result<Bytes, String> {
+    let file = File::open(file).map_err(|error| error.to_string())?;
+    let mut bytes = Vec::new();
+    let read = file.take(LARGEST_PACKAGE + 1).read_to_end(&mut bytes);
+    read.map_err(|error| error.to_string())?;
+    match bytes.len() as u64 > LARGEST_PACKAGE {
+        true => Err(format!("it is larger than {LARGEST_PACKAGE} bytes")),
+        false => Ok(bytes.into()),
+    }
+}
+
 /// Checks that the files have harmless names, do not overlap and are neither links nor locked.
-fn check_files(archive: &mut ZipArchive<File>) -> Result<(), String> {
+fn check_files(archive: &mut Archive) -> Result<(), String> {
     if archive.len() > MOST_FILES {
         return Err(format!("it has more than {MOST_FILES} files"));
     }
@@ -231,7 +265,7 @@ fn is_inside(name: &str) -> bool {
 }
 
 /// Whether the file is not a link, a device or encrypted.
-fn is_plain(file: &ZipFile<File>) -> bool {
+fn is_plain(file: &ZipFile<Cursor<Bytes>>) -> bool {
     const KIND: u32 = 0o170_000;
     const FILE: u32 = 0o100_000;
     const FOLDER: u32 = 0o040_000;
@@ -240,7 +274,17 @@ fn is_plain(file: &ZipFile<File>) -> bool {
 }
 
 /// Checks what the metadata says about the libraries.
-fn check_info(info: &ExtensionInfo, archive: &ZipArchive<File>) -> Result<(), String> {
+fn check_info(info: &ExtensionInfo, archive: &Archive) -> Result<(), String> {
+    if !is_name(&info.name) {
+        return Err(format!("{:?} is not the name of a package", info.name));
+    }
+    let version = &info.version;
+    if version.is_empty()
+        || version.len() > LONGEST_NAME
+        || !version.chars().all(|letter| letter.is_ascii_graphic())
+    {
+        return Err(format!("{version:?} is not a version"));
+    }
     for (platform, build) in &info.builds {
         let name = &build.library;
         if archive.index_for_name(name).is_none() || file_name(name).is_empty() {
@@ -258,17 +302,27 @@ fn check_info(info: &ExtensionInfo, archive: &ZipArchive<File>) -> Result<(), St
     Ok(())
 }
 
+/// Whether Cargo takes `name` for a package. Such a name is also that of a file on every system.
+pub(crate) fn is_name(name: &str) -> bool {
+    let is_part = |letter: char| letter.is_ascii_alphanumeric() || matches!(letter, '-' | '_');
+    let is_device = |name: &str| {
+        let start = name.trim_end_matches(|letter: char| letter.is_ascii_digit());
+        matches!(name, "con" | "prn" | "aux" | "nul")
+            || (matches!(start, "com" | "lpt") && name.len() == 4)
+    };
+    name.starts_with(|letter: char| letter.is_ascii_alphabetic() || letter == '_')
+        && name.len() <= LONGEST_NAME
+        && name.chars().all(is_part)
+        && !is_device(&name.to_ascii_lowercase())
+}
+
 /// The part of the name after the folders.
 fn file_name(name: &str) -> &str {
     name.rsplit('/').next().unwrap_or(name)
 }
 
 /// Unpacks a file in memory, unless its header names a size above `largest` or it has more than that.
-pub(crate) fn read(
-    archive: &mut ZipArchive<File>,
-    name: &str,
-    largest: u64,
-) -> Result<Vec<u8>, String> {
+pub(crate) fn read(archive: &mut Archive, name: &str, largest: u64) -> Result<Vec<u8>, String> {
     let mut file = archive.by_name(name).map_err(|error| match error {
         ZipError::FileNotFound => format!("it has no file {name:?}"),
         error => format!("{name:?} cannot be read: {error}"),

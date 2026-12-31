@@ -1,15 +1,13 @@
-use alloc::{format, vec::Vec};
+use alloc::vec::Vec;
 use core::time::Duration;
 use std::{
-    fs::{self, DirBuilder, File, OpenOptions},
-    io::{self, Write},
+    fs::{self, File, OpenOptions},
+    io,
     path::{Path, PathBuf},
-    process,
     time::SystemTime,
 };
 
-const LOCK: &str = "lock";
-const NEW: &str = "new";
+use crate::folder::{create_private_folder, is_own_file, lock_file, write_file, LOCK, NEW};
 
 /// A folder with unpacked libraries that only this user can change. Each library is in a folder that is
 /// named by its checksum. Nothing is removed from it while this exists, and never where files cannot be
@@ -54,13 +52,8 @@ impl Cache {
 
     /// Writes a file in place of the one that is there.
     pub(crate) fn write(&self, path: &Path, bytes: &[u8]) -> io::Result<()> {
-        let folder = path.parent().unwrap_or(&self.folder);
-        create_private_folder(folder)?;
-        let (new, mut file) = create_new_file(folder)?;
-        let written = file.write_all(bytes).and_then(|()| file.sync_all());
-        written
-            .and_then(|()| fs::rename(&new, path))
-            .inspect_err(|_| _ = fs::remove_file(&new))
+        create_private_folder(path.parent().unwrap_or(&self.folder))?;
+        write_file(path, bytes)
     }
 }
 
@@ -95,70 +88,4 @@ pub(crate) fn clean(folder: &Path, unused: Duration) {
 pub(crate) fn is_checksum(text: &str) -> bool {
     let is_digit = |character: char| matches!(character, '0'..='9' | 'a'..='f');
     text.len() == 64 && text.chars().all(is_digit)
-}
-
-fn lock_file(folder: &Path) -> io::Result<File> {
-    let mut options = OpenOptions::new();
-    options
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(folder.join(LOCK))
-}
-
-/// Creates a file with a name of its own. An existing file or link is never opened.
-fn create_new_file(folder: &Path) -> io::Result<(PathBuf, File)> {
-    let time = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH);
-    let time = time.unwrap_or_default().as_nanos();
-    let path = folder.join(format!("{}-{time}.{NEW}", process::id()));
-    let mut options = OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    let file = options.open(&path)?;
-    Ok((path, file))
-}
-
-/// Creates a folder that only this user can use, or makes an existing one of this user so.
-fn create_private_folder(folder: &Path) -> io::Result<()> {
-    let mut builder = DirBuilder::new();
-    builder.recursive(true);
-    #[cfg(unix)]
-    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
-    builder.create(folder)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::{MetadataExt, PermissionsExt};
-        let refused = |reason: &str| Err(io::Error::new(io::ErrorKind::PermissionDenied, reason));
-        let found = fs::symlink_metadata(folder)?;
-        if !found.is_dir() {
-            return refused("it is a link");
-        }
-        let (path, file) = create_new_file(folder)?;
-        let own = file.metadata();
-        fs::remove_file(path)?;
-        if own?.uid() != found.uid() {
-            return refused("it belongs to another user");
-        }
-        if found.mode() & 0o077 != 0 {
-            fs::set_permissions(folder, fs::Permissions::from_mode(0o700))?;
-        }
-    }
-    Ok(())
-}
-
-/// Whether `path` is a file, and not a link, that only the owner of `folder` can write.
-fn is_own_file(path: &Path, folder: &Path) -> io::Result<bool> {
-    let file = fs::symlink_metadata(path)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        let owner = fs::symlink_metadata(folder)?.uid();
-        if file.uid() != owner || file.mode() & 0o022 != 0 {
-            return Ok(false);
-        }
-    }
-    #[cfg(not(unix))]
-    let _ = folder;
-    Ok(file.is_file())
 }

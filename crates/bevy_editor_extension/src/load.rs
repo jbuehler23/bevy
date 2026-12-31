@@ -17,7 +17,8 @@ use bevy_log::{error, info};
 use crate::{
     cache,
     package::{CheckedEditor, Package},
-    Build, Difference, ExtensionInfo,
+    start::{self, Suspects},
+    Build, Difference, ExtensionId, ExtensionInfo, ExtensionStart,
 };
 
 /// How long an unpacked library is kept without being used.
@@ -62,6 +63,11 @@ pub enum ExtensionError {
     },
     /// The extension was built for another editor.
     OtherBuild(Vec<Difference>),
+    /// The package has other content than the one that is trusted.
+    Changed {
+        /// The package.
+        file: PathBuf,
+    },
     /// The library has another checksum than the one in the metadata.
     OtherLibrary {
         /// The package.
@@ -76,6 +82,8 @@ pub enum ExtensionError {
         /// What the system says.
         error: String,
     },
+    /// The editor cannot note that it loads the extension, so it could not leave one out that ends it.
+    NoNote(String),
     /// An extension with the same name is loaded.
     LoadedTwice,
     /// A loaded extension was built from other files of the same crate.
@@ -139,6 +147,11 @@ impl fmt::Display for ExtensionError {
                 write!(f, "It was built for another editor:")?;
                 list(f, differences)
             }
+            Self::Changed { file } => write!(
+                f,
+                "{} was changed after the editor looked at it.",
+                file.display()
+            ),
             Self::OtherLibrary { file } => write!(
                 f,
                 "The library in {} is not the one its metadata describes. One of the two was changed or \
@@ -155,6 +168,9 @@ impl fmt::Display for ExtensionError {
                 "Its library cannot be unpacked to {}: {error}",
                 folder.display()
             ),
+            Self::NoNote(error) => {
+                write!(f, "The editor cannot note which extension it loads: {error}")
+            }
             Self::LoadedTwice => write!(f, "An extension with this name is already loaded."),
             Self::OtherCrate {
                 name,
@@ -223,6 +239,24 @@ impl EditorExtensions {
     }
 }
 
+/// A package to load.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExtensionFile {
+    /// The package.
+    pub file: PathBuf,
+    /// The BLAKE3 hash that the package has to have. Without one, every content is taken.
+    pub checksum: Option<String>,
+}
+
+impl From<PathBuf> for ExtensionFile {
+    fn from(file: PathBuf) -> Self {
+        Self {
+            file,
+            checksum: None,
+        }
+    }
+}
+
 /// Loads extensions into an editor.
 #[expect(unsafe_code, reason = "The compiler cannot check the libraries.")]
 pub trait EditorExtensionAppExt {
@@ -235,6 +269,10 @@ pub trait EditorExtensionAppExt {
     /// A package and its library are checked before the library is opened. An extension that does not fit
     /// is listed in [`EditorExtensions::refused`].
     ///
+    /// With an [`ExtensionStart`] in the app, an extension that has a checksum is left out of later starts
+    /// if the editor ends while the extension starts. When extensions without a checksum are loaded too,
+    /// nobody is blamed for an end in the first frames.
+    ///
     /// Call it before the app runs, after the plugins that the extensions build on.
     ///
     /// # Safety
@@ -245,7 +283,7 @@ pub trait EditorExtensionAppExt {
     /// claim to be built like the editor.
     unsafe fn load_editor_extensions(
         &mut self,
-        packages: impl IntoIterator<Item = PathBuf>,
+        packages: impl IntoIterator<Item: Into<ExtensionFile>>,
         cache: Option<&Path>,
         editor: Option<Build>,
     ) -> &mut Self;
@@ -255,18 +293,32 @@ pub trait EditorExtensionAppExt {
 impl EditorExtensionAppExt for App {
     unsafe fn load_editor_extensions(
         &mut self,
-        packages: impl IntoIterator<Item = PathBuf>,
+        packages: impl IntoIterator<Item: Into<ExtensionFile>>,
         cache: Option<&Path>,
         editor: Option<Build>,
     ) -> &mut Self {
         self.init_resource::<EditorExtensions>();
+        let mut opened = Vec::new();
         let mut is_used = false;
-        for file in packages {
+        for package in packages {
             is_used = true;
-            let package = Package::open(&file);
+            let ExtensionFile { file, checksum } = package.into();
+            let package = Package::open(&file).and_then(|package| match &checksum {
+                Some(checksum) if *checksum != package.checksum => {
+                    Err(ExtensionError::Changed { file: file.clone() })
+                }
+                _ => Ok(package),
+            });
             let info = package.as_ref().ok().map(|package| package.info.clone());
+            let id = package.as_ref().ok().filter(|_| checksum.is_some());
+            let id = id.map(Package::id);
+            let noted = suspect(self, id.as_slice());
+            self.add_plugins(Suspects(id.iter().cloned().collect()));
             // SAFETY: The caller trusts the code in the packages.
-            let result = unsafe { load(self, package, cache, editor.as_ref()) };
+            let result =
+                noted.and_then(|()| unsafe { load(self, package, cache, editor.as_ref()) });
+            let is_open = matches!(result, Ok(_) | Err(ExtensionError::Panicked(_)));
+            opened.extend(is_open.then_some(id));
             let mut extensions = self.world_mut().resource_mut::<EditorExtensions>();
             match result {
                 Ok(info) => {
@@ -284,11 +336,30 @@ impl EditorExtensionAppExt for App {
                 }
             }
         }
+        if is_used {
+            let all: Option<Vec<_>> = opened.into_iter().collect();
+            let all = all.unwrap_or_default();
+            let _ = suspect(self, &all);
+            self.add_plugins(Suspects(all));
+        }
+        if self.world().contains_resource::<ExtensionStart>() {
+            start::add_systems(self);
+        }
         if let Some(cache) = cache.filter(|_| is_used) {
             cache::clean(cache, UNUSED);
         }
         self
     }
+}
+
+/// Notes who is to blame if the editor ends from now on, or while the plugins that are added next are
+/// finished.
+fn suspect(app: &mut App, ids: &[ExtensionId]) -> Result<(), ExtensionError> {
+    let Some(mut start) = app.world_mut().get_resource_mut::<ExtensionStart>() else {
+        return Ok(());
+    };
+    let noted = start.suspect(ids);
+    noted.map_err(|error| ExtensionError::NoNote(error.to_string()))
 }
 
 /// Loads the extension in `package`.

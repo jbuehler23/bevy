@@ -30,6 +30,13 @@
 //! with its [`ExtensionInfo`]. The editor loads that file with
 //! [`load_editor_extensions`](EditorExtensionAppExt::load_editor_extensions).
 //!
+//! # Installed extensions
+//!
+//! An [`ExtensionStore`] keeps the packages that a user has installed. It lists them together with the
+//! extensions a project uses, and what is in the way of each. A project only names extensions. One is
+//! loaded when the user has installed it and trusts the content of its package. One that was starting
+//! when an editor ended is left off until the user wants to try it again, see [`ExtensionStart`].
+//!
 //! # Safety
 //!
 //! Rust has no stable binary interface, so a library only works in an editor built from the same
@@ -56,6 +63,7 @@ extern crate alloc;
 
 mod build_info;
 mod cache;
+mod folder;
 #[cfg(feature = "shared")]
 mod library;
 mod load;
@@ -65,12 +73,16 @@ mod package;
 pub mod record;
 #[cfg(test)]
 mod source;
+mod start;
+mod store;
 #[cfg(test)]
 mod tests;
 
 pub use build_info::*;
 pub use load::*;
 pub use metadata::*;
+pub use start::ExtensionStart;
+pub use store::*;
 
 #[doc(hidden)]
 pub use bevy_app::App;
