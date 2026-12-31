@@ -527,6 +527,28 @@ fn a_dropped_file_stands_upright_on_a_slope_only_if_it_is_aligned() {
 }
 
 #[test]
+fn a_file_placed_below_a_stretched_parent_stands_along_the_normal() {
+    let folder = TestFolder::new(&["rock.glb"]);
+    let mut app = files_app(&folder, |_| {});
+    let room = "#Room\nTransform { scale: Vec3 { x: 3.0, y: 1.0, z: 0.5 } }\n";
+    let scene = open(&mut app, room, "");
+    app.update();
+    let normal = Vec3::new(0.6, 0.64, 0.48);
+    let args = PlaceFile::args("rock.glb")
+        .with("point", Vec3::X)
+        .with("normal", normal);
+    app.world_mut()
+        .run_operation_with::<PlaceFile>(args)
+        .unwrap();
+    app.update();
+    let rock = app.world().get::<Children>(scene).unwrap()[0];
+    let landed = place_of(&app, preview_of(app.world(), rock).unwrap());
+    let up = landed.affine().transform_vector3(Vec3::Y).normalize();
+    assert!(up.abs_diff_eq(normal, 1e-3), "{landed:?}");
+    assert!(landed.translation().abs_diff_eq(Vec3::X, 1e-3));
+}
+
+#[test]
 fn a_scene_that_is_not_loaded_yet_is_placed_as_it_is_in_its_file() {
     let folder = TestFolder::new(&[]);
     folder.write("tree.bsn", TREE);

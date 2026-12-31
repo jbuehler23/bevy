@@ -138,6 +138,38 @@ fn an_aligned_entity_stands_upright_on_a_slope_and_keeps_its_turn() {
 }
 
 #[test]
+fn an_aligned_entity_below_a_stretched_parent_stands_on_a_slope() {
+    let mut app = floor_app();
+    let slope = block(&mut app, Vec3::new(2.0, 0.0, 0.0), Vec3::new(4.0, 1.0, 4.0));
+    let tilt = Quat::from_rotation_z(0.5) * Quat::from_rotation_x(0.2);
+    change(&mut app, slope, |transform| transform.rotation = tilt);
+    let parent = Transform::from_xyz(-2.0, 3.0, 0.0).with_scale(Vec3::new(3.0, 1.0, 0.5));
+    let parent = app
+        .world_mut()
+        .spawn((parent, Visibility::Visible, Name::new("Group")))
+        .id();
+    let dragged = cube(&mut app, Vec3::ZERO);
+    app.world_mut().entity_mut(dragged).insert(ChildOf(parent));
+    app.update();
+    select(&mut app, dragged);
+    app.world_mut().resource_mut::<EditorSnapping>().align = true;
+
+    let normal = tilt * Vec3::Y;
+    aim(&mut app, Vec3::new(2.0, 0.0, 0.0) + normal * 0.5);
+    app.update();
+    let place = *app.world().get::<GlobalTransform>(dragged).unwrap();
+    let up = place.affine().transform_vector3(Vec3::Y).normalize();
+    assert_near(up, normal);
+    let lowest = (0..8).map(|corner| {
+        let side = |bit: usize| if corner & bit == 0 { -0.5 } else { 0.5 };
+        let corner = place.transform_point(Vec3::new(side(1), side(2), side(4)));
+        (corner - Vec3::new(2.0, 0.0, 0.0)).dot(normal) - 0.5
+    });
+    let lowest = lowest.fold(f32::INFINITY, f32::min);
+    assert!(lowest.abs() < 3e-3, "{lowest}");
+}
+
+#[test]
 fn something_on_a_wall_does_not_reach_into_it() {
     let mut app = floor_app();
     block(

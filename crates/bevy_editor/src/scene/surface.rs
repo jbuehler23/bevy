@@ -34,7 +34,7 @@ use crate::{
     cancel_with,
     viewport::{
         bounds::corners,
-        drag::{turn_in, world_to_parent},
+        drag::ParentAxes,
         surfaces::{turn_to, SurfacePoint, Surfaces, FLATTEST},
     },
     EditorMenuAppExt, EditorMenuEntry, EditorPlugin, EditorSceneAppExt, EditorSnapping,
@@ -150,10 +150,12 @@ fn drop_all(world: &mut World, entities: Vec<Entity>) -> OperationOutcome {
         let Some(before) = world.get::<Transform>(preview).copied() else {
             continue;
         };
-        let to_parent = world_to_parent(&parent);
+        let Some(axes) = ParentAxes::new(&parent) else {
+            continue;
+        };
         let mut after = before;
-        after.translation += to_parent * (Vec3::Y * by);
-        turn_in(&mut after, &to_parent, turn);
+        after.translation += axes.to_parent * (Vec3::Y * by);
+        axes.turn(&mut after, turn);
         if after != before {
             place_preview(world, preview, after, &parent);
             fallen.push(Fallen {

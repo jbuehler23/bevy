@@ -160,21 +160,18 @@ pub(crate) fn turn_to(up: Vec3, normal: Vec3) -> Quat {
     }
 }
 
-/// Where something is that rests on a surface with the lower side of its bounds, and how it is turned.
-/// `corners` are those of the bounds as seen from its origin, before the turn. With `up` the turn
-/// brings that direction to the normal of the surface.
+/// Where something is that rests on a surface with the lower side of its bounds. `corners` are those of
+/// the bounds as seen from its origin. If it `is_aligned`, it is away from the surface along the normal.
 pub(super) fn rest_on(
     point: Vec3,
     normal: Vec3,
-    up: Option<Vec3>,
-    corners: &[Vec3],
-) -> (Vec3, Quat) {
-    let turn = up.map_or(Quat::IDENTITY, |up| turn_to(up, normal));
-    let away = match up.is_none() && normal.y >= FLATTEST {
+    is_aligned: bool,
+    corners: impl Iterator<Item = Vec3>,
+) -> Vec3 {
+    let away = match !is_aligned && normal.y >= FLATTEST {
         true => Vec3::Y,
         false => normal,
     };
-    let lowest = corners.iter().map(|corner| (turn * corner).dot(away));
-    let lowest = lowest.reduce(f32::min).unwrap_or_default();
-    (point - away * lowest, turn)
+    let lowest = corners.map(|corner| corner.dot(away));
+    point - away * lowest.reduce(f32::min).unwrap_or_default()
 }

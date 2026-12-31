@@ -27,7 +27,10 @@ use crate::{
     cancel_with, keep_view,
     scene::{active_scene, reply_with, try_edit, NO_OPEN_SCENE},
     snap_on_ground,
-    viewport::surfaces::{turn_to, SurfacePoint, Surfaces},
+    viewport::{
+        drag::ParentAxes,
+        surfaces::{turn_to, SurfacePoint, Surfaces},
+    },
     EditorSnapping, EditorViewport, EditorViewportCamera,
 };
 
@@ -362,7 +365,10 @@ pub(super) fn transform_at(
     if *parent == GlobalTransform::IDENTITY {
         return Ok(placed);
     }
-    let local = GlobalTransform::from(placed).reparented_to(parent);
+    let mut local = GlobalTransform::from(placed).reparented_to(parent);
+    if let (Some(normal), Some(axes)) = (place.normal, ParentAxes::new(parent)) {
+        axes.turn_up(&mut local, normal);
+    }
     if local.is_finite() {
         Ok(local)
     } else {

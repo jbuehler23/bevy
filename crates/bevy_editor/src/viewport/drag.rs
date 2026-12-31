@@ -33,7 +33,7 @@ use super::{
     bounds::corners,
     gizmo::EditorGizmo,
     snapping::{snap, Snapping},
-    surfaces::{rest_on, Surfaces},
+    surfaces::{rest_on, turn_to, Surfaces},
     tools::{EditorHandles, EditorPivot},
     EditorViewport, EditorViewportCamera,
 };
@@ -62,8 +62,6 @@ pub(crate) struct DraggedEntities {
     pub(crate) is_canceled: bool,
     primary_position: Vec3,
     primary_up: Vec3,
-    /// The corners of the bounds of all entities, as seen from the primary one.
-    corners: Vec<Vec3>,
     /// The entities and all that are below them.
     all: EntityHashSet,
     /// Where the pointer was when the drag began.
@@ -77,7 +75,9 @@ pub(crate) struct DraggedEntity {
     pub(crate) start: Transform,
     position: Vec3,
     axes: Mat3,
-    world_to_parent: Mat3,
+    parent: ParentAxes,
+    /// The corners of the bounds of it and all below it, as seen from its origin.
+    corners: Vec<Vec3>,
 }
 
 /// The selected entities of the app that the handles can move.
@@ -180,14 +180,6 @@ impl MovableSelection<'_, '_> {
                 core::iter::once(*entity).chain(self.children.iter_descendants(*entity))
             })
             .collect::<EntityHashSet>();
-        let corners = all
-            .iter()
-            .filter_map(|entity| self.bounds.get(*entity).ok())
-            .filter(|(.., visibility)| visibility.get())
-            .flat_map(|(aabb, transform, _)| corners(aabb, transform))
-            .filter(|corner| corner.is_finite())
-            .map(|corner| corner - primary_position)
-            .collect();
         let entities = topmost
             .into_iter()
             .filter_map(|entity| {
@@ -197,6 +189,13 @@ impl MovableSelection<'_, '_> {
                     .and_then(|parent| self.global(parent.0))
                     .unwrap_or_default();
                 let axes = Mat3::from(global.affine().matrix3);
+                let corners = core::iter::once(entity)
+                    .chain(self.children.iter_descendants(entity))
+                    .filter_map(|entity| self.bounds.get(entity).ok())
+                    .filter(|(.., visibility)| visibility.get())
+                    .flat_map(|(aabb, transform, _)| corners(aabb, transform))
+                    .filter(|corner| corner.is_finite())
+                    .map(|corner| corner - global.translation());
                 Some(DraggedEntity {
                     entity,
                     start: *self.transforms.get(entity).ok()?.0,
@@ -206,7 +205,8 @@ impl MovableSelection<'_, '_> {
                         axes.y_axis.normalize_or_zero(),
                         axes.z_axis.normalize_or_zero(),
                     ),
-                    world_to_parent: world_to_parent(&parent),
+                    parent: ParentAxes::new(&parent).unwrap_or(ParentAxes::IDENTITY),
+                    corners: corners.collect(),
                 })
             })
             .collect();
@@ -220,7 +220,6 @@ impl MovableSelection<'_, '_> {
                 .affine()
                 .transform_vector3(Vec3::Y)
                 .normalize_or_zero(),
-            corners,
             all,
             pointer: None,
             rested: None,
@@ -265,8 +264,12 @@ impl PointedSurface<'_, '_> {
                 let surfaces = &mut self.surfaces;
                 surface = surfaces.beside(surface, at, step, camera, &dragged.all);
             }
-            let up = align.then_some(dragged.primary_up);
-            let (place, turn) = rest_on(surface.point, surface.normal?, up, &dragged.corners);
+            let normal = surface.normal?;
+            let turn = match align {
+                true => turn_to(dragged.primary_up, normal),
+                false => Quat::IDENTITY,
+            };
+            let place = rest_on(surface.point, normal, align, dragged.turned_corners(turn));
             Some(((place * SURFACE_ROUNDING).round() / SURFACE_ROUNDING, turn))
         };
         place().or(dragged.rested)
@@ -342,7 +345,7 @@ pub(super) fn drag_selection(
                 let offset = entity.position - dragged.primary_position;
                 let mut moved = entity.start;
                 entity.shift(&mut moved, place + turn * offset - entity.position);
-                turn_in(&mut moved, &entity.world_to_parent, turn);
+                entity.parent.turn(&mut moved, turn);
                 entity.round(&mut moved);
                 transform.set_if_neq(moved);
             }
@@ -389,6 +392,16 @@ pub(super) fn drag_selection(
 }
 
 impl DraggedEntities {
+    /// The corners of the bounds of all entities as seen from the primary one, after `turn`.
+    fn turned_corners(&self, turn: Quat) -> impl Iterator<Item = Vec3> {
+        self.entities.iter().flat_map(move |entity| {
+            let turned = entity.parent.turn(&mut entity.start.clone(), turn);
+            let offset = turn * (entity.position - self.primary_position);
+            let corners = entity.corners.iter();
+            corners.map(move |corner| offset + turned * *corner)
+        })
+    }
+
     /// Changes `moved` so that the primary entity gets to the grid of the world, or goes in steps
     /// along its own axes.
     fn snapped_move(
@@ -463,7 +476,7 @@ impl DraggedEntity {
                 }
                 let turn = (pivot.rotation * start.rotation.inverse()).normalize();
                 self.shift(&mut transform, turn * offset - offset);
-                turn_in(&mut transform, &self.world_to_parent, turn);
+                turn_in(&mut transform, &self.parent.to_parent, turn);
             }
             TransformGizmoMode::Scale => {
                 if pivot.scale == start.scale {
@@ -507,7 +520,7 @@ impl DraggedEntity {
     fn shift(&self, transform: &mut Transform, distance: Vec3) {
         let is_zero = distance.length() <= f32::EPSILON * self.position.length().max(1.0) * 4.0;
         if !is_zero {
-            transform.translation += self.world_to_parent * distance;
+            transform.translation += self.parent.to_parent * distance;
         }
     }
 
@@ -526,7 +539,8 @@ impl DraggedEntity {
                 }
             }))
         };
-        if self.world_to_parent.abs_diff_eq(Mat3::IDENTITY, 1e-6) {
+        let to_parent = self.parent.to_parent;
+        if to_parent.abs_diff_eq(Mat3::IDENTITY, 1e-6) {
             transform.translation =
                 round(transform.translation, self.start.translation, |_| ROUNDING);
         }
@@ -534,16 +548,54 @@ impl DraggedEntity {
     }
 }
 
-/// Brings a direction in the world to one below `parent`.
-pub(crate) fn world_to_parent(parent: &GlobalTransform) -> Mat3 {
-    Mat3::from(parent.affine().matrix3)
-        .try_inverse()
-        .filter(Mat3::is_finite)
-        .unwrap_or(Mat3::IDENTITY)
+/// Brings directions below a parent to the world and back.
+#[derive(Clone, Copy)]
+pub(crate) struct ParentAxes {
+    to_world: Mat3,
+    pub(crate) to_parent: Mat3,
+}
+
+impl ParentAxes {
+    const IDENTITY: Self = Self {
+        to_world: Mat3::IDENTITY,
+        to_parent: Mat3::IDENTITY,
+    };
+
+    /// Returns `None` if `parent` has a scale of zero.
+    pub(crate) fn new(parent: &GlobalTransform) -> Option<Self> {
+        let to_world = Mat3::from(parent.affine().matrix3);
+        let to_parent = to_world.try_inverse().filter(Mat3::is_finite)?;
+        Some(Self {
+            to_world,
+            to_parent,
+        })
+    }
+
+    /// Turns `transform` so that its up axis has the direction `up` in the world.
+    pub(crate) fn turn_up(&self, transform: &mut Transform, up: Vec3) {
+        let turn = turn_to(transform.rotation * Vec3::Y, self.to_parent * up);
+        if turn != Quat::IDENTITY {
+            transform.rotation = (turn * transform.rotation).normalize();
+        }
+    }
+
+    /// Turns `transform` around its origin so that its up axis gets where `turn` brings it in the world.
+    /// Returns what this does to offsets from its origin, which a stretched parent also bends.
+    pub(crate) fn turn(&self, transform: &mut Transform, turn: Quat) -> Mat3 {
+        if turn == Quat::IDENTITY {
+            return Mat3::IDENTITY;
+        }
+        let start = transform.rotation;
+        let up = self.to_world * (start * Vec3::Y);
+        turn_in(transform, &self.to_parent, turn);
+        self.turn_up(transform, turn * up);
+        let turned = Mat3::from_quat(transform.rotation * start.inverse());
+        self.to_world * turned * self.to_parent
+    }
 }
 
 /// Turns `transform` around its origin by a rotation in the world.
-pub(crate) fn turn_in(transform: &mut Transform, world_to_parent: &Mat3, turn: Quat) {
+fn turn_in(transform: &mut Transform, world_to_parent: &Mat3, turn: Quat) {
     if turn == Quat::IDENTITY {
         return;
     }
