@@ -43,9 +43,9 @@ use bevy_operations::{operation::Operation, run::OperationsAppExt};
 use bevy_reflect::TypePath;
 use bevy_scene_document::{
     component_of, edit_scene, end_scene_gesture, rename_scene_entity, reset_scene_field,
-    restore_scene_gesture, scene_root, start_scene_field, PreviewOf, PreviewScene, SceneComponent,
-    SceneDocument, SceneDocumentPlugin, SceneEdit, SceneNode, ScenePreviews, SceneProblems,
-    SceneSelection, SceneTypes,
+    restore_scene_gesture, scene_root, start_scene_field, AssetDocument, PreviewOf, PreviewScene,
+    SceneComponent, SceneDocument, SceneDocumentPlugin, SceneEdit, SceneNode, ScenePreviews,
+    SceneProblems, SceneSelection, SceneTypes,
 };
 use bevy_text::EditableTextSystems;
 use bevy_time::{Real, Time};
@@ -107,9 +107,9 @@ pub(crate) use fields::{component_of_key, details_groups, has_component, write};
 use fields::{has_value, have_same_items};
 pub(crate) use marks::{hide_previews, HiddenPreviews, ShowHidden};
 pub(crate) use operations::{
-    change_each, changed_entities, edit, label_of_all, no_target, reply_with, select_entities,
-    selected, selected_entities, try_edit, with_target, ENTITY, NO_OPEN_SCENE, WITH_SELECTION,
-    WITH_SELECTION_PARAM,
+    change_each, changed_entities, edit, label_of, label_of_all, no_target, reply_with,
+    select_entities, selected, selected_entities, target, try_edit, with_target, ENTITY,
+    NO_OPEN_SCENE, WITH_SELECTION, WITH_SELECTION_PARAM,
 };
 
 /// The ids of the operations that change nothing but the open scene and the selection, so that several
@@ -446,14 +446,10 @@ fn edit_items(edit: On<ItemEdit>, nodes: Query<(), With<SceneNode>>, mut command
             ItemChange::Remove(_) => "Remove from",
             ItemChange::Move { .. } => "Reorder",
         };
-        let component = component_name(world, &edit.component);
         let others = edit.others.iter().copied();
         let entities = edited_entities(world, edit.entity, others, &edit.component);
-        let label = format!(
-            "{action} {} in {component} of {}",
-            edit.path,
-            label_of_all(world, &entities)
-        );
+        let part = edited_part(world, edit.entity, &edit.component, &edit.path);
+        let label = format!("{action} {part} of {}", label_of_all(world, &entities));
         end_gesture(world);
         let result = edit_scene(world, edit.entity, SceneEdit::new(label), |world| {
             let component = component_of_key(world, &edit.component)?;
@@ -488,14 +484,10 @@ fn change_field_mark(
             return;
         }
         let action = if edit.set { "Set" } else { "Reset" };
-        let component = component_name(world, &edit.component);
         let others = edit.others.iter().copied();
         let entities = edited_entities(world, edit.entity, others, &edit.component);
-        let label = format!(
-            "{action} {} in {component} of {}",
-            edit.path,
-            label_of_all(world, &entities)
-        );
+        let part = edited_part(world, edit.entity, &edit.component, &edit.path);
+        let label = format!("{action} {part} of {}", label_of_all(world, &entities));
         end_gesture(world);
         let result = edit_scene(world, edit.entity, SceneEdit::new(label), |world| {
             let component = component_of_key(world, &edit.component)?;
@@ -540,8 +532,39 @@ fn field_label(world: &World, edit: &FieldEdit, entities: &[Entity]) -> String {
     }
     format!(
         "Edit {} of {entity}",
-        component_name(world, &edit.component)
+        edited_name(world, edit.entity, &edit.component, &edit.path)
     )
+}
+
+/// What a step calls a change of the field at `path`: the component, or the field if `entity` is an asset of
+/// its own.
+fn edited_name(world: &World, entity: Entity, component: &str, path: &str) -> String {
+    match world.get::<AssetDocument>(entity) {
+        Some(_) => readable_path(path),
+        None => component_name(world, component),
+    }
+}
+
+fn edited_part(world: &World, entity: Entity, component: &str, path: &str) -> String {
+    match world.get::<AssetDocument>(entity) {
+        Some(_) => readable_path(path),
+        None => format!("{path} in {}", component_name(world, component)),
+    }
+}
+
+/// The last field in `path` as a title, such as "Base Color".
+pub(crate) fn readable_path(path: &str) -> String {
+    let names = path.split(['.', '[', ']']).filter(|name| {
+        let first = name.chars().next();
+        first.is_some_and(char::is_alphabetic)
+    });
+    let words = names.last().unwrap_or("value").split('_');
+    let words = words.map(|word| {
+        let mut letters = word.chars();
+        let first = letters.next().map(|first| first.to_ascii_uppercase());
+        first.into_iter().chain(letters).collect::<String>()
+    });
+    words.collect::<Vec<_>>().join(" ")
 }
 
 /// The short name of the component that `key` is the type path or the short name of.
@@ -574,9 +597,11 @@ pub(crate) fn type_path_of(world: &World, component: &SceneComponent) -> Option<
     }
 }
 
-fn end_gesture(world: &mut World) {
-    if let Some(scene) = active_scene(world) {
-        end_scene_gesture(world, scene);
+pub(crate) fn end_gesture(world: &mut World) {
+    let assets = world.try_query_filtered::<Entity, With<AssetDocument>>();
+    let assets = assets.map_or_else(Vec::new, |mut assets| assets.iter(world).collect());
+    for root in active_scene(world).into_iter().chain(assets) {
+        end_scene_gesture(world, root);
     }
 }
 

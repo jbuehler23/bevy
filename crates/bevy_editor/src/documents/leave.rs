@@ -171,7 +171,7 @@ pub(crate) fn leave_or_discard(
 
 /// Saves `documents` one after the other, and runs `then` if all of them are saved afterwards. Returns
 /// `false` if one could not be saved.
-pub(super) fn save_documents(
+pub(crate) fn save_documents(
     world: &mut World,
     documents: Vec<Entity>,
     then: impl FnOnce(&mut World) + Send + Sync + 'static,

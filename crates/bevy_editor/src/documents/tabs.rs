@@ -270,11 +270,13 @@ pub(super) fn sync_tabs(
     let looks = documents
         .iter()
         .filter_map(|document| {
+            let open = world.get::<EditorDocument>(document);
+            let open = open.filter(|open| open.has_tab())?;
             Some(ShownTab {
                 document,
                 name: tab_name(world, document),
-                icon: world.get::<EditorDocument>(document)?.icon.clone(),
-                note: world.get::<EditorDocument>(document)?.note.clone(),
+                icon: open.icon.clone(),
+                note: open.note.clone(),
                 is_unsaved: is_document_unsaved(world, document),
                 is_hovered: tabs
                     .iter()

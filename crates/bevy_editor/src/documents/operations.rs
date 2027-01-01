@@ -10,11 +10,12 @@ use bevy_operations::{
 use super::{
     activate_document, is_document_unsaved,
     leave::{is_asking, leave_or_discard, save_documents, DISCARD},
-    EditorDocuments,
+    unsaved_without_tab, EditorDocuments,
 };
 use crate::{cancel_with, write_handle_drag, EditorMenuEntry, EditorMenus, EditorPlugin};
 
 const NO_DOCUMENT: &str = "Nothing is open";
+const NO_TAB: &str = "The document has no tab";
 const NOT_OPEN: &str = "The document is not open";
 
 pub(super) fn add_document_operations(app: &mut App) {
@@ -37,6 +38,13 @@ pub(super) fn add_document_operations(app: &mut App) {
         .insert(2, EditorMenuEntry::Separator)
         .insert(3, EditorMenuEntry::operation::<CloseDocument>())
         .insert(4, EditorMenuEntry::Separator);
+}
+
+fn with_unsaved_or_document() -> AvailabilitySystem {
+    AvailabilitySystem::new(|_: InRef<OperationArgs>, world: &World| {
+        world.resource::<EditorDocuments>().active().is_some()
+            || !unsaved_without_tab(world).is_empty()
+    })
 }
 
 fn with_document() -> AvailabilitySystem {
@@ -85,23 +93,22 @@ impl Operation for ShowDocument {
     fn system() -> OperationSystem {
         OperationSystem::new(|InRef(args): InRef<OperationArgs>, world: &mut World| {
             match document_in(world, args) {
-                Some(document) => {
-                    activate_document(world, document);
-                    OperationOutcome::Finished
-                }
+                Some(document) if activate_document(world, document) => OperationOutcome::Finished,
+                Some(_) => cancel_with(world, NO_TAB),
                 None => cancel_with(world, NOT_OPEN),
             }
         })
     }
 }
 
-/// Saves the active document.
+/// Saves the active document and those without a tab.
 pub struct SaveDocument;
 
 impl Operation for SaveDocument {
     const ID: &'static str = "document.save";
     const LABEL: &'static str = "Save";
-    const DESCRIPTION: &'static str = "Saves what is open in the selected tab";
+    const DESCRIPTION: &'static str =
+        "Saves what is open in the selected tab, and the materials that were changed";
 
     fn system() -> OperationSystem {
         OperationSystem::new(|_: InRef<OperationArgs>, world: &mut World| {
@@ -109,13 +116,15 @@ impl Operation for SaveDocument {
                 return OperationOutcome::Canceled;
             }
             let active = world.resource::<EditorDocuments>().active();
-            let is_saved = save_documents(world, active.into_iter().collect(), |_| {});
+            let mut documents = unsaved_without_tab(world);
+            documents.extend(active);
+            let is_saved = save_documents(world, documents, |_| {});
             saved_or_not(is_saved)
         })
     }
 
     fn run_if() -> Option<AvailabilitySystem> {
-        Some(with_document())
+        Some(with_unsaved_or_document())
     }
 
     fn unavailable_reason() -> Option<ReasonSystem> {
@@ -129,7 +138,7 @@ pub struct SaveAllDocuments;
 impl Operation for SaveAllDocuments {
     const ID: &'static str = "document.save_all";
     const LABEL: &'static str = "Save All";
-    const DESCRIPTION: &'static str = "Saves every tab with unsaved changes";
+    const DESCRIPTION: &'static str = "Saves every document with unsaved changes";
 
     fn system() -> OperationSystem {
         OperationSystem::new(|_: InRef<OperationArgs>, world: &mut World| {
@@ -146,7 +155,7 @@ impl Operation for SaveAllDocuments {
     }
 
     fn run_if() -> Option<AvailabilitySystem> {
-        Some(with_document())
+        Some(with_unsaved_or_document())
     }
 
     fn unavailable_reason() -> Option<ReasonSystem> {

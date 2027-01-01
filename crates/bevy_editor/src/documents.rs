@@ -19,7 +19,7 @@ pub use recovery::{
 pub(crate) use tabs::scroll_strip;
 pub use tabs::{DocumentTab, EditorDocumentTabs};
 
-pub(crate) use leave::{leave_or_discard, DISCARD};
+pub(crate) use leave::{leave_or_discard, save_documents, DISCARD};
 pub(crate) use tabs::document_tabs;
 
 use alloc::{string::String, vec::Vec};
@@ -59,6 +59,9 @@ impl Plugin for EditorDocumentsPlugin {
 }
 
 /// A document that is open in the editor, such as a scene. See [`EditorDocumentsPlugin`].
+///
+/// One [without a tab](Self::without_tab) is shown elsewhere, such as a material in its own panel. It is
+/// saved together with the active document, and the user is asked about it when the editor is closed.
 #[derive(Component, Clone, Debug)]
 pub struct EditorDocument {
     /// The name in the tab.
@@ -73,6 +76,7 @@ pub struct EditorDocument {
     is_unsaved: fn(&World, Entity) -> bool,
     save: fn(&mut World, Entity) -> DocumentSave,
     recovery: Option<&'static str>,
+    has_tab: bool,
 }
 
 /// What happened when a document was asked to save itself.
@@ -98,7 +102,19 @@ impl EditorDocument {
             is_unsaved: |_, _| false,
             save: |_, _| DocumentSave::Saved,
             recovery: None,
+            has_tab: true,
         }
+    }
+
+    /// Opens the document without a tab, so that it is never the active one.
+    pub fn without_tab(mut self) -> Self {
+        self.has_tab = false;
+        self
+    }
+
+    /// Whether the document has a tab.
+    pub fn has_tab(&self) -> bool {
+        self.has_tab
     }
 
     /// Sets where the document is kept.
@@ -133,7 +149,7 @@ impl EditorDocument {
     }
 }
 
-/// The entities with an [`EditorDocument`], in the order of their tabs, and which of them is active.
+/// The entities with an [`EditorDocument`], in the order they were opened, and which of them is active.
 #[derive(Resource, Clone, Debug, Default, PartialEq, Eq)]
 pub struct EditorDocuments {
     open: Vec<Entity>,
@@ -146,7 +162,7 @@ impl EditorDocuments {
         self.active
     }
 
-    /// The open documents, in the order of their tabs.
+    /// The open documents, in the order of their tabs, together with those that have none.
     pub fn iter(&self) -> impl ExactSizeIterator<Item = Entity> {
         self.open.iter().copied()
     }
@@ -161,8 +177,11 @@ pub struct DocumentActivated {
     pub new: Option<Entity>,
 }
 
-/// Selects the tab of `document`. Returns `false` if that is not an open document.
+/// Selects the tab of `document`. Returns `false` if that is not an open document with a tab.
 pub fn activate_document(world: &mut World, document: Entity) -> bool {
+    if !has_tab(world, document) {
+        return false;
+    }
     let Some(mut documents) = world.get_resource_mut::<EditorDocuments>() else {
         return false;
     };
@@ -180,6 +199,23 @@ pub fn activate_document(world: &mut World, document: Entity) -> bool {
     true
 }
 
+fn has_tab(world: &World, document: Entity) -> bool {
+    world
+        .get::<EditorDocument>(document)
+        .is_some_and(EditorDocument::has_tab)
+}
+
+/// The documents without a tab that have unsaved changes.
+fn unsaved_without_tab(world: &World) -> Vec<Entity> {
+    let Some(documents) = world.get_resource::<EditorDocuments>() else {
+        return Vec::new();
+    };
+    let without_tab = documents.iter().filter(|open| !has_tab(world, *open));
+    without_tab
+        .filter(|open| is_document_unsaved(world, *open))
+        .collect()
+}
+
 /// Whether `document` has changes that would be lost if it were closed.
 pub fn is_document_unsaved(world: &World, document: Entity) -> bool {
     world
@@ -193,6 +229,7 @@ fn add_document(add: On<Add<EditorDocument>>, mut documents: ResMut<EditorDocume
 
 fn remove_document(
     remove: On<Remove<EditorDocument>>,
+    tabs: Query<&EditorDocument>,
     mut documents: ResMut<EditorDocuments>,
     mut commands: Commands,
 ) {
@@ -202,7 +239,9 @@ fn remove_document(
     };
     documents.open.remove(index);
     if documents.active == Some(removed) {
-        let next = documents.open.get(index).or(documents.open.last()).copied();
+        let (before, after) = documents.open.split_at(index);
+        let mut next = after.iter().chain(before.iter().rev()).copied();
+        let next = next.find(|open| tabs.get(*open).is_ok_and(EditorDocument::has_tab));
         documents.active = next;
         commands.trigger(DocumentActivated {
             old: Some(removed),

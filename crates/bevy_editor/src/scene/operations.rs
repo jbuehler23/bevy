@@ -29,8 +29,8 @@ use bevy_picking::events::PointerState;
 use bevy_scene_document::{
     children_list, duplicate_scene_entities, edit_scene, entities_in_list, move_scene_entity,
     paste_scene_text, redo_scene_edit, remove_empty_list, remove_scene_entity, rename_scene_entity,
-    scene_bsn, scene_place, scene_root, scene_text, spawn_scene_text, undo_scene_edit, InSceneList,
-    SceneEdit, SceneHistory, SceneNode, ScenePlace, SceneTravel,
+    scene_bsn, scene_place, scene_root, scene_text, spawn_scene_text, undo_scene_edit,
+    AssetDocument, InSceneList, SceneEdit, SceneHistory, SceneNode, ScenePlace, SceneTravel,
 };
 
 use bevy_ui_widgets::{MenuPopup, ModalDialog, TextInput};
@@ -43,8 +43,8 @@ use super::{
     rename::open_rename_dialog,
 };
 use crate::{
-    cancel_with, is_unattended, place_ahead, EditorMenuAppExt, EditorMenuEntry, EditorMenus,
-    EditorPlugin, EditorSceneAppExt, ScenePaneMenus,
+    cancel_with, is_unattended, place_ahead, EditorDocument, EditorDocuments, EditorMenuAppExt,
+    EditorMenuEntry, EditorMenus, EditorPlugin, EditorSceneAppExt, ScenePaneMenus,
 };
 
 pub(crate) const NO_OPEN_SCENE: &str = "No scene is open";
@@ -348,6 +348,11 @@ pub(crate) fn select_entities(world: &mut World, entities: impl IntoIterator<Ite
 }
 
 pub(crate) fn label_of(world: &World, entity: Entity) -> String {
+    if world.get::<AssetDocument>(entity).is_some()
+        && let Some(document) = world.get::<EditorDocument>(entity)
+    {
+        return document.name.clone();
+    }
     let node = world.get::<SceneNode>(entity);
     node.map(SceneNode::label).unwrap_or_default()
 }
@@ -415,7 +420,9 @@ pub(crate) fn try_edit<S: IntoIterator<Item = Entity>>(
     edit_scene(world, entity, SceneEdit::new(label), |world| {
         let changed = change(world)?.into_iter().collect::<Vec<_>>();
         let last = changed.last().copied();
-        if !is_unattended(world) && (changed.len() != 1 || last != selected_in(world)) {
+        let is_asset = last.is_some_and(|last| world.get::<AssetDocument>(last).is_some());
+        if !is_unattended(world) && !is_asset && (changed.len() != 1 || last != selected_in(world))
+        {
             select_entities(world, changed);
         }
         Ok(last)
@@ -491,7 +498,7 @@ pub(crate) const WITH_SELECTION_PARAM: OperationParam = OperationParam::new::<bo
 )
 .optional();
 
-/// Takes back the last step of the open scene, see [`SceneHistory`].
+/// Takes back the last step of the open scene or of an open asset, see [`SceneHistory`].
 ///
 /// Its label names the step.
 pub struct UndoSceneEdit;
@@ -499,16 +506,16 @@ pub struct UndoSceneEdit;
 impl Operation for UndoSceneEdit {
     const ID: &'static str = "scene.undo";
     const LABEL: &'static str = "Undo";
-    const DESCRIPTION: &'static str = "Takes back the last change to the scene";
+    const DESCRIPTION: &'static str = "Takes back the last change to the scene or to an asset";
 
     fn system() -> OperationSystem {
         OperationSystem::new(|_: InRef<OperationArgs>, world: &mut World| {
-            travel(world, undo_scene_edit)
+            travel(world, next_undo, undo_scene_edit)
         })
     }
 
     fn run_if() -> Option<AvailabilitySystem> {
-        Some(can_travel(SceneHistory::undo_label))
+        Some(can_travel(next_undo))
     }
 
     fn unavailable_reason() -> Option<ReasonSystem> {
@@ -528,12 +535,12 @@ impl Operation for RedoSceneEdit {
 
     fn system() -> OperationSystem {
         OperationSystem::new(|_: InRef<OperationArgs>, world: &mut World| {
-            travel(world, redo_scene_edit)
+            travel(world, next_redo, redo_scene_edit)
         })
     }
 
     fn run_if() -> Option<AvailabilitySystem> {
-        Some(can_travel(SceneHistory::redo_label))
+        Some(can_travel(next_redo))
     }
 
     fn unavailable_reason() -> Option<ReasonSystem> {
@@ -566,18 +573,55 @@ fn is_dragging_field(world: &World) -> bool {
     })
 }
 
-fn can_travel(label: fn(&SceneHistory) -> Option<&str>) -> AvailabilitySystem {
+/// The open scene and the open assets, which share the order of their steps.
+fn open_histories(world: &World) -> Vec<(Entity, &SceneHistory)> {
+    let documents = world.get_resource::<EditorDocuments>();
+    let documents = documents.into_iter().flat_map(EditorDocuments::iter);
+    let assets = documents.filter(|open| world.get::<AssetDocument>(*open).is_some());
+    let histories = active_scene(world).into_iter().chain(assets);
+    histories
+        .filter_map(|root| Some((root, world.get::<SceneHistory>(root)?)))
+        .collect()
+}
+
+/// The document whose last step is the latest, and the name of that step.
+fn next_undo(world: &World) -> Option<(Entity, &str)> {
+    let histories = open_histories(world).into_iter();
+    let steps = histories.filter_map(|(root, history)| Some((history.last_step()?, root, history)));
+    let (_, root, history) = steps.max_by_key(|(step, ..)| *step)?;
+    Some((root, history.undo_label()?))
+}
+
+/// The document whose undone step is the earliest, and the name of that step. One that was made before a
+/// step that is not undone stays undone.
+fn next_redo(world: &World) -> Option<(Entity, &str)> {
+    let histories = open_histories(world);
+    let done = histories
+        .iter()
+        .filter_map(|(_, history)| history.last_step());
+    let done = done.max();
+    let steps = histories
+        .into_iter()
+        .filter_map(|(root, history)| Some((history.next_step()?, root, history)));
+    let (_, root, history) = steps
+        .filter(|(step, ..)| Some(*step) > done)
+        .min_by_key(|(step, ..)| *step)?;
+    Some((root, history.redo_label()?))
+}
+
+type NextStep = fn(&World) -> Option<(Entity, &str)>;
+
+fn can_travel(next: NextStep) -> AvailabilitySystem {
     AvailabilitySystem::new(move |_: InRef<OperationArgs>, world: &World| {
-        let history = active_scene(world).and_then(|root| world.get::<SceneHistory>(root));
-        drag_problem(world).is_none() && history.and_then(label).is_some()
+        drag_problem(world).is_none() && next(world).is_some()
     })
 }
 
 fn cannot_travel(no_step: &'static str) -> ReasonSystem {
     ReasonSystem::new(move |_: InRef<OperationArgs>, world: &World| {
-        let reason = match active_scene(world) {
-            None => NO_OPEN_SCENE,
-            Some(_) => drag_problem(world).unwrap_or(no_step),
+        let reason = match open_histories(world).is_empty() {
+            true => NO_OPEN_SCENE,
+            false => drag_problem(world).unwrap_or(no_step),
         };
         Some(reason.to_string())
     })
@@ -585,13 +629,16 @@ fn cannot_travel(no_step: &'static str) -> ReasonSystem {
 
 fn travel(
     world: &mut World,
+    next: NextStep,
     travel: fn(&mut World, Entity) -> Option<SceneTravel>,
 ) -> OperationOutcome {
-    let Some((root, travelled)) =
-        active_scene(world).and_then(|root| Some((root, travel(world, root)?)))
-    else {
+    let root = next(world).map(|(root, _)| root);
+    let Some((root, travelled)) = root.and_then(|root| Some((root, travel(world, root)?))) else {
         return OperationOutcome::Canceled;
     };
+    if world.get::<AssetDocument>(root).is_some() {
+        return OperationOutcome::Finished;
+    }
     let in_scene = |world: &World, mut entities: Vec<Entity>| {
         entities.retain(|entity| scene_root(world, *entity) == Some(root));
         entities
@@ -616,20 +663,13 @@ pub(super) fn follow_history(
     mut shown: Local<Option<[String; 2]>>,
     mut commands: Commands,
 ) {
-    let history = active_scene(world).and_then(|root| world.get::<SceneHistory>(root));
     let label = |name: &str, step: Option<&str>| match step {
         Some(step) => format!("{name} {step}"),
         None => name.to_string(),
     };
     let labels = [
-        label(
-            UndoSceneEdit::LABEL,
-            history.and_then(SceneHistory::undo_label),
-        ),
-        label(
-            RedoSceneEdit::LABEL,
-            history.and_then(SceneHistory::redo_label),
-        ),
+        label(UndoSceneEdit::LABEL, next_undo(world).map(|(_, step)| step)),
+        label(RedoSceneEdit::LABEL, next_redo(world).map(|(_, step)| step)),
     ];
     if operations.is_changed() || shown.as_ref() != Some(&labels) {
         *shown = Some(labels.clone());
