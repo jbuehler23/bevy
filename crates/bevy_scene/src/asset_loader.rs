@@ -100,7 +100,7 @@ impl AssetLoader for BsnLoader {
         let asset_values = load_context.asset_server();
         let mut add_asset_value = |handle: &ReflectHandle, value| {
             let asset = convert_to_asset(&type_registry, handle.asset_type_id(), value)?;
-            handle.queue_add(&asset_values, asset)
+            handle.queue_add(asset_values, asset)
         };
         let mut converter = BsnConverter::new(&type_registry, &mut asset_server)
             .add_asset_values(&mut add_asset_value);
