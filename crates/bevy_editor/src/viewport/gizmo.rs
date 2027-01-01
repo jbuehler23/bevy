@@ -5,13 +5,12 @@ use alloc::vec::Vec;
 use bevy_ecs::{
     entity::Entity,
     name::Name,
-    query::{Has, Or, With, Without},
+    query::{Has, With},
     resource::Resource,
     system::{Commands, Query, Res, ResMut, SystemParam},
 };
 use bevy_gizmos::transform_gizmo::{
-    TransformGizmoCamera, TransformGizmoFocus, TransformGizmoOverlayCamera, TransformGizmoRoot,
-    TransformGizmoSettings, TransformGizmoState,
+    TransformGizmoCamera, TransformGizmoFocus, TransformGizmoSettings, TransformGizmoState,
 };
 use bevy_inspector::{entity_tree::InspectorUi, NoInspectorPick};
 use bevy_picking::pointer::PointerLocation;
@@ -180,22 +179,6 @@ pub(super) fn sync_gizmo(
         }
         (None, Some((pivot, _))) => commands.entity(pivot).despawn(),
         _ => {}
-    }
-}
-
-/// Hides the handles and their camera from the inspector's lists.
-pub(super) fn hide_gizmo_entities(
-    entities: Query<
-        Entity,
-        (
-            Or<(With<TransformGizmoRoot>, With<TransformGizmoOverlayCamera>)>,
-            Without<InspectorUi>,
-        ),
-    >,
-    mut commands: Commands,
-) {
-    for entity in &entities {
-        commands.entity(entity).insert(InspectorUi);
     }
 }
 

@@ -73,8 +73,7 @@ use bevy_ecs::{
     world::World,
 };
 use bevy_gizmos::transform_gizmo::{
-    TransformGizmoDragSystems, TransformGizmoOverlayCamera, TransformGizmoPlugin,
-    TransformGizmoState, TransformGizmoSystems,
+    TransformGizmoDragSystems, TransformGizmoPlugin, TransformGizmoState, TransformGizmoSystems,
 };
 use bevy_image::Image;
 use bevy_input::InputSystems;
@@ -114,7 +113,7 @@ use crate::{
 use box_select::{draw_selection_box, BoxSelect};
 use camera::{control_cameras, hide_pointer_from_app};
 use drag::drag_selection;
-use gizmo::{hide_gizmo_entities, keep_handles_from_picking, sync_gizmo, EditorGizmo};
+use gizmo::{keep_handles_from_picking, sync_gizmo, EditorGizmo};
 use light::light_unlit_scene;
 use markers::add_markers;
 use operations::sync_grid;
@@ -242,8 +241,8 @@ pub(crate) const OUTLINE_LAYER: usize = 13;
 const LIGHT_LAYERS: usize = 64;
 
 /// The orders of the editor's cameras, after every camera of the app, so that images the app draws
-/// are up to date in the viewport. The handles of the gizmo take the order after the scene.
-pub(crate) const SCENE_ORDER: isize = isize::MAX - 2;
+/// are up to date in the viewport.
+pub(crate) const SCENE_ORDER: isize = isize::MAX - 1;
 const UI_ORDER: isize = isize::MAX;
 
 /// The systems that spawn and change what the viewports are made of.
@@ -335,7 +334,6 @@ impl Plugin for EditorViewportPlugin {
                         sync_grid,
                         sync_outline_layers,
                         light_unlit_scene,
-                        hide_gizmo_entities,
                         sync_gizmo,
                     )
                         .chain()
@@ -410,8 +408,6 @@ pub fn editor_viewport(key: &str) -> impl Scene {
     }
 }
 
-type AppCamera = (Without<InspectorUi>, Without<TransformGizmoOverlayCamera>);
-
 /// The app's cameras that draw to the primary window.
 #[derive(SystemParam)]
 struct AppCameras<'w, 's> {
@@ -426,7 +422,7 @@ struct AppCameras<'w, 's> {
             Has<Camera2d>,
             Option<&'static RenderLayers>,
         ),
-        AppCamera,
+        Without<InspectorUi>,
     >,
     primary_window: Query<'w, 's, Entity, With<PrimaryWindow>>,
 }
@@ -776,14 +772,8 @@ fn sync_ui_camera(
     }
 }
 
-type ScenePaneCamera = Or<(
-    With<EditorViewportCamera>,
-    With<TransformGizmoOverlayCamera>,
-)>;
-
 fn pause_app_cameras(
-    viewport_cameras: Query<(), With<EditorViewportCamera>>,
-    pane_cameras: Query<Entity, ScenePaneCamera>,
+    viewport_cameras: Query<Entity, With<EditorViewportCamera>>,
     shows_hidden: Query<(), With<ShowHidden>>,
     app_cameras: AppCameras,
     mut paused: ResMut<PausedCameras>,
@@ -798,7 +788,7 @@ fn pause_app_cameras(
             .collect()
     };
     if !shows_hidden.is_empty() {
-        cameras.extend(&pane_cameras);
+        cameras.extend(&viewport_cameras);
     }
     paused.set_if_neq(PausedCameras(cameras));
 }

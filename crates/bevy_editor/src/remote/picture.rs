@@ -14,7 +14,7 @@ use bevy_asset::{
     AssetServer, Assets, Handle, LoadState, RecursiveDependencyLoadState, ReflectHandle,
     UntypedAssetId,
 };
-use bevy_camera::{visibility::RenderLayers, Camera, Camera3d, ClearColorConfig, RenderTarget};
+use bevy_camera::{visibility::RenderLayers, Camera, Camera3d, RenderTarget};
 use bevy_dev_tools::infinite_grid::{InfiniteGrid, InfiniteGridSettings};
 use bevy_ecs::{
     component::ComponentInfo,
@@ -22,7 +22,7 @@ use bevy_ecs::{
     reflect::{AppTypeRegistry, ReflectComponent},
     schedule::common_conditions::any_with_component,
 };
-use bevy_gizmos::transform_gizmo::TransformGizmoOverlayCamera;
+use bevy_gizmos::transform_gizmo::ShowTransformGizmo;
 use bevy_image::Image;
 use bevy_inspector::{entity_tree::InspectorUi, InspectorHidden};
 use bevy_math::{UVec2, Vec3};
@@ -137,8 +137,7 @@ pub(super) struct Picture {
     settled: u32,
     missing: Missing,
     leaves_out_hidden: bool,
-    /// The grid and the camera for the handles.
-    parts: Vec<Entity>,
+    grid: Option<Entity>,
     capture: Option<(Entity, Instant)>,
 }
 
@@ -153,7 +152,7 @@ impl Picture {
             settled: 0,
             missing: Missing::default(),
             leaves_out_hidden: true,
-            parts: Vec::new(),
+            grid: None,
             capture: None,
         }
     }
@@ -203,13 +202,12 @@ fn spawn_picture(
     let image = world.resource_mut::<Assets<Image>>().add(image);
     let light_layer = PICTURE_LAYERS + 2 * slot;
     let grid_layer = light_layer + 1;
-    let order = SCENE_ORDER - 2 * (slot as isize + 1);
+    let order = SCENE_ORDER - (slot as isize + 1);
     let mut projection = view.projection;
     projection.update(params.size.x as f32, params.size.y as f32);
     let target = RenderTarget::Image(image.clone().into());
 
-    let mut parts = Vec::new();
-    if params.grid {
+    let grid = params.grid.then(|| {
         let zoom = projection.get_clip_from_view().y_axis.y;
         let snapping = world.get_resource::<EditorSnapping>().cloned();
         let settings = world.get_resource::<EditorGrid>().copied();
@@ -226,30 +224,8 @@ fn spawn_picture(
             InspectorUi,
             RenderLayers::none().with(grid_layer),
         ));
-        parts.push(grid.id());
-    }
-    if params.handles {
-        let mut overlays =
-            world.query_filtered::<&RenderLayers, With<TransformGizmoOverlayCamera>>();
-        let layers = overlays.iter(world).next().cloned();
-        if let Some(layers) = layers {
-            let overlay = world.spawn((
-                Name::new("Picture Handles"),
-                InspectorUi,
-                Camera3d::default(),
-                Camera {
-                    order: order + 1,
-                    clear_color: ClearColorConfig::None,
-                    ..Default::default()
-                },
-                target.clone(),
-                projection.clone(),
-                layers,
-                transform,
-            ));
-            parts.push(overlay.id());
-        }
-    }
+        grid.id()
+    });
     let mut layers = view.layers.with(light_layer).with(grid_layer);
     if params.outlines {
         layers = layers.with(OUTLINE_LAYER);
@@ -258,7 +234,7 @@ fn spawn_picture(
     let mut camera = world.spawn((
         Name::new("Picture Camera"),
         Picture {
-            parts,
+            grid,
             leaves_out_hidden: params.leave_out_hidden,
             ..Picture::new(responder, subject, slot, params.wait)
         },
@@ -276,6 +252,9 @@ fn spawn_picture(
     ));
     if params.markers {
         camera.insert(ShowMarkers);
+    }
+    if params.handles {
+        camera.insert(ShowTransformGizmo);
     }
     Ok(())
 }
@@ -482,10 +461,9 @@ fn remove_picture(world: &mut World, entity: Entity) {
     let Some(mut picture) = world.get_mut::<Picture>(entity) else {
         return;
     };
-    let mut parts = core::mem::take(&mut picture.parts);
-    parts.extend(picture.capture.map(|(capture, _)| capture));
-    parts.push(entity);
-    for part in parts {
+    let grid = picture.grid.take();
+    let capture = picture.capture.take().map(|(capture, _)| capture);
+    for part in grid.into_iter().chain(capture).chain([entity]) {
         if let Ok(part) = world.get_entity_mut(part) {
             part.despawn();
         }
