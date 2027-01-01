@@ -80,6 +80,11 @@ impl ReflectConvert {
         }
     }
 
+    /// The types that have a conversion to this type, in no particular order.
+    pub fn source_types(&self) -> impl Iterator<Item = TypeId> + '_ {
+        self.conversions.keys().copied()
+    }
+
     /// Adds a conversion function from the type `T` to this type.
     ///
     /// If the conversion succeeds, the function should return the converted
@@ -173,6 +178,7 @@ mod tests {
         let reflect_convert = registry
             .get_type_data::<ReflectConvert>(TypeId::of::<String>())
             .unwrap();
+        assert!(reflect_convert.source_types().eq([TypeId::of::<i32>()]));
 
         // Test that a successful conversion works.
         let converted = reflect_convert
