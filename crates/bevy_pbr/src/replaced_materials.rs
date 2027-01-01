@@ -1,10 +1,12 @@
 use crate::{MeshMaterial3d, StandardMaterial};
 use bevy_app::{App, PostUpdate};
-use bevy_asset::{AsAssetId, AssetServer, Handle};
+use bevy_asset::{AssetEvent, AssetEventSystems, AssetId, AssetServer, Assets, Handle};
 use bevy_ecs::{entity::EntityHashSet, prelude::*};
 use bevy_gltf::GltfMaterialName;
+use bevy_platform::collections::{HashMap, HashSet};
 use bevy_reflect::{std_traits::ReflectDefault, Reflect};
 use bevy_world_serialization::{WorldAssetRoot, WorldInstanceReady};
+use wgpu_types::Face;
 
 /// Replaces materials of a placed glTF model, without a change to the file of the model or to its other copies.
 ///
@@ -30,16 +32,43 @@ pub struct ReplacedMaterial {
 #[reflect(Component, Clone, Debug, PartialEq)]
 pub struct ModelMaterial(pub Handle<StandardMaterial>);
 
-/// The name that [`ReplacedMaterial::slot`] has for the material of `mesh`, an entity of a model. Returns `None` if the entity
-/// has no material from a model.
-pub fn material_slot(mesh: EntityRef, asset_server: &AssetServer) -> Option<String> {
+/// The material that a mirrored mesh of a model has a copy of. Its faces point the other way, so the copy hides the other side.
+#[derive(Component)]
+struct MirroredMaterial(Handle<StandardMaterial>);
+
+const MIRRORED: &str = " (inverted)";
+
+/// The label in the model of the material that `mesh` has there.
+fn material_label(mesh: EntityRef, asset_server: &AssetServer) -> Option<String> {
     let material = match mesh.get::<ModelMaterial>() {
         Some(original) => &original.0,
         None => &mesh.get::<MeshMaterial3d<StandardMaterial>>()?.0,
     };
     let path = asset_server.get_path(material.id())?;
-    let label = path.label()?.strip_suffix("/std")?;
-    let label = label.strip_suffix(" (inverted)").unwrap_or(label);
+    Some(path.label()?.strip_suffix("/std")?.to_owned())
+}
+
+/// Whether `mesh`, an entity of a model, is mirrored and has a [`mirrored_material`] in the model.
+pub fn is_mirrored_mesh(mesh: EntityRef, asset_server: &AssetServer) -> bool {
+    material_label(mesh, asset_server).is_some_and(|label| label.ends_with(MIRRORED))
+}
+
+/// A copy of `material` for meshes that are mirrored by their transform. It hides the other side of each face.
+pub fn mirrored_material(material: &StandardMaterial) -> StandardMaterial {
+    StandardMaterial {
+        cull_mode: material.cull_mode.map(|side| match side {
+            Face::Front => Face::Back,
+            Face::Back => Face::Front,
+        }),
+        ..material.clone()
+    }
+}
+
+/// The name that [`ReplacedMaterial::slot`] has for the material of `mesh`, an entity of a model. Returns `None` if the entity
+/// has no material from a model.
+pub fn material_slot(mesh: EntityRef, asset_server: &AssetServer) -> Option<String> {
+    let label = material_label(mesh, asset_server)?;
+    let label = label.strip_suffix(MIRRORED).unwrap_or(&label);
     let name = mesh.get::<GltfMaterialName>();
     Some(name.map_or_else(|| label.to_owned(), |name| name.0.clone()))
 }
@@ -69,7 +98,13 @@ pub(crate) fn add_replaced_materials(app: &mut App) {
     app.register_type::<ReplacedMaterials>()
         .register_type::<ModelMaterial>()
         .add_observer(replace_in_new_model)
-        .add_systems(PostUpdate, replace_changed);
+        .add_systems(
+            PostUpdate,
+            (
+                replace_changed,
+                update_mirrored_materials.after(AssetEventSystems),
+            ),
+        );
 }
 
 fn replace_in_new_model(
@@ -94,31 +129,81 @@ fn replace_changed(
     }
 }
 
+fn update_mirrored_materials(
+    mut events: MessageReader<AssetEvent<StandardMaterial>>,
+    meshes: Query<(&MirroredMaterial, &MeshMaterial3d<StandardMaterial>)>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+) {
+    let changed = events.read().filter_map(|event| match event {
+        AssetEvent::Added { id } | AssetEvent::Modified { id } => Some(*id),
+        _ => None,
+    });
+    let changed = changed.collect::<HashSet<_>>();
+    if changed.is_empty() {
+        return;
+    }
+    let meshes = meshes
+        .iter()
+        .filter(|(source, _)| changed.contains(&source.0.id()));
+    let copies = meshes.map(|(source, copy)| (copy.0.id(), source.0.id()));
+    for (copy, source) in copies.collect::<HashMap<_, _>>() {
+        mirror(&mut materials, source, copy);
+    }
+}
+
+fn mirror(
+    materials: &mut Assets<StandardMaterial>,
+    source: AssetId<StandardMaterial>,
+    copy: AssetId<StandardMaterial>,
+) {
+    if let Some(material) = materials.get(source).map(mirrored_material) {
+        let _ = materials.insert(copy, material);
+    }
+}
+
 fn replace_materials(world: &mut World, model: Entity) {
     if world.get_entity(model).is_err() {
         return;
     }
     let replaced = world.get::<ReplacedMaterials>(model).cloned();
     let replaced = replaced.unwrap_or_default().0;
+    let mut copies = HashMap::<AssetId<StandardMaterial>, Handle<StandardMaterial>>::default();
     for mesh in model_meshes(world, model) {
-        let slot = material_slot(world.entity(mesh), world.resource::<AssetServer>());
+        let assets = world.resource::<AssetServer>();
+        let slot = material_slot(world.entity(mesh), assets);
+        let is_mirrored = is_mirrored_mesh(world.entity(mesh), assets);
         let wanted = slot.and_then(|slot| replaced.iter().find(|replaced| replaced.slot == slot));
+        let material = wanted.map(|wanted| {
+            if !is_mirrored {
+                return wanted.material.clone();
+            }
+            let copy = copies.entry(wanted.material.id()).or_insert_with(|| {
+                let mut materials = world.resource_mut::<Assets<StandardMaterial>>();
+                let copy = materials.reserve_handle();
+                mirror(&mut materials, wanted.material.id(), copy.id());
+                copy
+            });
+            copy.clone()
+        });
         let mut mesh = world.entity_mut(mesh);
         let original = mesh.get::<ModelMaterial>().cloned();
         let Some(current) = mesh.get::<MeshMaterial3d<StandardMaterial>>().cloned() else {
             continue;
         };
-        match (wanted, original) {
-            (Some(wanted), original) => {
+        match (material, original) {
+            (Some(material), original) => {
                 if original.is_none() {
                     mesh.insert(ModelMaterial(current.0.clone()));
                 }
-                if current.as_asset_id() != wanted.material.id() {
-                    mesh.insert(MeshMaterial3d(wanted.material.clone()));
+                if let Some(wanted) = wanted.filter(|_| is_mirrored) {
+                    mesh.insert(MirroredMaterial(wanted.material.clone()));
+                }
+                if current.0 != material {
+                    mesh.insert(MeshMaterial3d(material));
                 }
             }
             (None, Some(original)) => {
-                mesh.remove::<ModelMaterial>();
+                mesh.remove::<(ModelMaterial, MirroredMaterial)>();
                 mesh.insert(MeshMaterial3d(original.0));
             }
             (None, None) => {}
@@ -186,9 +271,19 @@ mod tests {
             .insert(ReplacedMaterials(wanted));
         app.update();
         assert_eq!(material(&app, cloth), red);
-        assert_eq!(material(&app, mirrored), red);
         assert_eq!(material(&app, unnamed), blue);
         assert_eq!(material(&app, wood), wood_material);
+
+        let cull_mode = |app: &App| {
+            let materials = app.world().resource::<Assets<StandardMaterial>>();
+            materials.get(&material(app, mirrored)).unwrap().cull_mode
+        };
+        assert_eq!(cull_mode(&app), Some(Face::Front));
+        let mut materials = app.world_mut().resource_mut::<Assets<StandardMaterial>>();
+        materials.get_mut(&red).unwrap().cull_mode = None;
+        app.update();
+        app.update();
+        assert_eq!(cull_mode(&app), None);
     }
 
     #[test]
