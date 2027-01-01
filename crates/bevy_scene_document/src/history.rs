@@ -831,6 +831,23 @@ pub fn restore_scene_gesture(world: &mut World, entity: Entity, gesture: &str) -
     index.is_some()
 }
 
+/// Drops the steps of the scene, and makes the scene as it is now the one that [`SceneHistory::is_unsaved`]
+/// compares with.
+pub fn forget_scene_steps(world: &mut World, root: Entity) {
+    if world.get::<SceneNode>(root).is_none() {
+        return;
+    }
+    let mut history = take_out(world, root);
+    history.catch_up(world, root);
+    let unused = entities_of(&history.steps);
+    history.steps.clear();
+    history.gestures.clear();
+    history.position = 0;
+    history.saved = Some(0);
+    history.despawn_unused(world, unused);
+    put_back(world, root, history);
+}
+
 /// Makes the scene as it is now the one that [`SceneHistory::is_unsaved`] compares with.
 pub fn mark_scene_saved(world: &mut World, root: Entity) {
     if world.get::<SceneNode>(root).is_none() {
