@@ -8,8 +8,13 @@ use alloc::{
     vec::Vec,
 };
 use bevy_ecs::component::Components;
-use bevy_platform::collections::HashMap;
-use bevy_reflect::{enums::VariantType, TypeRegistry};
+use bevy_platform::collections::{HashMap, HashSet};
+use bevy_reflect::{
+    enums::{VariantInfo, VariantType},
+    serde::SerializationData,
+    NamedField, TypeInfo, TypeRegistry, UnnamedField,
+};
+use core::any::TypeId;
 use serde_json::Value;
 
 use crate::schemas::{
@@ -261,6 +266,86 @@ impl<'a> TypeSchema<'a> {
         Some((key, value))
     }
 
+    /// Whether the type serializes with the same fields and variants as the type of `info` in `registry`,
+    /// at any depth. Two builds of a type can differ, for example because of a cargo feature.
+    pub fn is_same_shape(&self, info: &'static TypeInfo, registry: &TypeRegistry) -> bool {
+        self.is_same_as(info, registry, &mut HashSet::default())
+    }
+
+    fn is_same_as(
+        &self,
+        info: &'static TypeInfo,
+        registry: &TypeRegistry,
+        visited: &mut HashSet<TypeId>,
+    ) -> bool {
+        if self.type_path() != info.type_path() {
+            return false;
+        }
+        if !visited.insert(info.type_id()) {
+            return true;
+        }
+        let mut is_same_type = |ty: Option<TypeSchema>, own: Option<&'static TypeInfo>| {
+            ty.zip(own)
+                .is_none_or(|(ty, own)| ty.is_same_as(own, registry, visited))
+        };
+        let data = registry.get_type_data::<SerializationData>(info.type_id());
+        let is_sent = |index: usize| !data.is_some_and(|data| data.is_field_skipped(index));
+        let mut is_same_fields = |fields: Vec<SchemaField>, own: Vec<OwnField>| {
+            fields.len() == own.len()
+                && own.into_iter().all(|(name, type_path, info)| {
+                    fields.iter().any(|field| {
+                        field.name == name
+                            && field.ty.is_none_or(|ty| ty.type_path() == type_path)
+                            && is_same_type(field.ty, info)
+                    })
+                })
+        };
+        match (info, self.kind()) {
+            (TypeInfo::Struct(info), SchemaKind::Struct) => {
+                let own = info.iter().enumerate();
+                let own = own.filter(|(index, _)| is_sent(*index));
+                let own = own.map(|(_, field)| own_named(field));
+                is_same_fields(self.fields().collect(), own.collect())
+            }
+            (TypeInfo::TupleStruct(info), SchemaKind::TupleStruct) => {
+                let own = info.iter().filter(|field| is_sent(field.index()));
+                is_same_fields(self.fields().collect(), own.map(own_unnamed).collect())
+            }
+            (TypeInfo::Tuple(info), SchemaKind::Tuple) => {
+                let own = info.iter().map(own_unnamed);
+                is_same_fields(self.fields().collect(), own.collect())
+            }
+            (TypeInfo::Enum(info), SchemaKind::Enum) => {
+                let variants = self.variants().collect::<Vec<_>>();
+                variants.len() == info.variant_len()
+                    && variants.into_iter().all(|variant| {
+                        let Some(own) = info.variant(variant.name) else {
+                            return false;
+                        };
+                        let fields = match own {
+                            VariantInfo::Struct(own) => own.iter().map(own_named).collect(),
+                            VariantInfo::Tuple(own) => own.iter().map(own_unnamed).collect(),
+                            VariantInfo::Unit(_) => Vec::new(),
+                        };
+                        variant.kind() == own.variant_type()
+                            && is_same_fields(variant.fields().collect(), fields)
+                    })
+            }
+            (TypeInfo::List(info), SchemaKind::List) => {
+                is_same_type(self.items(), info.item_info())
+            }
+            (TypeInfo::Array(info), SchemaKind::Array) => {
+                is_same_type(self.items(), info.item_info())
+            }
+            (TypeInfo::Map(info), SchemaKind::Map) => {
+                let (key, value) = self.key_value().unzip();
+                is_same_type(key, info.key_info()) && is_same_type(value, info.value_info())
+            }
+            (TypeInfo::Set(_), SchemaKind::Set) | (TypeInfo::Opaque(_), _) => true,
+            _ => false,
+        }
+    }
+
     /// The default value of the type, if it registers `ReflectDefault`.
     pub fn default_value(&self) -> Option<&'a Value> {
         self.schema.default.as_ref()
@@ -275,6 +360,25 @@ impl<'a> TypeSchema<'a> {
     pub fn annotations(&self) -> Option<&'a SchemaAnnotations> {
         self.schema.annotations.as_ref()
     }
+}
+
+/// The name, type path and type of a field of a registered type.
+type OwnField = (String, &'static str, Option<&'static TypeInfo>);
+
+fn own_named(field: &NamedField) -> OwnField {
+    (
+        field.name().to_string(),
+        field.type_path(),
+        field.type_info(),
+    )
+}
+
+fn own_unnamed(field: &UnnamedField) -> OwnField {
+    (
+        field.index().to_string(),
+        field.type_path(),
+        field.type_info(),
+    )
 }
 
 /// A field of a struct, tuple, or enum variant.
@@ -343,7 +447,7 @@ mod tests {
     use bevy_annotations::{Step, Tooltip, Unit};
     use bevy_ecs::reflect::AppTypeRegistry;
     use bevy_platform::collections::HashMap;
-    use bevy_reflect::{prelude::ReflectDefault, Reflect, TypePath};
+    use bevy_reflect::{prelude::ReflectDefault, GetTypeRegistration, Reflect, TypePath, Typed};
     use serde_json::json;
 
     #[derive(Reflect, Default)]
@@ -807,5 +911,77 @@ mod tests {
         let outer = index.get(Outer::type_path()).unwrap();
         assert_eq!(field_names(outer.fields()), ["alpha", "inner", "zeta"]);
         assert!(outer.fields().all(|field| field.index.is_none()));
+    }
+
+    /// Two builds of the same types.
+    macro_rules! build {
+        ($name:ident, [$($field:tt)*], [$($variant:tt)*]) => {
+            mod $name {
+                use bevy_reflect::Reflect;
+
+                #[derive(Reflect)]
+                #[type_path = "game"]
+                pub struct Lamp {
+                    power: f32,
+                    bulbs: Vec<Option<Bulb>>,
+                    #[reflect(skip_serializing)]
+                    heat: f32,
+                }
+
+                #[derive(Reflect)]
+                #[type_path = "game"]
+                pub struct Bulb {
+                    size: f32,
+                    $($field)*
+                }
+
+                #[derive(Reflect)]
+                #[type_path = "game"]
+                pub enum Shade {
+                    Open,
+                    Closed(f32),
+                    $($variant)*
+                }
+            }
+        };
+    }
+
+    build!(plain, [], []);
+    build!(more, [glow: f32,], [Torn { at: f32 },]);
+    build!(changed, [], [Torn { at: u32 },]);
+
+    #[test]
+    fn a_type_has_the_shape_of_the_build_that_described_it() {
+        fn registry<T: GetTypeRegistration>() -> TypeRegistry {
+            let mut registry = TypeRegistry::empty();
+            registry.register::<T>();
+            registry
+        }
+        fn is_same<Own: Reflect + Typed + GetTypeRegistration, Described: GetTypeRegistration>(
+        ) -> bool {
+            let index = SchemaRegistry::from_type_registry(
+                &registry::<Described>(),
+                &SchemaTypesMetadata::default(),
+                &Components::default(),
+            );
+            let schema = index.get(Own::type_path()).unwrap();
+            schema.is_same_shape(Own::type_info(), &registry::<Own>())
+        }
+        assert!(is_same::<plain::Lamp, plain::Lamp>());
+        assert!(is_same::<more::Lamp, more::Lamp>());
+        assert!(!is_same::<plain::Lamp, more::Lamp>());
+        assert!(!is_same::<more::Lamp, plain::Lamp>());
+
+        assert!(is_same::<more::Shade, more::Shade>());
+        assert!(!is_same::<plain::Shade, more::Shade>());
+        assert!(!is_same::<more::Shade, plain::Shade>());
+        assert!(!is_same::<changed::Shade, more::Shade>());
+
+        assert!(is_same::<Outer, Outer>());
+        assert!(is_same::<Shape, Shape>());
+        assert!(is_same::<Collections, Collections>());
+        assert!(is_same::<Sparse, Sparse>());
+        assert!(is_same::<Labeled, Labeled>());
+        assert!(is_same::<(u8, Inner), (u8, Inner)>());
     }
 }
