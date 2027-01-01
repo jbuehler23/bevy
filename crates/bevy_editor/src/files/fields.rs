@@ -18,7 +18,7 @@ use bevy_feathers::{
     tokens,
 };
 use bevy_inspector::{
-    details_panel::{AssetFieldWidget, FieldValue, InspectorAsset, InspectorField},
+    details_panel::{AssetFieldWidget, FieldMark, FieldValue, InspectorAsset, InspectorField},
     open_palette_with,
     operation_tooltip::{described_tooltip, TooltipParts},
     InspectorSelection, PaletteChoices,
@@ -43,10 +43,11 @@ use super::{
 };
 use crate::{
     cancel_with, is_unattended,
+    materials::{settle_images, MATERIALS},
     scene::{
         change_each, changed_entities, component_name, component_of_key, details_groups, edit,
-        has_component, hidden_scene_problem, label_of_all, no_target, selected, type_path_of,
-        with_target, write, ENTITY, WITH_SELECTION, WITH_SELECTION_PARAM,
+        has_component, hidden_scene_problem, label_of_all, no_target, readable_path, selected,
+        type_path_of, with_target, write, ENTITY, WITH_SELECTION, WITH_SELECTION_PARAM,
     },
 };
 
@@ -58,6 +59,19 @@ pub(super) struct FileSymbol;
 #[derive(Component, Clone, Debug, Default)]
 pub(super) struct AssetFieldButton;
 
+/// The entity of a scene whose field a node is for. Without it that is the selected entity.
+#[derive(Component, Clone, Copy, Debug)]
+pub(crate) struct FieldOf(pub(crate) Entity);
+
+/// A node that files can be dropped on.
+#[derive(Component, Clone, Copy, Debug)]
+pub(crate) struct FileDropArea {
+    /// Why the file at a path cannot be dropped on the node.
+    pub(crate) problem: fn(&World, Entity, &str) -> Option<String>,
+    /// Takes the file at a path, or returns why it does not.
+    pub(crate) drop: fn(&mut World, Entity, &str) -> Result<(), String>,
+}
+
 pub(super) fn widget() -> AssetFieldWidget {
     AssetFieldWidget::new(fill_field)
 }
@@ -68,14 +82,14 @@ fn file_of(path: &str) -> &str {
 }
 
 /// Shows the picture and the name of the asset in the button of the field `node`.
-fn fill_field(world: &mut World, node: Entity) {
+pub(crate) fn fill_field(world: &mut World, node: Entity) {
     let (Some(asset), Some(field)) = (
         world.get::<InspectorAsset>(node).cloned(),
         world.get::<InspectorField>(node),
     ) else {
         return;
     };
-    let args = SetAsset::args(&*field.component.0, field.path.clone()).with(WITH_SELECTION, true);
+    let args = field_args(world, node, field);
     let children = world.get::<Children>(node).into_iter().flatten().copied();
     let mut buttons = children.filter(|child| world.get::<AssetFieldButton>(*child).is_some());
     let known = buttons.next();
@@ -127,6 +141,51 @@ fn fill_field(world: &mut World, node: Entity) {
     ));
 }
 
+/// The arguments of [`SetAsset`] for the field that `node` shows.
+fn field_args(world: &World, node: Entity, field: &InspectorField) -> OperationArgs {
+    let args = SetAsset::args(&*field.component.0, field.path.clone());
+    match world.get::<FieldOf>(node) {
+        Some(FieldOf(entity)) => args.with("entity", *entity),
+        None => args.with(WITH_SELECTION, true),
+    }
+}
+
+/// The small button of a field for an image, which `node` shows.
+pub(crate) fn texture_button(
+    node: Entity,
+    entity: Entity,
+    component: &str,
+    field: Option<String>,
+) -> impl Scene {
+    let args = SetAsset::args(component, field.unwrap_or_default()).with("entity", entity);
+    let run = RunOperation::new::<SetAsset>().with_args(args);
+    let tooltip = described_tooltip(PopoverSide::Bottom, move |_, world| {
+        let asset = world.get::<InspectorAsset>(node);
+        let path = asset.and_then(|asset| asset.path.clone().or_else(|| asset.value.clone()));
+        let field = world.get::<InspectorField>(node);
+        let name = field.map(|field| readable_path(&field.path));
+        TooltipParts {
+            label: path.or(name),
+            description: Some("Chooses the image. A file can also be dropped here".into()),
+            ..Default::default()
+        }
+    });
+    bsn! {
+        @FeathersButton
+        AssetFieldButton
+        Node {
+            flex_grow: 1.0,
+            min_width: px(0),
+            height: px(22),
+            justify_content: JustifyContent::Center,
+            padding: UiRect::all(px(1)),
+            overflow: Overflow::clip(),
+        }
+        template(move |_| Ok(run.clone()))
+        @{tooltip}
+    }
+}
+
 fn field_button(node: Entity, args: OperationArgs) -> impl Scene {
     let run = RunOperation::new::<SetAsset>().with_args(args);
     let tooltip = described_tooltip(PopoverSide::Bottom, move |button, world| {
@@ -165,16 +224,24 @@ fn field_button(node: Entity, args: OperationArgs) -> impl Scene {
 }
 
 /// Shows the picture, the icon or the badge of the file at `path` in `node`.
-fn fill_symbol(world: &mut World, node: Entity, path: &str) {
+pub(crate) fn fill_symbol(world: &mut World, node: Entity, path: &str) {
     let file = ProjectFile::new(file_of(path).to_owned(), None);
     let assets = world.resource::<AssetServer>().clone();
     let types = world.resource::<FileTypes>();
     let ty = types.of(&file.path).map(|(_, ty)| ty.clone());
     let badge = types.badge(&file.path);
+    world.entity_mut(node).insert(FileSymbol);
+    let preview = || ty.as_ref().and_then(|ty| ty.preview(&file));
+    if let Some(preview) = preview() {
+        let mut node = world.entity_mut(node);
+        let spawned = node.spawn_related_scenes::<Children>(Vec::from([preview]));
+        if spawned.is_ok() {
+            return;
+        }
+    }
     let mut queue = CommandQueue::default();
     let mut commands = Commands::new(&mut queue, world);
-    commands.entity(node).insert(FileSymbol);
-    if let Some(preview) = ty.as_ref().and_then(|ty| ty.preview(&file)) {
+    if let Some(preview) = preview() {
         commands
             .entity(node)
             .queue_spawn_related_scenes::<Children>(Vec::from([preview]));
@@ -210,8 +277,11 @@ pub(super) fn mark_field(world: &mut World, node: Entity) -> Entity {
 /// The node of the field that `entity` is in, if it is of an entity of a scene.
 pub(super) fn field_of(world: &World, entity: Entity) -> Option<Entity> {
     let mut node = entity;
-    while world.get::<InspectorAsset>(node).is_none() {
+    while world.get::<InspectorAsset>(node).is_none() && world.get::<FileDropArea>(node).is_none() {
         node = world.get::<ChildOf>(node)?.parent();
+    }
+    if world.get::<FieldOf>(node).is_some() || world.get::<FileDropArea>(node).is_some() {
+        return Some(node);
     }
     scene_root(world, selected(world.resource::<InspectorSelection>())?)?;
     Some(node)
@@ -219,21 +289,25 @@ pub(super) fn field_of(world: &World, entity: Entity) -> Option<Entity> {
 
 /// Why the file at `path` cannot be dropped on the field `node`.
 pub(super) fn drop_problem(world: &World, node: Entity, path: &str) -> Option<String> {
+    if let Some(area) = world.get::<FileDropArea>(node) {
+        return plain_problem(path).or_else(|| (area.problem)(world, node, path));
+    }
     let asset = world.get::<InspectorAsset>(node)?;
     plain_problem(path).or_else(|| asset_path(world, path, &asset.asset_type).err())
 }
 
 /// Sets the field `node` to the file at `path`, or returns why it stays as it is.
 pub(super) fn drop_file(world: &mut World, node: Entity, path: &str) -> Result<(), String> {
-    let Some(field) = world.get::<InspectorField>(node) else {
-        return Ok(());
-    };
     if let Some(problem) = hidden_scene_problem(world) {
         return Err(problem);
     }
-    let args = SetAsset::args(&*field.component.0, field.path.clone())
-        .with(WITH_SELECTION, true)
-        .with("path", path.to_owned());
+    if let Some(area) = world.get::<FileDropArea>(node).copied() {
+        return (area.drop)(world, node, path);
+    }
+    let Some(field) = world.get::<InspectorField>(node) else {
+        return Ok(());
+    };
+    let args = field_args(world, node, field).with("path", path.to_owned());
     let (outcome, reply) = world
         .run_operation_for_reply(SetAsset::ID, args)
         .map_err(|error| error.to_string())?;
@@ -410,11 +484,12 @@ impl Operation for SetAsset {
                 if is_unattended(world) {
                     return cancel_with(world, "The parameter `path` is missing");
                 }
+                let is_set = is_field_set(world, entity, key, &field);
                 let mut args = SetAsset::args(key, field).with("entity", entity);
                 if entities.len() > 1 {
                     args = args.with(WITH_SELECTION, true);
                 }
-                open_choices(world, args, &asset_type);
+                open_choices(world, args, &asset_type, is_set);
                 return OperationOutcome::Finished;
             };
             let value = match path.as_str() {
@@ -449,7 +524,8 @@ impl Operation for SetAsset {
                 "{action} Asset in {name} of {}",
                 label_of_all(world, &entities)
             );
-            edit(world, entity, label, |world| {
+            let edited = entities.clone();
+            let outcome = edit(world, entity, label, |world| {
                 let component = component_of_key(world, key)?;
                 let entities = entities.into_iter().map(|entity| (entity, ()));
                 change_each(world, entities, |world, entity, ()| match &value {
@@ -461,7 +537,11 @@ impl Operation for SetAsset {
                         .map_err(|error| error.to_string()),
                 })?;
                 Ok(Some(entity))
-            })
+            });
+            if outcome == OperationOutcome::Finished {
+                settle_images_of(world, &edited, key);
+            }
+            outcome
         })
     }
 
@@ -472,6 +552,35 @@ impl Operation for SetAsset {
     fn unavailable_reason() -> Option<ReasonSystem> {
         Some(no_target())
     }
+}
+
+/// Writes the settings of the images that the material `key` of `entities` uses.
+fn settle_images_of(world: &mut World, entities: &[Entity], key: &str) {
+    let Ok(component) = component_of_key(world, key) else {
+        return;
+    };
+    let type_path = type_path_of(world, &component).unwrap_or_default();
+    if !type_path.starts_with(MATERIALS) {
+        return;
+    }
+    for entity in entities {
+        let groups = details_groups(world, *entity).into_iter();
+        for group in groups.filter(|group| *group.key.0 == *type_path) {
+            settle_images(world, &group.fields);
+        }
+    }
+}
+
+/// Whether the scene has a value for the field at `path`.
+fn is_field_set(world: &World, entity: Entity, key: &str, path: &str) -> bool {
+    let Ok(component) = component_of_key(world, key) else {
+        return false;
+    };
+    let type_path = type_path_of(world, &component).unwrap_or_default();
+    let groups = details_groups(world, entity).into_iter();
+    let fields = groups.filter(|group| *group.key.0 == *type_path);
+    let mut fields = fields.flat_map(|group| group.fields);
+    fields.any(|field| field.path == path && field.mark == FieldMark::Set)
 }
 
 /// The path of the field and the type of its asset.
@@ -537,7 +646,7 @@ fn find_kind(world: &World, name: &str, asset_type: &str) -> Option<String> {
     kinds.find(|kind| kind == name || ShortName(kind).to_string() == name)
 }
 
-fn open_choices(world: &mut World, args: OperationArgs, asset_type: &str) {
+fn open_choices(world: &mut World, args: OperationArgs, asset_type: &str, is_set: bool) {
     let entry = |path: &str, label: String, description: String| {
         PaletteEntry::of::<SetAsset>(label)
             .with_args(args.clone().with("path", path.to_owned()))
@@ -554,7 +663,12 @@ fn open_choices(world: &mut World, args: OperationArgs, asset_type: &str) {
             .with_description("Written in the scene")
             .with_tooltip(kind)
     });
-    let entries = kinds.chain(entries).collect();
+    let none = is_set.then(|| {
+        PaletteEntry::of::<SetAsset>("None")
+            .with_args(args.clone().with("path", String::new()))
+            .with_description("Resets the field")
+    });
+    let entries = kinds.chain(entries).chain(none).collect();
     let placeholder = match short_name(asset_type) {
         "" => "Search files or type a path...".to_owned(),
         name => format!("Search for a {name} or type a path..."),

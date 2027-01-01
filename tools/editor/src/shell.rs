@@ -9,11 +9,11 @@ use bevy::{
         },
         display::{caption, label},
     },
-    inspector::overlay::{InspectorOverlay, InspectorPanels},
+    inspector::overlay::InspectorOverlay,
     operations::prelude::*,
     prelude::*,
     settings::SaveSettingsSync,
-    ui_widgets::{Activate, DockLeaf, DockTree, RequestClose},
+    ui_widgets::{Activate, RequestClose},
     window::{PrimaryWindow, WindowCloseRequested},
 };
 
@@ -53,10 +53,6 @@ impl Plugin for ProjectShellPlugin {
                     show_version_status,
                 )
                     .chain(),
-            )
-            .add_systems(
-                Update,
-                select_panel.run_if(resource_exists::<PanelToSelect>),
             );
     }
 }
@@ -186,35 +182,6 @@ fn show_mismatch(
     if let Some(version) = &mismatch.0 {
         let dialog = version_dialog(&project.name, version, &editor.0);
         spawn_dialog(&mut commands, *overlay, dialog);
-    }
-}
-
-/// The key of a panel whose tab is selected once the dock has it.
-#[derive(Resource)]
-struct PanelToSelect(&'static str);
-
-/// Opens the panel under `key` and selects its tab.
-pub fn show_panel(world: &mut World, key: &'static str) {
-    if let Some(mut panels) = world.get_resource_mut::<InspectorPanels>() {
-        panels.set_open(key, true);
-        world.insert_resource(PanelToSelect(key));
-    }
-}
-
-fn select_panel(
-    panel: Res<PanelToSelect>,
-    mut docks: Query<&mut DockTree>,
-    mut commands: Commands,
-) {
-    for mut dock in &mut docks {
-        if let Some((group, tab)) = dock.find_panel(panel.0) {
-            if dock.leaf(group).and_then(DockLeaf::active) != Some(tab)
-                && let Err(error) = dock.set_active(group, tab)
-            {
-                warn!("the panel {} cannot be selected: {error:?}", panel.0);
-            }
-            commands.remove_resource::<PanelToSelect>();
-        }
     }
 }
 

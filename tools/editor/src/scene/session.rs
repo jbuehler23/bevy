@@ -3,8 +3,9 @@
 
 use bevy::{
     editor::{
-        activate_document, scene_document::SceneNode, EditorDocuments, EditorMenuEntry,
-        EditorMenus, SceneMarks,
+        activate_document,
+        scene_document::{AssetDocument, SceneNode},
+        EditorDocuments, EditorMenuEntry, EditorMenus, SceneMarks,
     },
     inspector::{InspectorHidden, InspectorLocked},
     prelude::*,
@@ -113,7 +114,7 @@ type MarkChanged = Or<(
 
 pub fn remember_marks(
     world: &World,
-    files: Query<(Entity, &SceneFile)>,
+    files: Query<(Entity, &SceneFile), Without<AssetDocument>>,
     changed: Query<(), (With<SceneNode>, MarkChanged)>,
     mut shown: RemovedComponents<InspectorHidden>,
     mut unlocked: RemovedComponents<InspectorLocked>,
@@ -194,7 +195,7 @@ pub fn restore_scenes(world: &mut World) {
 pub fn remember_open_scenes(
     project: Res<Project>,
     documents: Res<EditorDocuments>,
-    files: Query<&SceneFile>,
+    files: Query<&SceneFile, Without<AssetDocument>>,
     changed: Query<(), Changed<SceneFile>>,
     mut scenes: ResMut<ProjectScenes>,
     mut commands: Commands,

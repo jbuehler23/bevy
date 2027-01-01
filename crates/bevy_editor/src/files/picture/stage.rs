@@ -352,7 +352,7 @@ fn isolate(world: &mut World, root: Entity, slot: usize) -> Vec<Entity> {
     parts
 }
 
-fn corners(world: &World, parts: &[Entity]) -> Vec<Vec3> {
+pub(crate) fn corners(world: &World, parts: &[Entity]) -> Vec<Vec3> {
     let boxes = parts.iter().filter_map(|part| {
         Some((
             world.get::<Aabb>(*part)?,

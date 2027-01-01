@@ -2,7 +2,7 @@
 
 use bevy::{
     app::PropagateOver,
-    editor::{EditorShellAppExt, EditorStatusItem},
+    editor::{show_panel, EditorShellAppExt, EditorStatusItem},
     feathers::{
         constants::{fonts, size},
         containers::subpane_body,
@@ -23,7 +23,7 @@ use bevy::{
 };
 
 use super::{build::Problem, Activity, ProjectTypes};
-use crate::{scene::SceneFileProblems, shell::show_panel};
+use crate::scene::SceneFileProblems;
 
 /// The key of the Problems panel.
 pub const PROBLEMS_PANEL: &str = "project.problems";

@@ -24,6 +24,7 @@ use bevy_world_serialization::{DynamicWorld, DynamicWorldBuilder, WorldAsset, Wo
 use serde_json::Value;
 
 use super::{FilePicture, PictureProgress, PictureStage};
+use crate::materials::MATERIALS;
 
 /// A model with more entities gets no picture.
 const MOST_ENTITIES: usize = 2000;
@@ -103,9 +104,6 @@ fn meshes(model: &WorldAsset, registry: &TypeRegistry) -> Option<DynamicWorld> {
         .build();
     Some(meshes)
 }
-
-/// The module of the component that gives a mesh a material of any type.
-pub(super) const MATERIALS: &str = "bevy_pbr::mesh_material";
 
 /// The buffers and textures that the glTF file at `path` in `folder` names.
 pub(super) fn files_of_model(folder: &Path, path: &str) -> Vec<PathBuf> {

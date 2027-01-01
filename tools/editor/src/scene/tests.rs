@@ -5,11 +5,12 @@ use bevy::{
             children_list, edit_component, edit_scene, paste_scene_text, preview_of,
             rename_scene_entity, undo_scene_edit, SceneEdit, ScenePlace,
         },
-        CloseDocument, OpenFile, PlaceFile, ProjectFilesPlugin, Quit, RecoverySettings,
-        SaveDocument, Unattended,
+        CloseDocument, MaterialFiles, OpenFile, PlaceFile, ProjectFilesPlugin, Quit,
+        RecoverySettings, SaveDocument, Unattended,
     },
     input_focus::InputFocus,
     inspector::{
+        details_panel::{FieldEdit, FieldValue},
         overlay::{
             InspectorOverlay, InspectorPanel, InspectorPanelAppExt, InspectorPanelPlacement,
         },
@@ -17,9 +18,10 @@ use bevy::{
         InspectorSelection, InspectorSource,
     },
     operations::OperationsPlugin,
+    reflect::TypePath,
     scene::UnresolvedEntries,
     text::EditableText,
-    ui_widgets::{Activate, DockEdge, ModalDialog, RequestClose},
+    ui_widgets::{Activate, DockEdge, ModalDialog, NumericValue, RequestClose},
     window::{PrimaryWindow, WindowCloseRequested},
     world_serialization::WorldAsset,
 };
@@ -1138,4 +1140,122 @@ fn a_restored_scene_whose_file_is_gone_is_saved_where_it_was() {
         fs::read_to_string(hall).unwrap(),
         ROOM.replace("1.0", "4.0")
     );
+}
+
+const STONE: &str = "// From the quarry.
+StandardMaterial { perceptual_roughness: 0.9 }
+";
+
+fn add_materials(app: &mut App) {
+    app.init_asset::<StandardMaterial>()
+        .register_asset_reflect::<StandardMaterial>()
+        .register_type::<MeshMaterial3d<StandardMaterial>>();
+}
+
+fn material_app(folder: &TestFolder, interval: Duration, interval_of_copies: Option<u32>) -> App {
+    folder.write("assets/stone.bmat", STONE);
+    app_with(folder, interval, ProjectScenes::default(), |app| {
+        add_materials(app);
+        if let Some(interval) = interval_of_copies {
+            app.insert_resource(RecoverySettings {
+                enabled: true,
+                interval,
+            });
+        }
+    })
+}
+
+fn open_stone(app: &mut App) -> Entity {
+    let files = *app.world().resource::<MaterialFiles>();
+    let stone = (files.open)(app.world_mut(), "stone.bmat").unwrap();
+    update(app);
+    stone
+}
+
+fn set_roughness(app: &mut App, material: Entity, value: f32) {
+    app.world_mut().trigger(FieldEdit {
+        entity: material,
+        source: InspectorSource::Local,
+        component: MeshMaterial3d::<StandardMaterial>::type_path().into(),
+        path: "0.0.perceptual_roughness".into(),
+        value: FieldValue::Number(NumericValue::F32(value)),
+        others: Vec::new(),
+        is_at_start: false,
+        is_final: true,
+    });
+    update(app);
+}
+
+#[test]
+fn a_material_is_opened_without_a_tab_and_saved_with_the_scene() {
+    let folder = project_folder();
+    let mut app = material_app(&folder, Duration::MAX, None);
+    open(&mut app, "room.bsn");
+    let stone = open_stone(&mut app);
+    assert_eq!(open_stone(&mut app), stone);
+    assert_eq!(documents(&app), ["room.bsn", "stone.bmat"]);
+    assert_ne!(scene(&mut app), Some(stone));
+    set_roughness(&mut app, stone, 0.5);
+    move_to(&mut app, 2.0);
+    assert!(is_unsaved(&app, stone));
+    assert_eq!(on_disk(&folder, "assets/stone.bmat"), STONE);
+    save(&mut app);
+    assert!(!is_unsaved(&app, stone));
+    assert_eq!(
+        on_disk(&folder, "assets/stone.bmat"),
+        STONE.replace("0.9", "0.5")
+    );
+    assert_eq!(
+        on_disk(&folder, "assets/room.bsn"),
+        ROOM.replace("1.0", "2.0")
+    );
+}
+
+#[test]
+fn a_material_changed_on_disk_is_read_again() {
+    let folder = project_folder();
+    let mut app = material_app(&folder, Duration::ZERO, None);
+    let stone = open_stone(&mut app);
+    let changed = STONE.replace("0.9", "0.25");
+    folder.write("assets/stone.bmat", &changed);
+    update(&mut app);
+    assert_eq!(current_text(&app, stone), changed);
+    assert!(!is_unsaved(&app, stone));
+}
+
+#[test]
+fn unsaved_changes_of_a_material_survive_a_crash() {
+    let folder = project_folder();
+    let mut app = material_app(&folder, Duration::MAX, Some(0));
+    let stone = open_stone(&mut app);
+    set_roughness(&mut app, stone, 0.5);
+    update(&mut app);
+    drop(app);
+    assert_eq!(on_disk(&folder, "assets/stone.bmat"), STONE);
+
+    let mut app = material_app(&folder, Duration::MAX, Some(0));
+    let stone = open_stone(&mut app);
+    press(&mut app, "Restore");
+    assert_eq!(current_text(&app, stone), STONE.replace("0.9", "0.5"));
+    assert!(is_unsaved(&app, stone));
+}
+
+#[test]
+fn a_new_material_gets_a_free_name() {
+    let folder = project_folder();
+    let mut app = material_app(&folder, Duration::MAX, None);
+    let files = *app.world().resource::<MaterialFiles>();
+    let create =
+        |app: &mut App, path: &str, text: &str| (files.create)(app.world_mut(), path, text);
+    let made = create(&mut app, "stone", "StandardMaterial\n").unwrap();
+    assert_eq!(made, "stone_2.bmat");
+    let made = create(&mut app, "new/moss.bmat", "StandardMaterial\n").unwrap();
+    assert_eq!(made, "new/moss.bmat");
+    assert_eq!(
+        on_disk(&folder, "assets/new/moss.bmat"),
+        "StandardMaterial\n"
+    );
+    assert!(create(&mut app, "bad", "StandardMaterial {").is_err());
+    assert!(create(&mut app, "../outside", "StandardMaterial\n").is_err());
+    assert!(!folder.0.join("outside.bmat").exists());
 }

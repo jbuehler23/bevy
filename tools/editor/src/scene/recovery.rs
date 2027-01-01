@@ -12,7 +12,8 @@ use bevy::{
 use std::fs;
 
 use super::{
-    asset_file, dialogs::LostPath, disk::replace_scene, new_scene, open_file, SceneFile, NO_SCENE,
+    asset_file, create_material, dialogs::LostPath, disk::replace_scene, is_material, new_scene,
+    open_file, open_material, SceneFile, NO_SCENE,
 };
 use crate::{project::Project, types::Problem};
 
@@ -71,6 +72,14 @@ fn restore(world: &mut World, copy: &RecoveryCopy, text: &str) -> Result<Entity,
         false => format!("{}. {}", problem.message, problem.details),
     };
     let label = format!("Restore {}", copy.name);
+    if is_material(&copy.location) {
+        if saved(world, &copy.location).is_none() {
+            create_material(world, &copy.location, text).map_err(describe)?;
+        }
+        let material = open_material(world, &copy.location).map_err(describe)?;
+        replace_scene(world, material, &copy.location, text, label).map_err(describe)?;
+        return Ok(material);
+    }
     if saved(world, &copy.location).is_some()
         && let Ok(scene) = open_file(world, &copy.location)
     {

@@ -244,7 +244,8 @@ fn a_field_shows_its_file_and_a_click_lists_the_files_that_fit() {
     app.world_mut().trigger(Activate { entity: button });
     settle(&mut app);
     let row = |name: &str| (name.to_string(), true);
-    assert_eq!(choices(&mut app), [row("a.glb"), row("b.glb")]);
+    let none = ("None".to_string(), false);
+    assert_eq!(choices(&mut app), [none, row("a.glb"), row("b.glb")]);
     type_in_list(&mut app, "b.glb");
     assert_eq!(palette(&mut app), None);
     assert_eq!(text(&app, scene), MODEL.replace("a.glb", "b.glb"));

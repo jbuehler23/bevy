@@ -115,13 +115,17 @@ pub(super) struct ViewButton(FilesView);
 #[derive(Component, Clone, Copy, Debug, Default)]
 pub(super) struct ScopeButton(FilesScope);
 
+/// A node in the toolbar for the buttons of other plugins.
+#[derive(Component, Clone, Copy, Debug, Default)]
+pub(crate) struct FilesTools;
+
 /// The buttons that switch between the asset folder and the project.
 #[derive(Component, Clone, Copy, Debug, Default)]
 pub(super) struct ScopeSwitch;
 
 /// The path of the file that a tile or a row stands for.
 #[derive(Component, Clone, Debug)]
-pub(super) struct FileTile(pub String);
+pub(crate) struct FileTile(pub String);
 
 /// The path of the folder that a row stands for.
 #[derive(Component, Clone, Debug)]
@@ -330,6 +334,12 @@ fn toolbar() -> impl Scene {
                     @FeathersMenuPopup
                 ]
             ]
+            --
+            FilesTools
+            Node {
+                column_gap: px(4),
+                flex_shrink: 0.0,
+            }
             --
             @view_button("Grid", FilesView::Grid)
             --

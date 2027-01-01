@@ -35,6 +35,8 @@
 //! [`ProjectFilesPlugin`] adds a panel with the files of a folder. Models and other files are dragged
 //! from it into the open scene.
 //!
+//! [`MaterialsPlugin`] adds a panel with the material of the selected entity or file.
+//!
 //! [`extension`] loads extensions, which are compiled apart from the program.
 //!
 //! With the `remote` feature, `EditorRemotePlugin` lets scripts on the same machine use the editor.
@@ -47,7 +49,9 @@ use alloc::vec::Vec;
 
 mod documents;
 mod files;
+mod materials;
 mod menu;
+mod panels;
 mod pipelines;
 #[cfg(feature = "remote")]
 pub mod remote;
@@ -65,7 +69,9 @@ pub use bevy_operations as operations;
 pub use bevy_scene_document as scene_document;
 pub use documents::*;
 pub use files::*;
+pub use materials::*;
 pub use menu::*;
+pub use panels::show_panel;
 pub use rows::{
     EditorRow, EditorRowPosition, EditorRows, EditorShellAppExt, EditorStatusItem,
     EditorStatusItems, EditorStatusSide, EditorTitleItem, EditorTitleItems, HeaderBreakpoint,
@@ -160,6 +166,7 @@ impl Plugin for EditorPlugin {
             app.add_plugins(InspectorOverlayPlugin::default());
         }
         embedded_asset!(app, "assets/bevy_bird.png");
+        panels::add_panel_selection(app);
         app.init_resource::<EditorMenus>()
             .init_resource::<ScenePaneMenus>()
             .init_resource::<EditorRows>()

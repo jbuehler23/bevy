@@ -1,6 +1,7 @@
 //! Pictures of files that are drawn by the renderer, such as those of models.
 
 mod cache;
+mod material;
 mod model;
 mod shrink;
 mod stage;
@@ -8,7 +9,10 @@ mod stage;
 #[cfg(test)]
 mod tests;
 
+pub use material::material_picture;
+pub(crate) use material::preview_sphere;
 pub use model::model_picture;
+pub(crate) use stage::corners;
 pub(super) use stage::{make_pictures, StageLight};
 
 use alloc::{

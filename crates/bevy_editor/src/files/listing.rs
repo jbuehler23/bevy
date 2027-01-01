@@ -63,12 +63,12 @@ impl ProjectFile {
 }
 
 /// The part of a path after the last `/`.
-pub(super) fn name_of(path: &str) -> &str {
+pub(crate) fn name_of(path: &str) -> &str {
     path.rsplit('/').next().unwrap_or(path)
 }
 
 /// The path of the folder that holds `path`. The asset folder has an empty path.
-pub(super) fn folder_of(path: &str) -> &str {
+pub(crate) fn folder_of(path: &str) -> &str {
     match path.rsplit_once('/') {
         Some(("", _)) => PROJECT,
         Some((folder, _)) => folder,

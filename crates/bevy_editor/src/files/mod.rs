@@ -18,9 +18,14 @@ mod types;
 #[cfg(test)]
 pub(crate) mod tests;
 
+pub(crate) use drag::FileDrag;
 pub use fields::SetAsset;
+pub(crate) use fields::{fill_field, fill_symbol, texture_button, FieldOf, FileDropArea};
 pub use listing::ProjectFile;
-pub use picture::{model_picture, FilePicture, PictureProgress, PictureStage};
+pub(crate) use listing::{folder_of, name_of};
+pub(crate) use panel::{FileTile, FilesTools};
+pub(crate) use picture::{corners, preview_sphere};
+pub use picture::{material_picture, model_picture, FilePicture, PictureProgress, PictureStage};
 pub(crate) use place::place_ahead;
 pub use place::{PlaceFile, StartScene};
 pub use thumbnail::{image_thumbnail, ImageThumbnail};
@@ -55,7 +60,7 @@ use crate::{
     cancel_with, embed_logo_document, pipelines::count_pipelines, EditorMenuAppExt,
     EditorMenuEntry, EditorSceneAppExt, ScenePaneMenus,
 };
-use listing::{folder_of, is_asset, Listing, ProjectFolder, PROJECT};
+use listing::{is_asset, Listing, ProjectFolder, PROJECT};
 use picture::{make_pictures, show_pictures, PictureNode, Pictures, StageLight};
 
 const NO_FILE: &str = "No file is selected";
@@ -177,7 +182,7 @@ impl Plugin for ProjectFilesPlugin {
         .add_systems(
             PreUpdate,
             drag::follow_drag
-                .run_if(resource_exists::<drag::FileDrag>)
+                .run_if(resource_exists::<FileDrag>)
                 .after(PickingSystems::Last),
         )
         .add_systems(
@@ -193,7 +198,7 @@ impl Plugin for ProjectFilesPlugin {
             PostUpdate,
             (
                 drag::move_shown
-                    .run_if(resource_exists::<drag::FileDrag>)
+                    .run_if(resource_exists::<FileDrag>)
                     .before(TransformSystems::Propagate),
                 panel::find_shown_files
                     .run_if(any_with_component::<panel::FilesPanel>)
@@ -366,7 +371,7 @@ impl ProjectFiles {
         };
         let above = project.above_assets.trim_start_matches(PROJECT);
         let assets = self.folder.to_string_lossy();
-        let parts = [above, listing::name_of(&assets), path].into_iter();
+        let parts = [above, name_of(&assets), path].into_iter();
         parts
             .filter(|part| !part.is_empty())
             .collect::<Vec<_>>()
@@ -382,6 +387,11 @@ impl ProjectFiles {
     /// The [path](ProjectFile::path) of the selected file.
     pub fn selected(&self) -> Option<&str> {
         self.selected.as_deref()
+    }
+
+    /// The [path](ProjectFile::path) of the folder whose files the panel shows.
+    pub(crate) fn shown_folder(&self) -> &str {
+        &self.open_folder
     }
 
     /// Selects a file, or nothing.
@@ -412,7 +422,7 @@ impl ProjectFiles {
     /// Shows why nothing was done with the file at `path`, until something else is done.
     fn refuse(&mut self, path: &str, problem: &str) {
         warn!("Nothing was done with {path}: {problem}");
-        let name = listing::name_of(path);
+        let name = name_of(path);
         self.refusal = Some(match problem.starts_with(name) {
             true => problem.to_owned(),
             false => format!("{name}: {problem}"),

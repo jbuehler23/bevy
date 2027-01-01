@@ -12,6 +12,7 @@ use bevy_ecs::{entity::Entity, resource::Resource, world::World};
 use bevy_image::Image;
 use bevy_inspector::icons;
 use bevy_mesh::Mesh;
+use bevy_pbr::StandardMaterial;
 use bevy_scene::Scene;
 use bevy_scene_document::{value_text, BsnValue};
 use bevy_text::Font;
@@ -19,9 +20,12 @@ use bevy_transform::components::Transform;
 use bevy_world_serialization::WorldAsset;
 
 use super::{
-    listing::name_of, picture::model_picture, thumbnail::image_thumbnail, FilePicture, ProjectFile,
+    listing::name_of,
+    picture::{material_picture, model_picture},
+    thumbnail::image_thumbnail,
+    FilePicture, ProjectFile,
 };
-use crate::LOGO_DOCUMENT;
+use crate::{materials::show_material_file, LOGO_DOCUMENT};
 
 type Preview = Arc<dyn Fn(&ProjectFile) -> Box<dyn Scene> + Send + Sync>;
 type Open = Arc<dyn Fn(&mut World, &str) + Send + Sync>;
@@ -245,6 +249,8 @@ impl FileTypes {
     pub const SCENE: &'static str = "scene";
     /// The key of the built-in type for images.
     pub const IMAGE: &'static str = "image";
+    /// The key of the built-in type for materials.
+    pub const MATERIAL: &'static str = "material";
     /// The key of the built-in type for sounds.
     pub const AUDIO: &'static str = "audio";
     /// The key of the built-in type for fonts.
@@ -354,6 +360,13 @@ impl Default for FileTypes {
                 )
                 .with_preview(|file| image_thumbnail(&file.path))
                 .gives_asset::<Image>(""),
+            )
+            .register(
+                Self::MATERIAL,
+                FileType::new("Material", ["bmat"])
+                    .with_picture(material_picture())
+                    .gives_asset::<StandardMaterial>("")
+                    .on_open(|world, path| show_material_file(world, path)),
             )
             .register(
                 Self::AUDIO,

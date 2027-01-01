@@ -87,7 +87,7 @@ use bevy::{
     diagnostic::FrameTimeDiagnosticsPlugin,
     editor::{
         extension::{Build, EditorExtensionAppExt},
-        EditorPlugin, EditorViewportPlugin, ProjectFilesPlugin,
+        EditorPlugin, EditorViewportPlugin, MaterialsPlugin, ProjectFilesPlugin,
     },
     feathers::{dark_theme::create_dark_theme, theme::UiTheme},
     inspector::overlay::InspectorOverlayPlugin,
@@ -270,6 +270,7 @@ fn editor(
         ProjectTrustPlugin,
         ProjectTypesPlugin,
         SceneFilePlugin,
+        MaterialsPlugin,
         PlayPlugin,
         ExtensionsPlugin,
         files,

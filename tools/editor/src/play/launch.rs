@@ -4,7 +4,7 @@ use alloc::sync::Arc;
 use bevy::{
     asset::AssetPath,
     editor::{
-        scene_document::{included_scenes, spawn_scene_text},
+        scene_document::{included_scenes, spawn_scene_text, AssetDocument},
         write_handle_drag, EditorDocuments,
     },
     platform::collections::HashSet,
@@ -101,6 +101,7 @@ impl Launch {
         let is_edited = |scene| edited.iter().any(|edited| edited.scene == scene);
         for scene in world.resource::<EditorDocuments>().iter() {
             if !is_edited(scene)
+                && world.get::<AssetDocument>(scene).is_none()
                 && let Some(file) = world.get::<SceneFile>(scene)
             {
                 played.add(world, scene, &file.path, file.content());
@@ -125,7 +126,9 @@ impl Launch {
                     continue;
                 }
             };
-            played.add(world, edited.scene, &path, text.as_bytes());
+            if world.get::<AssetDocument>(edited.scene).is_none() {
+                played.add(world, edited.scene, &path, text.as_bytes());
+            }
             let file = folder.scenes().join(path);
             fs::create_dir_all(file.parent().unwrap_or(Path::new(""))).map_err(failed)?;
             fs::write(file, text).map_err(failed)?;

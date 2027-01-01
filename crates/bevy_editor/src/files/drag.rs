@@ -49,7 +49,7 @@ const LABEL_Z: i32 = 1000;
 
 /// A file that is dragged out of the panel.
 #[derive(Resource)]
-pub(super) struct FileDrag {
+pub(crate) struct FileDrag {
     path: String,
     pointer: PointerId,
     inputs: MessageCursor<PointerInput>,

@@ -5,11 +5,13 @@ use bevy::{
         activate_document, cancel_with, document_saved, is_document_unsaved, is_unattended,
         open_editor_dialog,
         scene_document::{
-            mark_scene_saved, open_scene, scene_bsn, scene_root, scene_text, spawn_scene_text,
-            OpenSceneError, SceneDocument, SceneHistory, SceneNode, SceneProblems,
+            mark_scene_saved, open_asset, open_scene, scene_bsn, scene_root, scene_text,
+            spawn_scene_text, AssetDocument, OpenSceneError, PreviewScene, SceneDocument,
+            SceneHistory, SceneNode, SceneProblems,
         },
         write_handle_drag, DocumentSave, EditorDocument, EditorDocuments, EditorMenuEntry,
-        EditorMenus, EditorPlugin, EditorScenePlugin, FileTypes, RecoveryAppExt, StartScene,
+        EditorMenus, EditorPlugin, EditorScenePlugin, FileTypes, MaterialFiles, RecoveryAppExt,
+        StartScene,
     },
     inspector::{icons, overlay::InspectorPanels},
     operations::{
@@ -41,6 +43,9 @@ mod session;
 const NO_SCENE: &str = "No scene is open";
 const NEW_SCENE: &str = "#Scene\nTransform\nVisibility::Inherited\n";
 const NEW_NAME: &str = "Untitled";
+const MATERIAL_EXTENSION: &str = ".bmat";
+/// The component that a material is edited in.
+const MATERIAL_COMPONENT: &str = "MeshMaterial3d";
 
 /// Adds the operations, keys, menu entries and dialogs for scene files. The open ones are remembered
 /// for each project and opened again at the start.
@@ -53,6 +58,12 @@ impl Plugin for SceneFilePlugin {
             .init_resource::<DiskCheckInterval>()
             .init_resource::<ProjectScenes>()
             .insert_resource(StartScene(new_scene))
+            .insert_resource(MaterialFiles {
+                open: |world, path| open_material(world, path).map_err(|error| error.to_string()),
+                create: |world, path, text| {
+                    create_material(world, path, text).map_err(|error| error.to_string())
+                },
+            })
             .add_document_recovery(recovery::KIND, recovery::SCENES)
             .register_operation::<NewScene>()
             .register_operation::<OpenScene>()
@@ -293,6 +304,11 @@ pub fn active_scene(world: &World) -> Option<Entity> {
     world.get::<SceneDocument>(active).map(|_| active)
 }
 
+/// Whether the file at `path` is a material and not a scene.
+fn is_material(path: &str) -> bool {
+    path.ends_with(MATERIAL_EXTENSION)
+}
+
 fn scene_tab(name: impl Into<String>) -> EditorDocument {
     let is_unsaved = |world: &World, scene: Entity| {
         world
@@ -338,8 +354,13 @@ fn show_problem(world: &mut World, path: &str, problem: Option<Problem>) {
 }
 
 fn not_a_scene(path: &str, error: OpenSceneError) -> Problem {
+    let kind = if is_material(path) {
+        "material"
+    } else {
+        "scene"
+    };
     Problem {
-        message: format!("{path} is not a scene"),
+        message: format!("{path} is not a {kind}"),
         place: Some(Place {
             file: path.to_owned(),
             line: error.location.line,
@@ -365,31 +386,91 @@ fn scene_of_file(world: &mut World, file: &Path) -> Option<Entity> {
 
 /// Opens the file at `path` in a tab and selects it.
 fn open_file(world: &mut World, path: &str) -> Result<Entity, Problem> {
-    let (path, file) = asset_file(world, path)?;
-    let open = scene_of_file(world, &file);
-    let scene = match open {
-        Some(scene) => scene,
-        None => {
-            let stamp = Stamp::of(&file);
-            let text = fs::read_to_string(&file).map_err(|error| {
-                Problem::new(format!("{path} cannot be read"), error.to_string())
-            })?;
-            let scene = open_scene(world, &text).map_err(|error| not_a_scene(&path, error))?;
-            let document = scene_tab(file_name(&path)).with_location(path.clone());
-            let file = SceneFile {
-                path: path.clone(),
-                content: text.into_bytes(),
-                stamp,
-                change: None,
-            };
-            world.entity_mut(scene).insert((file, document));
-            restore_marks(world, scene, &path);
-            scene
-        }
-    };
+    let (scene, is_new) = open_document(world, path, |world, text, name| {
+        let scene = open_scene(world, text)?;
+        world.entity_mut(scene).insert(scene_tab(name));
+        Ok(scene)
+    })?;
+    let path = world.get::<SceneFile>(scene).unwrap().path.clone();
+    if is_new {
+        restore_marks(world, scene, &path);
+    }
     activate_document(world, scene);
     add_recent(world, &path);
     Ok(scene)
+}
+
+/// Opens the material file at `path` without a tab, if it is not open yet.
+fn open_material(world: &mut World, path: &str) -> Result<Entity, Problem> {
+    let opened = open_document(world, path, |world, text, name| {
+        let material = open_asset(world, text, MATERIAL_COMPONENT)?;
+        let document = scene_tab(name).without_tab();
+        world.entity_mut(material).insert((document, PreviewScene));
+        Ok(material)
+    });
+    match opened {
+        Ok((material, _)) => Ok(material),
+        Err(problem) => {
+            show_problem(world, path, Some(problem.clone()));
+            Err(problem)
+        }
+    }
+}
+
+/// Returns the document of the file at `path`, and whether `open` made it from the text and the name of the
+/// file.
+fn open_document(
+    world: &mut World,
+    path: &str,
+    open: impl FnOnce(&mut World, &str, &str) -> Result<Entity, OpenSceneError>,
+) -> Result<(Entity, bool), Problem> {
+    let (path, file) = asset_file(world, path)?;
+    if let Some(known) = scene_of_file(world, &file) {
+        return Ok((known, false));
+    }
+    let stamp = Stamp::of(&file);
+    let text = fs::read_to_string(&file)
+        .map_err(|error| Problem::new(format!("{path} cannot be read"), error.to_string()))?;
+    let root = open(world, &text, file_name(&path)).map_err(|error| not_a_scene(&path, error))?;
+    world
+        .get_mut::<EditorDocument>(root)
+        .unwrap()
+        .location
+        .clone_from(&path);
+    world.entity_mut(root).insert(SceneFile {
+        path,
+        content: text.into_bytes(),
+        stamp,
+        change: None,
+    });
+    Ok((root, true))
+}
+
+/// Writes `text` to a new material file at `path`, or at a free path like it, and returns where it is.
+fn create_material(world: &mut World, path: &str, text: &str) -> Result<String, Problem> {
+    let name = path.trim();
+    let name = name.strip_suffix(MATERIAL_EXTENSION).unwrap_or(name);
+    let mut number = 1;
+    loop {
+        let path = match number {
+            1 => format!("{name}{MATERIAL_EXTENSION}"),
+            _ => format!("{name}_{number}{MATERIAL_EXTENSION}"),
+        };
+        let (path, file) = asset_file(world, &path)?;
+        if file.symlink_metadata().is_ok() {
+            number += 1;
+            continue;
+        }
+        let failed = |details: String| Problem::new(format!("{path} cannot be made"), details);
+        check_links(world, &file).map_err(failed)?;
+        open_asset(&mut World::new(), text, MATERIAL_COMPONENT)
+            .map_err(|error| not_a_scene(&path, error))?;
+        if let Some(folder) = file.parent() {
+            fs::create_dir_all(folder).map_err(|error| failed(error.to_string()))?;
+        }
+        replace_file(&file, text).map_err(|error| failed(error.to_string()))?;
+        return Ok(path);
+    }
 }
 
 /// Saves `scene` to its file, or asks for one. If another program has changed the file, it asks before
@@ -418,10 +499,13 @@ fn save_scene(world: &mut World, scene: Entity) -> DocumentSave {
         .and_then(|file| file.change.as_ref());
     if change.is_some_and(DiskChange::has_content) {
         if is_unattended(world) {
-            let reason = format!(
-                "Another program has changed {path}. Replace it with `{}` and `replace`",
-                SaveSceneAs::ID
-            );
+            let reason = match is_material(&path) {
+                true => format!("Another program has changed {path}"),
+                false => format!(
+                    "Another program has changed {path}. Replace it with `{}` and `replace`",
+                    SaveSceneAs::ID
+                ),
+            };
             cancel_with(world, reason);
             return DocumentSave::Failed;
         }
@@ -446,8 +530,11 @@ fn checked_text(world: &World, scene: Entity) -> Result<String, String> {
         .ok_or_else(|| NO_SCENE.to_owned())?
         .map_err(|error| error.to_string())?;
     let mut check = World::new();
-    let read = spawn_scene_text(&mut check, &text)
-        .map_err(|error| format!("It could not be opened again: {error}"))?;
+    let read = match world.get::<AssetDocument>(scene) {
+        Some(asset) => open_asset(&mut check, &text, asset.component.clone()),
+        None => spawn_scene_text(&mut check, &text),
+    };
+    let read = read.map_err(|error| format!("It could not be opened again: {error}"))?;
     if scene_bsn(&check, read) != scene_bsn(world, scene) {
         return Err("It would not be the same scene when it is opened again".to_owned());
     }

@@ -15,7 +15,7 @@ mod tests;
 use alloc::sync::Arc;
 use bevy::{
     ecs::message::MessageCursor,
-    editor::EditorPlugin,
+    editor::{show_panel, EditorPlugin},
     inspector::overlay::InspectorPanels,
     operations::{
         keys::{KeyBinding, KeyChord, OperationKeymapAppExt},
@@ -31,7 +31,6 @@ use std::{fs, io, mem, path::PathBuf, time::Duration};
 use crate::{
     project::Project,
     scene::{active_scene, SceneFile, SceneFileProblems},
-    shell::show_panel,
     trust::{is_trusted, ProjectTrust, NOT_TRUSTED},
     types::{
         program_command, Built, GameProblem, Problem, ProgramAnswer, ProjectTypes, Worker,
