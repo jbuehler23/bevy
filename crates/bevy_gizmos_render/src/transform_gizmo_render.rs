@@ -20,7 +20,10 @@ use bevy_ecs::{
     entity::Entity,
     query::With,
     resource::Resource,
-    schedule::IntoScheduleConfigs,
+    schedule::{
+        common_conditions::{not, resource_exists},
+        IntoScheduleConfigs,
+    },
     system::{Commands, Query, Res, ResMut, Single},
 };
 use bevy_gizmos::transform_gizmo::{
@@ -61,25 +64,37 @@ pub struct TransformGizmoRenderPlugin;
 impl Plugin for TransformGizmoRenderPlugin {
     fn build(&self, app: &mut App) {
         embedded_asset!(app, "transform_gizmo.wesl");
-    }
 
-    fn finish(&self, app: &mut App) {
-        if !app.world().contains_resource::<TransformGizmoSettings>() {
-            return;
-        }
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
             return;
         };
         render_app
             .init_gpu_resource::<TransformGizmoUniforms>()
-            .add_systems(RenderStartup, init_transform_gizmo_pipeline)
-            .add_systems(ExtractSchedule, extract_transform_gizmo)
+            .add_systems(RenderStartup, clear_transform_gizmo_pipeline)
+            .add_systems(
+                ExtractSchedule,
+                (
+                    init_transform_gizmo_pipeline
+                        .run_if(not(resource_exists::<TransformGizmoPipeline>)),
+                    extract_transform_gizmo,
+                ),
+            )
             .add_systems(
                 Render,
                 prepare_transform_gizmo.in_set(RenderSystems::PrepareResources),
             )
-            .add_systems(Core3d, transform_gizmo_pass.in_set(Core3dSystems::Overlay))
-            .add_systems(Core2d, transform_gizmo_pass.in_set(Core2dSystems::Overlay));
+            .add_systems(
+                Core3d,
+                transform_gizmo_pass
+                    .in_set(Core3dSystems::Overlay)
+                    .run_if(resource_exists::<TransformGizmoPipeline>),
+            )
+            .add_systems(
+                Core2d,
+                transform_gizmo_pass
+                    .in_set(Core2dSystems::Overlay)
+                    .run_if(resource_exists::<TransformGizmoPipeline>),
+            );
     }
 }
 
@@ -205,12 +220,22 @@ impl HandleGeometry {
     }
 }
 
+/// The pipeline belongs to the last render device when this runs again.
+fn clear_transform_gizmo_pipeline(mut commands: Commands) {
+    commands.remove_resource::<TransformGizmoPipeline>();
+}
+
+/// Waits for the gizmo, so that apps without it have no pipeline for it.
 fn init_transform_gizmo_pipeline(
     mut commands: Commands,
+    settings: Extract<Option<Res<TransformGizmoSettings>>>,
     render_device: Res<RenderDevice>,
     pipeline_cache: Res<PipelineCache>,
     asset_server: Res<AssetServer>,
 ) {
+    if settings.is_none() {
+        return;
+    }
     let mut geometry = HandleGeometry::default();
     let ranges = [
         TransformGizmoMode::Translate,
