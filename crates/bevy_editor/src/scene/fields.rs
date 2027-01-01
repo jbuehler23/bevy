@@ -352,6 +352,11 @@ pub(crate) fn write(
         let old = value_of(&part).and_then(|value| field_at(value, path));
         let old = old.ok_or_else(|| format!("there is no field `{path}`"))?;
         let held = old.try_downcast_ref::<AssetValue>();
+        if let (Some(held), Some(kind)) = (held, kind)
+            && held.value_type_path() == kind
+        {
+            return Ok(true);
+        }
         let new = match (kind, file) {
             (Some(kind), _) => {
                 let field = held.map_or_else(

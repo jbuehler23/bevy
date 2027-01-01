@@ -20,7 +20,7 @@ use super::{
 use crate::{
     files::{FileTypes, SetAsset},
     scene::components::AddComponent,
-    viewport::tests::all_selected,
+    viewport::tests::{all_selected, select_all},
     EditorMenuEntry, ScenePaneMenus,
 };
 
@@ -51,6 +51,7 @@ pub(super) fn shapes_app() -> (App, Entity) {
             .init_resource::<FileTypes>()
             .register_operation::<SetAsset>()
             .register_type::<Mesh3d>()
+            .register_type::<bevy_camera::primitives::Sphere>()
             .register_type::<MeshMaterial3d<StandardMaterial>>()
             .register_type_conversion(|color: Color| Ok(StandardMaterial::from(color)));
     })
@@ -234,6 +235,37 @@ fn the_kind_of_a_shape_is_changed() {
         written.contains("Mesh3d(asset_value(Plane3d))"),
         "{written}"
     );
+}
+
+#[test]
+fn a_shape_keeps_its_size_when_its_own_kind_is_chosen() {
+    let (mut app, room) = shapes_app();
+    app.world_mut().run_operation::<ClearSelection>().ok();
+    let cuboid = add(&mut app, "Cuboid");
+    let value = json!({ "asset_value": { "Cuboid": { "half_size": { "y": 2 } } } });
+    set(&mut app, cuboid, "Mesh3d", value).unwrap();
+    app.world_mut().run_operation::<ClearSelection>().ok();
+    let sphere = add(&mut app, "Sphere");
+    let before = text(&app, room);
+    let steps = |app: &App| {
+        let history = app.world().get::<SceneHistory>(room).unwrap();
+        history.undo_label().map(ToString::to_string)
+    };
+    let step = steps(&app);
+
+    let choice = || SetAsset::args("Mesh3d", "0").with("value", String::from("Cuboid"));
+    let same = choice().with("entity", cuboid);
+    assert_eq!(run::<SetAsset>(&mut app, same), OperationOutcome::Finished);
+    assert_eq!(text(&app, room), before);
+    assert_eq!(steps(&app), step);
+
+    select_all(&mut app, &[cuboid, sphere]);
+    let both = choice().with("entity", sphere).with(WITH_SELECTION, true);
+    assert_eq!(run::<SetAsset>(&mut app, both), OperationOutcome::Finished);
+    let after = before.replace("Sphere { radius: 0.5 }", "Cuboid");
+    assert_eq!(text(&app, room), after);
+    undo(&mut app);
+    assert_eq!(text(&app, room), before);
 }
 
 #[test]
