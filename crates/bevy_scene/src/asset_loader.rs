@@ -259,6 +259,17 @@ mod tests {
         }
     }
 
+    #[derive(Component, Reflect, Default, Clone, PartialEq, Debug)]
+    #[reflect(Component, Default)]
+    struct Holder<T: Reflect + TypePath + Default + Clone + PartialEq> {
+        value: T,
+        other: Option<Wrap<T>>,
+    }
+
+    #[derive(Reflect, Default, Clone, PartialEq, Debug)]
+    #[reflect(Default)]
+    struct Wrap<T: Default>(T);
+
     mod other {
         use bevy_ecs::prelude::*;
         use bevy_reflect::prelude::*;
@@ -305,6 +316,8 @@ mod tests {
         .register_type::<NoDefault>()
         .register_type::<Frame>()
         .register_type::<Poster>()
+        .register_type::<Holder<f32>>()
+        .register_type::<Holder<Spot>>()
         .register_type::<LikedBy>()
         .register_type::<Children>()
         .register_type::<Name>();
@@ -345,6 +358,17 @@ mod tests {
             LoadState::Failed(error) => error.to_string(),
             state => panic!("{state:?}"),
         }
+    }
+
+    #[test]
+    fn components_can_have_generic_arguments() {
+        let (app, entity) = spawn_text(
+            "Holder<f32> { value: 1.0, other: Wrap<f32>(2.0) } Holder::<Spot> { value: Spot { x: 3.0 } }",
+        );
+        let entity = app.world().entity(entity);
+        let number = entity.get::<Holder<f32>>().unwrap();
+        assert_eq!((number.value, &number.other), (1.0, &Some(Wrap(2.0))));
+        assert_eq!(entity.get::<Holder<Spot>>().unwrap().value.x, 3.0);
     }
 
     #[test]

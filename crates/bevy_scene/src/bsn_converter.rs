@@ -16,8 +16,8 @@ use bevy_ecs::{
 use bevy_platform::collections::HashSet;
 use bevy_reflect::{
     convert::ReflectConvert, enums::VariantInfo, list::DynamicList, std_traits::ReflectDefault,
-    NamedField, Reflect, ReflectFromPtr, ReflectFromReflect, TypeData, TypeInfo, TypePathTable,
-    TypeRegistration, TypeRegistry, UnnamedField,
+    NamedField, Reflect, ReflectFromPtr, ReflectFromReflect, TypeData, TypeInfo, TypeRegistration,
+    TypeRegistry, UnnamedField,
 };
 use core::{
     any::TypeId,
@@ -27,7 +27,8 @@ use thiserror::Error;
 
 /// Converts parsed BSN to a [`DynamicScene`], with the types of a [`TypeRegistry`].
 ///
-/// A type can be written as its full type path, or as its short type path if only one registered type has it.
+/// A type can be written as its full type path, or as its short type path if only one registered type has it. The same goes
+/// for the generic arguments of a type.
 ///
 /// A component can be used if it is registered with [`ReflectComponent`] and [`ReflectDefault`]. Without [`ReflectDefault`]
 /// every field must be written. A type that has a separate [`Template`](bevy_ecs::template::Template) can be registered with
@@ -393,28 +394,43 @@ impl<'a> BsnConverter<'a> {
         {
             return Ok(registration);
         }
-        let ambiguous = self.type_registry.is_ambiguous(path);
-        let name = path.rsplit("::").next();
-        let mut candidates = self
+        let parsed = path.parse::<Path>().ok();
+        let last = parsed.as_ref().and_then(|path| path.segments.last());
+        let has_generics = last.is_some_and(|last| !last.generics.is_empty());
+        let mut named = self
             .type_registry
             .iter()
-            .map(|registration| registration.type_info().type_path_table())
-            .filter(|table| {
-                if ambiguous {
-                    table.short_path() == path
-                } else {
-                    table.ident() == name
-                }
+            .filter(|registration| {
+                let table = registration.type_info().type_path_table();
+                last.is_some_and(|last| table.ident() == Some(&last.ident.0))
             })
-            .map(TypePathTable::path)
             .collect::<Vec<_>>();
-        candidates.sort_unstable();
+        named.sort_unstable_by_key(|registration| registration.type_info().type_path());
+        let matching = named.iter().copied().filter(|registration| {
+            let table = registration.type_info().type_path_table();
+            if !has_generics {
+                return table.short_path() == path;
+            }
+            let full = table.path().parse::<Path>();
+            full.is_ok_and(|full| parsed.as_ref().is_some_and(|path| path.is_path_of(&full)))
+        });
+        let matching = matching.collect::<Vec<_>>();
+        let type_paths = |registrations: Vec<&TypeRegistration>| {
+            let infos = registrations.iter().map(|it| it.type_info());
+            infos.map(TypeInfo::type_path).collect()
+        };
         let path = path.to_string();
-        Err(if ambiguous {
-            DynamicSceneErrorKind::AmbiguousType { path, candidates }
-        } else {
-            DynamicSceneErrorKind::UnknownType { path, candidates }
-        })
+        match matching.as_slice() {
+            [registration] => Ok(registration),
+            [] => Err(DynamicSceneErrorKind::UnknownType {
+                path,
+                candidates: type_paths(named),
+            }),
+            _ => Err(DynamicSceneErrorKind::AmbiguousType {
+                path,
+                candidates: type_paths(matching),
+            }),
+        }
     }
 
     fn relationship_target(&self, path: &Path) -> Result<ReflectRelationshipTarget> {
@@ -486,9 +502,9 @@ impl<'a> BsnConverter<'a> {
             Ok(registration) => return Ok((registration, None)),
             Err(error) => error,
         };
-        if let Some((enum_path, variant)) = path.rsplit_once("::") {
-            match self.find_type(enum_path) {
-                Ok(registration) => return Ok((registration, Some(variant.to_string()))),
+        if let Some((enum_path, variant)) = bsn_type.path.split_variant() {
+            match self.find_type(&enum_path.to_type_path()) {
+                Ok(registration) => return Ok((registration, Some(variant.0.clone()))),
                 Err(error @ DynamicSceneErrorKind::AmbiguousType { .. }) => {
                     return Err(error.into())
                 }
@@ -738,14 +754,14 @@ impl<'a> BsnConverter<'a> {
         if let TypeInfo::Enum(info) = type_info
             && bsn_type.variant.is_none()
         {
-            let variant = match path.rsplit_once("::") {
-                Some((path, variant)) => is_type(path).then_some(variant),
-                None => is_core_enum(type_info).then_some(path.as_str()),
+            let variant = match bsn_type.path.split_variant() {
+                Some((path, variant)) => is_type(&path.to_type_path()).then(|| variant.0.clone()),
+                None => is_core_enum(type_info).then(|| path.clone()),
             };
             if let Some(variant) = variant
-                && (info.contains_variant(variant) || !is_core_enum(type_info))
+                && (info.contains_variant(&variant) || !is_core_enum(type_info))
             {
-                return self.convert_fields(&bsn_type.fields, Some(variant), type_info);
+                return self.convert_fields(&bsn_type.fields, Some(&variant), type_info);
             }
         }
         let has_fields = matches!(
@@ -919,6 +935,65 @@ mod tests {
         #[default]
         First,
         Second,
+    }
+
+    #[derive(Component, Reflect)]
+    #[reflect(Component)]
+    struct Holder<T: bevy_reflect::TypePath + Send + Sync + Default> {
+        value: T,
+    }
+
+    #[derive(Reflect, Default)]
+    enum Maybe<T: Default> {
+        #[default]
+        Nothing,
+        Just(T),
+    }
+
+    mod other {
+        #[derive(bevy_reflect::Reflect, Default)]
+        pub struct Known;
+    }
+
+    #[test]
+    fn finds_types_with_generic_arguments() {
+        let mut type_registry = TypeRegistry::default();
+        type_registry.register::<Holder<f32>>();
+        type_registry.register::<Holder<Maybe<Known>>>();
+        type_registry.register::<Holder<other::Known>>();
+        let mut assets = NoAssets;
+        let converter = BsnConverter::new(&type_registry, &mut assets);
+        let find = |path: &str| {
+            let patch = BsnType::path(path.parse::<Path>().unwrap());
+            let found = converter.find_type_and_variant(&patch);
+            found.map(|(registration, variant)| (registration.type_id(), variant))
+        };
+        let own = concat!(module_path!(), "::");
+        let nested = TypeId::of::<Holder<Maybe<Known>>>();
+        for path in [
+            "Holder<Maybe<Known>>".to_string(),
+            format!("{own}Holder<Maybe<Known>>"),
+            format!("Holder<Maybe<{own}Known>>"),
+            format!("{own}Holder::<{own}Maybe::<{own}Known>>"),
+        ] {
+            assert_eq!(find(&path).unwrap(), (nested, None), "{path}");
+        }
+        assert_eq!(
+            find("Maybe<Known>::Just").unwrap(),
+            (TypeId::of::<Maybe<Known>>(), Some("Just".to_string()))
+        );
+        assert_eq!(
+            find("Holder<Known>").unwrap(),
+            (TypeId::of::<Holder<other::Known>>(), None)
+        );
+        let error = find("Holder").unwrap_err().to_string();
+        assert!(
+            error.starts_with(
+                "The type `Holder` is not registered. Registered types with that name: `"
+            ),
+            "{error}"
+        );
+        assert!(error.contains("Holder<f32>`"), "{error}");
     }
 
     #[test]
