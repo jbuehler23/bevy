@@ -4,8 +4,8 @@ use bevy::{
     editor::{
         is_document_unsaved,
         scene_document::{
-            edit_scene, mark_scene_saved, scene_root, update_scene_text, SceneDocument, SceneEdit,
-            SceneNode,
+            edit_scene, forget_scene_steps, mark_scene_saved, scene_root, update_scene_text,
+            AssetDocument, SceneDocument, SceneEdit, SceneNode,
         },
         EditorDocument, EditorDocuments,
     },
@@ -138,6 +138,12 @@ fn settle_change(world: &mut World, scene: Entity) {
     if !is_document_unsaved(world, scene) {
         if !is_broken {
             reload_scene(world, scene);
+            let is_read = world
+                .get::<SceneFile>(scene)
+                .is_some_and(|file| file.change.is_none());
+            if is_read && world.get::<AssetDocument>(scene).is_some() {
+                forget_scene_steps(world, scene);
+            }
         }
         return;
     }

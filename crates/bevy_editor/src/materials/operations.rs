@@ -11,8 +11,11 @@ use bevy_ecs::prelude::*;
 use bevy_inspector::{details_panel::FieldValue, open_palette_with, PaletteChoices};
 use bevy_log::warn;
 use bevy_operations::{palette::PaletteEntry, prelude::*};
-use bevy_pbr::{MeshMaterial3d, ReplacedMaterial, ReplacedMaterials, StandardMaterial};
-use bevy_reflect::TypePath;
+use bevy_pbr::{
+    is_mirrored_mesh, mirrored_material, MeshMaterial3d, ReplacedMaterial, ReplacedMaterials,
+    StandardMaterial,
+};
+use bevy_reflect::{PartialReflect, TypePath};
 use bevy_scene_document::{
     add_scene_component, edit_component, preview_of, remove_scene_component, SceneComponent,
     SceneEdit,
@@ -22,7 +25,7 @@ use super::{
     panel::{is_material_file, keep_file, slots_of, users_of, Edited, MaterialPanel},
     rows::{fields_at, write_fields},
     slots::is_image,
-    textures::{images_of_set, name_of_set, texture_set},
+    textures::{images_of_set, name_of_set, settle_images, texture_set},
     value::{held_materials, material_text, MATERIALS},
     MaterialFiles, MaterialsPlugin,
 };
@@ -202,7 +205,11 @@ fn set_textures(world: &mut World, place: &Edited, path: &str) -> Result<Vec<Str
         return Err(format!("The material has no texture that {path} fits"));
     }
     let label = format!("Set Textures of {}", label_of(world, place.entity));
+    let is_image = |value: &FieldValue| matches!(value, FieldValue::Asset { .. });
+    let fields = set.fields.iter().filter(|(_, value)| is_image(value));
+    let images = fields.map(|(path, _)| path.clone()).collect::<Vec<_>>();
     write_fields(world, place, SceneEdit::new(label), set.fields)?;
+    settle_images(world, &fields_at(world, place), &images);
     for image in &set.left_out {
         warn!("{image} was left out, since the material has no texture for it");
     }
@@ -632,7 +639,15 @@ fn save_as_file(
     let shown = shown.ok_or("The material is not loaded")?;
     let held = held_materials(world, shown).into_iter().next();
     let held = held.ok_or("The entity has no material")?;
-    let text = material_text(world, &held)?;
+    let material = held.get(world).ok_or("The material is not loaded")?;
+    let assets = world.resource::<AssetServer>();
+    let is_mirrored = slot.is_some() && is_mirrored_mesh(world.entity(shown), assets);
+    let mirrored = material.try_downcast_ref::<StandardMaterial>();
+    let mirrored = mirrored.filter(|_| is_mirrored).map(mirrored_material);
+    let material = mirrored
+        .as_ref()
+        .map_or(material, |it| it as &dyn PartialReflect);
+    let text = material_text(world, material)?;
     let path = match path {
         Some(path) => path.to_owned(),
         None => {

@@ -1,10 +1,12 @@
 use alloc::{format, string::String, vec::Vec};
 
-use bevy_asset::{ReflectAsset, ReflectHandle, UntypedHandle};
+use bevy_asset::{AssetId, Handle, ReflectAsset, ReflectHandle, UntypedHandle};
 use bevy_ecs::{
+    component::ComponentId,
     prelude::*,
     reflect::{AppTypeRegistry, ReflectComponent},
 };
+use bevy_image::Image;
 use bevy_reflect::{
     prelude::ReflectDefault, PartialReflect, ReflectMut, ReflectRef, TypeInfo, TypeRegistration,
     TypeRegistry,
@@ -27,6 +29,16 @@ impl HeldMaterial {
         Some(material.as_partial_reflect())
     }
 
+    /// Whether the material at `handle` has the same values.
+    pub(super) fn is_same(&self, world: &World, handle: &UntypedHandle) -> bool {
+        let other = self.asset.get(world, handle.id());
+        let other = other.map(PartialReflect::as_partial_reflect);
+        let value = self.get(world);
+        value.is_some_and(|value| {
+            other.is_some_and(|other| value.reflect_partial_eq(other) != Some(false))
+        })
+    }
+
     /// Copies `material` over the one at `handle`.
     pub(super) fn copy_to(&self, world: &mut World, handle: &UntypedHandle) -> bool {
         let Some(material) = self.get(world) else {
@@ -39,6 +51,18 @@ impl HeldMaterial {
         };
         self.asset.insert(world, handle, &*material).is_ok()
     }
+}
+
+/// The components that hold a material.
+pub(super) fn material_components(world: &World) -> Vec<ComponentId> {
+    let Some(registry) = world.get_resource::<AppTypeRegistry>() else {
+        return Vec::new();
+    };
+    let registry = registry.read();
+    let types = registry.iter().filter(|ty| is_material(ty));
+    types
+        .filter_map(|ty| world.components().get_id(ty.type_id()))
+        .collect()
 }
 
 /// The materials of `entity`, by the component that holds them.
@@ -113,9 +137,30 @@ fn is_material(ty: &TypeRegistration) -> bool {
     ty.type_info().type_path_table().module_path() == Some(MATERIALS)
 }
 
-/// The text of a file with the material of `held`. Only the fields that differ from the default are in it.
-pub(super) fn material_text(world: &World, held: &HeldMaterial) -> Result<String, String> {
-    let material = held.get(world).ok_or("The material is not loaded")?;
+/// Whether an image of `changed` is in `value` or in a field of it.
+pub(super) fn has_image(value: &dyn PartialReflect, changed: &[AssetId<Image>]) -> bool {
+    if let Some(image) = value.try_downcast_ref::<Handle<Image>>() {
+        return changed.contains(&image.id());
+    }
+    match value.reflect_ref() {
+        ReflectRef::Struct(fields) => (0..fields.field_len())
+            .filter_map(|index| fields.field_at(index))
+            .any(|field| has_image(field, changed)),
+        ReflectRef::TupleStruct(fields) => {
+            fields.iter_fields().any(|field| has_image(field, changed))
+        }
+        ReflectRef::Enum(fields) => fields
+            .iter_fields()
+            .any(|field| has_image(field.value(), changed)),
+        _ => false,
+    }
+}
+
+/// The text of a file with `material`. Only the fields that differ from the default are in it.
+pub(super) fn material_text(
+    world: &World,
+    material: &dyn PartialReflect,
+) -> Result<String, String> {
     let registry = world.resource::<AppTypeRegistry>().read();
     let info = material.get_represented_type_info();
     let info = info.ok_or("The type of the material is not known")?;

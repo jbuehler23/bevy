@@ -554,11 +554,11 @@ fn edited_part(world: &World, entity: Entity, component: &str, path: &str) -> St
 
 /// The last field in `path` as a title, such as "Base Color".
 pub(crate) fn readable_path(path: &str) -> String {
-    let names = path.split(['.', '[', ']']).filter(|name| {
+    let mut names = path.split(['.', '[', ']']).filter(|name| {
         let first = name.chars().next();
         first.is_some_and(char::is_alphabetic)
     });
-    let words = names.last().unwrap_or("value").split('_');
+    let words = names.next_back().unwrap_or("value").split('_');
     let words = words.map(|word| {
         let mut letters = word.chars();
         let first = letters.next().map(|first| first.to_ascii_uppercase());

@@ -4,7 +4,8 @@ use alloc::{
     string::{String, ToString},
     vec::Vec,
 };
-use std::fs;
+use core::any::type_name;
+use std::{fs, io, path::Path};
 
 use bevy_asset::{
     meta::{AssetAction, AssetMeta, AssetMetaDyn},
@@ -121,6 +122,11 @@ pub(super) enum Role {
 
 /// The name of the set that the image at `path` is part of, and what it is for.
 fn part_of_set(path: &str) -> Option<(String, Role)> {
+    find_role(path).map(|(set, role, _)| (set, role))
+}
+
+/// The same as [`part_of_set`], with the word that says what the image is for.
+fn find_role(path: &str) -> Option<(String, Role, &'static str)> {
     let (stem, ending) = path.rsplit_once('.')?;
     if !is_image(ending) {
         return None;
@@ -138,19 +144,19 @@ fn part_of_set(path: &str) -> Option<(String, Role)> {
     while words.len() > 1 && words.last().is_some_and(is_size) {
         words.pop();
     }
+    let names = ROLES
+        .iter()
+        .flat_map(|(role, names)| names.iter().map(|name| (*role, *name)));
     for count in (1..=words.len().min(3)).rev() {
         let (name, end) = words.split_at(words.len() - count);
         let end = end.concat();
-        let role = ROLES.iter().find(|(_, names)| names.contains(&&*end));
-        if let Some((role, _)) = role {
-            return Some((format!("{}{}", &stem[..folder], name.join("_")), *role));
+        let mut names = names.clone();
+        if let Some((role, word)) = names.find(|(_, name)| *name == end) {
+            return Some((format!("{}{}", &stem[..folder], name.join("_")), role, word));
         }
     }
     let last = words.pop()?;
     let original = stem.rsplit(['_', '-', ' ', '.', '/']).next()?;
-    let names = ROLES
-        .iter()
-        .flat_map(|(role, names)| names.iter().map(|name| (*role, *name)));
     // In a name such as `StoneNormal` the last word starts with a capital letter.
     let (role, name) = names
         .filter(|(_, name)| last.len() > name.len() && last.ends_with(name))
@@ -162,7 +168,11 @@ fn part_of_set(path: &str) -> Option<(String, Role)> {
         })
         .max_by_key(|(_, name)| name.len())?;
     words.push(last[..last.len() - name.len()].to_owned());
-    Some((format!("{}{}", &stem[..folder], words.join("_")), role))
+    Some((
+        format!("{}{}", &stem[..folder], words.join("_")),
+        role,
+        name,
+    ))
 }
 
 fn is_image(ending: &str) -> bool {
@@ -257,12 +267,8 @@ pub(super) fn texture_set(images: &[String], entries: &[FieldEntry]) -> TextureS
             Some(Role::Packed) => {
                 add("perceptual_roughness", number(1.0));
                 add("metallic", number(1.0));
-                let name = part_of_set(image).map(|_| image.to_lowercase());
-                let has_occlusion = name.is_some_and(|name| {
-                    let words = name.rsplit(['_', '-', ' ', '.']).skip(1);
-                    words.take(2).any(|word| {
-                        word.ends_with("orm") || word.ends_with("arm") || word.contains("occlusion")
-                    })
+                let has_occlusion = find_role(image).is_some_and(|(_, _, word)| {
+                    word == "orm" || word == "arm" || word.starts_with("occlusion")
                 });
                 if has_occlusion && !has(Role::Occlusion) {
                     add("occlusion_texture", texture(image));
@@ -285,36 +291,76 @@ pub(super) fn texture_set(images: &[String], entries: &[FieldEntry]) -> TextureS
     set
 }
 
-/// Writes the settings beside the images of a material whose fields are `entries`: those whose pixels are
-/// numbers are read as linear, and the images of a material that is tiled are repeated.
-pub(crate) fn settle_images(world: &mut World, entries: &[FieldEntry]) {
-    let is_repeated = transform_of(entries).is_some_and(|transform| transform.is_set());
-    let images = entries.iter().filter_map(|entry| match &entry.value {
+/// What has to be in the settings beside an image.
+#[derive(Clone, Copy, Debug, Default)]
+struct Wanted {
+    is_srgb: Option<bool>,
+    is_repeated: bool,
+}
+
+/// The images of the material whose fields are `entries`: the field, the path, and whether the pixels are numbers.
+fn images_in(entries: &[FieldEntry]) -> impl Iterator<Item = (&str, &str, bool)> {
+    entries.iter().filter_map(|entry| match &entry.value {
         FieldValue::Asset {
             path: Some(path), ..
-        } if is_texture(entry) => Some((path.clone(), entry.annotations.linear_image)),
+        } if is_texture(entry) => Some((&*entry.path, &**path, entry.annotations.linear_image)),
         _ => None,
-    });
-    for (path, is_linear) in images.collect::<Vec<_>>() {
-        match settle_image(world, &path, is_linear, is_repeated) {
-            Ok(true) => {
-                if let Some(assets) = world.get_resource::<AssetServer>() {
-                    assets.reload(path);
-                }
-            }
-            Ok(false) => {}
-            Err(error) => warn!("The settings of {path} cannot be written: {error}"),
+    })
+}
+
+/// Writes the settings beside the images that were just set for the fields at `assigned`. Those whose pixels are
+/// numbers are read as linear, and the images of a material that is tiled are repeated. The fields of the
+/// material are `entries`.
+pub(crate) fn settle_images(world: &World, entries: &[FieldEntry], assigned: &[String]) {
+    let is_repeated = transform_of(entries, None).is_some_and(|transform| transform.is_set());
+    let mut settled = Vec::new();
+    for (field, path, is_linear) in images_in(entries) {
+        if !assigned.iter().any(|assigned| assigned == field) || settled.contains(&path) {
+            continue;
+        }
+        settled.push(path);
+        let is_mixed =
+            images_in(entries).any(|(_, other, linear)| other == path && linear != is_linear);
+        if is_mixed {
+            warn!("{path} is used for a color and for numbers, so its settings stay as they are");
+        }
+        let wanted = Wanted {
+            is_srgb: (!is_mixed).then_some(!is_linear),
+            is_repeated,
+        };
+        settle(world, path, wanted);
+    }
+}
+
+/// Repeats the images of a material whose fields are `entries`, unless their settings say something else.
+pub(super) fn repeat_images(world: &World, entries: &[FieldEntry]) {
+    let wanted = Wanted {
+        is_repeated: true,
+        ..Wanted::default()
+    };
+    let mut settled = Vec::new();
+    for (_, path, _) in images_in(entries) {
+        if !settled.contains(&path) {
+            settled.push(path);
+            settle(world, path, wanted);
         }
     }
 }
 
+fn settle(world: &World, path: &str, wanted: Wanted) {
+    match settle_image(world, path, wanted) {
+        Ok(true) => {
+            if let Some(assets) = world.get_resource::<AssetServer>() {
+                assets.reload(path.to_owned());
+            }
+        }
+        Ok(false) => {}
+        Err(error) => warn!("The settings of {path} cannot be written: {error}"),
+    }
+}
+
 /// Returns whether the settings were changed.
-fn settle_image(
-    world: &World,
-    path: &str,
-    is_linear: bool,
-    is_repeated: bool,
-) -> Result<bool, String> {
+fn settle_image(world: &World, path: &str, wanted: Wanted) -> Result<bool, String> {
     let ending = path.rsplit('.').next().unwrap_or_default().to_lowercase();
     let is_file = !path.contains('#') && !path.contains("://");
     let Some(files) = world.get_resource::<ProjectFiles>() else {
@@ -323,48 +369,52 @@ fn settle_image(
     if !is_file || !IMAGES.contains(&&*ending) || !files.place(path).is_file() {
         return Ok(false);
     }
+    let image_loader = type_name::<ImageLoader>();
     let file = files.place(&format!("{path}.meta"));
     let mut meta = match fs::read(&file) {
         Ok(bytes) => {
             AssetMeta::<ImageLoader, ()>::deserialize(&bytes).map_err(|error| error.to_string())?
         }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
             AssetMeta::new(AssetAction::Load {
-                loader: core::any::type_name::<ImageLoader>().to_owned(),
+                loader: image_loader.to_owned(),
                 settings: ImageLoaderSettings::default(),
             })
         }
         Err(error) => return Err(error.to_string()),
     };
-    let AssetAction::Load { settings, .. } = &mut meta.asset else {
+    let AssetAction::Load { loader, settings } = &mut meta.asset else {
         return Ok(false);
     };
-    let is_clamped = match &settings.sampler {
-        ImageSampler::Default => true,
-        ImageSampler::Descriptor(sampler) => {
-            let modes = [sampler.address_mode_u, sampler.address_mode_v];
-            modes.contains(&ImageAddressMode::ClampToEdge)
-        }
-    };
-    let has_to_repeat = is_repeated && is_clamped;
-    if settings.is_srgb != is_linear && !has_to_repeat {
+    if loader != image_loader && loader != "ImageLoader" {
         return Ok(false);
     }
-    settings.is_srgb = !is_linear;
+    let is_srgb = wanted.is_srgb.unwrap_or(settings.is_srgb);
+    let has_to_repeat = wanted.is_repeated && matches!(settings.sampler, ImageSampler::Default);
+    if settings.is_srgb == is_srgb && !has_to_repeat {
+        return Ok(false);
+    }
+    settings.is_srgb = is_srgb;
     if has_to_repeat {
-        let mut sampler = match &settings.sampler {
-            ImageSampler::Default => ImageSamplerDescriptor::linear(),
-            ImageSampler::Descriptor(sampler) => sampler.clone(),
-        };
-        for mode in [&mut sampler.address_mode_u, &mut sampler.address_mode_v] {
-            if *mode == ImageAddressMode::ClampToEdge {
-                *mode = ImageAddressMode::Repeat;
-            }
-        }
-        settings.sampler = ImageSampler::Descriptor(sampler);
+        settings.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
+            address_mode_u: ImageAddressMode::Repeat,
+            address_mode_v: ImageAddressMode::Repeat,
+            ..ImageSamplerDescriptor::linear()
+        });
     }
-    fs::write(&file, meta.serialize()).map_err(|error| error.to_string())?;
+    replace_file(&file, &meta.serialize()).map_err(|error| error.to_string())?;
     Ok(true)
+}
+
+/// Writes `content` beside `file` first, so that `file` is never half written. A link stays a link.
+fn replace_file(file: &Path, content: &[u8]) -> io::Result<()> {
+    let file = file.canonicalize().unwrap_or_else(|_| file.to_owned());
+    let mut new = file.clone().into_os_string();
+    new.push(".new");
+    fs::write(&new, content)?;
+    fs::rename(&new, &file).inspect_err(|_| {
+        let _ = fs::remove_file(&new);
+    })
 }
 
 #[cfg(test)]
@@ -389,6 +439,32 @@ mod tests {
         }
         for path in ["stone.png", "charm.png", "stone_normal.txt"] {
             assert_eq!(part_of_set(path), None, "{path}");
+        }
+    }
+
+    #[test]
+    fn only_an_image_that_says_so_has_occlusion() {
+        let asset = |name: &str| {
+            let mut entry = FieldEntry::text("", String::new());
+            entry.path = name.to_owned();
+            entry.value = FieldValue::Asset {
+                asset_type: "bevy_image::image::Image".into(),
+                path: None,
+                value: None,
+            };
+            entry
+        };
+        let entries = [
+            asset("metallic_roughness_texture"),
+            asset("occlusion_texture"),
+        ];
+        for (image, count) in [
+            ("storm_mr.png", 1),
+            ("farm_metallicroughness.png", 1),
+            ("farm_orm.png", 2),
+        ] {
+            let set = texture_set(&[image.to_owned()], &entries);
+            assert_eq!(set.fields.len(), count, "{image}");
         }
     }
 }

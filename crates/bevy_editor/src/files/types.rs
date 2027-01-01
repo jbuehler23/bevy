@@ -366,7 +366,7 @@ impl Default for FileTypes {
                 FileType::new("Material", ["bmat"])
                     .with_picture(material_picture())
                     .gives_asset::<StandardMaterial>("")
-                    .on_open(|world, path| show_material_file(world, path)),
+                    .on_open(show_material_file),
             )
             .register(
                 Self::AUDIO,

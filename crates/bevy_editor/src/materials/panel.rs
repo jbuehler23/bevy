@@ -5,11 +5,11 @@ use alloc::{
     vec::Vec,
 };
 use core::time::Duration;
+use std::time::SystemTime;
 
 use bevy_asset::{AssetPath, AssetServer};
 use bevy_ecs::{
     change_detection::{DetectChanges, Tick},
-    entity::EntityHashMap,
     prelude::*,
 };
 use bevy_feathers::{
@@ -34,11 +34,11 @@ use bevy_inspector::{
     InspectorSelection,
 };
 use bevy_operations::prelude::*;
-use bevy_pbr::{material_slot, model_meshes, ReplacedMaterials};
+use bevy_pbr::{is_mirrored_mesh, material_slot, model_meshes, ReplacedMaterials};
 use bevy_picking::{events::PointerClick, pointer::PointerButton};
 use bevy_platform::{collections::HashMap, time::Instant};
 use bevy_scene::prelude::*;
-use bevy_scene_document::{preview_of, scene_entities, scene_root, AssetDocument, SceneNode};
+use bevy_scene_document::{preview_of, scene_entities, scene_root, SceneNode};
 use bevy_text::{
     EditableText, FontSourceTemplate, FontWeight, LineBreak, Placeholder, TextEditChange, TextFont,
     TextLayout,
@@ -52,22 +52,24 @@ use bevy_ui_widgets::{popover::PopoverSide, Activate, ControlOrientation, Scroll
 use bevy_world_serialization::WorldAssetRoot;
 
 use super::{
+    live::SavedMaterials,
     operations::{NewMaterial, SaveMaterial, SaveMaterialAsFile, SelectMaterialUsers},
     preview::{
         object_of, turn_preview, zoom_preview, MaterialPreview, PreviewNode, PreviewShape,
         Previewed,
     },
     rows::{add, fields_at, small_text, ShownSections},
+    sections::EnteredTransform,
     sections::{sections, Row, RowValue, Section},
     slots,
-    value::{held_materials, MATERIALS},
+    value::{held_materials, material_components, MATERIALS},
     MaterialFiles,
 };
 use crate::{
     files::{name_of, FileDrag, FileDropArea, FileTile, FilesTools},
     is_document_unsaved,
     scene::{active_scene, details_groups, label_of, selected},
-    FileTypes, ProjectFiles,
+    EditorDocument, FileTypes, ProjectFiles,
 };
 
 /// The longest time between two looks at what the panel shows. Models are loaded, and files change.
@@ -144,14 +146,23 @@ pub(super) struct MaterialPanel {
     last_file: Option<String>,
     filter: String,
     open: HashMap<String, bool>,
-    /// The fields of each open file as they were saved.
-    saved: EntityHashMap<HashMap<String, FieldValue>>,
-    /// Why a file could not be opened.
-    problem: Option<(String, String)>,
+    /// Why a file could not be opened, and how it was then.
+    problem: Option<(String, FileStamp, String)>,
+    /// How many entities use a file, and when they were counted.
+    users: Option<(String, Instant, usize)>,
     last_look: Option<(Instant, LookKey)>,
     content: Content,
     body: Option<Entity>,
     sections: ShownSections,
+}
+
+/// When a file was changed last, and its size.
+type FileStamp = Option<(SystemTime, u64)>;
+
+fn stamp_of(world: &World, path: &str) -> FileStamp {
+    let file = world.get_resource::<ProjectFiles>()?.place(path);
+    let data = file.metadata().ok()?;
+    Some((data.modified().ok()?, data.len()))
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -172,6 +183,7 @@ impl MaterialPanel {
     pub(super) fn show_file(&mut self, path: String) {
         self.file = Some(path);
         self.problem = None;
+        self.users = None;
         self.last_look = None;
     }
 
@@ -549,18 +561,12 @@ fn look(world: &mut World, panel: &mut MaterialPanel, body: Entity) {
     let entries = place.as_ref().map(|place| fields_at(world, place));
     let entries = entries.unwrap_or_default();
 
-    let open = |world: &World, root: Entity| world.get::<AssetDocument>(root).is_some();
-    panel.saved.retain(|root, _| open(world, *root));
-    if let Subject::File { place, .. } = &content.subject
-        && !content.is_unsaved
-    {
-        let fields = entries.iter();
-        let fields = fields.map(|entry| (entry.path.clone(), entry.value.clone()));
-        panel.saved.insert(place.entity, fields.collect());
-    }
-    let sections = sections(&entries, &panel.filter);
+    let entered = world.resource::<EnteredTransform>();
+    let entered = place.as_ref().and_then(|place| entered.of(place.entity));
+    let sections = sections(&entries, &panel.filter, entered);
+    let saved = world.resource::<SavedMaterials>();
     let saved = match &content.subject {
-        Subject::File { place, .. } if content.is_unsaved => panel.saved.get(&place.entity),
+        Subject::File { place, .. } if content.is_unsaved => saved.get(place.entity),
         _ => None,
     };
     let changed = sections.iter().map(|section| {
@@ -741,7 +747,8 @@ fn content(world: &mut World, panel: &mut MaterialPanel) -> Content {
 fn show_file_in(world: &mut World, panel: &mut MaterialPanel, content: &mut Content, path: &str) {
     content.title = name_of(path).to_owned();
     let known = panel.problem.as_ref();
-    if let Some((_, problem)) = known.filter(|(failed, _)| failed == path) {
+    let known = known.filter(|(failed, ..)| failed == path);
+    if let Some((.., problem)) = known.filter(|(_, stamp, _)| *stamp == stamp_of(world, path)) {
         content.note.clone_from(problem);
         return;
     }
@@ -750,20 +757,28 @@ fn show_file_in(world: &mut World, panel: &mut MaterialPanel, content: &mut Cont
         return;
     };
     let opened = (files.open)(world, path).and_then(|root| {
-        let groups = details_groups(world, root).into_iter();
-        let mut groups = groups.filter(|group| group.key.0.starts_with(MATERIALS));
-        let group = groups
-            .next()
-            .ok_or("The type of the material is not known")?;
-        Ok(Edited {
-            entity: root,
-            component: group.key.0.to_string(),
-        })
+        let place = material_place(world, root);
+        place.ok_or_else(|| "The type of the material is not known".to_owned())
     });
     match opened {
         Ok(place) => {
             content.is_unsaved = is_document_unsaved(world, place.entity);
-            content.users = Some(users_of(world, path).len());
+            let note = world.get::<EditorDocument>(place.entity);
+            let note = note.map(|document| &*document.note);
+            if let Some(note) = note.filter(|note| !note.is_empty()) {
+                content.note = format!("{}: {note}", content.title);
+            }
+            let known = panel.users.as_ref();
+            let known = known.filter(|(of, when, _)| of == path && when.elapsed() < PAUSE);
+            let users = match known {
+                Some((.., count)) => *count,
+                None => {
+                    let count = users_of(world, path).len();
+                    panel.users = Some((path.to_owned(), Instant::now(), count));
+                    count
+                }
+            };
+            content.users = Some(users);
             content.subject = Subject::File {
                 place,
                 path: path.to_owned(),
@@ -771,9 +786,19 @@ fn show_file_in(world: &mut World, panel: &mut MaterialPanel, content: &mut Cont
         }
         Err(problem) => {
             content.note.clone_from(&problem);
-            panel.problem = Some((path.to_owned(), problem));
+            panel.problem = Some((path.to_owned(), stamp_of(world, path), problem));
         }
     }
+}
+
+/// Where the material in the document of a file is.
+pub(super) fn material_place(world: &World, root: Entity) -> Option<Edited> {
+    let mut groups = details_groups(world, root).into_iter();
+    let group = groups.find(|group| group.key.0.starts_with(MATERIALS))?;
+    Some(Edited {
+        entity: root,
+        component: group.key.0.to_string(),
+    })
 }
 
 /// The entities of the open scene that use the material file at `path`.
@@ -785,10 +810,20 @@ pub(super) fn users_of(world: &World, path: &str) -> Vec<Entity> {
         return Vec::new();
     };
     let wanted = AssetPath::from(path.to_owned());
+    let mut components = material_components(world);
+    components.extend(world.component_id::<ReplacedMaterials>());
     let is_used = |entity: &Entity| {
         let Some(object) = preview_of(world, *entity) else {
             return false;
         };
+        let has_one = world.get_entity(object).is_ok_and(|object| {
+            components
+                .iter()
+                .any(|component| object.contains_id(*component))
+        });
+        if !has_one {
+            return false;
+        }
         let held = held_materials(world, object).into_iter();
         let mut held = held.filter_map(|held| assets.get_path(held.handle.id()));
         let replaced = world.get::<ReplacedMaterials>(object);
@@ -817,7 +852,12 @@ pub(super) fn slots_of(world: &World, entity: Entity) -> Vec<Slot> {
         let Some(name) = material_slot(world.entity(mesh), assets) else {
             continue;
         };
-        if slots.iter().any(|slot| slot.name == name) {
+        let known = slots.iter_mut().find(|slot| slot.name == name);
+        if let Some(known) = known {
+            let is_mirrored = |mesh| is_mirrored_mesh(world.entity(mesh), assets);
+            if is_mirrored(known.mesh) && !is_mirrored(mesh) {
+                known.mesh = mesh;
+            }
             continue;
         }
         let replaced = replaced.into_iter().flat_map(|replaced| &replaced.0);

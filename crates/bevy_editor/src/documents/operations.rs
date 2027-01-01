@@ -108,7 +108,7 @@ impl Operation for SaveDocument {
     const ID: &'static str = "document.save";
     const LABEL: &'static str = "Save";
     const DESCRIPTION: &'static str =
-        "Saves what is open in the selected tab, and the materials that were changed";
+        "Saves what is open in the selected tab, and the files without a tab that were changed";
 
     fn system() -> OperationSystem {
         OperationSystem::new(|_: InRef<OperationArgs>, world: &mut World| {

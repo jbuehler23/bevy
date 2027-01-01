@@ -1,10 +1,15 @@
 use alloc::{
     borrow::ToOwned,
+    boxed::Box,
     string::{String, ToString},
     vec::Vec,
 };
 
+use core::f32::consts::{FRAC_PI_2, PI};
+
+use bevy_ecs::prelude::*;
 use bevy_inspector::details_panel::{FieldEntry, FieldMark, FieldValue};
+use bevy_math::ops;
 use bevy_platform::collections::HashMap;
 use bevy_ui_widgets::NumericValue;
 
@@ -63,6 +68,17 @@ pub(super) struct Row {
     pub(super) is_indented: bool,
 }
 
+/// The tiling as it was entered last, and the material it is for.
+#[derive(Resource, Default)]
+pub(super) struct EnteredTransform(pub(super) Option<(Entity, TextureTransform)>);
+
+impl EnteredTransform {
+    pub(super) fn of(&self, entity: Entity) -> Option<&TextureTransform> {
+        let (known, transform) = self.0.as_ref()?;
+        (*known == entity).then_some(transform)
+    }
+}
+
 /// A field for an image that is next to the value it is combined with.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Texture {
@@ -73,7 +89,7 @@ pub(super) struct Texture {
 pub(super) enum RowValue {
     /// There is only the label, or nothing but a texture.
     Nothing,
-    Field(FieldEntry),
+    Field(Box<FieldEntry>),
     /// Numbers that belong together, such as the axes of a vector.
     Axes(Vec<FieldEntry>),
     Transform(TransformPart, TextureTransform),
@@ -123,10 +139,35 @@ fn number_at(entries: &[FieldEntry], path: &str) -> Option<f32> {
 }
 
 /// How the textures of the material with the fields `entries` are laid on a mesh.
-pub(super) fn transform_of(entries: &[FieldEntry]) -> Option<TextureTransform> {
+/// It is `known` if that leads to the same matrix, since several tilings and angles do.
+pub(super) fn transform_of(
+    entries: &[FieldEntry],
+    known: Option<&TextureTransform>,
+) -> Option<TextureTransform> {
     let mut fields = entries.iter();
     let path = fields.find_map(|entry| entry.path.strip_suffix(COLUMNS[0]))?;
-    TextureTransform::read(path, entries)
+    TextureTransform::read(path, entries, known)
+}
+
+/// The tiling and the angle that lead to a matrix with the columns `x` and `y`. A mirrored matrix gets the
+/// smaller one of its two angles.
+fn split_matrix(x: [f32; 2], y: [f32; 2]) -> ([f32; 2], f32) {
+    let (x, y) = (bevy_math::Vec2::from(x), bevy_math::Vec2::from(y));
+    let (width, height) = (x.length(), y.length());
+    let is_mirrored = x.perp_dot(y) < 0.0;
+    let angle = match width > 0.0 {
+        true => ops::atan2(x.y, x.x),
+        false if height > 0.0 => ops::atan2(-y.x, y.y),
+        false => 0.0,
+    };
+    if !is_mirrored {
+        return ([width, height], angle);
+    }
+    if angle.abs() > FRAC_PI_2 {
+        let angle = angle - PI.copysign(angle);
+        return ([-width, height], angle);
+    }
+    ([width, -height], angle)
 }
 
 impl TextureTransform {
@@ -135,21 +176,25 @@ impl TextureTransform {
         PARTS.iter().any(|(_, part)| !is_default(*part, self))
     }
 
-    fn read(path: &str, entries: &[FieldEntry]) -> Option<Self> {
+    fn read(path: &str, entries: &[FieldEntry], known: Option<&Self>) -> Option<Self> {
         let number = |end: &str| number_at(entries, &alloc::format!("{path}{end}"));
         let [xx, xy, yx, yy] = COLUMNS.map(number);
         let (xx, xy, yx, yy) = (xx?, xy?, yx?, yy?);
-        let matrix = bevy_math::Mat2::from_cols_array(&[xx, xy, yx, yy]);
         let [x, y] = OFFSET.map(number);
-        let transform = bevy_math::Affine2 {
-            matrix2: matrix,
-            translation: bevy_math::Vec2::new(x?, y?),
-        };
-        let (tiling, angle, offset) = transform.to_scale_angle_translation();
+        let (x, y) = (x?, y?);
+        let known = known.filter(|known| {
+            let values = known.numbers().into_iter().zip([xx, xy, yx, yy, x, y]);
+            let is_near = |a: f32, b: f32| (a - b).abs() <= 1e-4 * a.abs().max(1.0);
+            known.path == path && values.into_iter().all(|(a, b)| is_near(a, b))
+        });
+        if let Some(known) = known {
+            return Some(known.clone());
+        }
+        let (tiling, angle) = split_matrix([xx, xy], [yx, yy]);
         Some(Self {
             path: path.to_owned(),
-            tiling: tiling.to_array(),
-            offset: offset.to_array(),
+            tiling,
+            offset: [x, y],
             angle,
         })
     }
@@ -164,21 +209,28 @@ impl TextureTransform {
             entry.value = value;
             Some(entry)
         });
-        Self::read(&self.path, &entries.collect::<Option<Vec<_>>>()?)
+        Self::read(
+            &self.path,
+            &entries.collect::<Option<Vec<_>>>()?,
+            Some(self),
+        )
     }
 
-    /// The fields of the matrix with their values.
-    pub(super) fn fields(&self) -> Vec<(String, FieldValue)> {
+    /// The columns of the matrix and the offset.
+    fn numbers(&self) -> [f32; 6] {
         let transform = bevy_math::Affine2::from_scale_angle_translation(
             self.tiling.into(),
             self.angle,
             self.offset.into(),
         );
-        let values = transform.matrix2.to_cols_array();
-        let values = values.into_iter().chain(transform.translation.to_array());
+        let values = transform.to_cols_array();
+        values.map(|value| if value.abs() < 1e-6 { 0.0 } else { value })
+    }
+
+    /// The fields of the matrix with their values.
+    pub(super) fn fields(&self) -> Vec<(String, FieldValue)> {
         let paths = COLUMNS.into_iter().chain(OFFSET);
-        let fields = paths.zip(values).map(|(end, value)| {
-            let value = if value.abs() < 1e-6 { 0.0 } else { value };
+        let fields = paths.zip(self.numbers()).map(|(end, value)| {
             let value = FieldValue::Number(NumericValue::F32(value));
             (alloc::format!("{}{end}", self.path), value)
         });
@@ -247,9 +299,13 @@ fn label_of(entry: &FieldEntry) -> String {
 }
 
 /// Sorts the fields of a material into sections. Only those that fit `filter` are left.
-pub(super) fn sections(entries: &[FieldEntry], filter: &str) -> Vec<Section> {
+pub(super) fn sections(
+    entries: &[FieldEntry],
+    filter: &str,
+    known: Option<&TextureTransform>,
+) -> Vec<Section> {
     let mut sections = Vec::new();
-    add_entries(entries, None, &mut sections);
+    add_entries(entries, None, known, &mut sections);
     for section in &mut sections {
         pair_textures(&mut section.rows);
         hide_channels(&mut section.rows);
@@ -275,7 +331,12 @@ fn section<'a>(sections: &'a mut Vec<Section>, name: &str) -> &'a mut Vec<Row> {
 }
 
 /// Adds the rows of `entries`, whose fields without a category are in the section `above`.
-fn add_entries(entries: &[FieldEntry], above: Option<&str>, sections: &mut Vec<Section>) {
+fn add_entries(
+    entries: &[FieldEntry],
+    above: Option<&str>,
+    known: Option<&TextureTransform>,
+    sections: &mut Vec<Section>,
+) {
     let Some(depth) = entries.first().map(|entry| entry.depth) else {
         return;
     };
@@ -298,7 +359,7 @@ fn add_entries(entries: &[FieldEntry], above: Option<&str>, sections: &mut Vec<S
             is_indented,
         };
         let is_group = matches!(entry.value, FieldValue::Label(_)) && !fields.is_empty();
-        if let Some(transform) = TextureTransform::read(&entry.path, fields) {
+        if let Some(transform) = TextureTransform::read(&entry.path, fields, known) {
             let rows = section(sections, category.unwrap_or("Tiling"));
             for (label, part) in PARTS {
                 let value = RowValue::Transform(part, transform.clone());
@@ -312,9 +373,9 @@ fn add_entries(entries: &[FieldEntry], above: Option<&str>, sections: &mut Vec<S
                 });
             }
         } else if is_group && fields.iter().any(|it| it.annotations.category.is_some()) {
-            add_entries(fields, None, sections);
+            add_entries(fields, None, known, sections);
         } else if is_group && above.is_none() && category.is_none() {
-            add_entries(fields, Some(&label_of(entry)), sections);
+            add_entries(fields, Some(&label_of(entry)), known, sections);
         } else if is_group
             && (2..=4).contains(&count)
             && let Some(axes) = axes(fields)
@@ -325,7 +386,7 @@ fn add_entries(entries: &[FieldEntry], above: Option<&str>, sections: &mut Vec<S
             let name = category.unwrap_or(OTHER).to_owned();
             let value = match is_group {
                 true => RowValue::Nothing,
-                false => RowValue::Field(entry.clone()),
+                false => RowValue::Field(Box::new(entry.clone())),
             };
             section(sections, &name).push(row(label_of(entry), value));
             if let FieldValue::Variant { variants, selected } = &entry.value
@@ -336,13 +397,13 @@ fn add_entries(entries: &[FieldEntry], above: Option<&str>, sections: &mut Vec<S
                     "Some" => label_of(entry),
                     variant => variant.to_owned(),
                 };
-                let mut row = row(label, RowValue::Field(field.clone()));
+                let mut row = row(label, RowValue::Field(Box::new(field.clone())));
                 row.paths = [field.path.clone()].into();
                 row.mark = field.mark;
                 row.is_indented = true;
                 section(sections, &name).push(row);
             } else {
-                add_entries(fields, Some(&name), sections);
+                add_entries(fields, Some(&name), known, sections);
             }
         }
     }
@@ -394,7 +455,7 @@ fn pair_textures(rows: &mut Vec<Row>) {
         let found = partner(&|name| name == stem)
             .or_else(|| partner(&|name| name.starts_with(&stem)))
             .or_else(|| partner(&|name| name == first));
-        let texture = Some(Texture { field });
+        let texture = Some(Texture { field: *field });
         match found {
             Some(partner) => {
                 rows[partner].texture = texture;

@@ -539,7 +539,7 @@ impl Operation for SetAsset {
                 Ok(Some(entity))
             });
             if outcome == OperationOutcome::Finished {
-                settle_images_of(world, &edited, key);
+                settle_images_of(world, &edited, key, &field);
             }
             outcome
         })
@@ -554,8 +554,8 @@ impl Operation for SetAsset {
     }
 }
 
-/// Writes the settings of the images that the material `key` of `entities` uses.
-fn settle_images_of(world: &mut World, entities: &[Entity], key: &str) {
+/// Writes the settings of the image that was set for `field` of the material `key` of `entities`.
+fn settle_images_of(world: &World, entities: &[Entity], key: &str, field: &str) {
     let Ok(component) = component_of_key(world, key) else {
         return;
     };
@@ -566,7 +566,7 @@ fn settle_images_of(world: &mut World, entities: &[Entity], key: &str) {
     for entity in entities {
         let groups = details_groups(world, *entity).into_iter();
         for group in groups.filter(|group| *group.key.0 == *type_path) {
-            settle_images(world, &group.fields);
+            settle_images(world, &group.fields, &[field.to_owned()]);
         }
     }
 }

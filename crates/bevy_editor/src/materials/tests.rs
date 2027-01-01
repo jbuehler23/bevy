@@ -21,10 +21,11 @@ use bevy_scene_document::{open_asset, preview_of, scene_text, PreviewScene, Scen
 use bevy_ui_widgets::NumericValue;
 
 use super::{
+    live::SavedMaterials,
     operations::*,
     panel::{material_panel, users_of, Edited, MaterialPanel, Subject},
     rows::{change_transform, fields_at, reset},
-    sections::{field_name, sections, transform_of, Row, TransformPart},
+    sections::{field_name, sections, transform_of, EnteredTransform, Row, TransformPart},
     value::held_materials,
     MaterialFiles, MaterialsPlugin,
 };
@@ -167,7 +168,7 @@ fn place(app: &App, entity: Entity) -> Edited {
 }
 
 fn find_row(app: &App, place: &Edited, label: &str) -> Row {
-    let sections = sections(&fields_at(app.world(), place), "");
+    let sections = sections(&fields_at(app.world(), place), "", None);
     let mut rows = sections.into_iter().flat_map(|section| section.rows);
     let row = rows.find(|row| row.label == label);
     row.unwrap_or_else(|| panic!("there is no row {label}"))
@@ -188,7 +189,7 @@ fn settings_are_grouped_with_their_textures() {
     let (app, stone) = stone_app(&folder);
     let place = place(&app, stone);
     let entries = fields_at(app.world(), &place);
-    let shown = sections(&entries, "");
+    let shown = sections(&entries, "", None);
     let names = shown.iter().map(|section| &*section.name);
     let names = names.take(6).collect::<Vec<_>>();
     assert_eq!(
@@ -215,13 +216,13 @@ fn settings_are_grouped_with_their_textures() {
     assert!(!shown.iter().any(|section| section.name == "Values"));
     let roughness = find_row(&app, &place, "Roughness");
     assert!(roughness.is_set());
-    let filtered = sections(&entries, "rough");
+    let filtered = sections(&entries, "rough", None);
     let names = filtered.iter().map(|section| &*section.name);
     assert_eq!(
         names.collect::<Vec<_>>(),
         ["Metallic and Roughness", "Clearcoat"]
     );
-    assert!(sections(&entries, "nothing is called this").is_empty());
+    assert!(sections(&entries, "nothing is called this", None).is_empty());
 }
 
 #[test]
@@ -239,7 +240,7 @@ fn tiling_is_written_as_a_matrix_and_can_be_reset() {
             transform.set(part, axis, value);
         });
     }
-    let transform = transform_of(&fields_at(app.world(), &place)).unwrap();
+    let transform = transform_of(&fields_at(app.world(), &place), None).unwrap();
     assert!((transform.tiling[0] - 4.0).abs() < 1e-4, "{transform:?}");
     assert!((transform.tiling[1] - 2.0).abs() < 1e-4, "{transform:?}");
     assert!((transform.part(TransformPart::Angle)[0] - 90.0).abs() < 1e-3);
@@ -320,6 +321,132 @@ fn a_set_of_images_fills_the_textures() {
         .contains("Repeat"));
     let normal = settings("rock/wall_normal.png.meta").unwrap();
     assert!(normal.contains("Repeat") && normal.contains("is_srgb: false"));
+}
+
+#[test]
+fn settings_that_an_image_has_are_kept() {
+    let folder = TestFolder::new(&[]);
+    let settings = |is_srgb: bool, sampler: &str| {
+        format!(
+            "(meta_format_version: \"1.0\", asset: Load(loader: \"bevy_image::image_loader::ImageLoader\", \
+            settings: (format: FromExtension, texture_format: None, is_srgb: {is_srgb}, sampler: {sampler}, \
+            asset_usage: (\"MAIN_WORLD | RENDER_WORLD\"), array_layout: None)))"
+        )
+    };
+    let own = [
+        ("color.png", settings(false, "Default")),
+        (
+            "other.png",
+            "(meta_format_version: \"1.0\", asset: Ignore)".to_string(),
+        ),
+    ];
+    for (image, text) in &own {
+        folder.write(image, "");
+        folder.write(&format!("{image}.meta"), text);
+    }
+    folder.write("mask.png", "");
+    let (mut app, stone) = stone_app(&folder);
+    let place = place(&app, stone);
+    let image = |path: &str| FieldValue::Asset {
+        asset_type: "bevy_image::image::Image".into(),
+        path: Some(path.into()),
+        value: None,
+    };
+    for (field, path) in [
+        ("base_color_texture", "color.png"),
+        ("emissive_texture", "mask.png"),
+        ("metallic_roughness_texture", "mask.png"),
+        ("depth_map", "other.png"),
+    ] {
+        edit(&mut app, stone, &format!("0.0.{field}"), image(path));
+    }
+    let fields = fields_at(app.world(), &place);
+    let roughness = fields.iter().map(|field| field.path.clone());
+    let roughness = roughness.filter(|path| path.ends_with("metallic_roughness_texture"));
+    let roughness = roughness.collect::<Vec<_>>();
+    super::settle_images(app.world(), &fields, &roughness);
+    assert!(!folder.0.join("mask.png.meta").exists());
+
+    change_transform(
+        app.world_mut(),
+        &place,
+        TransformPart::Tiling,
+        |transform| {
+            transform.set(TransformPart::Tiling, 0, 4.0);
+        },
+    );
+    let read = |image: &str| fs::read_to_string(folder.0.join(format!("{image}.meta"))).unwrap();
+    assert!(read("color.png").contains("is_srgb: false"));
+    assert!(read("color.png").contains("Repeat"));
+    assert!(read("mask.png").contains("is_srgb: true"));
+    assert_eq!(read("other.png"), own[1].1);
+
+    let clamped = read("color.png").replace("Repeat", "ClampToEdge");
+    folder.write("color.png.meta", &clamped);
+    super::textures::repeat_images(app.world(), &fields_at(app.world(), &place));
+    assert_eq!(read("color.png"), clamped);
+}
+
+#[test]
+fn tiling_stays_as_it_was_entered() {
+    let folder = TestFolder::new(&[]);
+    let (mut app, stone) = stone_app(&folder);
+    let place = place(&app, stone);
+    let shown = |app: &App| {
+        let known = app.world().resource::<EnteredTransform>().of(stone);
+        let entries = fields_at(app.world(), &place);
+        let transform = transform_of(&entries, known).unwrap();
+        let angle = transform.part(TransformPart::Angle)[0];
+        (transform.tiling, angle)
+    };
+    for (part, axis, value) in [
+        (TransformPart::Angle, 0, 30.0),
+        (TransformPart::Tiling, 1, -1.0),
+        (TransformPart::Tiling, 1, 0.0),
+        (TransformPart::Tiling, 0, 0.0),
+        (TransformPart::Tiling, 1, -2.0),
+        (TransformPart::Tiling, 0, -3.0),
+    ] {
+        change_transform(app.world_mut(), &place, part, |transform| {
+            transform.set(part, axis, value);
+        });
+    }
+    let (tiling, angle) = shown(&app);
+    assert_eq!(tiling, [-3.0, -2.0]);
+    assert!((angle - 30.0).abs() < 1e-3);
+
+    change_transform(app.world_mut(), &place, TransformPart::Angle, |it| {
+        it.angle = 0.0;
+    });
+    change_transform(app.world_mut(), &place, TransformPart::Tiling, |it| {
+        it.tiling = [1.0, -1.0];
+    });
+    app.world_mut().resource_mut::<EnteredTransform>().0 = None;
+    assert_eq!(shown(&app), ([1.0, -1.0], 0.0));
+}
+
+#[test]
+fn a_file_that_is_loaded_again_does_not_hide_unsaved_changes() {
+    let folder = TestFolder::new(&[]);
+    let (mut app, stone) = stone_app(&folder);
+    edit(&mut app, stone, "0.0.perceptual_roughness", number(0.25));
+    let assets = app.world().resource::<bevy_asset::AssetServer>().clone();
+    let file = assets.get_handle::<StandardMaterial>("stone.bmat").unwrap();
+    let roughness = |app: &App| {
+        let materials = app.world().resource::<Assets<StandardMaterial>>();
+        materials.get(&file).unwrap().perceptual_roughness
+    };
+    wait_until(&mut app, |app| roughness(app) == 0.25);
+    let mut materials = app.world_mut().resource_mut::<Assets<StandardMaterial>>();
+    materials
+        .insert(&file, StandardMaterial::default())
+        .unwrap();
+    app.update();
+    assert_eq!(roughness(&app), 0.25);
+
+    let saved = app.world().resource::<SavedMaterials>().get(stone).unwrap();
+    let saved = saved.get("0.0.perceptual_roughness");
+    assert_eq!(saved, Some(&number(0.9)));
 }
 
 #[test]

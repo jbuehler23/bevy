@@ -75,6 +75,8 @@ impl Plugin for MaterialsPlugin {
         .init_resource::<panel::OpenSections>()
         .init_resource::<MaterialPreview>()
         .init_resource::<preview::Previewed>()
+        .init_resource::<sections::EnteredTransform>()
+        .init_resource::<live::SavedMaterials>()
         .register_operation::<NewMaterial>()
         .register_operation::<NewMaterialFromTextures>()
         .register_operation::<SaveMaterial>()
@@ -98,6 +100,7 @@ impl Plugin for MaterialsPlugin {
         )
         .add_observer(panel::add_new_button)
         .add_observer(panel::show_clicked_file)
+        .add_observer(live::remember_opened)
         .add_observer(rows::end_drag)
         .add_observer(rows::end_typing)
         .add_observer(rows::end_typing_on_enter)
@@ -108,7 +111,7 @@ impl Plugin for MaterialsPlugin {
         .add_systems(PostUpdate, preview::draw_preview.after(UiSystems::Layout));
         app.add_systems(
             PostUpdate,
-            live::show_open_materials.before(bevy_asset::AssetEventSystems),
+            (live::remember_saved, live::show_open_materials).before(bevy_asset::AssetEventSystems),
         );
     }
 }

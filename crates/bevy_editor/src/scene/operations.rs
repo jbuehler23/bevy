@@ -544,7 +544,7 @@ impl Operation for RedoSceneEdit {
     }
 
     fn unavailable_reason() -> Option<ReasonSystem> {
-        Some(cannot_travel("There is nothing to redo"))
+        Some(cannot_travel(NO_REDO))
     }
 }
 
@@ -609,6 +609,8 @@ fn next_redo(world: &World) -> Option<(Entity, &str)> {
     Some((root, history.redo_label()?))
 }
 
+const NO_REDO: &str = "There is nothing to redo";
+
 type NextStep = fn(&World) -> Option<(Entity, &str)>;
 
 fn can_travel(next: NextStep) -> AvailabilitySystem {
@@ -621,7 +623,14 @@ fn cannot_travel(no_step: &'static str) -> ReasonSystem {
     ReasonSystem::new(move |_: InRef<OperationArgs>, world: &World| {
         let reason = match open_histories(world).is_empty() {
             true => NO_OPEN_SCENE,
-            false => drag_problem(world).unwrap_or(no_step),
+            false => drag_problem(world).unwrap_or_else(|| {
+                let mut histories = open_histories(world).into_iter();
+                let has_later = histories.any(|(_, history)| history.next_step().is_some());
+                match has_later && next_redo(world).is_none() && no_step == NO_REDO {
+                    true => "A file was changed after this was undone. Undo that change first",
+                    false => no_step,
+                }
+            }),
         };
         Some(reason.to_string())
     })

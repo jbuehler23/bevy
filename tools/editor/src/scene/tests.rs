@@ -1221,6 +1221,8 @@ fn a_material_changed_on_disk_is_read_again() {
     update(&mut app);
     assert_eq!(current_text(&app, stone), changed);
     assert!(!is_unsaved(&app, stone));
+    let history = app.world().get::<SceneHistory>(stone).unwrap();
+    assert_eq!(history.undo_label(), None);
 }
 
 #[test]

@@ -48,8 +48,10 @@ use bevy_ui_widgets::{
 
 use super::{
     panel::{Edited, MaterialPanel, OpenSections},
-    sections::{Row, RowValue, Section, TransformPart},
-    textures::settle_images,
+    sections::{
+        transform_of, EnteredTransform, Row, RowValue, Section, TextureTransform, TransformPart,
+    },
+    textures::repeat_images,
 };
 use crate::{
     files::{fill_symbol, texture_button, FieldOf},
@@ -827,6 +829,10 @@ fn change(source: Entity, is_final: bool, value: FieldValue, commands: &mut Comm
                         change_transform(world, &control.place, part, |transform| {
                             transform.set(part, axis, number);
                         });
+                        if is_final {
+                            let entries = fields_at(world, &control.place);
+                            repeat_images(world, &entries);
+                        }
                     }
                 }
             }
@@ -849,10 +855,11 @@ pub(super) fn change_transform(
     world: &mut World,
     place: &Edited,
     part: TransformPart,
-    change: impl FnOnce(&mut super::sections::TextureTransform),
+    change: impl FnOnce(&mut TextureTransform),
 ) {
     let entries = fields_at(world, place);
-    let Some(old) = super::sections::transform_of(&entries) else {
+    let known = world.resource::<EnteredTransform>().of(place.entity);
+    let Some(old) = transform_of(&entries, known) else {
         return;
     };
     let mut new = old.clone();
@@ -864,6 +871,12 @@ pub(super) fn change_transform(
     let step = SceneEdit::new(label).in_gesture(place.entity, gesture);
     if let Err(error) = write_fields(world, place, step, fields.collect()) {
         warn!("The material was not changed: {error}");
+        return;
+    }
+    let is_new = new.is_set() && !old.is_set();
+    world.resource_mut::<EnteredTransform>().0 = Some((place.entity, new));
+    if is_new {
+        repeat_images(world, &entries);
     }
 }
 
@@ -886,8 +899,6 @@ pub(super) fn write_fields(
         }
         Ok(())
     })?;
-    let entries = fields_at(world, place);
-    settle_images(world, &entries);
     Ok(())
 }
 
