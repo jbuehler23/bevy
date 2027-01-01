@@ -28,8 +28,9 @@ pub enum UnresolvedEntries {
     /// The scene fails to load.
     #[default]
     Fail,
-    /// The entry is left out of the scene, with a warning, or only its fields that the type does not have. This is for tools that load the scenes of an app without its types.
-    /// All entries are kept in [`ScenePatch::bsn`].
+    /// The entry is left out of the scene, with a warning. If only some of its fields are not part of the type, those are
+    /// left out instead. This is for tools that load the scenes of an app without its types. All entries are kept in
+    /// [`ScenePatch::bsn`].
     LeaveOut,
 }
 
