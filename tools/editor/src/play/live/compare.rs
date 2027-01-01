@@ -3,9 +3,10 @@
 use bevy::{
     ecs::{entity::Entity, reflect::AppTypeRegistry, world::World},
     editor::scene_document::{
-        edit_scene, field_sources, included_component, replace_described_field, scene_parts,
-        set_scene_field, unwritable_field_reason, EditSceneError, FieldSource, SceneComponent,
-        SceneEdit, SceneNode, ScenePart, SceneProblems,
+        component_with_path, edit_scene, field_sources, included_component,
+        replace_described_field, scene_parts, set_scene_field, unwritable_field_reason,
+        EditSceneError, FieldSource, SceneComponent, SceneEdit, SceneNode, ScenePart,
+        SceneProblems, SceneTypes,
     },
     inspector::remote::{
         change_remote_component, read_remote_value, RemoteComponent, RemoteType, RemoteValues,
@@ -23,11 +24,13 @@ use serde_json::Value;
 
 use super::{
     origin::PlayedEntity,
+    same::is_same,
     sent::{doubt, has_unknown, is_numbers, parts_of, Doubt, SentType},
 };
 
 const TEXT_LENGTH: usize = 60;
 const NOT_SENT: &str = "The game does not send it";
+const NOT_DESCRIBED: &str = "The project does not describe it";
 const NOT_FINITE: &str = "It is not a finite number in the game";
 const UNCLEAR: &str = "The game sends no value, which can mean more than one thing";
 const HIDDEN: &str = "The game does not send all of its fields";
@@ -171,7 +174,7 @@ pub fn compare(
 ) -> Result<Compared, String> {
     let registry = world.resource::<AppTypeRegistry>().read();
     let mut parts = scene_parts(world, entity);
-    let key = key_of(&registry, &component.type_path);
+    let key = key_of(world, &registry, &component.type_path);
     let is_same = |id| key == SceneComponent::Own(id);
     let has_own = parts.iter().any(|part| match part {
         ScenePart::Component(part) => is_same(part.component),
@@ -223,9 +226,8 @@ pub fn compare(
     Ok(comparison.compared)
 }
 
-fn key_of(registry: &TypeRegistry, type_path: &str) -> SceneComponent {
-    let own = registry.get_with_type_path(type_path);
-    own.map(|own| SceneComponent::Own(own.type_id()))
+fn key_of(world: &World, registry: &TypeRegistry, type_path: &str) -> SceneComponent {
+    component_with_path(registry, world.get_resource::<SceneTypes>(), type_path)
         .unwrap_or_else(|| SceneComponent::Described(type_path.to_owned()))
 }
 
@@ -275,12 +277,17 @@ impl Comparison<'_> {
                         _ => self.leave_out(path, NOT_SENT),
                     }
                 }
-                for name in ty.iter().flat_map(TypeSchema::skipped_fields) {
+                let skipped = ty.iter().flat_map(TypeSchema::skipped_fields);
+                let skipped = skipped.map(|name| (name, NOT_SENT));
+                let names = fields.into_iter().flat_map(|fields| fields.keys());
+                let unknown = names.filter(|name| game.field(name).is_none());
+                let unknown = unknown.map(|name| (name, NOT_DESCRIBED));
+                for (name, reason) in skipped.chain(unknown) {
                     let path = match path.is_empty() {
                         true => name.clone(),
                         false => format!("{path}.{name}"),
                     };
-                    self.leave_out(path, NOT_SENT);
+                    self.leave_out(path, reason);
                 }
             }
             (ReflectRef::TupleStruct(scene), ReflectRef::TupleStruct(game), json)
@@ -394,8 +401,7 @@ impl Comparison<'_> {
     }
 
     fn is_same(&self, a: &dyn PartialReflect, b: &dyn PartialReflect) -> bool {
-        a.reflect_partial_eq(b) == Some(true)
-            || value_to_json(a, self.registry) == value_to_json(b, self.registry)
+        is_same(a, b, self.registry)
     }
 
     /// Why a value of the game cannot be the text of a field.
@@ -515,7 +521,8 @@ pub fn write_to_scene(
     type_path: &str,
     compared: &Compared,
 ) -> Result<(), String> {
-    let component = key_of(&world.resource::<AppTypeRegistry>().read(), type_path);
+    let registry = world.resource::<AppTypeRegistry>();
+    let component = key_of(world, &registry.read(), type_path);
     let label = world.get::<SceneNode>(entity).map(SceneNode::label);
     let name = ShortName(type_path);
     let label = format!("Write {name} of {}", label.unwrap_or_default());

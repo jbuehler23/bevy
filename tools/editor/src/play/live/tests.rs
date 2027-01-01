@@ -3,9 +3,9 @@ use bevy::{
     ecs::reflect::AppTypeRegistry,
     editor::{
         scene_document::{
-            edit_scene, move_scene_entity, remove_scene_entity, replace_described_field,
-            scene_entities, scene_place, scene_text, undo_scene_edit, SceneEdit, SceneHistory,
-            ScenePlace,
+            edit_scene, move_scene_entity, preview_of, remove_scene_entity,
+            replace_described_field, scene_entities, scene_place, scene_text, undo_scene_edit,
+            SceneEdit, SceneHistory, ScenePlace,
         },
         CloseDocument,
     },
@@ -50,6 +50,7 @@ use crate::{
     types::PROBLEMS_PANEL,
 };
 
+mod builds;
 mod changes;
 mod values;
 
