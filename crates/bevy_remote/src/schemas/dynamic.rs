@@ -186,6 +186,14 @@ fn rebuild(
     value: &dyn PartialReflect,
     field: &mut dyn FnMut(usize, Option<&str>, &dyn PartialReflect) -> Box<dyn PartialReflect>,
 ) -> Box<dyn PartialReflect> {
+    if let Some(asset) = value.try_downcast_ref::<AssetValue>() {
+        let value = field(0, None, asset.value());
+        return Box::new(AssetValue::new(
+            asset.field_type(),
+            asset.value_type_path(),
+            value,
+        ));
+    }
     match value.reflect_ref() {
         ReflectRef::Struct(value) => {
             let mut new = DynamicStruct::default();
@@ -741,6 +749,19 @@ mod tests {
             .field("color")
             .unwrap()
             .represents::<Color>());
+    }
+
+    #[test]
+    fn a_part_of_an_asset_value_is_replaced() {
+        let asset = AssetValue::new(None, Bound::type_path(), Box::new(Bound(1.0)));
+        let new = replace_dynamic(
+            &asset,
+            &[Access::TupleIndex(0), Access::TupleIndex(0)],
+            &2.0f32,
+        );
+        let new = new.try_downcast_ref::<AssetValue>().unwrap();
+        assert_eq!(new.value_type_path(), Bound::type_path());
+        assert_eq!(new.value().reflect_partial_eq(&Bound(2.0)), Some(true));
     }
 
     #[test]
