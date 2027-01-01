@@ -22,10 +22,10 @@ use std::{
 use base64::{prelude::BASE64_STANDARD, Engine};
 use bevy_app::{App, AppExit, Update};
 use bevy_asset::{io::Reader, AssetApp, AssetLoader, AssetPlugin, LoadContext, RenderAssetUsages};
-use bevy_camera::{visibility::RenderLayers, RenderTarget};
+use bevy_camera::{visibility::RenderLayers, Camera, RenderTarget};
 use bevy_dev_tools::infinite_grid::InfiniteGrid;
 use bevy_ecs::{message::Messages, prelude::*};
-use bevy_gizmos::transform_gizmo::TransformGizmoAxis;
+use bevy_gizmos::transform_gizmo::{ShowTransformGizmo, TransformGizmoAxis};
 use bevy_image::Image;
 use bevy_input::keyboard::{Key, KeyCode};
 use bevy_input_focus::InputFocus;
@@ -917,6 +917,9 @@ fn a_picture_shows_only_the_parts_of_the_editor_that_it_asks_for() {
             let layers = pictures.iter(world).next().cloned();
             let mut marked = world.query_filtered::<(), With<ShowMarkers>>();
             let has_markers = marked.iter(world).next().is_some();
+            let mut with_handles =
+                world.query_filtered::<Has<ShowTransformGizmo>, (With<Picture>, With<Camera>)>();
+            let has_handles = with_handles.iter(world).any(|has_handles| has_handles);
             let mut grids = world.query::<(&InfiniteGrid, &RenderLayers)>();
             let grids = grids.iter(world).map(|(_, layers)| layers.clone());
             let grids = grids.collect::<Vec<_>>();
@@ -931,13 +934,14 @@ fn a_picture_shows_only_the_parts_of_the_editor_that_it_asks_for() {
             let has_outlines =
                 layers.intersects(&RenderLayers::layer(crate::viewport::OUTLINE_LAYER));
             let grids = grids.iter().filter(|grid| grid.intersects(&layers));
-            return (grids.count(), has_outlines, has_markers);
+            return (grids.count(), has_outlines, has_markers, has_handles);
         }
     };
-    assert_eq!(shown(json!({})), (0, false, false));
-    assert_eq!(shown(json!({ "grid": true })), (1, false, false));
-    assert_eq!(shown(json!({ "outlines": true })), (0, true, false));
-    assert_eq!(shown(json!({ "markers": true })), (0, false, true));
+    assert_eq!(shown(json!({})), (0, false, false, false));
+    assert_eq!(shown(json!({ "grid": true })), (1, false, false, false));
+    assert_eq!(shown(json!({ "outlines": true })), (0, true, false, false));
+    assert_eq!(shown(json!({ "markers": true })), (0, false, true, false));
+    assert_eq!(shown(json!({ "handles": true })), (0, false, false, true));
 }
 
 #[test]

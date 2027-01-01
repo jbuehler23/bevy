@@ -12,6 +12,7 @@ use bevy_camera::{
 };
 use bevy_ecs::prelude::*;
 use bevy_feathers::display::SvgIcon;
+use bevy_gizmos::transform_gizmo::ShowTransformGizmo;
 use bevy_image::Image;
 use bevy_inspector::entity_tree::InspectorUi;
 use bevy_light::{DirectionalLight, PointLight};
@@ -441,6 +442,8 @@ fn a_picture_is_drawn_apart_from_the_scene_and_kept() {
         .iter(world)
         .filter(|(.., seen)| seen.intersects(&layers));
     assert_eq!(seeing.count(), 1);
+    let mut with_handles = world.query_filtered::<(), With<ShowTransformGizmo>>();
+    assert_eq!(with_handles.iter(world).count(), 0);
     let mut lights = world.query::<(&DirectionalLight, &RenderLayers)>();
     let of_picture = lights
         .iter(world)
