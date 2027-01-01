@@ -84,18 +84,8 @@ impl Plugin for TransformGizmoRenderPlugin {
                     .chain()
                     .in_set(RenderSystems::PrepareResources),
             )
-            .add_systems(
-                Core3d,
-                transform_gizmo_pass
-                    .in_set(Core3dSystems::Overlay)
-                    .run_if(resource_exists::<TransformGizmoPipeline>),
-            )
-            .add_systems(
-                Core2d,
-                transform_gizmo_pass
-                    .in_set(Core2dSystems::Overlay)
-                    .run_if(resource_exists::<TransformGizmoPipeline>),
-            );
+            .add_systems(Core3d, transform_gizmo_pass.in_set(Core3dSystems::Overlay))
+            .add_systems(Core2d, transform_gizmo_pass.in_set(Core2dSystems::Overlay));
     }
 }
 
@@ -120,11 +110,13 @@ struct TransformGizmoUniform {
     colors: [Vec4; 4],
 }
 
+/// The transforms and colors of the handles in each view.
 #[derive(Resource, Default)]
-struct TransformGizmoUniforms(DynamicUniformBuffer<TransformGizmoUniform>);
+pub struct TransformGizmoUniforms(DynamicUniformBuffer<TransformGizmoUniform>);
 
+/// The pipelines and the geometry of the handles.
 #[derive(Resource)]
-struct TransformGizmoPipeline {
+pub struct TransformGizmoPipeline {
     layout: BindGroupLayoutDescriptor,
     pipeline: CachedRenderPipelineId,
     vertices: Buffer,
@@ -166,8 +158,9 @@ impl SpecializedRenderPipeline for TransformGizmoPipeline {
     }
 }
 
+/// What [`transform_gizmo_pass`] needs to draw the handles in a view.
 #[derive(Component)]
-struct ViewTransformGizmo {
+pub struct ViewTransformGizmo {
     mode: TransformGizmoMode,
     uniform_offset: u32,
     color: CachedTexture,
@@ -513,15 +506,22 @@ fn prepare_transform_gizmo(
     uniforms.0.write_buffer(&render_device, &render_queue);
 }
 
-fn transform_gizmo_pass(
+/// Draws the handles over the main texture of a view.
+///
+/// It is in [`Core3d`] and [`Core2d`]. Add it to the schedule of a camera that has its own, after
+/// tonemapping and before the UI.
+pub fn transform_gizmo_pass(
     view: ViewQuery<(&ExtractedCamera, &ViewTarget, &ViewTransformGizmo)>,
-    gizmo_pipeline: Res<TransformGizmoPipeline>,
+    gizmo_pipeline: Option<Res<TransformGizmoPipeline>>,
     uniforms: Res<TransformGizmoUniforms>,
     blit_pipeline: Res<BlitPipeline>,
     pipeline_cache: Res<PipelineCache>,
     mut ctx: RenderContext,
 ) {
     let (camera, target, gizmo) = view.into_inner();
+    let Some(gizmo_pipeline) = gizmo_pipeline else {
+        return;
+    };
     let (Some(pipeline), Some(blend), Some(uniforms)) = (
         pipeline_cache.get_render_pipeline(gizmo_pipeline.pipeline),
         pipeline_cache.get_render_pipeline(gizmo.blend),
