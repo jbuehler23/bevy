@@ -4,7 +4,7 @@ use bevy_material::OpaqueRendererMethod;
 use bevy_math::{Affine2, Affine3, Mat2, Mat3, Vec2, Vec3, Vec4};
 use bevy_mesh::{MeshVertexBufferLayoutRef, UvChannel};
 use bevy_reflect::{
-    annotations::{Category, LinearImage, ValueRange},
+    annotations::{Category, DisplayName, LinearImage, ValueRange},
     std_traits::ReflectDefault,
     Reflect,
 };
@@ -142,7 +142,7 @@ pub struct StandardMaterial {
     /// calculations used.
     // Technically for 32-bit floats, 0.045 could be used.
     // See <https://google.github.io/filament/Filament.md.html#materialsystem/parameterization>
-    #[reflect(@Category("Metallic and Roughness"), @ValueRange(0.0..=1.0))]
+    #[reflect(@DisplayName("Roughness"), @Category("Metallic and Roughness"), @ValueRange(0.0..=1.0))]
     pub perceptual_roughness: f32,
 
     /// How "metallic" the material appears, within `[0.0, 1.0]`.
@@ -368,7 +368,7 @@ pub struct StandardMaterial {
     #[doc(alias = "index_of_refraction")]
     #[doc(alias = "refraction_index")]
     #[doc(alias = "refractive_index")]
-    #[reflect(@Category("Transmission"), @ValueRange(1.0..=3.0))]
+    #[reflect(@DisplayName("Refraction"), @Category("Transmission"), @ValueRange(1.0..=3.0))]
     pub ior: f32,
 
     /// The strength of chromatic dispersion, which causes different wavelengths of light to
@@ -460,14 +460,14 @@ pub struct StandardMaterial {
 
     /// Normal map textures authored for DirectX have their y-component flipped. Set this to flip
     /// it to right-handed conventions.
-    #[reflect(@Category("Normal"))]
+    #[reflect(@DisplayName("Flip Y"), @Category("Normal"))]
     pub flip_normal_map_y: bool,
 
     /// Scales the x and y of the tangent-space normal from
     /// [`StandardMaterial::normal_map_texture`] (glTF `normalTexture.scale`).
     ///
     /// `0.0` disables the bumps, `1.0` (default) is unchanged.
-    #[reflect(@Category("Normal"))]
+    #[reflect(@DisplayName("Normal Map"), @Category("Normal"))]
     pub normal_map_scale: f32,
 
     /// The UV channel to use for the [`StandardMaterial::occlusion_texture`].
@@ -587,7 +587,7 @@ pub struct StandardMaterial {
     /// effect.
     ///
     /// Defaults to 0.5.
-    #[reflect(@Category("Clearcoat"), @ValueRange(0.0..=1.0))]
+    #[reflect(@DisplayName("Clearcoat Roughness"), @Category("Clearcoat"), @ValueRange(0.0..=1.0))]
     pub clearcoat_perceptual_roughness: f32,
 
     /// The UV channel to use for the [`StandardMaterial::clearcoat_roughness_texture`].
