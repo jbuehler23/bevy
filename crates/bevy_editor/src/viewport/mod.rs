@@ -63,7 +63,7 @@ use bevy_ecs::{
     component::Component,
     entity::Entity,
     hierarchy::ChildOf,
-    query::{Has, Or, With, Without},
+    query::{Has, With, Without},
     resource::Resource,
     schedule::{
         common_conditions::{any_with_component, resource_exists},
