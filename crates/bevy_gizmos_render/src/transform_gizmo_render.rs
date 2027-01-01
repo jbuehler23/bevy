@@ -18,7 +18,7 @@ use bevy_core_pipeline::{
 use bevy_ecs::{
     component::Component,
     entity::Entity,
-    query::With,
+    query::{With, Without},
     resource::Resource,
     schedule::{
         common_conditions::{not, resource_exists},
@@ -340,7 +340,7 @@ fn extract_transform_gizmo(
     mut commands: Commands,
     focus: Extract<Option<Single<&GlobalTransform, With<TransformGizmoFocus>>>>,
     marked_cameras: Extract<Query<(Entity, &Camera, &GlobalTransform), With<TransformGizmoCamera>>>,
-    all_cameras: Extract<Query<(Entity, &Camera, &GlobalTransform)>>,
+    all_cameras: Extract<Query<(Entity, &Camera, &GlobalTransform), Without<ShowTransformGizmo>>>,
     showing_cameras: Extract<Query<(Entity, &Camera, &GlobalTransform), With<ShowTransformGizmo>>>,
     render_entities: Extract<Query<RenderEntity>>,
     settings: Extract<Option<Res<TransformGizmoSettings>>>,
@@ -565,7 +565,7 @@ mod tests {
     use bevy_ecs::{system::RunSystemOnce, world::World};
     use bevy_gizmos::transform_gizmo::TransformGizmoPlugin;
     use bevy_input::{mouse::MouseButton, ButtonInput};
-    use bevy_math::{UVec2, Vec2};
+    use bevy_math::UVec2;
     use bevy_render::MainWorld;
     use bevy_transform::TransformPlugin;
     use bevy_window::{PrimaryWindow, Window};
@@ -634,6 +634,31 @@ mod tests {
             let view = self.app.world().get::<RenderEntity>(camera).unwrap().id();
             self.render_world.get(view)
         }
+
+        /// Puts the pointer on the handle for the X axis, where `camera` draws it.
+        fn point_at_x_handle(&mut self, camera: Entity) {
+            let gizmo = self.gizmo(camera).unwrap();
+            let drawn = gizmo.world_from_gizmo * (Vec3::X * (AXIS_START_OFFSET + SHAFT_LENGTH));
+            let world = self.app.world_mut();
+            let camera = world.entity(camera);
+            let position = camera
+                .get::<Camera>()
+                .unwrap()
+                .world_to_viewport(camera.get().unwrap(), drawn)
+                .unwrap();
+            let mut window = Window {
+                resolution: SIZE.into(),
+                ..default()
+            };
+            window.set_cursor_position(Some(position));
+            world.spawn((window, PrimaryWindow));
+            self.update();
+        }
+
+        fn hovered(&self) -> Option<TransformGizmoAxis> {
+            let state = self.app.world().resource::<TransformGizmoState>();
+            state.hovered_axis
+        }
     }
 
     #[test]
@@ -685,6 +710,28 @@ mod tests {
     }
 
     #[test]
+    fn a_camera_that_only_shows_the_handles_does_not_replace_the_only_other_one() {
+        let mut app = TestApp::new();
+        let (camera, other) = (app.spawn_camera(), app.spawn_camera());
+        let world = app.app.world_mut();
+        world
+            .entity_mut(other)
+            .insert((ShowTransformGizmo, Transform::from_xyz(5.0, 0.0, 0.0)));
+        app.update();
+        assert!(app.gizmo(camera).is_some());
+        assert!(app.gizmo(other).is_some());
+        app.point_at_x_handle(camera);
+        assert_eq!(app.hovered(), Some(TransformGizmoAxis::X));
+
+        let world = app.app.world_mut();
+        world.entity_mut(other).insert(TransformGizmoCamera);
+        app.update();
+        assert!(app.gizmo(camera).is_none());
+        assert!(app.gizmo(other).is_some());
+        assert_eq!(app.hovered(), None);
+    }
+
+    #[test]
     fn an_inactive_camera_draws_no_handles() {
         let mut app = TestApp::new();
         let camera = app.spawn_camera();
@@ -719,23 +766,8 @@ mod tests {
 
             let gizmo = app.gizmo(camera).unwrap().clone();
             assert_eq!(gizmo.colors[TransformGizmoAxis::X as usize], COLOR_X);
-            let drawn = gizmo.world_from_gizmo * (Vec3::X * (AXIS_START_OFFSET + SHAFT_LENGTH));
-            let world = app.app.world_mut();
-            let camera_components = world.entity(camera);
-            let position: Vec2 = camera_components
-                .get::<Camera>()
-                .unwrap()
-                .world_to_viewport(camera_components.get().unwrap(), drawn)
-                .unwrap();
-            let mut window = Window {
-                resolution: SIZE.into(),
-                ..default()
-            };
-            window.set_cursor_position(Some(position));
-            world.spawn((window, PrimaryWindow));
-            app.update();
-            let state = app.app.world().resource::<TransformGizmoState>();
-            assert_eq!(state.hovered_axis, Some(TransformGizmoAxis::X));
+            app.point_at_x_handle(camera);
+            assert_eq!(app.hovered(), Some(TransformGizmoAxis::X));
             let gizmo = app.gizmo(camera).unwrap();
             assert_ne!(gizmo.colors[TransformGizmoAxis::X as usize], COLOR_X);
         }

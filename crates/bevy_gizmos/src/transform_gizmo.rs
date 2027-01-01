@@ -26,7 +26,7 @@ use bevy_ecs::{
     component::Component,
     entity::Entity,
     hierarchy::ChildOf,
-    query::With,
+    query::{With, Without},
     reflect::{ReflectComponent, ReflectResource},
     resource::Resource,
     schedule::{IntoScheduleConfigs, SystemSet},
@@ -106,6 +106,8 @@ pub struct TransformGizmoCamera;
 
 /// Marker component for a camera that shows the handles of the gizmo without being the camera they
 /// are dragged in.
+///
+/// Only with [`TransformGizmoCamera`] as well can it be the camera that the gizmo uses.
 #[derive(Component, Debug, Default, Clone, Copy, Reflect)]
 #[reflect(Component, Default)]
 pub struct ShowTransformGizmo;
@@ -344,7 +346,7 @@ impl GizmoPointers<'_, '_> {
 fn transform_gizmo_hover(
     focus: Option<Single<&GlobalTransform, With<TransformGizmoFocus>>>,
     marked_cameras: Query<(&Camera, &GlobalTransform, &RenderTarget), With<TransformGizmoCamera>>,
-    all_cameras: Query<(&Camera, &GlobalTransform, &RenderTarget)>,
+    all_cameras: Query<(&Camera, &GlobalTransform, &RenderTarget), Without<ShowTransformGizmo>>,
     pointers: GizmoPointers,
     settings: Res<TransformGizmoSettings>,
     mut state: ResMut<TransformGizmoState>,
@@ -464,7 +466,7 @@ fn transform_gizmo_hover(
 fn transform_gizmo_drag(
     mut focus_query: Query<(Entity, &GlobalTransform, &mut Transform), With<TransformGizmoFocus>>,
     marked_cameras: Query<(&Camera, &GlobalTransform, &RenderTarget), With<TransformGizmoCamera>>,
-    all_cameras: Query<(&Camera, &GlobalTransform, &RenderTarget)>,
+    all_cameras: Query<(&Camera, &GlobalTransform, &RenderTarget), Without<ShowTransformGizmo>>,
     parents: Query<&ChildOf>,
     globals: Query<&GlobalTransform>,
     pointers: GizmoPointers,
