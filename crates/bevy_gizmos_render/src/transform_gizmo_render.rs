@@ -7,13 +7,11 @@
 use core::ops::Range;
 
 use bevy_app::{App, Plugin};
-use bevy_asset::{embedded_asset, load_embedded_asset, AssetServer};
-use bevy_camera::Camera;
+use bevy_asset::{embedded_asset, load_embedded_asset, AssetServer, Handle};
+use bevy_camera::{Camera, CompositingSpace};
 use bevy_color::{Color, ColorToComponents};
 use bevy_core_pipeline::{
-    blit::{BlitPipeline, BlitPipelineKey},
-    core_3d::CORE_3D_DEPTH_FORMAT,
-    Core2d, Core2dSystems, Core3d, Core3dSystems,
+    blit::BlitPipeline, core_3d::CORE_3D_DEPTH_FORMAT, Core2d, Core2dSystems, Core3d, Core3dSystems,
 };
 use bevy_ecs::{
     component::Component,
@@ -43,9 +41,10 @@ use bevy_render::{
     renderer::{RenderContext, RenderDevice, RenderQueue, ViewQuery},
     sync_world::RenderEntity,
     texture::{CachedTexture, TextureCache},
-    view::{ExtractedView, ViewTarget},
+    view::{ExtractedView, ResolvedCompositingSpace, ViewTarget},
     Extract, ExtractSchedule, GpuResourceAppExt, Render, RenderApp, RenderStartup, RenderSystems,
 };
+use bevy_shader::Shader;
 use bevy_shape::{Cone, Cuboid, Cylinder, Torus};
 use bevy_transform::components::{GlobalTransform, Transform};
 use bevy_utils::default;
@@ -64,12 +63,14 @@ pub struct TransformGizmoRenderPlugin;
 impl Plugin for TransformGizmoRenderPlugin {
     fn build(&self, app: &mut App) {
         embedded_asset!(app, "transform_gizmo.wesl");
+        embedded_asset!(app, "transform_gizmo_blend.wesl");
 
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
             return;
         };
         render_app
             .init_gpu_resource::<TransformGizmoUniforms>()
+            .init_gpu_resource::<SpecializedRenderPipelines<TransformGizmoPipeline>>()
             .add_systems(RenderStartup, clear_transform_gizmo_pipeline)
             .add_systems(ExtractSchedule, extract_transform_gizmo)
             .add_systems(
@@ -130,6 +131,39 @@ struct TransformGizmoPipeline {
     indices: Buffer,
     /// The indices of each [`TransformGizmoMode`].
     ranges: [Range<u32>; 3],
+    blend_layout: BindGroupLayoutDescriptor,
+    blend_vertex: VertexState,
+    blend_shader: Handle<Shader>,
+}
+
+/// The pipeline that blends the handles over a main texture.
+impl SpecializedRenderPipeline for TransformGizmoPipeline {
+    /// The format of the main texture and the compositing space of its view.
+    type Key = (TextureFormat, Option<CompositingSpace>);
+
+    fn specialize(&self, (format, space): Self::Key) -> RenderPipelineDescriptor {
+        let shader_defs = match space {
+            Some(CompositingSpace::Srgb) => vec!["COMPOSITING_SPACE_SRGB".into()],
+            Some(CompositingSpace::Oklab) => vec!["COMPOSITING_SPACE_OKLAB".into()],
+            Some(CompositingSpace::Linear) | None => Vec::new(),
+        };
+        RenderPipelineDescriptor {
+            label: Some("transform_gizmo_blend_pipeline".into()),
+            layout: vec![self.blend_layout.clone()],
+            vertex: self.blend_vertex.clone(),
+            fragment: Some(FragmentState {
+                shader: self.blend_shader.clone(),
+                shader_defs,
+                targets: vec![Some(ColorTargetState {
+                    format,
+                    blend: Some(BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+                    write_mask: ColorWrites::ALL,
+                })],
+                ..default()
+            }),
+            ..default()
+        }
+    }
 }
 
 #[derive(Component)]
@@ -139,7 +173,7 @@ struct ViewTransformGizmo {
     color: CachedTexture,
     resolved: CachedTexture,
     depth: CachedTexture,
-    blit: CachedRenderPipelineId,
+    blend: CachedRenderPipelineId,
 }
 
 /// The triangles of all handles, in the space of the gizmo.
@@ -233,6 +267,7 @@ fn init_transform_gizmo_pipeline(
     mut commands: Commands,
     render_device: Res<RenderDevice>,
     pipeline_cache: Res<PipelineCache>,
+    blit_pipeline: Res<BlitPipeline>,
     asset_server: Res<AssetServer>,
 ) {
     let mut geometry = HandleGeometry::default();
@@ -301,6 +336,9 @@ fn init_transform_gizmo_pipeline(
             BufferUsages::INDEX,
         ),
         ranges,
+        blend_layout: blit_pipeline.layout.clone(),
+        blend_vertex: blit_pipeline.fullscreen_shader.to_vertex_state(),
+        blend_shader: load_embedded_asset!(asset_server.as_ref(), "transform_gizmo_blend.wesl"),
     });
 }
 
@@ -403,17 +441,18 @@ fn prepare_transform_gizmo(
         &ExtractedTransformGizmo,
         &ExtractedCamera,
         &ExtractedView,
+        Option<&ResolvedCompositingSpace>,
     )>,
     render_device: Res<RenderDevice>,
     render_queue: Res<RenderQueue>,
     pipeline_cache: Res<PipelineCache>,
-    blit_pipeline: Res<BlitPipeline>,
-    mut blit_pipelines: ResMut<SpecializedRenderPipelines<BlitPipeline>>,
+    gizmo_pipeline: Res<TransformGizmoPipeline>,
+    mut blend_pipelines: ResMut<SpecializedRenderPipelines<TransformGizmoPipeline>>,
     mut texture_cache: ResMut<TextureCache>,
     mut uniforms: ResMut<TransformGizmoUniforms>,
 ) {
     uniforms.0.clear();
-    for (entity, gizmo, camera, view) in &views {
+    for (entity, gizmo, camera, view, space) in &views {
         let Some(size) = camera.physical_viewport_size else {
             continue;
         };
@@ -425,16 +464,10 @@ fn prepare_transform_gizmo(
             clip_from_view_handle: clip_from_world * gizmo.world_from_view_handle.to_matrix(),
             colors: gizmo.colors.map(|color| color.to_linear().to_vec4()),
         });
-        let blit = blit_pipelines.specialize(
+        let blend = blend_pipelines.specialize(
             &pipeline_cache,
-            &blit_pipeline,
-            BlitPipelineKey {
-                target_format: view.target_format,
-                blend_state: Some(BlendState::PREMULTIPLIED_ALPHA_BLENDING),
-                samples: 1,
-                source_space: None,
-                display_color_space: None,
-            },
+            &gizmo_pipeline,
+            (view.target_format, ResolvedCompositingSpace::space(space)),
         );
         let attachment = TextureUsages::RENDER_ATTACHMENT;
         let mut texture = |label, sample_count, format, usage| {
@@ -474,7 +507,7 @@ fn prepare_transform_gizmo(
                 CORE_3D_DEPTH_FORMAT,
                 attachment,
             ),
-            blit,
+            blend,
         });
     }
     uniforms.0.write_buffer(&render_device, &render_queue);
@@ -489,9 +522,9 @@ fn transform_gizmo_pass(
     mut ctx: RenderContext,
 ) {
     let (camera, target, gizmo) = view.into_inner();
-    let (Some(pipeline), Some(blit), Some(uniforms)) = (
+    let (Some(pipeline), Some(blend), Some(uniforms)) = (
         pipeline_cache.get_render_pipeline(gizmo_pipeline.pipeline),
-        pipeline_cache.get_render_pipeline(gizmo.blit),
+        pipeline_cache.get_render_pipeline(gizmo.blend),
         uniforms.0.binding(),
     ) else {
         return;
@@ -541,14 +574,14 @@ fn transform_gizmo_pass(
     }
     {
         let mut pass = ctx.begin_tracked_render_pass(RenderPassDescriptor {
-            label: Some("transform_gizmo_blit"),
+            label: Some("transform_gizmo_blend"),
             color_attachments: &[Some(target.get_unsampled_color_attachment())],
             ..default()
         });
         if let Some(viewport) = &camera.viewport {
             pass.set_camera_viewport(viewport);
         }
-        pass.set_render_pipeline(blit);
+        pass.set_render_pipeline(blend);
         pass.set_bind_group(0, &handles, &[]);
         pass.draw(0..3, 0..1);
     }
