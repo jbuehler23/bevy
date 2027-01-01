@@ -71,19 +71,18 @@ impl Plugin for TransformGizmoRenderPlugin {
         render_app
             .init_gpu_resource::<TransformGizmoUniforms>()
             .add_systems(RenderStartup, clear_transform_gizmo_pipeline)
-            .add_systems(
-                ExtractSchedule,
-                (
-                    init_transform_gizmo_pipeline
-                        .run_if(not(resource_exists::<TransformGizmoPipeline>)),
-                    extract_transform_gizmo,
-                ),
-            )
+            .add_systems(ExtractSchedule, extract_transform_gizmo)
             .add_systems(
                 Render,
-                prepare_transform_gizmo
-                    .in_set(RenderSystems::PrepareResources)
-                    .run_if(resource_exists::<TransformGizmoPipeline>),
+                (
+                    init_transform_gizmo_pipeline.run_if(
+                        resource_exists::<TransformGizmoIsUsed>
+                            .and(not(resource_exists::<TransformGizmoPipeline>)),
+                    ),
+                    prepare_transform_gizmo.run_if(resource_exists::<TransformGizmoPipeline>),
+                )
+                    .chain()
+                    .in_set(RenderSystems::PrepareResources),
             )
             .add_systems(
                 Core3d,
@@ -99,6 +98,10 @@ impl Plugin for TransformGizmoRenderPlugin {
             );
     }
 }
+
+/// Exists in the render world once the main world has the gizmo.
+#[derive(Resource)]
+struct TransformGizmoIsUsed;
 
 /// The handles that a view shows.
 #[derive(Component, Clone, Debug)]
@@ -227,17 +230,12 @@ fn clear_transform_gizmo_pipeline(mut commands: Commands) {
     commands.remove_resource::<TransformGizmoPipeline>();
 }
 
-/// Waits for the gizmo, so that apps without it have no pipeline for it.
 fn init_transform_gizmo_pipeline(
     mut commands: Commands,
-    settings: Extract<Option<Res<TransformGizmoSettings>>>,
     render_device: Res<RenderDevice>,
     pipeline_cache: Res<PipelineCache>,
     asset_server: Res<AssetServer>,
 ) {
-    if settings.is_none() {
-        return;
-    }
     let mut geometry = HandleGeometry::default();
     let ranges = [
         TransformGizmoMode::Translate,
@@ -349,11 +347,15 @@ fn extract_transform_gizmo(
     settings: Extract<Option<Res<TransformGizmoSettings>>>,
     state: Extract<Option<Res<TransformGizmoState>>>,
     shown: Query<Entity, With<ExtractedTransformGizmo>>,
+    is_used: Option<Res<TransformGizmoIsUsed>>,
 ) {
     for view in &shown {
         commands
             .entity(view)
             .remove::<(ExtractedTransformGizmo, ViewTransformGizmo)>();
+    }
+    if settings.is_some() && is_used.is_none() {
+        commands.insert_resource(TransformGizmoIsUsed);
     }
     let (Some(focus), Some(settings), Some(state)) = (&*focus, &*settings, &*state) else {
         return;
