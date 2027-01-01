@@ -259,6 +259,8 @@ pub struct ReflectHandle {
     asset_type_id: TypeId,
     downcast_handle_untyped: fn(&dyn Any) -> Option<UntypedHandle>,
     typed: fn(UntypedHandle) -> Box<dyn Reflect>,
+    add: fn(&mut World, Box<dyn Reflect>) -> Result<UntypedHandle, Box<dyn Reflect>>,
+    queue_add: fn(&AssetServer, Box<dyn Reflect>) -> Result<UntypedHandle, Box<dyn Reflect>>,
 }
 
 impl ReflectHandle {
@@ -277,6 +279,24 @@ impl ReflectHandle {
     pub fn typed(&self, handle: UntypedHandle) -> Box<dyn Reflect> {
         (self.typed)(handle)
     }
+
+    /// Equivalent of [`Assets::add`]. Returns the value if it is not a `T`.
+    pub fn add(
+        &self,
+        world: &mut World,
+        value: Box<dyn Reflect>,
+    ) -> Result<UntypedHandle, Box<dyn Reflect>> {
+        (self.add)(world, value)
+    }
+
+    /// Equivalent of [`AssetServer::add`]. Returns the value if it is not a `T`.
+    pub fn queue_add(
+        &self,
+        asset_server: &AssetServer,
+        value: Box<dyn Reflect>,
+    ) -> Result<UntypedHandle, Box<dyn Reflect>> {
+        (self.queue_add)(asset_server, value)
+    }
 }
 
 impl<A: Asset> CreateTypeData<Handle<A>> for ReflectHandle {
@@ -289,6 +309,15 @@ impl<A: Asset> CreateTypeData<Handle<A>> for ReflectHandle {
                     .map(|h| h.clone().untyped())
             },
             typed: |handle: UntypedHandle| Box::new(handle.typed_debug_checked::<A>()),
+            add: |world, value| {
+                let asset = value.downcast::<A>()?;
+                let handle = world.resource_mut::<Assets<A>>().add(*asset);
+                Ok(handle.untyped())
+            },
+            queue_add: |asset_server, value| {
+                let asset = value.downcast::<A>()?;
+                Ok(asset_server.add(*asset).untyped())
+            },
         }
     }
 }
@@ -539,7 +568,7 @@ pub struct TypedHandleReference {
 
 #[cfg(test)]
 mod tests {
-    use alloc::{string::String, vec, vec::Vec};
+    use alloc::{boxed::Box, string::String, vec, vec::Vec};
     use core::any::TypeId;
     use ron::ser::PrettyConfig;
     use serde::de::DeserializeSeed;
@@ -550,7 +579,7 @@ mod tests {
         tests::{create_app, run_app_until, CoolText, CoolTextLoader, CoolTextRon, SubText},
         Asset, AssetApp, AssetServer, Assets, DirectAssetAccessExt, EphemeralHandleBehavior,
         Handle, HandleDeserializeProcessor, HandleSerializeProcessor, LoadedUntypedAsset,
-        ReflectAsset, UntypedHandle,
+        ReflectAsset, ReflectHandle, UntypedHandle,
     };
     use bevy_ecs::reflect::AppTypeRegistry;
     use bevy_reflect::{
@@ -561,6 +590,40 @@ mod tests {
     #[derive(Asset, Reflect)]
     struct AssetType {
         field: String,
+    }
+
+    #[test]
+    fn reflected_values_can_be_added_through_their_handle_type() {
+        let mut app = create_app().0;
+        app.init_asset::<AssetType>();
+        let type_registry = app.world().resource::<AppTypeRegistry>().clone();
+        let reflect_handle = type_registry
+            .read()
+            .get_type_data::<ReflectHandle>(TypeId::of::<Handle<AssetType>>())
+            .unwrap()
+            .clone();
+        let value = |field: &str| {
+            Box::new(AssetType {
+                field: field.into(),
+            })
+        };
+
+        let added = reflect_handle.add(app.world_mut(), value("added")).unwrap();
+        let asset_server = app.world().resource::<AssetServer>().clone();
+        let queued = reflect_handle.queue_add(&asset_server, value("queued"));
+        let queued = queued.unwrap();
+        assert!(reflect_handle.add(app.world_mut(), Box::new(1)).is_err());
+        assert!(reflect_handle
+            .queue_add(&asset_server, Box::new(1))
+            .is_err());
+
+        app.update();
+        let assets = app.world().resource::<Assets<AssetType>>();
+        assert_eq!(assets.len(), 2);
+        assert_eq!(assets.get(&added.typed()).unwrap().field, "added");
+        assert_eq!(assets.get(&queued.typed()).unwrap().field, "queued");
+        app.update();
+        assert!(app.world().resource::<Assets<AssetType>>().is_empty());
     }
 
     #[test]

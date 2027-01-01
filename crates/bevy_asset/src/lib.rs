@@ -718,6 +718,7 @@ impl AssetApp for App {
                     Err(_) => Err(path),
                 }
             });
+            type_registry.register_into_type_conversion::<Handle<A>, HandleTemplate<A>>();
         }
 
         self
