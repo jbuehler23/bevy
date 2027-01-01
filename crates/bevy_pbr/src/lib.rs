@@ -29,12 +29,16 @@ mod cluster;
 pub mod contact_shadows;
 #[cfg(feature = "bevy_gltf")]
 pub mod gltf;
+#[cfg(feature = "bevy_gltf")]
+mod replaced_materials;
 use bevy_light::cluster::GlobalClusterSettings;
 use bevy_render::{sync_component::SyncComponent, view::RenderShadowLodOrigin};
 pub use contact_shadows::{
     ContactShadows, ContactShadowsBuffer, ContactShadowsPlugin, ContactShadowsUniform,
     ViewContactShadowsUniformOffset,
 };
+#[cfg(feature = "bevy_gltf")]
+pub use replaced_materials::*;
 pub mod billboard;
 pub mod decal;
 pub mod deferred;
@@ -250,9 +254,13 @@ impl Plugin for PbrPlugin {
                 GpuClusteringPlugin,
             ));
 
+        #[cfg(feature = "bevy_scene")]
+        bevy_scene::BsnAssetAppExt::register_bsn_asset::<StandardMaterial>(app, &["bmat"]);
+
         #[cfg(feature = "bevy_gltf")]
         if self.gltf_enable_standard_materials {
             gltf::add_gltf(app);
+            add_replaced_materials(app);
         }
 
         if self.add_default_deferred_lighting_plugin {
