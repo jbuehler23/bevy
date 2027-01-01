@@ -10,12 +10,17 @@ use bevy_bsn::types::{
 use bevy_ecs::entity::Entity;
 use bevy_reflect::{
     enums::{Enum, VariantType},
+    prelude::ReflectDefault,
     Access, PartialReflect, ReflectRef, TypeInfo, TypeRegistry,
 };
-use bevy_remote::schemas::index::{SchemaField, TypeSchema};
+use bevy_remote::schemas::{
+    asset_value::AssetValue,
+    dynamic::{default_dynamic, ASSET_VALUE},
+    index::{SchemaField, TypeSchema},
+};
 use thiserror::Error;
 
-use crate::described::type_ident;
+use crate::{asset_values::is_asset_itself, described::type_name_of, edit::is_same, SceneTypes};
 
 /// A value that BSN has no text for, such as a map, a tuple or a reference to an entity.
 #[derive(Error, Clone, Debug, PartialEq, Eq)]
@@ -30,7 +35,7 @@ pub fn value_to_bsn(
     value: &dyn PartialReflect,
     registry: &TypeRegistry,
 ) -> Result<BsnValue, UnwritableValue> {
-    ValueType::Own(registry).write(value)
+    ValueType::Own(registry, None).write(value)
 }
 
 /// What an access of a path leads to.
@@ -54,23 +59,105 @@ pub(crate) fn child<'v>(
 #[derive(Clone, Copy)]
 pub(crate) enum ValueType<'a> {
     /// The type is one of the app, so the value knows it.
-    Own(&'a TypeRegistry),
+    Own(&'a TypeRegistry, Option<&'a SceneTypes>),
     /// The type is only described, or not even that.
     Described(Option<TypeSchema<'a>>),
 }
 
 impl<'a> ValueType<'a> {
-    /// The name the type is written with inside of a component. A type with parameters has none.
-    pub fn name(self, value: &dyn PartialReflect) -> Option<String> {
+    /// The name the type is written with inside of a component.
+    pub fn name(self, value: &dyn PartialReflect) -> Option<Path> {
         match self {
-            Self::Own(_) => type_name(value),
-            Self::Described(ty) => type_ident(ty?).map(ToString::to_string),
+            Self::Own(..) => type_name(value),
+            Self::Described(ty) => type_name_of(ty?),
         }
+    }
+
+    /// The shortest path that only the type of the value in `asset` has.
+    fn asset_path(self, asset: &AssetValue) -> Option<Path> {
+        let type_path = asset.value_type_path();
+        let short_path = match self {
+            Self::Own(registry, types) => {
+                let short_path = registry
+                    .get_with_type_path(type_path)?
+                    .type_info()
+                    .type_path_table()
+                    .short_path();
+                let is_own = registry
+                    .get_with_short_type_path(short_path)
+                    .is_some_and(|ty| ty.type_info().type_path() == type_path);
+                let is_described = types.is_none_or(|types| types.allows(short_path, type_path));
+                (is_own && is_described).then_some(short_path)
+            }
+            Self::Described(ty) => {
+                let ty = ty?.other(type_path)?;
+                ty.has_own_short_path().then(|| ty.short_path())
+            }
+        };
+        short_path.unwrap_or(type_path).parse().ok()
+    }
+
+    /// The text of an asset. With `only_changes`, fields of the asset that have their default are left out. All fields of a
+    /// value that is converted to the asset are written.
+    pub fn write_asset(
+        self,
+        asset: &AssetValue,
+        only_changes: bool,
+    ) -> Result<BsnValue, UnwritableValue> {
+        let unwritable = || UnwritableValue {
+            type_path: asset.value_type_path().to_string(),
+        };
+        let value = asset.value();
+        let ty = self.field(asset, 0);
+        let default = match ty {
+            _ if !only_changes => None,
+            Self::Own(registry, _) if is_asset_itself(asset, registry) => registry
+                .get_with_type_path(asset.value_type_path())
+                .and_then(|ty| {
+                    Some(
+                        ty.data::<ReflectDefault>()?
+                            .default()
+                            .into_partial_reflect(),
+                    )
+                }),
+            Self::Own(..) => None,
+            Self::Described(ty) => ty.filter(|ty| ty.has_default()).map(default_dynamic),
+        };
+        let mut written = match (
+            value.reflect_ref(),
+            default.as_deref().map(|it| it.reflect_ref()),
+        ) {
+            (ReflectRef::Struct(new), Some(ReflectRef::Struct(old))) => {
+                let mut fields = Vec::new();
+                for (index, (name, field)) in new.iter_fields().enumerate() {
+                    if old.field(name).is_some_and(|old| is_same(old, field)) {
+                        continue;
+                    }
+                    let field = ty.field(value, index).write(field)?;
+                    fields.push(BsnNamedField::new(name, field).into());
+                }
+                let fields = match fields.is_empty() {
+                    true => BsnFields::Unit,
+                    false => BsnFields::NamedFields(fields),
+                };
+                BsnValue::Type(BsnType::new(Path::from([ASSET_VALUE]), fields))
+            }
+            _ => ty.write(value)?,
+        };
+        if let BsnValue::Type(patch) = &mut written {
+            let mut path = self.asset_path(asset).ok_or_else(unwritable)?;
+            if let ReflectRef::Enum(_) = value.reflect_ref() {
+                path.segments.extend(patch.path.segments.pop());
+            }
+            patch.path = path;
+        }
+        let arguments = BsnFields::UnnamedFields(alloc::vec![written.into()]);
+        Ok(BsnValue::Type(BsnType::new([ASSET_VALUE], arguments)))
     }
 
     pub fn is_option(self, value: &dyn PartialReflect) -> bool {
         match self {
-            Self::Own(_) => is_option(value.get_represented_type_info()),
+            Self::Own(..) => is_option(value.get_represented_type_info()),
             Self::Described(ty) => ty.is_some_and(|ty| ty.is_option()),
         }
     }
@@ -80,6 +167,9 @@ impl<'a> ValueType<'a> {
         let Self::Described(ty) = self else {
             return self;
         };
+        if let Some(asset) = value.try_downcast_ref::<AssetValue>() {
+            return Self::Described(ty.and_then(|ty| ty.other(asset.value_type_path())));
+        }
         let named = |fields: &mut dyn Iterator<Item = SchemaField<'a>>, name: Option<&str>| {
             let mut fields = fields.enumerate();
             let is_field = |(position, field): &(usize, SchemaField<'a>)| match name {
@@ -123,7 +213,7 @@ impl<'a> ValueType<'a> {
     /// The type of the items of a list or an array of this type.
     pub fn item(self) -> Self {
         match self {
-            Self::Own(_) => self,
+            Self::Own(..) => self,
             Self::Described(ty) => Self::Described(ty.and_then(|ty| ty.items())),
         }
     }
@@ -144,14 +234,17 @@ impl<'a> ValueType<'a> {
         if let Some(literal) = literal(value) {
             return literal.ok_or_else(unwritable);
         }
-        if let Self::Own(registry) = self
+        if let Some(asset) = value.try_downcast_ref::<AssetValue>() {
+            return self.write_asset(asset, false);
+        }
+        if let Self::Own(registry, _) = self
             && let Some(path) = handle_path(value, registry)
         {
             return path.map(BsnValue::String).ok_or_else(unwritable);
         }
         let named = |fields| {
             let path = self.name(value).ok_or_else(unwritable)?;
-            Ok(BsnValue::Type(BsnType::new([path], fields)))
+            Ok(BsnValue::Type(BsnType::new(path, fields)))
         };
         match value.reflect_ref() {
             ReflectRef::Struct(fields) => named(self.write_named(value, fields.iter_fields())?),
@@ -163,7 +256,9 @@ impl<'a> ValueType<'a> {
                 let path = if self.is_option(value) {
                     Path::from([variant])
                 } else {
-                    Path::from([self.name(value).ok_or_else(unwritable)?, variant])
+                    let mut path = self.name(value).ok_or_else(unwritable)?;
+                    path.segments.push(variant.into());
+                    path
                 };
                 Ok(BsnValue::Type(BsnType::new(
                     path,
@@ -240,7 +335,10 @@ pub(crate) fn unwritable_value_reason(
     value: &dyn PartialReflect,
     registry: &TypeRegistry,
 ) -> Option<String> {
-    if literal(value).is_some() || handle_path(value, registry).is_some() {
+    if literal(value).is_some()
+        || value.try_downcast_ref::<AssetValue>().is_some()
+        || handle_path(value, registry).is_some()
+    {
         return None;
     }
     match value.reflect_ref() {
@@ -248,7 +346,7 @@ pub(crate) fn unwritable_value_reason(
         ReflectRef::Set(_) => Some("A set cannot be written in a scene".to_string()),
         ReflectRef::Tuple(_) => Some("A tuple cannot be written in a scene".to_string()),
         ReflectRef::Struct(_) | ReflectRef::TupleStruct(_) if type_name(value).is_none() => {
-            Some("A type with parameters cannot be written in a scene".to_string())
+            Some("The type has a parameter that cannot be written in a scene".to_string())
         }
         ReflectRef::Opaque(_) if value.try_downcast_ref::<Entity>().is_some() => {
             Some("A reference to an entity cannot be written in a scene".to_string())
@@ -293,7 +391,7 @@ fn literal(value: &dyn PartialReflect) -> Option<Option<BsnValue>> {
     text.map(|text| Some(BsnValue::String(text)))
 }
 
-fn is_handle_template(value: &dyn PartialReflect) -> bool {
+pub(crate) fn is_handle_template(value: &dyn PartialReflect) -> bool {
     value.get_represented_type_info().is_some_and(|info| {
         let table = info.type_path_table();
         table.crate_name() == Some("bevy_asset") && table.ident() == Some("HandleTemplate")
@@ -317,10 +415,13 @@ fn handle_path(value: &dyn PartialReflect, registry: &TypeRegistry) -> Option<Op
     Some(handle.path().map(ToString::to_string))
 }
 
-/// The name a type is written with inside a component. A type with parameters has none.
-fn type_name(value: &dyn PartialReflect) -> Option<String> {
+/// The name a type is written with inside a component. A type with parameters that are not named types has none.
+fn type_name(value: &dyn PartialReflect) -> Option<Path> {
     let table = value.get_represented_type_info()?.type_path_table();
-    (!table.path().contains('<')).then(|| table.ident().unwrap_or(table.short_path()).to_string())
+    if table.path().contains('<') {
+        return table.short_path().parse().ok();
+    }
+    Some(Path::from([table.ident().unwrap_or(table.short_path())]))
 }
 
 fn is_option(info: Option<&TypeInfo>) -> bool {

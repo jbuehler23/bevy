@@ -128,13 +128,18 @@ fn an_edit_without_a_text_is_taken_back() {
 }
 
 #[test]
-fn a_type_with_parameters_cannot_be_written() {
+fn a_type_with_parameters_that_are_not_named_cannot_be_written() {
     let mut fixture = Fixture::new(&[]);
     fixture.app.register_type::<Holder<u32>>();
+    fixture.app.register_type::<Holder<[u32; 2]>>();
     let root = fixture.open("#A");
     let edited = fixture.edit::<Holder<u32>>("A", |holder| holder.1 = 4);
+    assert_eq!(edited, Ok(true));
+    assert_eq!(fixture.text(root), "#A\nHolder<u32>(0, 4)\n");
+    remove_scene_component(fixture.world(), root, &own::<Holder<u32>>()).unwrap();
+    let edited = fixture.edit::<Holder<[u32; 2]>>("A", |holder| holder.1 = 4);
     assert!(matches!(edited, Err(EditSceneError::Unwritable(_))));
-    let added = add_scene_component(fixture.world(), root, &own::<Holder<u32>>());
+    let added = add_scene_component(fixture.world(), root, &own::<Holder<[u32; 2]>>());
     assert!(matches!(added, Err(EditSceneError::Unwritable(_))));
     assert_eq!(fixture.text(root), "#A\n");
 }
@@ -213,7 +218,7 @@ fn a_component_from_an_included_scene_has_its_value() {
     let Some(ScenePart::Component(pair)) = pair else {
         panic!("there is a pair");
     };
-    assert_eq!(pair.value().downcast_ref(), Some(&Pair(5, 2.0)));
+    assert_eq!(pair.value().try_downcast_ref(), Some(&Pair(5, 2.0)));
     let mood = included_component(fixture.world(), root, &own::<Mood>());
     let Some(ScenePart::Component(mood)) = mood else {
         panic!("there is a mood");
@@ -222,7 +227,7 @@ fn a_component_from_an_included_scene_has_its_value() {
         level: 3,
         at: Spot::default(),
     };
-    assert_eq!(mood.value().downcast_ref(), Some(&expected));
+    assert_eq!(mood.value().try_downcast_ref(), Some(&expected));
     let world = fixture.world();
     assert!(included_component(world, root, &own::<Stats>()).is_none());
     let child = entities_in_list(world, root, 0)[0];

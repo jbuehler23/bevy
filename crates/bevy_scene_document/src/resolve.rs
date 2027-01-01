@@ -1,5 +1,7 @@
 use crate::{
+    asset_values::{has_asset_value, AssetValues},
     described::{component_mistake, is_relationship_target, read_component, FindError},
+    edit::{is_entry_of, SceneComponent},
     value_text, DescribedPart, SceneNode, SceneTypes,
 };
 use alloc::{
@@ -10,7 +12,7 @@ use alloc::{
     vec::Vec,
 };
 use bevy_asset::{AssetId, AssetPath, AssetServer, Assets, Handle, LoadState};
-use bevy_bsn::types::{BsnEntry, BsnFields, BsnScene, BsnType, Commented, Location, Path};
+use bevy_bsn::types::{Bsn, BsnEntry, BsnFields, BsnScene, BsnType, Commented, Location, Path};
 use bevy_ecs::{
     name::Name,
     prelude::*,
@@ -18,12 +20,13 @@ use bevy_ecs::{
     template::ErasedTemplate,
 };
 use bevy_platform::collections::HashSet;
-use bevy_reflect::{Reflect, ReflectFromPtr, TypeRegistry};
+use bevy_reflect::{PartialReflect, ReflectFromPtr, TypeRegistry};
+use bevy_remote::schemas::dynamic::clone_dynamic;
 use bevy_scene::{
     find_include_cycle, BsnConverter, DynamicSceneError, DynamicSceneErrorKind, ResolveContext,
     ResolveSceneError, ResolvedScene, ResolvedSceneRoot, Scene, ScenePatch,
 };
-use core::any::TypeId;
+use core::{any::TypeId, cell::RefCell};
 
 /// What is wrong with an entry of a [`SceneNode`].
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -181,6 +184,8 @@ pub(crate) struct Resolved {
     pub parts: Vec<Part>,
     pub described: Vec<DescribedPart>,
     pub problems: Vec<SceneProblem>,
+    /// The assets that are written in the entries. The templates have handles that stand for them.
+    pub values: AssetValues,
 }
 
 fn problem(entry: usize, error: DynamicSceneError) -> SceneProblem {
@@ -321,9 +326,14 @@ fn resolve_entries(
     partial: &[usize],
 ) -> Result<Resolved, SceneProblem> {
     let mut assets = context.assets;
-    let mut converter = BsnConverter::new(registry, &mut assets);
+    let values = RefCell::new(AssetValues::default());
+    let mut add = |handle: &_, value| Ok(values.borrow_mut().push(handle, value));
+    let mut add_partial = add;
+    let converter = BsnConverter::new(registry, &mut assets);
+    let mut converter = converter.add_asset_values(&mut add);
     let (mut assets, mut on_unknown) = (context.assets, |_| {});
     let partial_converter = BsnConverter::new(registry, &mut assets);
+    let partial_converter = partial_converter.add_asset_values(&mut add_partial);
     let mut partial_converter = partial_converter.leave_out_unknown_fields(&mut on_unknown);
     let mut scene = include_only(include);
     let mut resolved = Resolved::default();
@@ -409,6 +419,7 @@ fn resolve_entries(
             })
         })
         .collect();
+    resolved.values = values.into_inner();
     Ok(resolved)
 }
 
@@ -501,21 +512,36 @@ pub struct ComponentPart {
     pub component: TypeId,
     pub(crate) template: Box<dyn ErasedTemplate>,
     pub(crate) from_ptr: ReflectFromPtr,
+    /// The value if it is not that of the template, for example because assets are written in the entries.
+    shown: Option<Box<dyn PartialReflect>>,
 }
 
 impl ComponentPart {
     /// The value of the component, or of its template if it has a separate one. Fields that are not
     /// written have the value they get from an included scene or from the default.
-    pub fn value(&self) -> &dyn Reflect {
-        self.from_ptr
-            .as_reflect(self.template.as_any())
-            .expect("the template has the type it is registered with")
+    ///
+    /// If an asset is written in the scene, this is a dynamic value with an [`AssetValue`](crate::AssetValue) in place
+    /// of the handle.
+    pub fn value(&self) -> &dyn PartialReflect {
+        if let Some(shown) = &self.shown {
+            return &**shown;
+        }
+        let value = self.from_ptr.as_reflect(self.template.as_any());
+        let value = value.expect("the template has the type it is registered with");
+        value.as_partial_reflect()
     }
 
-    pub(crate) fn value_mut(&mut self) -> &mut dyn Reflect {
-        self.from_ptr
-            .as_reflect_mut(self.template.as_any_mut())
-            .expect("the template has the type it is registered with")
+    pub(crate) fn value_mut(&mut self) -> &mut dyn PartialReflect {
+        if let Some(shown) = &mut self.shown {
+            return &mut **shown;
+        }
+        let value = self.from_ptr.as_reflect_mut(self.template.as_any_mut());
+        let value = value.expect("the template has the type it is registered with");
+        value.as_partial_reflect_mut()
+    }
+
+    pub(crate) fn set_value(&mut self, value: Box<dyn PartialReflect>) {
+        self.shown = Some(value);
     }
 
     pub(crate) fn duplicate(&self) -> Self {
@@ -524,6 +550,7 @@ impl ComponentPart {
             component: self.component,
             template: self.template.clone_template(),
             from_ptr: self.from_ptr.clone(),
+            shown: self.shown.as_deref().map(clone_dynamic),
         }
     }
 }
@@ -546,14 +573,17 @@ pub(crate) fn component_parts(world: &World, node: &SceneNode, include: Option<&
         .into_iter()
         .filter(|part| !is_described(part))
         .filter_map(|part| {
-            Some(ComponentPart {
+            let from_ptr = registry.get_type_data::<ReflectFromPtr>(part.template_type)?;
+            let mut part = ComponentPart {
                 entries: part.entries,
                 component: part.component,
                 template: part.template,
-                from_ptr: registry
-                    .get_type_data::<ReflectFromPtr>(part.template_type)?
-                    .clone(),
-            })
+                from_ptr: from_ptr.clone(),
+                shown: None,
+            };
+            part.shown = included_assets(world, node, include, &part)
+                .or_else(|| resolved.values.shown(part.value(), &registry));
+            Some(part)
         })
         .collect();
     Parts {
@@ -561,6 +591,34 @@ pub(crate) fn component_parts(world: &World, node: &SceneNode, include: Option<&
         described: resolved.described,
         problems: resolved.problems,
     }
+}
+
+/// The value of a component whose entries in the included scene have assets in them. The loaded scene only has the handles
+/// of these, so the entries are read again.
+fn included_assets(
+    world: &World,
+    node: &SceneNode,
+    include: Option<&Include>,
+    part: &ComponentPart,
+) -> Option<Box<dyn PartialReflect>> {
+    let Base::Included(included) = base_of(node, include) else {
+        return None;
+    };
+    let component = SceneComponent::Own(part.component);
+    let included = included.iter();
+    let included = included.filter(|entry| is_entry_of(world, &entry.node, &component));
+    let mut entries = included.cloned().collect::<Vec<_>>();
+    if !entries.iter().any(|entry| has_asset_value(&entry.node)) {
+        return None;
+    }
+    entries.extend(
+        part.entries
+            .iter()
+            .map(|entry| node.entries[*entry].clone()),
+    );
+    let node = SceneNode(Bsn { entries }.into());
+    let mut parts = component_parts(world, &node, None).own.into_iter();
+    parts.next()?.shown
 }
 
 /// Lists what the entries of `entity` stand for, in the order they are written. Entries for the same

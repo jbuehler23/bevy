@@ -1,4 +1,4 @@
-use crate::{resolve::Base, value_text, SceneNode};
+use crate::{asset_values::asset_value_arguments, resolve::Base, value_text, SceneNode};
 use alloc::{
     boxed::Box,
     format,
@@ -6,7 +6,7 @@ use alloc::{
     sync::Arc,
     vec::Vec,
 };
-use bevy_bsn::types::{BsnEntry, BsnFields, BsnType, BsnValue, Commented, Location};
+use bevy_bsn::types::{BsnEntry, BsnFields, BsnType, BsnValue, Commented, Location, Path};
 use bevy_ecs::resource::Resource;
 use bevy_platform::{
     collections::HashMap,
@@ -20,9 +20,10 @@ use bevy_reflect::{
     PartialReflect, ReflectRef, TypePath, TypeRegistration, TypeRegistry,
 };
 use bevy_remote::schemas::{
+    asset_value::AssetValue,
     dynamic::{
         clone_dynamic, concrete_color, default_dynamic, tuple_struct, unknown_dynamic,
-        variant_value, OpaqueJson,
+        variant_value, OpaqueJson, ASSET_VALUE,
     },
     index::{SchemaField, SchemaRegistry, SchemaVariant, TypeSchema},
     json_schema::{RelationshipKind, SchemaKind},
@@ -120,17 +121,47 @@ impl SceneTypes {
         if let Some(schema) = self.get(path) {
             return Ok(schema);
         }
-        match self.0.short_paths.get(path).map(Vec::as_slice) {
-            Some([type_path]) => self.get(type_path).ok_or(FindError::Unknown),
-            Some(type_paths) => {
-                let mut type_paths = type_paths.to_vec();
+        let named = self.0.short_paths.get(path).cloned();
+        let type_paths = match named {
+            Some(type_paths) => type_paths,
+            None if path.contains('<') => self.find_generic(path),
+            None => return Err(FindError::Unknown),
+        };
+        match type_paths.as_slice() {
+            [type_path] => self.get(type_path).ok_or(FindError::Unknown),
+            [] => Err(FindError::Unknown),
+            _ => {
+                let mut type_paths = type_paths;
                 type_paths.sort_unstable();
                 Err(FindError::Ambiguous(format!(
                     "The type `{path}` is ambiguous. Use one of the full paths: `{}`",
                     type_paths.join("`, `")
                 )))
             }
-            None => Err(FindError::Unknown),
+        }
+    }
+
+    /// The type paths that a path with generic arguments stands for. Some of its types can be written with their modules.
+    fn find_generic(&self, path: &str) -> Vec<String> {
+        let Ok(path) = path.parse::<Path>() else {
+            return Vec::new();
+        };
+        let paths = self.iter().map(|ty| ty.type_path());
+        let paths = paths.filter(|full| {
+            full.contains('<')
+                && full
+                    .parse::<Path>()
+                    .is_ok_and(|full| path.is_path_of(&full))
+        });
+        paths.map(ToString::to_string).collect()
+    }
+
+    /// Whether `short_path` does not stand for another type than the one with the path `type_path`.
+    pub(crate) fn allows(&self, short_path: &str, type_path: &str) -> bool {
+        match self.find(short_path) {
+            Ok(ty) => ty.type_path() == type_path,
+            Err(FindError::Ambiguous(_)) => false,
+            Err(FindError::Unknown) => true,
         }
     }
 
@@ -147,9 +178,9 @@ impl SceneTypes {
             Ok(schema) => return Ok((schema, None)),
             Err(error) => error,
         };
-        match path.rsplit_once("::") {
+        match patch.path.split_variant() {
             Some((path, variant)) if error == FindError::Unknown => {
-                Ok((self.find(path)?, Some(variant.to_string())))
+                Ok((self.find(&path.to_type_path())?, Some(variant.0.clone())))
             }
             _ => Err(error),
         }
@@ -447,6 +478,12 @@ impl<'a> Reader<'a> {
         if let Some(value) = literal(value, ty) {
             return Some(value);
         }
+        if ty.is_asset_handle()
+            && let BsnValue::Type(patch) = value
+            && let Some(arguments) = asset_value_arguments(patch)
+        {
+            return self.asset_value(arguments, ty, location);
+        }
         if ty.kind() == &SchemaKind::Value && !is_literal(ty) {
             return Some(text());
         }
@@ -455,9 +492,14 @@ impl<'a> Reader<'a> {
                 let path = patch.path.to_type_path();
                 let is_core = is_core_enum(ty);
                 let is_enum = ty.kind() == &SchemaKind::Enum;
-                let (type_name, variant) = match (&patch.variant, path.rsplit_once("::")) {
+                let split = patch.path.split_variant();
+                let split = split.map(|(path, variant)| (path.to_type_path(), variant));
+                let split = split
+                    .as_ref()
+                    .map(|(path, variant)| (path.as_str(), *variant));
+                let (type_name, variant) = match (&patch.variant, split) {
                     (Some(variant), _) => (path.as_str(), Some(variant.0.as_str())),
-                    (None, Some((path, variant))) if is_enum => (path, Some(variant)),
+                    (None, Some((path, variant))) if is_enum => (path, Some(variant.0.as_str())),
                     (None, None) if is_core => ("", Some(path.as_str())),
                     _ => (path.as_str(), None),
                 };
@@ -498,6 +540,54 @@ impl<'a> Reader<'a> {
         None
     }
 
+    /// Reads what is written in `asset_value(..)` for a field with the handle type `ty`. Whether the value can become the
+    /// asset is not known.
+    fn asset_value(
+        &mut self,
+        arguments: &[Commented<BsnValue>],
+        ty: TypeSchema<'a>,
+        location: Option<Location>,
+    ) -> Option<Box<dyn PartialReflect>> {
+        let [argument] = arguments else {
+            let found = arguments.len();
+            let message = format!("`{ASSET_VALUE}` needs a single value, found {found}");
+            self.mistake(location, message);
+            return None;
+        };
+        let location = argument.location.or(location);
+        let BsnValue::Type(patch) = &argument.node else {
+            let (expected, found) = (ty.type_path(), found(argument));
+            self.mistake(location, format!("Expected `{expected}`, found {found}"));
+            return None;
+        };
+        let (value_type, variant) = match self.types.find_type_and_variant(patch) {
+            Ok(found) => found,
+            Err(FindError::Ambiguous(message)) => {
+                self.mistake(location, message);
+                return None;
+            }
+            Err(FindError::Unknown) => {
+                let path = patch.path.to_type_path();
+                self.mistake(location, format!("The type `{path}` is not registered"));
+                return None;
+            }
+        };
+        let (fields, whole) = (&patch.fields, !value_type.has_default());
+        let value = self.fields(
+            None,
+            fields,
+            variant.as_deref(),
+            value_type,
+            whole,
+            location,
+        )?;
+        Some(Box::new(AssetValue::new(
+            None,
+            value_type.type_path(),
+            value,
+        )))
+    }
+
     fn items(
         &mut self,
         items: &[Commented<BsnValue>],
@@ -536,7 +626,7 @@ impl<'a> Reader<'a> {
     fn is_type(&self, path: &str, ty: TypeSchema<'_>) -> bool {
         path == ty.type_path()
             || path == ty.short_path()
-            || Some(path) == type_ident(ty)
+            || type_name_of(ty).is_some_and(|name| name.to_type_path() == path)
             || self
                 .types
                 .find(path)
@@ -548,10 +638,16 @@ fn is_core_enum(ty: TypeSchema<'_>) -> bool {
     ty.is_option() || ty.type_path().starts_with("core::result::Result<")
 }
 
-/// The name a type is written with inside of a component. A type with parameters has none.
-pub(crate) fn type_ident<'a>(ty: TypeSchema<'a>) -> Option<&'a str> {
+/// The name a type is written with inside of a component. A type with parameters that are not named types has none.
+pub(crate) fn type_name_of(ty: TypeSchema<'_>) -> Option<Path> {
     let short_path = ty.short_path();
-    (!short_path.contains('<')).then(|| short_path.rsplit("::").next().unwrap_or(short_path))
+    if short_path.contains('<') {
+        return short_path.parse().ok();
+    }
+    Some(Path::from([short_path
+        .rsplit("::")
+        .next()
+        .unwrap_or(short_path)]))
 }
 
 /// The name or position of each field, its value and its place.
@@ -712,8 +808,8 @@ fn reason(ty: TypeSchema<'_>, depth: usize) -> Option<String> {
                 .find(|variant| variant.name == "Some")
                 .and_then(|some| some.fields().next()?.ty),
         ),
-        _ if type_ident(ty).is_none() => {
-            Some("A type with parameters cannot be written in a scene".to_string())
+        _ if type_name_of(ty).is_none() => {
+            Some("The type has a parameter that cannot be written in a scene".to_string())
         }
         _ => None,
     }

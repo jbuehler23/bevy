@@ -40,6 +40,7 @@ struct Odd {
     both: (u8, u8),
     size: f32,
     held: Held<Bulb>,
+    known: Held<[u8; 2]>,
 }
 
 #[derive(Reflect, Default)]
@@ -154,19 +155,26 @@ mod two {
 
 /// The types of another program, which the app of a [`Fixture`] does not have.
 #[derive(Default)]
-struct Program {
-    types: TypeRegistry,
+pub(super) struct Program {
+    pub types: TypeRegistry,
     world: World,
 }
 
 impl Program {
-    fn with<T: Component + GetTypeRegistration>(mut self) -> Self {
+    pub fn from_types(types: TypeRegistry) -> Self {
+        Self {
+            types,
+            ..Default::default()
+        }
+    }
+
+    pub fn with<T: Component + GetTypeRegistration>(mut self) -> Self {
         self.types.register::<T>();
         self.world.register_component::<T>();
         self
     }
 
-    fn describe(&self) -> SceneTypes {
+    pub fn describe(&self) -> SceneTypes {
         let schemas = SchemaRegistry::from_type_registry(
             &self.types,
             &SchemaTypesMetadata::default(),
@@ -548,8 +556,9 @@ fn what_has_no_text_has_a_reason() {
         "both",
         "size",
         "held",
-        "held.0",
         "held.0.power",
+        "known",
+        "known.0",
     ]
     .map(|path| {
         unwritable_field_reason(fixture.app.world(), &described::<Odd>(), part.value(), path)
@@ -557,8 +566,8 @@ fn what_has_no_text_has_a_reason() {
     assert!(reasons[0].as_ref().unwrap().contains("entity"));
     assert!(reasons[1].is_some() && reasons[2].is_some());
     assert_eq!(reasons[3], None);
-    let of_held = Some("A type with parameters cannot be written in a scene".to_string());
-    assert_eq!(reasons[4..], [of_held.clone(), of_held.clone(), of_held]);
+    let of_known = Some("The type has a parameter that cannot be written in a scene".to_string());
+    assert_eq!(reasons[4..], [None, None, of_known.clone(), of_known]);
 }
 
 #[test]

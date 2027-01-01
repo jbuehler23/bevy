@@ -25,10 +25,14 @@
 //! app has with other fields or variants than described is edited in the same way, and is in the preview
 //! without what the type of the app lacks.
 //!
+//! An asset that is written in a scene, as in `Mesh3d(asset_value(Sphere { radius: 1.0 }))`, is an
+//! [`AssetValue`] in the value of a component. Its fields are edited like any others.
+//!
 //! [`edit_scene`] makes such changes a step that [`undo_scene_edit`] takes back.
 
 extern crate alloc;
 
+mod asset_values;
 mod described;
 mod edit;
 mod history;
@@ -53,3 +57,4 @@ pub use update::update_scene_text;
 pub use value::{value_text, value_to_bsn, UnwritableValue};
 
 pub use bevy_bsn::types::{BsnRoot, BsnValue};
+pub use bevy_remote::schemas::asset_value::AssetValue;

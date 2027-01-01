@@ -1,6 +1,8 @@
 use crate::{
     history::find_direct_changes,
-    resolve::{include_only, include_path, relationship, resolve, Include, Part, SceneProblem},
+    resolve::{
+        include_only, include_path, relationship, resolve, Include, Part, Resolved, SceneProblem,
+    },
     InSceneList, SceneDocument, SceneNode, SceneTypes,
 };
 use alloc::{
@@ -18,6 +20,7 @@ use bevy_ecs::{
     reflect::{AppTypeRegistry, ReflectRelationshipTarget},
     system::SystemParam,
 };
+use bevy_reflect::ReflectFromPtr;
 use bevy_scene::{ApplySceneError, BsnConverter, ResolvedScene, ResolvedSceneRoot, ScenePatch};
 use core::any::TypeId;
 
@@ -283,11 +286,14 @@ impl Sync<'_> {
                     .all(|(old, _)| parts.iter().any(|(new, _)| old == new))
         });
         let unusable = resolved.problems.len();
+        let kept = kept.map(|(kept, state)| (kept, state.parts.clone()));
         let mut preview = None;
-        if let Some((kept, state)) = kept {
+        if let Some((kept, old_parts)) = kept {
+            let is_changed = |part: &Part| !old_parts.contains(&written(part));
+            add_assets(world, &node, &mut resolved, is_changed);
             let mut failed = Vec::new();
             for (part, written) in resolved.parts.iter().zip(&parts) {
-                if !state.parts.contains(written)
+                if !old_parts.contains(written)
                     && world.get_entity(kept).is_ok()
                     && let Err(error) = apply_part(world, kept, part)
                 {
@@ -306,6 +312,9 @@ impl Sync<'_> {
                 resolved.problems.append(&mut failed);
                 preview = Some(kept);
             }
+        }
+        if preview.is_none() {
+            add_assets(world, &node, &mut resolved, |_| true);
         }
         let preview = preview.unwrap_or_else(|| {
             if let Some(existing) = existing
@@ -414,6 +423,36 @@ fn part_problem(node: &SceneNode, part: &Part, message: String) -> SceneProblem 
         entry,
         message,
         location: node.entries[entry].location,
+    }
+}
+
+/// Adds the assets that are written in the parts for which `is_used` returns true. A part whose asset cannot be added keeps
+/// an empty handle for it.
+fn add_assets(
+    world: &mut World,
+    node: &SceneNode,
+    resolved: &mut Resolved,
+    is_used: impl Fn(&Part) -> bool,
+) {
+    if resolved.values.is_empty() {
+        return;
+    }
+    let registry = world.resource::<AppTypeRegistry>().clone();
+    for part in resolved.parts.iter_mut().filter(|part| is_used(part)) {
+        let from_ptr = registry
+            .read()
+            .get_type_data::<ReflectFromPtr>(part.template_type)
+            .cloned();
+        let Some(value) = from_ptr
+            .as_ref()
+            .and_then(|it| it.as_reflect_mut(part.template.as_any_mut()))
+        else {
+            continue;
+        };
+        let added = resolved.values.add(world, value.as_partial_reflect_mut());
+        if let Err(message) = added {
+            resolved.problems.push(part_problem(node, part, message));
+        }
     }
 }
 

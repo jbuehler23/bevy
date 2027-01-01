@@ -1,5 +1,5 @@
 use crate::{
-    described::{is_unknown, unwritable_reason, FindError},
+    described::{is_unknown, unwritable_reason},
     preview::include_of,
     resolve::{base_of, component_parts, Base, ComponentPart, Include},
     value::{child, unwritable_value_reason, UnwritableValue, ValueType},
@@ -20,6 +20,7 @@ use bevy_reflect::{
     ReflectRef, TypeRegistry,
 };
 use bevy_remote::schemas::{
+    asset_value::AssetValue,
     dynamic::{default_dynamic, replace_dynamic, starting_dynamic},
     json_schema::SchemaKind,
 };
@@ -48,6 +49,9 @@ pub enum EditSceneError {
     /// The field has to be written, as its type does not have a default for it.
     #[error("The field `{0}` has no default")]
     Required(String),
+    /// A part of the value is an asset that is written in the scene, so there is no value of the type itself.
+    #[error("An asset is written in `{0}`, so it can only be changed by field")]
+    HasAssetValue(String),
     /// The fields of a tuple struct are written in order, and the value of one before the changed one
     /// is not known.
     #[error("The value of the field `{0}` is not known, so the fields after it cannot be written")]
@@ -123,9 +127,18 @@ pub fn edit_component(
     change: impl FnOnce(&mut dyn Reflect),
 ) -> Result<bool, EditSceneError> {
     let component = SceneComponent::Own(component);
-    edit_scene_component(world, entity, &component, |value| {
-        change(value.try_as_reflect_mut().expect("the type is known"));
-    })
+    let mut is_dynamic = false;
+    let is_edited = edit_scene_component(world, entity, &component, |value| {
+        match value.try_as_reflect_mut() {
+            Some(value) => change(value),
+            None => is_dynamic = true,
+        }
+    });
+    if is_dynamic {
+        let type_name = component_path(world, &component)?.to_type_path();
+        return Err(EditSceneError::HasAssetValue(type_name));
+    }
+    is_edited
 }
 
 /// Like [`edit_component`], but also for a component that is read with [`SceneTypes`]. Its
@@ -172,6 +185,25 @@ pub fn edit_scene_items(
     })
 }
 
+/// Like [`set_scene_field`], but the new value can have another type than the old one. This puts an
+/// [`AssetValue`] in place of a handle, or a handle in place of an [`AssetValue`].
+pub fn replace_scene_field(
+    world: &mut World,
+    entity: Entity,
+    component: &SceneComponent,
+    path: &str,
+    new: &dyn PartialReflect,
+) -> Result<bool, EditSceneError> {
+    edit_part(world, entity, component, Some(path), |part| {
+        let value = replace_dynamic(part.value(), &parse(path), new);
+        match &mut part.part {
+            FoundPart::Own(part) => part.set_value(value),
+            FoundPart::Described(part) => part.value = value,
+        }
+        None
+    })
+}
+
 /// Like [`set_scene_field`], for a component that is read with [`SceneTypes`]. `change` returns
 /// the new value of the component, whose fields can have other dynamic types than the old ones.
 pub fn replace_described_field(
@@ -204,7 +236,7 @@ pub fn start_scene_field(
         with_type(world, component, |ty| {
             match ty.at(part.value(), &accesses) {
                 ValueType::Described(ty) => ty.and_then(starting_dynamic),
-                ValueType::Own(_) => None,
+                ValueType::Own(..) => None,
             }
         })
     });
@@ -227,7 +259,7 @@ pub fn unwritable_field_reason(
 ) -> Option<String> {
     let accesses = parse(path);
     let reason = |ty: ValueType<'_>, accesses: &[Access<'static>]| match ty.at(value, accesses) {
-        ValueType::Own(registry) => {
+        ValueType::Own(registry, _) => {
             let path = ParsedPath::from(accesses.to_vec());
             unwritable_value_reason(path.reflect_element(value).ok()?, registry)
         }
@@ -618,14 +650,14 @@ impl Found {
 
     fn value(&self) -> &dyn PartialReflect {
         match &self.part {
-            FoundPart::Own(part) => part.value().as_partial_reflect(),
+            FoundPart::Own(part) => part.value(),
             FoundPart::Described(part) => part.value(),
         }
     }
 
     fn value_mut(&mut self) -> &mut dyn PartialReflect {
         match &mut self.part {
-            FoundPart::Own(part) => part.value_mut().as_partial_reflect_mut(),
+            FoundPart::Own(part) => part.value_mut(),
             FoundPart::Described(part) => &mut *part.value,
         }
     }
@@ -671,7 +703,9 @@ fn with_type<T>(
 ) -> T {
     match component {
         SceneComponent::Own(_) => {
-            write(ValueType::Own(&world.resource::<AppTypeRegistry>().read()))
+            let types = world.get_resource::<SceneTypes>();
+            let registry = world.resource::<AppTypeRegistry>().read();
+            write(ValueType::Own(&registry, types))
         }
         SceneComponent::Described(type_path) => {
             let types = world.get_resource::<SceneTypes>();
@@ -727,7 +761,7 @@ fn first_variant(world: &World, component: &SceneComponent) -> Option<String> {
     }
 }
 
-/// The shortest path that only the component has. A type with parameters has none that can be written.
+/// The shortest path that only the component has. A type with parameters that are not named types has none.
 fn component_path(world: &World, component: &SceneComponent) -> Result<Path, EditSceneError> {
     let unknown = EditSceneError::UnknownComponent;
     let Some(registry) = world.get_resource::<AppTypeRegistry>() else {
@@ -735,10 +769,8 @@ fn component_path(world: &World, component: &SceneComponent) -> Result<Path, Edi
     };
     let registry = registry.read();
     let types = world.get_resource::<SceneTypes>();
-    let is_described = |short_path: &str, type_path: &str| match types.map(|t| t.find(short_path)) {
-        Some(Ok(ty)) => ty.type_path() == type_path,
-        Some(Err(FindError::Ambiguous(_))) => false,
-        Some(Err(FindError::Unknown)) | None => true,
+    let is_described = |short_path: &str, type_path: &str| {
+        types.is_none_or(|types| types.allows(short_path, type_path))
     };
     let (short_path, type_path) = match component {
         SceneComponent::Own(component) if *component == TypeId::of::<Name>() => {
@@ -758,16 +790,14 @@ fn component_path(world: &World, component: &SceneComponent) -> Result<Path, Edi
             (Some(ty.ok_or(unknown)?.short_path()), type_path.as_str())
         }
     };
-    if type_path.contains('<') {
-        return Err(EditSceneError::Unwritable(UnwritableValue {
-            type_path: type_path.to_string(),
-        }));
-    }
     let path = short_path
         .filter(|short_path| is_described(short_path, type_path))
         .unwrap_or(type_path);
-    let segments = path.split("::").map(PathSegment::from);
-    Ok(segments.collect::<Vec<_>>().into())
+    path.parse().map_err(|_| {
+        EditSceneError::Unwritable(UnwritableValue {
+            type_path: type_path.to_string(),
+        })
+    })
 }
 
 /// One name or index of the path of a field.
@@ -968,7 +998,7 @@ fn is_empty_struct(written: &BsnValue, value: Option<&dyn PartialReflect>) -> bo
 }
 
 /// Fields that cannot be compared count as the same, and do not hide a change in other fields.
-fn is_same(old: &dyn PartialReflect, new: &dyn PartialReflect) -> bool {
+pub(crate) fn is_same(old: &dyn PartialReflect, new: &dyn PartialReflect) -> bool {
     compare(old, new, true)
 }
 
@@ -980,6 +1010,13 @@ fn is_equal(old: &dyn PartialReflect, new: &dyn PartialReflect) -> bool {
 /// Compares two values. `unknown` is the result for fields that cannot be compared.
 fn compare(old: &dyn PartialReflect, new: &dyn PartialReflect, unknown: bool) -> bool {
     let is_same = |old, new| compare(old, new, unknown);
+    let asset = |value: &dyn PartialReflect| {
+        let asset = value.try_downcast_ref::<AssetValue>()?;
+        Some(asset.value_type_path().to_string())
+    };
+    if asset(old) != asset(new) {
+        return false;
+    }
     if is_handle(old) {
         return old.reflect_partial_eq(new).unwrap_or(unknown);
     }
@@ -1147,11 +1184,14 @@ impl Writer {
     /// The text for a field that is not written yet.
     fn missing(&self, change: Change<'_>) -> Result<BsnValue, EditSceneError> {
         let Change { old, new, ty, .. } = change;
+        if let Some(asset) = new.try_downcast_ref::<AssetValue>() {
+            return Ok(ty.write_asset(asset, self.missing == Missing::Changes)?);
+        }
         if self.missing == Missing::Changes
             && let Some(name) = ty.name(new)
         {
-            let changes = |name: String| {
-                let mut value = BsnValue::Type(BsnType::path([name]));
+            let changes = |name: Path| {
+                let mut value = BsnValue::Type(BsnType::path(name));
                 self.value(&mut value, change)?;
                 Ok(value)
             };
@@ -1163,7 +1203,7 @@ impl Writer {
                 (ReflectRef::Enum(old), ReflectRef::Enum(new))
                     if old.variant_name() != new.variant_name() && !ty.is_option(change.new) =>
                 {
-                    let mut patch = BsnType::path([name]);
+                    let mut patch = BsnType::path(name);
                     self.variant(&mut patch, new, ty, false)?;
                     return Ok(BsnValue::Type(patch));
                 }
@@ -1176,6 +1216,13 @@ impl Writer {
     /// Changes a value that is written already, and keeps the parts of it that stay the same.
     fn value(&self, value: &mut BsnValue, change: Change<'_>) -> Result<(), EditSceneError> {
         let Change { old, new, ty, .. } = change;
+        let old_asset = old.try_downcast_ref::<AssetValue>();
+        if let Some(asset) = new.try_downcast_ref::<AssetValue>()
+            && old_asset.is_none_or(|old| old.value_type_path() != asset.value_type_path())
+        {
+            *value = ty.write_asset(asset, self.missing == Missing::Changes)?;
+            return Ok(());
+        }
         match (value, old.reflect_ref(), new.reflect_ref()) {
             (value, ReflectRef::Enum(old), ReflectRef::Enum(_))
                 if old.variant_name() == "Some"

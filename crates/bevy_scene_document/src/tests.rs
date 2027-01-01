@@ -19,6 +19,7 @@ use bevy_scene::{ScenePlugin, UnresolvedEntries};
 use core::any::TypeId;
 use std::{collections::HashMap, path::Path};
 
+mod assets;
 mod described;
 mod history;
 mod preview;
@@ -81,6 +82,16 @@ struct Sealed {
 #[derive(Reflect, Default, Clone)]
 #[reflect(opaque, Default, Clone)]
 struct Secret(u32);
+
+mod one {
+    use bevy_reflect::prelude::*;
+
+    #[derive(Reflect, Default)]
+    #[reflect(Default)]
+    pub struct Square {
+        side: f32,
+    }
+}
 
 const SCENE: &str = r#"// The village.
 #Village
@@ -717,7 +728,10 @@ fn parts_are_listed_in_order() {
         panic!("three parts")
     };
     assert_eq!(name, "Village");
-    assert_eq!(stats.value().downcast_ref::<Stats>().unwrap().health, 0.5);
+    assert_eq!(
+        stats.value().try_downcast_ref::<Stats>().unwrap().health,
+        0.5
+    );
     assert_eq!(unknown, "game::Patrol");
     let field = |name: &str, value: &str| (name.to_string(), value.to_string());
     assert_eq!(
