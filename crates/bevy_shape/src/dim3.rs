@@ -8,7 +8,11 @@ use bevy_math::{
 };
 
 #[cfg(feature = "bevy_reflect")]
-use bevy_reflect::{std_traits::ReflectDefault, Reflect};
+use bevy_reflect::{
+    annotations::{DisplayName, DisplayScale, ValueRange},
+    std_traits::ReflectDefault,
+    Reflect,
+};
 #[cfg(all(feature = "serialize", feature = "bevy_reflect"))]
 use bevy_reflect::{ReflectDeserialize, ReflectSerialize};
 
@@ -29,6 +33,7 @@ use alloc::vec::Vec;
 )]
 pub struct Sphere {
     /// The radius of the sphere
+    #[cfg_attr(feature = "bevy_reflect", reflect(@ValueRange(0.0..=f64::INFINITY)))]
     pub radius: f32,
 }
 
@@ -104,6 +109,7 @@ pub struct Plane3d {
     /// The normal of the plane. The plane will be placed perpendicular to this direction
     pub normal: Dir3,
     /// Half of the width and height of the plane
+    #[cfg_attr(feature = "bevy_reflect", reflect(@ValueRange(0.0..=f64::INFINITY), @DisplayScale(2.0), @DisplayName("size")))]
     pub half_size: Vec2,
 }
 
@@ -690,6 +696,7 @@ impl Polyline3d {
 )]
 pub struct Cuboid {
     /// Half of the width, height and depth of the cuboid
+    #[cfg_attr(feature = "bevy_reflect", reflect(@ValueRange(0.0..=f64::INFINITY), @DisplayScale(2.0), @DisplayName("size")))]
     pub half_size: Vec3,
 }
 
@@ -783,8 +790,10 @@ impl Measured3d for Cuboid {
 )]
 pub struct Cylinder {
     /// The radius of the cylinder
+    #[cfg_attr(feature = "bevy_reflect", reflect(@ValueRange(0.0..=f64::INFINITY)))]
     pub radius: f32,
     /// The half height of the cylinder
+    #[cfg_attr(feature = "bevy_reflect", reflect(@ValueRange(0.0..=f64::INFINITY), @DisplayScale(2.0), @DisplayName("height")))]
     pub half_height: f32,
 }
 
@@ -862,8 +871,10 @@ impl Measured3d for Cylinder {
 )]
 pub struct Capsule3d {
     /// The radius of the capsule
+    #[cfg_attr(feature = "bevy_reflect", reflect(@ValueRange(0.0..=f64::INFINITY)))]
     pub radius: f32,
     /// Half the height of the capsule, excluding the hemispheres
+    #[cfg_attr(feature = "bevy_reflect", reflect(@ValueRange(0.0..=f64::INFINITY), @DisplayScale(2.0), @DisplayName("length")))]
     pub half_length: f32,
 }
 
@@ -933,8 +944,10 @@ impl Measured3d for Capsule3d {
 )]
 pub struct Cone {
     /// The radius of the base
+    #[cfg_attr(feature = "bevy_reflect", reflect(@ValueRange(0.0..=f64::INFINITY)))]
     pub radius: f32,
     /// The height of the cone
+    #[cfg_attr(feature = "bevy_reflect", reflect(@ValueRange(0.0..=f64::INFINITY)))]
     pub height: f32,
 }
 
@@ -1016,10 +1029,13 @@ impl Measured3d for Cone {
 )]
 pub struct ConicalFrustum {
     /// The radius of the top of the frustum
+    #[cfg_attr(feature = "bevy_reflect", reflect(@ValueRange(0.0..=f64::INFINITY)))]
     pub radius_top: f32,
     /// The radius of the base of the frustum
+    #[cfg_attr(feature = "bevy_reflect", reflect(@ValueRange(0.0..=f64::INFINITY)))]
     pub radius_bottom: f32,
     /// The height of the frustum
+    #[cfg_attr(feature = "bevy_reflect", reflect(@ValueRange(0.0..=f64::INFINITY)))]
     pub height: f32,
 }
 
@@ -1135,9 +1151,11 @@ pub struct Torus {
         alias = "tube_radius",
         alias = "cross_section_radius"
     )]
+    #[cfg_attr(feature = "bevy_reflect", reflect(@ValueRange(0.0..=f64::INFINITY)))]
     pub minor_radius: f32,
     /// The distance from the center of the torus to the center of the tube
     #[doc(alias = "radius_of_revolution")]
+    #[cfg_attr(feature = "bevy_reflect", reflect(@ValueRange(0.0..=f64::INFINITY)))]
     pub major_radius: f32,
 }
 

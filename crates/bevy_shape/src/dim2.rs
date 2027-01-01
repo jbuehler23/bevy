@@ -13,7 +13,11 @@ use bevy_math::{
 use super::polygon::is_polygon_simple;
 
 #[cfg(feature = "bevy_reflect")]
-use bevy_reflect::{std_traits::ReflectDefault, Reflect};
+use bevy_reflect::{
+    annotations::{DisplayName, DisplayScale, ValueRange},
+    std_traits::ReflectDefault,
+    Reflect,
+};
 #[cfg(all(feature = "serialize", feature = "bevy_reflect"))]
 use bevy_reflect::{ReflectDeserialize, ReflectSerialize};
 
@@ -34,6 +38,7 @@ use alloc::vec::Vec;
 )]
 pub struct Circle {
     /// The radius of the circle
+    #[cfg_attr(feature = "bevy_reflect", reflect(@ValueRange(0.0..=f64::INFINITY)))]
     pub radius: f32,
 }
 
@@ -811,6 +816,7 @@ pub struct Ellipse {
     /// Half of the width and height of the ellipse.
     ///
     /// This corresponds to the two perpendicular radii defining the ellipse.
+    #[cfg_attr(feature = "bevy_reflect", reflect(@ValueRange(0.0..=f64::INFINITY), @DisplayScale(2.0), @DisplayName("size")))]
     pub half_size: Vec2,
 }
 
@@ -1061,6 +1067,7 @@ impl Measured2d for Annulus {
 #[doc(alias = "Diamond")]
 pub struct Rhombus {
     /// Size of the horizontal and vertical diagonals of the rhombus
+    #[cfg_attr(feature = "bevy_reflect", reflect(@ValueRange(0.0..=f64::INFINITY), @DisplayScale(2.0), @DisplayName("diagonals")))]
     pub half_diagonals: Vec2,
 }
 
@@ -1807,6 +1814,7 @@ impl Measured2d for Triangle2d {
 #[doc(alias = "Quad")]
 pub struct Rectangle {
     /// Half of the width and height of the rectangle
+    #[cfg_attr(feature = "bevy_reflect", reflect(@ValueRange(0.0..=f64::INFINITY), @DisplayScale(2.0), @DisplayName("size")))]
     pub half_size: Vec2,
 }
 
@@ -2189,8 +2197,10 @@ impl Measured2d for RegularPolygon {
 #[doc(alias = "stadium", alias = "pill")]
 pub struct Capsule2d {
     /// The radius of the capsule
+    #[cfg_attr(feature = "bevy_reflect", reflect(@ValueRange(0.0..=f64::INFINITY)))]
     pub radius: f32,
     /// Half the height of the capsule, excluding the semicircles
+    #[cfg_attr(feature = "bevy_reflect", reflect(@ValueRange(0.0..=f64::INFINITY), @DisplayScale(2.0), @DisplayName("length")))]
     pub half_length: f32,
 }
 

@@ -55,7 +55,12 @@ serialize = ["bevy_math/serialize", "dep:serde"]
 # Enable approx for glam types to approximate floating point equality comparisons and assertions
 approx = ["bevy_math/approx", "dep:approx"]
 # Enable bevy_reflect (requires alloc)
-bevy_reflect = ["alloc", "bevy_math/bevy_reflect", "dep:bevy_reflect"]
+bevy_reflect = [
+  "alloc",
+  "bevy_math/bevy_reflect",
+  "dep:bevy_reflect",
+  "bevy_reflect/annotations",
+]
 # Enable the rand dependency for shape_sampling
 rand = ["bevy_math/rand", "dep:rand", "dep:rand_distr"]
 
