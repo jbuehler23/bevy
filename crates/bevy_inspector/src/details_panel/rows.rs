@@ -324,6 +324,10 @@ fn spawn_rotation_row(
     track_widget(world, component, entry, row, None, Some(row), mark);
 }
 
+/// The component and the path of the field whose name this is.
+#[derive(Component, Debug, Clone)]
+pub(super) struct FieldName(pub(super) ComponentKey, pub(super) String);
+
 /// The component and the path of the struct field that the toggle of a block is for.
 #[derive(Component, Debug, Clone)]
 pub(super) struct FieldBlock(ComponentKey, String);
@@ -379,7 +383,7 @@ fn spawn_field_group(
             on(inspector_field_group_toggled)
         },
     )?;
-    let label = spawn_row_label(world, header, entry.label.clone(), false);
+    let label = spawn_row_label(world, header, component, entry, false);
     let mark = spawn_mark(world, header, label, component, entry);
     let items = spawn_item_buttons(world, header, component, entry);
     push_right(world, mark, items);
@@ -481,7 +485,8 @@ pub(crate) fn inspector_field_group_toggled(
 fn spawn_row_label(
     world: &mut World,
     parent: Entity,
-    text: String,
+    component: &ComponentDetails,
+    entry: &FieldEntry,
     leading: bool,
 ) -> Option<Entity> {
     let node = Node {
@@ -494,8 +499,9 @@ fn spawn_row_label(
         false => world.spawn((ThemedText, node, ChildOf(parent))),
     }
     .id();
-    let label = spawn_child_scene(world, cell, caption(text))?;
+    let label = spawn_child_scene(world, cell, caption(entry.label.clone()))?;
     world.entity_mut(label).insert((
+        FieldName(component.key.clone(), entry.path.clone()),
         TextLayout {
             linebreak: LineBreak::NoWrap,
             ..Default::default()
@@ -520,10 +526,7 @@ fn spawn_label_line(
     entry: &FieldEntry,
 ) -> (Option<Entity>, Option<MarkWidget>) {
     if entry.mark == FieldMark::None && entry.item.is_none() {
-        return (
-            spawn_row_label(world, row, entry.label.clone(), false),
-            None,
-        );
+        return (spawn_row_label(world, row, component, entry, false), None);
     }
     let line = world
         .spawn((
@@ -539,7 +542,7 @@ fn spawn_label_line(
             ChildOf(row),
         ))
         .id();
-    let label = spawn_row_label(world, line, entry.label.clone(), false);
+    let label = spawn_row_label(world, line, component, entry, false);
     let mark = spawn_mark(world, line, label, component, entry);
     let items = spawn_item_buttons(world, line, component, entry);
     push_right(world, mark, items);
@@ -587,7 +590,7 @@ fn spawn_field_row(
     let line = stacked.then(|| spawn_label_line(world, row, component, entry));
     let label = match line {
         Some((label, _)) => label,
-        None => spawn_row_label(world, row, entry.label.clone(), true),
+        None => spawn_row_label(world, row, component, entry, true),
     }?;
 
     let widget = spawn_widget(world, row, entry)?;

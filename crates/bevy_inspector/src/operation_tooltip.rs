@@ -122,16 +122,26 @@ fn tooltip(
     show_on_focus: bool,
     parts: impl Fn(Entity, &World) -> TooltipParts + Send + Sync + 'static,
 ) -> impl Scene {
+    let (tooltip, content) = tooltip_bundle(side, show_on_focus, parts);
+    bsn! {
+        tooltip
+        content
+    }
+}
+
+/// The components of a tooltip, for an entity that exists already.
+pub(crate) fn tooltip_bundle(
+    side: PopoverSide,
+    show_on_focus: bool,
+    parts: impl Fn(Entity, &World) -> TooltipParts + Send + Sync + 'static,
+) -> (Tooltip, FeathersTooltipContent) {
     let content = FeathersTooltipContent::new(move |owner, world| parts(owner, world).scene());
     let tooltip = Tooltip {
         side,
         show_on_focus,
         ..Default::default()
     };
-    bsn! {
-        tooltip
-        content
-    }
+    (tooltip, content)
 }
 
 /// A tooltip for a control with a [`RunOperation`], showing the operation's label, the chord bound

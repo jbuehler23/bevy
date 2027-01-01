@@ -1,31 +1,52 @@
-//! A short text in the header of a component group.
+//! The color of the names of components and fields that an app has something to say about.
 
 use alloc::{string::String, vec::Vec};
 
-use bevy_ecs::{component::Component, resource::Resource, world::World};
-use bevy_feathers::{theme::ThemeTextColor, tokens};
+use bevy_ecs::{component::Component, entity::Entity, resource::Resource, world::World};
+use bevy_feathers::{
+    controls::FeathersTooltipContent,
+    theme::{ThemeTextColor, ThemeToken},
+    tokens,
+};
 use bevy_platform::collections::HashMap;
-use bevy_scene::{bsn, Scene};
-use bevy_text::{LineBreak, TextLayout};
-use bevy_ui::{widget::Text, Display, Node};
-use bevy_ui_widgets::popover::PopoverSide;
+use bevy_ui_widgets::{popover::PopoverSide, Tooltip};
 
-use super::{rows::descendant_with, ComponentKey, DetailsIndex};
+use super::{
+    rows::{descendant_with, FieldName},
+    sync::InspectorDetailsName,
+    ComponentKey, DetailsIndex,
+};
 use crate::{
-    operation_tooltip::{described_tooltip, TooltipParts},
+    operation_tooltip::{tooltip_bundle, TooltipParts},
     InspectableEntity,
 };
 
-/// What an app has to say about a component, such as that its value was changed.
+/// What an app has to say about a component, such as that its value was changed. The name of the
+/// component has the color of changed values then.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ComponentNote {
-    /// The text in the header of the component, one word if possible.
+    /// The first line of the tooltip of the name, one word if possible.
     pub text: String,
-    /// The text of its tooltip.
+    /// The rest of the tooltip.
     pub description: String,
+    /// The paths of the fields whose names have the color too. An empty path stands for all fields.
+    pub fields: Vec<String>,
 }
 
-/// The notes in the headers of the component groups of one entity.
+impl ComponentNote {
+    fn is_about(&self, field: &str) -> bool {
+        let mut fields = self.fields.iter();
+        fields.any(|changed| is_within(changed, field) || is_within(field, changed))
+    }
+}
+
+/// Whether `path` is `parent` or a part of it.
+fn is_within(path: &str, parent: &str) -> bool {
+    path.strip_prefix(parent)
+        .is_some_and(|rest| parent.is_empty() || rest.is_empty() || rest.starts_with(['.', '[']))
+}
+
+/// The notes about the components of one entity.
 #[derive(Resource, Clone, Debug, Default, PartialEq, Eq)]
 pub struct ComponentNotes {
     /// The entity that the notes are about. They show while it is selected.
@@ -34,52 +55,78 @@ pub struct ComponentNotes {
     pub notes: HashMap<ComponentKey, ComponentNote>,
 }
 
-/// The node in the header of a component group that shows its note.
-#[derive(Component, Clone, Debug, Default)]
-pub(super) struct ShownNote(ComponentNote);
+/// The note of the component whose name this is.
+#[derive(Component)]
+struct ShownNote(ComponentNote);
 
-pub(super) fn note_node() -> impl Scene {
-    bsn! {
-        ShownNote
-        Text("")
-        ThemeTextColor(tokens::TEXT_ACCENT)
-        Node {
-            display: Display::None,
-            flex_shrink: 0.0,
-        }
-        TextLayout {
-            linebreak: LineBreak::NoWrap,
-        }
-        @described_tooltip(PopoverSide::Bottom, |node, world| {
-            let note = world.get::<ShownNote>(node);
-            TooltipParts {
-                label: note.map(|note| note.0.text.clone()),
-                description: note.map(|note| note.0.description.clone()),
-                ..Default::default()
-            }
-        })
-    }
-}
+/// The color that the name of a changed field has otherwise.
+#[derive(Component)]
+struct OwnColor(ThemeToken);
 
-/// Brings the headers in line with the [`ComponentNotes`].
+/// Brings the names in the headers in line with the [`ComponentNotes`].
 pub(super) fn show_notes(world: &mut World) {
     let index = world.resource::<DetailsIndex>();
     let notes = world.get_resource::<ComponentNotes>();
     let notes = notes.filter(|notes| notes.entity.is_some() && notes.entity == index.selection);
     let changed = index.groups.iter().filter_map(|(key, group)| {
-        let node = descendant_with::<ShownNote>(world, group.header?)?;
+        let name = descendant_with::<InspectorDetailsName>(world, group.header?)?;
         let note = notes.and_then(|notes| notes.notes.get(key));
-        let note = note.cloned().unwrap_or_default();
-        (world.get::<ShownNote>(node)?.0 != note).then_some((node, note))
+        let shown = world.get::<ShownNote>(name).map(|shown| &shown.0);
+        (shown != note).then(|| (name, note.cloned()))
     });
-    for (node, note) in changed.collect::<Vec<_>>() {
-        if let Some(mut layout) = world.get_mut::<Node>(node) {
-            layout.display = match note.text.is_empty() {
-                true => Display::None,
-                false => Display::Flex,
-            };
+    for (name, note) in changed.collect::<Vec<_>>() {
+        let mut name = world.entity_mut(name);
+        match note {
+            Some(note) => name.insert((
+                ThemeTextColor(tokens::TEXT_CHANGED),
+                ShownNote(note),
+                tooltip_bundle(PopoverSide::Bottom, false, tooltip_parts),
+            )),
+            None => name.insert(ThemeTextColor(tokens::LISTROW_TEXT)).remove::<(
+                ShownNote,
+                Tooltip,
+                FeathersTooltipContent,
+            )>(),
+        };
+    }
+    show_changed_fields(world);
+}
+
+fn show_changed_fields(world: &mut World) {
+    let mut names = world.query::<(
+        Entity,
+        &FieldName,
+        Option<&ThemeTextColor>,
+        Option<&OwnColor>,
+    )>();
+    let selection = world.resource::<DetailsIndex>().selection.as_ref();
+    let notes = world.get_resource::<ComponentNotes>();
+    let notes = notes.filter(|notes| notes.entity.is_some() && notes.entity.as_ref() == selection);
+    let changed = names.iter(world).filter_map(|(name, field, color, own)| {
+        let note = notes.and_then(|notes| notes.notes.get(&field.0));
+        let is_changed = note.is_some_and(|note| note.is_about(&field.1));
+        let color = color.map_or(tokens::TEXT_MAIN, |color| color.0.clone());
+        match own {
+            None if is_changed => Some((name, tokens::TEXT_CHANGED, Some(OwnColor(color)))),
+            Some(own) if !is_changed => Some((name, own.0.clone(), None)),
+            _ => None,
         }
-        let text = Text(note.text.clone());
-        world.entity_mut(node).insert((text, ShownNote(note)));
+    });
+    for (name, color, own) in changed.collect::<Vec<_>>() {
+        let mut name = world.entity_mut(name);
+        name.insert(ThemeTextColor(color));
+        match own {
+            Some(own) => name.insert(own),
+            None => name.remove::<OwnColor>(),
+        };
+    }
+}
+
+fn tooltip_parts(name: Entity, world: &World) -> TooltipParts {
+    let note = world.get::<ShownNote>(name);
+    TooltipParts {
+        label: note.map(|note| note.0.text.clone()),
+        description: note.map(|note| note.0.description.clone()),
+        ..Default::default()
     }
 }
