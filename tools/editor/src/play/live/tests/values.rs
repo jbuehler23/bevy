@@ -159,6 +159,7 @@ fn values_with_a_text_are_read_again_as_they_were() {
         ("", "", |odd| odd.color = Color::hsl(10.0, 0.2, 0.3)),
         ("", "", |odd| odd.rot = Quat::from_rotation_x(0.3)),
         ("", "", |odd| odd.limit = Some(2.0)),
+        ("", "", |odd| odd.wrap = Wrap(4.4)),
         ("", "", |odd| odd.limits.push(Some(2.0))),
     ]);
 }
@@ -204,7 +205,6 @@ fn values_that_are_not_certain_or_have_no_text_can_only_be_reverted() {
         ("map", "A map", |odd| {
             odd.map.insert("k".into(), 1.0);
         }),
-        ("wrap.0", "with parameters", |odd| odd.wrap = Wrap(4.4)),
     ]);
 }
 

@@ -4,7 +4,9 @@ use bevy::reflect::{
     serde::SerializationData, PartialReflect, ReflectRef, ReflectSerialize, TypeInfo,
     TypeRegistration, TypeRegistry, UnnamedField,
 };
-use bevy_remote::schemas::{dynamic::OpaqueJson, index::TypeSchema, json_schema::SchemaKind};
+use bevy_remote::schemas::{
+    asset_value::AssetValue, dynamic::OpaqueJson, index::TypeSchema, json_schema::SchemaKind,
+};
 use serde_json::Value;
 
 const MAX_DEPTH: usize = 8;
@@ -217,6 +219,12 @@ pub fn has_unknown(value: &dyn PartialReflect) -> bool {
         Some(json) => json.0.is_none(),
         None => parts_of(value).into_iter().any(has_unknown),
     }
+}
+
+/// Whether a part of the value is an asset that is written in a scene.
+pub fn has_asset_value(value: &dyn PartialReflect) -> bool {
+    value.try_downcast_ref::<AssetValue>().is_some()
+        || parts_of(value).into_iter().any(has_asset_value)
 }
 
 /// Why `value`, which was read from `json`, is not known to be the value in the game. An app leaves out

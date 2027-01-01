@@ -97,6 +97,19 @@ impl Default for Spring {
 #[reflect(Component, Default)]
 struct Mark(f32);
 
+#[derive(Asset, Reflect, Clone, Debug, Default)]
+#[reflect(Default)]
+struct Sketch {
+    width: f32,
+}
+
+#[derive(Component, Reflect, Clone, Debug, Default)]
+#[reflect(Component, Default)]
+struct Easel {
+    sketches: Vec<Handle<Sketch>>,
+    height: f32,
+}
+
 const ROOM: &str = r#"// The room.
 #Room
 Transform
@@ -191,6 +204,8 @@ impl Live {
                 RemotePlugin::default().with_method_main(BRP_TIME_STATUS, time_status),
                 RemoteHttpPlugin::default().with_port(0),
             ));
+        game.init_asset::<Sketch>()
+            .register_asset_reflect::<Sketch>();
         game.finish();
         game.cleanup();
         for _ in 0..count {
@@ -864,6 +879,36 @@ fn unsaved_changes_that_the_game_was_started_with_count() {
     assert_eq!(place.index, 0);
     let text = scene_text(live.world(), live.in_scene(1)).unwrap();
     assert!(text.unwrap().contains("stiffness: 33.0"));
+}
+
+#[test]
+fn an_asset_that_is_written_in_the_scene_is_not_a_difference() {
+    let text =
+        "#Easel\nSpring\nEasel { sketches: [asset_value(Sketch { width: 2.0 })], height: 1.0 }\n";
+    let mut live = Live::with(&[("room.bsn", text)], &["room.bsn"]);
+    live.play("room.bsn", 1);
+    let easel = live.in_game("Easel")[0];
+    let sketch = &live.game.world().get::<Easel>(easel).unwrap().sketches[0];
+    let sketches = live.game.world().resource::<Assets<Sketch>>();
+    assert_eq!(sketches.get(sketch).unwrap().width, 2.0);
+    live.select(easel);
+    assert_eq!(live.differences("Easel"), []);
+    let reason = live.refusal("Easel");
+    assert!(
+        reason.contains("The asset is written in the scene"),
+        "{reason}"
+    );
+
+    live.change::<Easel>(easel, |easel| {
+        easel.sketches.clear();
+        easel.height = 4.0;
+    });
+    let compared = live.compare("Easel");
+    let left_out = &compared["left_out"][0];
+    assert_eq!(left_out["path"], "sketches");
+    assert_eq!(left_out["reason"], reason);
+    live.write("Easel").unwrap();
+    assert_eq!(live.text(), text.replace("1.0", "4.0"));
 }
 
 #[test]

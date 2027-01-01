@@ -16,6 +16,7 @@ use bevy::{
     utils::prelude::ShortName,
 };
 use bevy_remote::schemas::{
+    asset_value::AssetValue,
     dynamic::{clone_dynamic, replace_dynamic},
     index::{SchemaRegistry, TypeSchema},
     reflect_json::value_to_json,
@@ -25,7 +26,7 @@ use serde_json::Value;
 use super::{
     origin::PlayedEntity,
     same::is_same,
-    sent::{doubt, has_unknown, is_numbers, parts_of, Doubt, SentType},
+    sent::{doubt, has_asset_value, has_unknown, is_numbers, parts_of, Doubt, SentType},
 };
 
 const TEXT_LENGTH: usize = 60;
@@ -36,6 +37,8 @@ const UNCLEAR: &str = "The game sends no value, which can mean more than one thi
 const HIDDEN: &str = "The game does not send all of its fields";
 const IS_REFERENCE: &str = "A reference to an entity is not the same one in the scene";
 const IS_ASSET: &str = "The game does not send the path of an asset";
+const IS_ASSET_VALUE: &str =
+    "The asset is written in the scene, and the game does not send the values of an asset";
 const IS_SAME_ELSE: &str = "The fields that can be compared are the same in the scene";
 const IS_SAME: &str = "The game has the same values as the scene";
 
@@ -210,7 +213,10 @@ pub fn compare(
         return Err("The component has a mistake in the scene".to_owned());
     }
     let json = component.value.as_ref();
-    let json = json.ok_or("The game does not send the value of this component")?;
+    let json = json.ok_or_else(|| match has_asset_value(scene) {
+        true => IS_ASSET_VALUE,
+        false => "The game does not send the value of this component",
+    })?;
     let read = read_remote_value(&component.type_path, json, &registry, types);
     let (game, ty) = read.ok_or("The editor cannot read the value that the game sends")?;
     let described = match (&key, ty) {
@@ -263,6 +269,9 @@ impl Comparison<'_> {
         ty: Option<TypeSchema<'_>>,
         path: String,
     ) {
+        if scene.try_downcast_ref::<AssetValue>().is_some() {
+            return self.leave_out(path, IS_ASSET_VALUE);
+        }
         match (scene.reflect_ref(), game.reflect_ref(), json) {
             (ReflectRef::Struct(scene), ReflectRef::Struct(game), json)
                 if json.is_none_or(|json| json.is_object() || is_numbers(json)) =>
@@ -340,6 +349,9 @@ impl Comparison<'_> {
         ty: Option<TypeSchema<'_>>,
         path: &str,
     ) -> Result<(), String> {
+        if has_asset_value(scene) {
+            return Err(IS_ASSET_VALUE.to_owned());
+        }
         if has_unknown(scene) {
             return Err("The value in the scene is not known".to_owned());
         }
