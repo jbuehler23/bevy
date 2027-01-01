@@ -16,7 +16,7 @@ pub mod skinning;
 mod vertex;
 use bevy_app::{App, Plugin, PostUpdate};
 use bevy_asset::{AssetApp, AssetEventSystems};
-use bevy_ecs::schedule::IntoScheduleConfigs;
+use bevy_ecs::{reflect::AppTypeRegistry, schedule::IntoScheduleConfigs};
 use bitflags::bitflags;
 pub use components::*;
 pub use index::*;
@@ -73,6 +73,8 @@ impl Plugin for MeshPlugin {
                 )
                     .after(AssetEventSystems),
             );
+        let registry = app.world().resource::<AppTypeRegistry>();
+        register_shapes(&mut registry.write());
     }
 }
 

@@ -29,6 +29,8 @@ mod extrusion;
 pub use extrusion::*;
 
 use super::Mesh;
+use bevy_reflect::{GetTypeRegistration, Reflect, TypePath, TypeRegistry};
+use bevy_shape::*;
 
 /// A trait for shapes that can be turned into a [`Mesh`].
 pub trait Meshable {
@@ -48,5 +50,85 @@ pub trait MeshBuilder {
 impl<T: MeshBuilder> From<T> for Mesh {
     fn from(builder: T) -> Self {
         builder.build()
+    }
+}
+
+/// Registers the shapes and their conversions to [`Mesh`], which must be registered already.
+pub(crate) fn register_shapes(registry: &mut TypeRegistry) {
+    fn register<T>(registry: &mut TypeRegistry, can_be_mesh: fn(&T) -> bool)
+    where
+        T: Reflect + TypePath + GetTypeRegistration,
+        Mesh: From<T>,
+    {
+        registry.register::<T>();
+        registry.register_type_conversion(move |shape: T| match can_be_mesh(&shape) {
+            true => Ok(Mesh::from(shape)),
+            false => Err(shape),
+        });
+    }
+
+    macro_rules! register_all {
+        ($($shape:ty),* $(,)?) => {
+            $(register::<$shape>(registry, |_| true);)*
+        };
+    }
+    register_all!(
+        Annulus,
+        Capsule2d,
+        Capsule3d,
+        Circle,
+        CircularSector,
+        CircularSegment,
+        Cone,
+        ConicalFrustum,
+        Cuboid,
+        Cylinder,
+        Ellipse,
+        Plane3d,
+        Rectangle,
+        Rhombus,
+        Segment2d,
+        Segment3d,
+        Sphere,
+        Tetrahedron,
+        Torus,
+        Triangle2d,
+        Triangle3d,
+    );
+    register::<ConvexPolygon>(registry, |polygon| polygon.vertices().len() > 2);
+    register::<RegularPolygon>(registry, |polygon| polygon.sides > 2);
+    register::<Polyline2d>(registry, |polyline| !polyline.vertices.is_empty());
+    register::<Polyline3d>(registry, |polyline| !polyline.vertices.is_empty());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bevy_math::Vec3;
+    use bevy_reflect::convert::ReflectConvert;
+    use core::any::TypeId;
+
+    #[test]
+    fn reflected_shapes_can_be_converted_to_meshes() {
+        let mut registry = TypeRegistry::default();
+        registry.register::<Mesh>();
+        register_shapes(&mut registry);
+        let convert = registry.get_type_data::<ReflectConvert>(TypeId::of::<Mesh>());
+        let convert = |shape: Box<dyn Reflect>| convert.unwrap().try_convert_from(shape);
+
+        let mesh = convert(Box::new(Cuboid::new(1.0, 2.0, 3.0))).unwrap();
+        let mesh = mesh.downcast::<Mesh>().unwrap();
+        assert_eq!(mesh.count_vertices(), 24);
+
+        assert!(convert(Box::new(Vec3::ONE)).is_err());
+        assert!(convert(Box::new(Polyline3d {
+            vertices: Vec::new()
+        }))
+        .is_err());
+        assert!(convert(Box::new(RegularPolygon {
+            sides: 2,
+            ..Default::default()
+        }))
+        .is_err());
     }
 }

@@ -16,7 +16,8 @@ impl Plugin for ColorMaterialPlugin {
         embedded_asset!(app, "color_material.wesl");
 
         app.add_plugins(Material2dPlugin::<ColorMaterial>::default())
-            .register_asset_reflect::<ColorMaterial>();
+            .register_asset_reflect::<ColorMaterial>()
+            .register_type_conversion::<Color, ColorMaterial, _>(|color| Ok(color.into()));
 
         // Initialize the default material handle.
         app.world_mut()

@@ -206,6 +206,7 @@ impl Plugin for PbrPlugin {
         load_shader_library!(app, "render/view_transformations.wesl");
 
         app.register_asset_reflect::<StandardMaterial>()
+            .register_type_conversion::<Color, StandardMaterial, _>(|color| Ok(color.into()))
             .init_resource::<DefaultOpaqueRendererMethod>()
             .add_plugins((
                 MeshRenderPlugin {
