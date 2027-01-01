@@ -373,6 +373,10 @@ fn describe_type(world: &World, name: &str) -> BrpResult {
     let own = registry
         .get_with_type_path(name)
         .or_else(|| registry.get_with_short_type_path(name));
+    let own = own.and_then(|own| match types {
+        Some(types) => types.own_type(&registry, own.type_info().type_path()),
+        None => Some(own),
+    });
     if let Some(own) = own {
         let mut described = describe_own(own.type_info());
         if let Some(default) = own.data::<ReflectDefault>() {

@@ -7,7 +7,6 @@
 use core::any::TypeId;
 
 use alloc::{
-    collections::BTreeMap,
     format,
     string::{String, ToString},
     vec::Vec,
@@ -29,12 +28,12 @@ use bevy_inspector::{
     },
     DetailsGroup,
 };
-use bevy_reflect::{list::DynamicList, PartialReflect, ReflectPath, TypePath, TypeRegistration};
+use bevy_reflect::{list::DynamicList, PartialReflect, ReflectPath, TypePath};
 use bevy_remote::schemas::dynamic::OpaqueJson;
 use bevy_scene_document::{
-    edit_scene_items, has_scene_component, is_field_written, scene_parts, set_scene_field,
-    unwritable_field_reason, ListChange, SceneComponent, SceneNode, ScenePart, SceneProblems,
-    SceneTypes,
+    component_with_path, edit_scene_items, has_scene_component, is_field_written, preview_of,
+    scene_parts, set_scene_field, unwritable_field_reason, ListChange, SceneComponent, SceneNode,
+    ScenePart, SceneProblems, SceneTypes,
 };
 
 /// The groups of rows for `entity` of a scene.
@@ -91,7 +90,17 @@ pub(crate) fn details_groups(world: &World, entity: Entity) -> Vec<DetailsGroup>
                         value,
                         fields,
                     ));
-                    rows.push(FieldEntry::text("preview", "Not drawn".into()));
+                    let own = registry.get_with_type_path(key);
+                    let preview =
+                        preview_of(world, entity).and_then(|it| world.get_entity(it).ok());
+                    let is_drawn = own
+                        .zip(preview)
+                        .is_some_and(|(own, preview)| preview.contains_type_id(own.type_id()));
+                    let text = match is_drawn {
+                        true => "Drawn without the fields that only the project has",
+                        false => "Not drawn",
+                    };
+                    rows.push(FieldEntry::text("preview", text.into()));
                     DetailsGroup {
                         key: ComponentKey::from(part.type_path.as_str()),
                         name: ty.short_path().into(),
@@ -243,40 +252,21 @@ fn is_unknown(value: &dyn PartialReflect, path: &str) -> bool {
 /// The component with the type path `key`, or with the short name `key` if it is the only one.
 pub(crate) fn component_of_key(world: &World, key: &str) -> Result<SceneComponent, String> {
     let registry = world.resource::<AppTypeRegistry>().read();
-    let own = registry
-        .get_with_type_path(key)
-        .map(TypeRegistration::type_id);
     let types = world.get_resource::<SceneTypes>();
-    own.map(SceneComponent::Own)
+    component_with_path(&registry, types, key)
         .or_else(|| {
-            types?.get(key)?;
-            Some(SceneComponent::Described(key.into()))
-        })
-        .or_else(|| {
-            let mut named = registry
-                .iter()
-                .filter(|registration| {
-                    registration.contains::<ReflectComponent>()
-                        && registration.type_info().type_path_table().short_path() == key
-                })
-                .map(|registration| {
-                    let path = registration.type_info().type_path();
-                    (
-                        path.to_string(),
-                        SceneComponent::Own(registration.type_id()),
-                    )
-                })
-                .collect::<BTreeMap<_, _>>();
-            for ty in types.into_iter().flat_map(SceneTypes::iter) {
-                if ty.short_path() == key && ty.component_info().is_some() {
-                    let path = ty.type_path().to_string();
-                    let described = SceneComponent::Described(path.clone());
-                    named.entry(path).or_insert(described);
-                }
-            }
-            (named.len() == 1)
-                .then(|| named.pop_first())?
-                .map(|(_, component)| component)
+            let own = registry.iter().filter(|registration| {
+                registration.contains::<ReflectComponent>()
+                    && registration.type_info().type_path_table().short_path() == key
+            });
+            let own = own.map(|registration| registration.type_info().type_path());
+            let described = types.into_iter().flat_map(SceneTypes::iter);
+            let described =
+                described.filter(|ty| ty.short_path() == key && ty.component_info().is_some());
+            let mut named = own.chain(described.map(|ty| ty.type_path()));
+            let path = named.next()?;
+            named.all(|other| other == path).then_some(())?;
+            component_with_path(&registry, types, path)
         })
         .ok_or_else(|| format!("no component, or more than one, has the name `{key}`"))
 }

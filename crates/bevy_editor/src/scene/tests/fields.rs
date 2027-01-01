@@ -371,3 +371,28 @@ fn a_selected_entity_can_go_away_while_it_is_described() {
     app.update();
     assert!(app.world().get_entity(lamp).is_err());
 }
+
+#[test]
+fn a_type_that_the_project_has_with_other_fields_is_edited_and_drawn() {
+    let (mut app, hall) = door_app(TEXT);
+    app.register_type::<newer::Door>();
+    app.world_mut().insert_resource(types());
+    settle(&mut app);
+    assert!(app.world().get::<SceneProblems>(hall).is_none());
+    let drawn = |app: &mut App| {
+        let mut doors = app.world_mut().query::<&newer::Door>();
+        doors.single(app.world()).unwrap().width
+    };
+    assert_eq!(drawn(&mut app), 1.5);
+    let FieldValue::Label(preview) = row(&app, hall, "preview").value else {
+        panic!("the preview should be described");
+    };
+    assert!(preview.starts_with("Drawn without"));
+
+    let door = Door::type_path();
+    edit(&mut app, hall, door, "width", number(0.5));
+    edit(&mut app, hall, door, "handle.size", number(0.1));
+    assert_eq!(drawn(&mut app), 0.5);
+    let edited = TEXT.replace("1.5,", "0.5,\n    handle: Knob { size: 0.1 },");
+    assert_eq!(text(&app, hall), edited);
+}
