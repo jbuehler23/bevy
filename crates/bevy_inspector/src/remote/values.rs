@@ -12,7 +12,7 @@ use bevy_log::warn;
 use bevy_reflect::{
     serde::{TypedReflectDeserializer, TypedReflectSerializer},
     ParsedPath, PartialReflect, ReflectFromReflect, ReflectPath, ReflectRef, TypePath,
-    TypeRegistry,
+    TypeRegistration, TypeRegistry,
 };
 use bevy_remote::{
     builtin_methods::{BRP_GET_COMPONENTS_METHOD, BRP_LIST_COMPONENTS_METHOD},
@@ -82,15 +82,16 @@ pub enum RemoteType<'a> {
 }
 
 /// Reads the value of a component from what the remote app sent. It is a value of its own type, or a dynamic
-/// one if the type is only described.
+/// one if only the remote app has the type, or has it with other fields or variants.
 pub fn read_remote_value<'a>(
     component: &str,
     json: &Value,
     registry: &'a TypeRegistry,
     types: Option<&'a SchemaRegistry>,
 ) -> Option<(Box<dyn PartialReflect>, RemoteType<'a>)> {
-    let Some(registration) = registry.get_with_type_path(component) else {
-        let ty = types?.get(component)?;
+    let ty = types.and_then(|types| types.get(component));
+    let Some(registration) = own_type(component, ty, registry) else {
+        let ty = ty?;
         return Some((json_to_dynamic(json, ty), RemoteType::Described(ty)));
     };
     let value = TypedReflectDeserializer::new(registration, registry)
@@ -103,6 +104,17 @@ pub fn read_remote_value<'a>(
             .from_reflect(&*value)?,
     };
     Some((value.into_partial_reflect(), RemoteType::Own(registry)))
+}
+
+/// The type with this path, unless the remote app describes it as `ty` with other fields or variants.
+fn own_type<'a>(
+    type_path: &str,
+    ty: Option<TypeSchema<'_>>,
+    registry: &'a TypeRegistry,
+) -> Option<&'a TypeRegistration> {
+    let own = registry.get_with_type_path(type_path)?;
+    ty.is_none_or(|ty| ty.is_same_shape(own.type_info(), registry))
+        .then_some(own)
 }
 
 /// Turns a value into the JSON that a remote app reads it from, or `None` if there is none for it.
@@ -121,8 +133,7 @@ fn remote_json(
     if ty.is_asset_handle() {
         return None;
     }
-    let own = registry
-        .get_with_type_path(ty.type_path())
+    let own = own_type(ty.type_path(), Some(ty), registry)
         .and_then(|own| own.data::<ReflectFromReflect>()?.from_reflect(value));
     if let Some(own) = own {
         return remote_json(own.as_partial_reflect(), None, registry);
@@ -459,7 +470,7 @@ mod tests {
     use bevy_app::{App, TaskPoolPlugin};
     use bevy_ecs::{component::Component, name::Name, reflect::ReflectComponent};
     use bevy_math::Vec3;
-    use bevy_reflect::{prelude::ReflectDefault, Reflect};
+    use bevy_reflect::{prelude::ReflectDefault, GetTypeRegistration, Reflect, TypeRegistryArc};
     use bevy_remote::{
         http::{HostPort, RemoteHttpPlugin},
         schemas::SchemaTypesMetadata,
@@ -499,6 +510,52 @@ mod tests {
     #[derive(Component)]
     struct Secret;
 
+    /// The types of an app, and of an inspector that was built with other features.
+    mod other {
+        use super::*;
+
+        #[derive(Component, Reflect, Default, Clone, PartialEq, Debug)]
+        #[reflect(Component, Default)]
+        pub struct Spring {
+            pub stiffness: f32,
+            pub damping: f32,
+            pub kind: Kind,
+            pub knots: Vec<Knot>,
+        }
+
+        #[derive(Reflect, Default, Clone, PartialEq, Debug)]
+        #[reflect(Default)]
+        pub enum Kind {
+            #[default]
+            Soft,
+            Bent {
+                by: f32,
+            },
+        }
+
+        pub mod own {
+            use super::*;
+
+            #[derive(Component, Reflect, Default)]
+            #[reflect(Component, Default)]
+            #[type_path = "bevy_inspector::remote::values::tests::other"]
+            pub struct Spring {
+                stiffness: f32,
+                rest: Vec3,
+                kind: Kind,
+                knots: Vec<Knot>,
+            }
+
+            #[derive(Reflect, Default)]
+            #[reflect(Default)]
+            #[type_path = "bevy_inspector::remote::values::tests::other"]
+            pub enum Kind {
+                #[default]
+                Soft,
+            }
+        }
+    }
+
     fn spring() -> Spring {
         Spring {
             stiffness: 0.1,
@@ -521,13 +578,26 @@ mod tests {
     impl Pair {
         /// An app with a server, and an inspector that knows its types or has them described.
         fn new(is_described: bool, setup: impl FnOnce(&mut World)) -> Self {
+            let registry = TypeRegistryArc::default();
+            if !is_described {
+                registry.write().register::<Spring>();
+            }
+            Self::of::<Spring>(is_described, AppTypeRegistry(registry), setup)
+        }
+
+        /// An app with the type `C`, and an inspector with the types in `own`.
+        fn of<C: GetTypeRegistration>(
+            is_described: bool,
+            own: AppTypeRegistry,
+            setup: impl FnOnce(&mut World),
+        ) -> Self {
             let mut app = App::new();
             app.add_plugins((
                 TaskPoolPlugin::default(),
                 RemotePlugin::default(),
                 RemoteHttpPlugin::default().with_port(0),
             ))
-            .register_type::<Spring>()
+            .register_type::<C>()
             .register_type::<Name>();
             app.finish();
             app.cleanup();
@@ -540,30 +610,25 @@ mod tests {
             world.init_resource::<RemoteValues>();
             world.init_resource::<Time<Real>>();
             world.insert_resource(InspectorSources::remote_main("127.0.0.1", port));
-            match is_described {
-                true => {
-                    let registry = app.world().resource::<AppTypeRegistry>().read();
-                    let types = SchemaRegistry::from_type_registry(
-                        &registry,
-                        &SchemaTypesMetadata::default(),
-                        app.world().components(),
-                    );
-                    let mut apps = RemoteApps::default();
-                    let types = Some(Arc::new(types));
-                    apps.insert(
-                        source,
-                        RemoteApp {
-                            types,
-                            ..Default::default()
-                        },
-                    );
-                    world.insert_resource(apps);
-                }
-                false => {
-                    let registry = world.resource::<AppTypeRegistry>();
-                    registry.write().register::<Spring>();
-                }
+            if is_described {
+                let registry = app.world().resource::<AppTypeRegistry>().read();
+                let types = SchemaRegistry::from_type_registry(
+                    &registry,
+                    &SchemaTypesMetadata::default(),
+                    app.world().components(),
+                );
+                let mut apps = RemoteApps::default();
+                let types = Some(Arc::new(types));
+                apps.insert(
+                    source,
+                    RemoteApp {
+                        types,
+                        ..Default::default()
+                    },
+                );
+                world.insert_resource(apps);
             }
+            world.insert_resource(own);
             Self { app, world, source }
         }
 
@@ -618,10 +683,14 @@ mod tests {
         }
 
         fn edit(&mut self, entity: Entity, path: &str, value: FieldValue) {
+            self.edit_of::<Spring>(entity, path, value);
+        }
+
+        fn edit_of<C: TypePath>(&mut self, entity: Entity, path: &str, value: FieldValue) {
             let edit = FieldEdit {
                 entity,
                 source: InspectorSource::Remote(self.source),
-                component: Spring::type_path().to_string(),
+                component: C::type_path().to_string(),
                 path: path.to_string(),
                 value,
                 others: Vec::new(),
@@ -785,5 +854,40 @@ mod tests {
         let result =
             change_remote_component(&mut pair.world, Spring::type_path(), |_, _| unreachable!());
         assert!(result.is_err());
+    }
+
+    #[test]
+    fn a_type_that_the_app_has_with_other_fields_is_read_as_described() {
+        let mut entity = Entity::PLACEHOLDER;
+        let mut expected = other::Spring {
+            stiffness: 1.0,
+            damping: 0.5,
+            kind: other::Kind::Bent { by: 2.0 },
+            knots: alloc::vec![Knot(Vec3::Y)],
+        };
+        let spring = expected.clone();
+        let registry = TypeRegistryArc::default();
+        registry.write().register::<other::own::Spring>();
+        let registry = AppTypeRegistry(registry);
+        let mut pair = Pair::of::<other::Spring>(true, registry, |world| {
+            entity = world.spawn(spring).id();
+        });
+        pair.show(entity);
+        let rows = pair.rows(entity).into_iter().map(|(path, _)| path);
+        let rows = rows.collect::<Vec<_>>();
+        assert!(rows.contains(&"damping".to_string()), "{rows:?}");
+        assert!(!rows.contains(&"rest.x".to_string()), "{rows:?}");
+
+        pair.edit_of::<other::Spring>(entity, "stiffness", number(3.0));
+        pair.edit_of::<other::Spring>(entity, "damping", number(0.7));
+        pair.edit_of::<other::Spring>(entity, "kind.by", number(4.0));
+        pair.edit_of::<other::Spring>(entity, "knots[0].0.x", number(5.0));
+        expected = other::Spring {
+            stiffness: 3.0,
+            damping: 0.7,
+            kind: other::Kind::Bent { by: 4.0 },
+            knots: alloc::vec![Knot(Vec3::new(5.0, 1.0, 0.0))],
+        };
+        pair.run_until(|pair| pair.app.world().get::<other::Spring>(entity).unwrap() == &expected);
     }
 }
