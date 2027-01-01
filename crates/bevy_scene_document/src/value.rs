@@ -83,11 +83,16 @@ impl<'a> ValueType<'a> {
                     .type_info()
                     .type_path_table()
                     .short_path();
+                let handle = asset
+                    .field_type()
+                    .and_then(|field| registry.get_type_data::<ReflectHandle>(field));
                 let is_own = registry
                     .get_with_short_type_path(short_path)
+                    .or_else(|| handle?.find_source(registry, short_path))
                     .is_some_and(|ty| ty.type_info().type_path() == type_path);
-                let is_described = types.is_none_or(|types| types.allows(short_path, type_path));
-                (is_own && is_described).then_some(short_path)
+                let mut others = types.into_iter().flat_map(|types| types.named(short_path));
+                let is_known = |other: &String| registry.get_with_type_path(other).is_some();
+                (is_own && others.all(is_known)).then_some(short_path)
             }
             Self::Described(ty) => {
                 let ty = ty?.other(type_path)?;

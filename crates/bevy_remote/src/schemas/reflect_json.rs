@@ -448,6 +448,23 @@ impl<'a> JsonReader<'a> {
             || path.crate_name() == Some("bevy_asset") && path.ident() == Some("HandleTemplate")
     }
 
+    /// The type with a short type path that the asset of a handle type can be made from.
+    fn find_source(&self, handle: TypeId, name: &str) -> Option<&'a TypeRegistration> {
+        #[cfg(feature = "bevy_asset")]
+        {
+            let convert = self.registry.get_type_data::<ReflectConvert>(handle);
+            let sources = convert.into_iter().flat_map(ReflectConvert::source_types);
+            let mut handles = [handle].into_iter().chain(sources);
+            let handle = handles.find_map(|ty| self.registry.get_type_data::<ReflectHandle>(ty))?;
+            handle.find_source(self.registry, name)
+        }
+        #[cfg(not(feature = "bevy_asset"))]
+        {
+            let _ = (handle, name);
+            None
+        }
+    }
+
     /// Reads an [`AssetValue`]. Fields that are not in `json` are those of `old` if it has the same type, or else have their
     /// default.
     fn asset_value(
@@ -461,6 +478,7 @@ impl<'a> JsonReader<'a> {
         let registration = self.registry.get_with_type_path(name);
         let registration = registration
             .or_else(|| self.registry.get_with_short_type_path(name))
+            .or_else(|| self.find_source(field?, name))
             .ok_or_else(|| JsonMismatch::new(format!("There is no type `{name}`")))?;
         let type_path = registration.type_info().type_path();
         let value = match old.filter(|old| old.value_type_path() == type_path) {

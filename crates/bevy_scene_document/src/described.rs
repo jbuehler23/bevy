@@ -141,6 +141,14 @@ impl SceneTypes {
         }
     }
 
+    /// The type paths of the types with a short path.
+    pub(crate) fn named(&self, short_path: &str) -> &[String] {
+        self.0
+            .short_paths
+            .get(short_path)
+            .map_or(&[], Vec::as_slice)
+    }
+
     /// The type paths that a path with generic arguments stands for. Some of its types can be written with their modules.
     fn find_generic(&self, path: &str) -> Vec<String> {
         let Ok(path) = path.parse::<Path>() else {
