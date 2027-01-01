@@ -15,7 +15,7 @@ const MAX_WIDTH: usize = 100;
 /// An error that occurs when printing something that BSN text cannot express.
 #[derive(Error, Debug, Clone, PartialEq)]
 pub enum PrintError {
-    /// More brackets, braces and parentheses are open at once than [`MAX_NESTING`].
+    /// More brackets, braces, parentheses and angle brackets are open at once than [`MAX_NESTING`].
     #[error("The scene is nested more than {MAX_NESTING} levels deep")]
     TooDeep,
     /// A name, field name or path segment is not an identifier.
@@ -329,6 +329,17 @@ impl Printer {
                 self.text.push_str("::");
             }
             self.ident(&segment.ident.0)?;
+            if segment.generics.is_empty() {
+                continue;
+            }
+            self.text.push('<');
+            for (index, generic) in segment.generics.iter().enumerate() {
+                if index > 0 {
+                    self.text.push_str(", ");
+                }
+                self.path(generic)?;
+            }
+            self.text.push('>');
         }
         Ok(())
     }
@@ -415,6 +426,14 @@ mod tests {
             ["A"],
             BsnFields::UnnamedFields(vec![value.into()]),
         ))])
+    }
+
+    #[test]
+    fn generic_arguments_are_printed_without_a_double_colon() {
+        assert_prints(
+            "a::Foo::<::b::Bar,Baz::<Bar>,>::Two(Foo::<Bar>(1)) Foo /* x */ <Bar> [ Foo<Bar> ]",
+            "a::Foo<::b::Bar, Baz<Bar>>::Two(Foo<Bar>(1))\n/* x */\nFoo<Bar> [\n    Foo<Bar>\n]\n",
+        );
     }
 
     #[test]

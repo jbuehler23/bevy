@@ -61,7 +61,7 @@ impl From<LexError> for ParseError {
     }
 }
 
-/// The number of brackets, braces and parentheses that can be open at once. Deeper input is an error, as the code that
+/// The number of brackets, braces, parentheses and angle brackets that can be open at once. Deeper input is an error, as the code that
 /// handles scenes is recursive.
 pub const MAX_NESTING: usize = 48;
 

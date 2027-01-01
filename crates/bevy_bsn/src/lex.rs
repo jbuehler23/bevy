@@ -37,6 +37,10 @@ pub enum Token {
     LBrace,
     /// Right Brace: }
     RBrace,
+    /// Left angle bracket: <
+    LAngle,
+    /// Right angle bracket: >
+    RAngle,
     /// Comma: ,
     Comma,
     /// Double Colon: ::
@@ -91,6 +95,8 @@ fn lex_token(input: Span) -> IResult<Span, SpannedToken> {
         lex_r_paren,
         lex_l_bracket,
         lex_r_bracket,
+        lex_l_angle,
+        lex_r_angle,
         lex_comma,
         lex_double_colon,
         lex_colon,
@@ -148,6 +154,16 @@ fn lex_l_brace(input: Span) -> IResult<Span, SpannedToken> {
 fn lex_r_brace(input: Span) -> IResult<Span, SpannedToken> {
     let (rest, value) = tag("}")(input)?;
     Ok((rest, Token::RBrace.spanned(value)))
+}
+
+fn lex_l_angle(input: Span) -> IResult<Span, SpannedToken> {
+    let (rest, value) = tag("<")(input)?;
+    Ok((rest, Token::LAngle.spanned(value)))
+}
+
+fn lex_r_angle(input: Span) -> IResult<Span, SpannedToken> {
+    let (rest, value) = tag(">")(input)?;
+    Ok((rest, Token::RAngle.spanned(value)))
 }
 
 fn lex_comma(input: Span) -> IResult<Span, SpannedToken> {

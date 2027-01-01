@@ -1,8 +1,8 @@
 use crate::{
     parse_stream::{Parse, ParseError, ParseStream},
     types::{
-        Bool, Colon, Comma, DoubleColon, DoubleMinus, Float, Hash, Ident, Int, LBrace, LBracket,
-        LParen, RBrace, RBracket, RParen, StringLit,
+        Bool, Colon, Comma, DoubleColon, DoubleMinus, Float, Hash, Ident, Int, LAngle, LBrace,
+        LBracket, LParen, RAngle, RBrace, RBracket, RParen, StringLit,
     },
     types::{
         Bsn, BsnEntry, BsnFields, BsnNamedField, BsnRoot, BsnScene, BsnSceneList,
@@ -228,11 +228,15 @@ impl Parse for Path {
         } else {
             false
         };
-        let mut segments = Vec::new();
-        segments.push(input.parse::<PathSegment>()?);
+        let mut segments = vec![input.parse::<PathSegment>()?];
         while input.peek::<DoubleColon>() {
             let _ = input.parse::<DoubleColon>()?;
-            segments.push(input.parse::<PathSegment>()?);
+            match segments.last_mut() {
+                Some(last) if last.generics.is_empty() && input.peek::<LAngle>() => {
+                    last.generics = parse_generics(input)?;
+                }
+                _ => segments.push(input.parse::<PathSegment>()?),
+            }
         }
         Ok(Path {
             leading_colon,
@@ -244,8 +248,27 @@ impl Parse for Path {
 impl Parse for PathSegment {
     fn parse<'a>(input: &mut ParseStream<'a>) -> Result<Self, ParseError> {
         let ident = input.parse::<Ident>()?;
-        Ok(PathSegment { ident })
+        let generics = if input.peek::<LAngle>() {
+            parse_generics(input)?
+        } else {
+            Vec::new()
+        };
+        Ok(PathSegment { ident, generics })
     }
+}
+
+fn parse_generics(input: &mut ParseStream) -> Result<Vec<Path>, ParseError> {
+    input.delimited::<LAngle, RAngle, _>(|input| {
+        let mut generics = vec![input.parse::<Path>()?];
+        while input.peek::<Comma>() {
+            let _ = input.parse::<Comma>()?;
+            if input.peek::<RAngle>() {
+                break;
+            }
+            generics.push(input.parse::<Path>()?);
+        }
+        Ok(generics)
+    })
 }
 
 #[cfg(test)]
@@ -301,9 +324,12 @@ mod tests {
 
     #[test]
     fn deep_input_is_an_error() {
-        for (open, close) in [("A [", "]"), ("A { a: ", "}"), ("A(", ")")] {
+        for (open, close) in [("A [", "]"), ("A { a: ", "}"), ("A(", ")"), ("A<", ">")] {
             let nested = |levels: usize| {
-                let inside = if open == "A { a: " { "A" } else { "" };
+                let inside = match open {
+                    "A { a: " | "A<" => "A",
+                    _ => "",
+                };
                 format!("{}{inside}{}", open.repeat(levels), close.repeat(levels))
             };
             ParseStream::from(Span::from(nested(MAX_NESTING).as_str()))
@@ -320,6 +346,67 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn types_can_have_generic_arguments() {
+        let root = parse("Foo<Bar>(1) a::Foo::<b::Bar, Baz<Bar>,>::Two { value: Foo<Bar>(1) } Foo<Bar> [ Foo<Bar> ]");
+        let paths = root.0.entries.iter().map(|entry| match &entry.node {
+            BsnEntry::FromTemplatePatch(patch) => patch.path.to_type_path(),
+            BsnEntry::RelatedSceneList {
+                relationship_target_path,
+                ..
+            } => relationship_target_path.to_type_path(),
+            entry => panic!("{entry:?}"),
+        });
+        assert_eq!(
+            paths.collect::<Vec<_>>(),
+            ["Foo<Bar>", "a::Foo<b::Bar, Baz<Bar>>::Two", "Foo<Bar>"]
+        );
+        assert_eq!(parse("Foo::<Bar>(1)"), parse("Foo<Bar>(1)"));
+        assert_eq!(parse("A<A<A<A>>>"), parse("A < A < A < A > > >"));
+
+        assert_eq!(
+            parse_error("A<(B, C)>"),
+            "Unexpected Token LParen. Line 1, column 3: ("
+        );
+        assert_eq!(parse_error("A<B"), "Unexpected end of input.");
+        assert_eq!(
+            parse_error("A<>"),
+            "Unexpected Token RAngle. Line 1, column 3: >"
+        );
+        assert_eq!(
+            parse_error("A<B>::<C>"),
+            "Unexpected Token LAngle. Line 1, column 7: <"
+        );
+    }
+
+    #[test]
+    fn paths_can_leave_out_modules() {
+        let path = |path: &str| path.parse::<Path>().unwrap();
+        let full = path("a::Foo<b::Bar, c::Baz<b::Bar>>");
+        for short in [
+            "Foo<Bar, Baz<Bar>>",
+            "a::Foo<Bar, Baz<b::Bar>>",
+            "Foo<b::Bar, c::Baz<Bar>>",
+        ] {
+            assert!(path(short).is_path_of(&full), "{short}");
+        }
+        for other in [
+            "Foo",
+            "Foo<Bar>",
+            "b::Foo<Bar, Baz<Bar>>",
+            "Foo<Bar, Baz<Baz>>",
+        ] {
+            assert!(!path(other).is_path_of(&full), "{other}");
+        }
+        assert!("Foo<Bar>(1)".parse::<Path>().is_err());
+
+        let variant = path("a::Foo<b::Bar>::Two");
+        let (ty, variant) = variant.split_variant().unwrap();
+        assert_eq!((ty, variant.0.as_str()), (path("a::Foo<b::Bar>"), "Two"));
+        assert!(path("a::Foo<b::Bar>").split_variant().is_none());
+        assert!(path("Foo").split_variant().is_none());
     }
 
     #[test]

@@ -1,10 +1,12 @@
 use crate::{
     lex::Token,
     parse_stream::{Parse, ParseError, ParseStream, Peek},
+    span::Span,
 };
 use core::{
     fmt::Display,
     ops::{Deref, DerefMut},
+    str::FromStr,
 };
 
 /// A comment, without its delimiters.
@@ -104,14 +106,19 @@ pub struct Bsn {
 }
 
 impl Bsn {
-    /// The largest number of brackets, braces and parentheses that are open at once in the text of this definition.
+    /// The largest number of brackets, braces, parentheses and angle brackets that are open at once in the text of this
+    /// definition.
     pub fn nesting(&self) -> usize {
         let entries = self.entries.iter().map(|entry| match &entry.node {
             BsnEntry::Name(_) | BsnEntry::CachedScene(_) => 0,
-            BsnEntry::FromTemplatePatch(patch) => patch.fields.nesting(),
-            BsnEntry::RelatedSceneList { scene_list, .. } => {
+            BsnEntry::FromTemplatePatch(patch) => patch.nesting(),
+            BsnEntry::RelatedSceneList {
+                relationship_target_path,
+                scene_list,
+            } => {
                 let scenes = scene_list.0 .0.iter();
-                1 + scenes.map(|scene| scene.nesting()).max().unwrap_or(0)
+                let scenes = 1 + scenes.map(|scene| scene.nesting()).max().unwrap_or(0);
+                scenes.max(relationship_target_path.nesting())
             }
         });
         entries.max().unwrap_or(0)
@@ -220,7 +227,7 @@ impl BsnValue {
     fn nesting(&self) -> usize {
         match self {
             BsnValue::Float(_) | BsnValue::Int(_) | BsnValue::Bool(_) | BsnValue::String(_) => 0,
-            BsnValue::Type(value) => value.fields.nesting(),
+            BsnValue::Type(value) => value.nesting(),
             BsnValue::List(items) => 1 + nesting_of(items),
         }
     }
@@ -239,14 +246,20 @@ pub struct Path {
     pub segments: Vec<PathSegment>,
 }
 
-/// A segment of a path, corresponding to a single identifier.
+/// A segment of a path, corresponding to a single identifier and the generic arguments after it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PathSegment {
     /// The identifier of the segment.
     pub ident: Ident,
+    /// The types between the angle brackets, as in `Foo<Bar>` or `Foo::<Bar>`.
+    pub generics: Vec<Path>,
 }
 
 impl BsnType {
+    fn nesting(&self) -> usize {
+        self.path.nesting().max(self.fields.nesting())
+    }
+
     /// Creates a new [`BsnType`] from the given `path` and `fields`.
     pub fn new(path: impl Into<Path>, fields: impl Into<BsnFields>) -> Self {
         BsnType {
@@ -270,6 +283,7 @@ impl<I: Into<String>> From<I> for PathSegment {
     fn from(value: I) -> Self {
         PathSegment {
             ident: Ident(value.into()),
+            generics: Vec::new(),
         }
     }
 }
@@ -282,11 +296,72 @@ impl Path {
         let mut value = String::default();
         for (index, segment) in self.segments.iter().enumerate() {
             value.push_str(&segment.ident.0);
+            if !segment.generics.is_empty() {
+                let generics = segment.generics.iter().map(Path::to_type_path);
+                value.push('<');
+                value.push_str(&generics.collect::<Vec<_>>().join(", "));
+                value.push('>');
+            }
             if index != self.segments.len() - 1 {
                 value.push_str("::");
             }
         }
         value
+    }
+
+    /// Splits off the last segment, which is the variant in the path of an enum variant. Returns `None` for a path with a
+    /// single segment, or if the last one has generic arguments.
+    pub fn split_variant(&self) -> Option<(Path, &Ident)> {
+        let (last, segments) = self.segments.split_last()?;
+        if segments.is_empty() || !last.generics.is_empty() {
+            return None;
+        }
+        let path = Path {
+            leading_colon: self.leading_colon,
+            segments: segments.to_vec(),
+        };
+        Some((path, &last.ident))
+    }
+
+    /// Whether this path stands for the type with the path `full`. This and each generic argument can leave out the modules.
+    pub fn is_path_of(&self, full: &Path) -> bool {
+        let is_same = |(segment, full): (&PathSegment, &PathSegment)| {
+            segment.ident == full.ident
+                && segment.generics.len() == full.generics.len()
+                && segment
+                    .generics
+                    .iter()
+                    .zip(&full.generics)
+                    .all(|(generic, full)| generic.is_path_of(full))
+        };
+        match self.segments.as_slice() {
+            [segment] => full
+                .segments
+                .last()
+                .is_some_and(|full| is_same((segment, full))),
+            segments => {
+                segments.len() == full.segments.len()
+                    && segments.iter().zip(&full.segments).all(is_same)
+            }
+        }
+    }
+
+    fn nesting(&self) -> usize {
+        let generics = self.segments.iter().flat_map(|segment| &segment.generics);
+        generics.map(|path| 1 + path.nesting()).max().unwrap_or(0)
+    }
+}
+
+impl FromStr for Path {
+    type Err = ParseError;
+
+    fn from_str(path: &str) -> Result<Self, ParseError> {
+        let mut input = ParseStream::from(Span::from(path));
+        let path = input.parse::<Path>()?;
+        match input.next_token()? {
+            Some(token) => Err(ParseError::UnexpectedToken(token.into())),
+            None => Ok(path),
+        }
     }
 }
 
@@ -440,6 +515,16 @@ impl_parse_token!(LBrace);
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RBrace;
 impl_parse_token!(RBrace);
+
+/// Left angle bracket: <
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LAngle;
+impl_parse_token!(LAngle);
+
+/// Right angle bracket: >
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RAngle;
+impl_parse_token!(RAngle);
 
 /// Comma: ,
 #[derive(Debug, Clone, PartialEq, Eq)]
