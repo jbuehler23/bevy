@@ -11,9 +11,11 @@ use alloc::{
 };
 
 use bevy_annotations::ValueRange;
+use bevy_asset::AssetServer;
 use bevy_reflect::{
     enums::{DynamicEnum, VariantInfo, VariantType},
     prelude::ReflectDefault,
+    tuple::DynamicTuple,
     NamedField, PartialReflect, ReflectRef, Type, TypeInfo, TypeRegistry, UnnamedField,
 };
 use bevy_remote::schemas::{
@@ -26,6 +28,7 @@ use bevy_utils::prelude::ShortName;
 
 use super::{
     annotations::{annotations_of, FieldAnnotations},
+    asset::{handle_at, HANDLE_TEMPLATE_PREFIX},
     edit::{default_fields, has_defaults},
     FieldValue, MAX_DEPTH,
 };
@@ -140,6 +143,46 @@ impl<'a> FieldType<'a> {
         }
     }
 
+    /// The type path of the handle in `value`, if this is the type of an optional handle.
+    pub fn optional_handle(self, value: &dyn PartialReflect) -> Option<&'a str> {
+        if !self.is_option(value) {
+            return None;
+        }
+        match self {
+            Self::Reflected(_) => {
+                let path = optional_type(value)?.path();
+                let is_handle = [ASSET_HANDLE_PREFIX, HANDLE_TEMPLATE_PREFIX]
+                    .iter()
+                    .any(|prefix| path.starts_with(prefix));
+                is_handle.then_some(path)
+            }
+            Self::Described(ty) => {
+                let some = ty?.variants().find(|variant| variant.name == "Some")?;
+                let held = some.fields().next()?.ty?;
+                held.is_asset_handle().then(|| held.type_path())
+            }
+        }
+    }
+
+    /// The value of `option`, whose type this is, when the handle in it points to the asset at `path`.
+    pub fn some_handle(
+        self,
+        option: &dyn PartialReflect,
+        path: &str,
+        assets: Option<&AssetServer>,
+    ) -> Option<DynamicEnum> {
+        let mut fields = DynamicTuple::default();
+        match self {
+            Self::Reflected(registry) => {
+                let handle = optional_type(option)?.id();
+                let handle = handle_at(handle, path, registry, assets)?;
+                fields.insert_boxed(handle.into_partial_reflect());
+            }
+            Self::Described(_) => fields.insert(path.to_string()),
+        }
+        Some(DynamicEnum::new("Some", fields))
+    }
+
     /// Whether all fields of `value`, and those of the structs and tuples in it, are the same type
     /// of number.
     pub fn is_uniform(self, value: &dyn PartialReflect) -> bool {
@@ -233,6 +276,15 @@ impl<'a> FieldType<'a> {
             }
         }
     }
+}
+
+/// The type of what the `Option` `value` can hold.
+fn optional_type(value: &dyn PartialReflect) -> Option<Type> {
+    let TypeInfo::Enum(option) = value.get_represented_type_info()? else {
+        return None;
+    };
+    let some = option.variant("Some")?.as_tuple_variant().ok()?;
+    Some(*some.field_at(0)?.ty())
 }
 
 /// The type of the items of the list `value`, or of the values of a map.

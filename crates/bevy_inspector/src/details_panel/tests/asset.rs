@@ -35,6 +35,18 @@ struct BellTemplate {
     sound: HandleTemplate<Sound>,
 }
 
+#[derive(Component, Reflect, Debug, Default)]
+#[reflect(Component, Default)]
+struct Horn {
+    sound: Option<Handle<Sound>>,
+}
+
+#[derive(Component, Reflect, Default)]
+#[reflect(Component, Default)]
+struct HornTemplate {
+    sound: Option<HandleTemplate<Sound>>,
+}
+
 fn sound(path: Option<&str>) -> FieldValue {
     FieldValue::Asset {
         asset_type: Sound::type_path().to_string(),
@@ -49,6 +61,8 @@ fn bell_app() -> App {
         .register_asset_reflect::<Sound>()
         .register_type::<Bell>()
         .register_type::<BellTemplate>()
+        .register_type::<Horn>()
+        .register_type::<HornTemplate>()
         .insert_resource(InspectorSources::local())
         .init_resource::<bevy_text::FontCx>()
         .init_resource::<bevy_text::LayoutCx>()
@@ -182,6 +196,42 @@ fn a_described_handle_has_the_type_and_the_path_of_its_asset() {
         ));
         let entries = described_field_entries(&*value, schema);
         assert_eq!(entry(&entries, "sound").value, value_given);
+    }
+}
+
+#[test]
+fn an_optional_handle_is_one_asset_field() {
+    let app = bell_app();
+    let registry = app.world().resource::<AppTypeRegistry>().read();
+    let assets = app.world().resource::<AssetServer>();
+    let schemas = SchemaRegistry::from_type_registry(
+        &registry,
+        &SchemaTypesMetadata::default(),
+        &Components::default(),
+    );
+    let schema = schemas.get(Horn::type_path()).unwrap();
+    let mut horn = Horn::default();
+    let mut template = HornTemplate::default();
+    let mut described = default_dynamic(schema);
+    for path in [None, Some("horn.ogg#Loud"), Some("low.ogg"), None] {
+        let new = sound(path);
+        for value in [&mut horn as &mut dyn PartialReflect, &mut template] {
+            assert!(write_field(value, "sound", &new, &registry, Some(assets)));
+            let entries = field_entries(value, &registry);
+            assert_eq!(entries.len(), 1);
+            assert_eq!(entry(&entries, "sound").value, new);
+        }
+        let held = horn.sound.as_ref().map(|it| it.path().unwrap().to_string());
+        assert_eq!(held.as_deref(), path);
+        assert!(write_described_field(
+            &mut *described,
+            "sound",
+            &new,
+            schema
+        ));
+        let entries = described_field_entries(&*described, schema);
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entry(&entries, "sound").value, new);
     }
 }
 

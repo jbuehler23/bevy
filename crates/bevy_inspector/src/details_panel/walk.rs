@@ -460,6 +460,15 @@ impl Walk<'_> {
         depth: usize,
         editable: bool,
     ) {
+        if ty.optional_handle(asset).is_some()
+            && let ReflectRef::Enum(option) = asset.reflect_ref()
+        {
+            if let Some(held) = option.field_at(0) {
+                let ty = ty.field(asset, 0).0;
+                self.asset_value(held, ty, &join(path, "0"), depth, editable);
+            }
+            return;
+        }
         let Some(held) = asset.try_downcast_ref::<AssetValue>() else {
             return;
         };

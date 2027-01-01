@@ -44,7 +44,7 @@ use bevy_ui_widgets::{NumericValue, ValueChange};
 
 use super::{
     annotations::{clamp_to_range, FieldAnnotations},
-    asset::{asset_of, write_asset},
+    asset::{asset_of, write_asset, write_optional_asset},
     rotation::{angles_of, same_angles, shown_angle, write_angles},
     rows::{color_to_hex, replace_text, show_value},
     several::shift_values,
@@ -639,6 +639,11 @@ fn write_any(
     ty: FieldType<'_>,
     assets: Option<&AssetServer>,
 ) -> FieldWrite {
+    if let FieldValue::Asset { path, .. } = value
+        && let Some(written) = write_optional_asset(field, path.as_deref(), ty, assets)
+    {
+        return written;
+    }
     match (value, ty) {
         (FieldValue::Asset { path, .. }, FieldType::Reflected(registry)) => {
             write_asset(field, path.as_deref(), registry, assets)

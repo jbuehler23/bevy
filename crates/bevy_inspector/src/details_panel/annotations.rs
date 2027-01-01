@@ -100,7 +100,7 @@ impl FieldAnnotations {
     }
 
     /// The name shown for the enum variant `name`.
-    pub(super) fn variant_label<'a>(&'a self, name: &'a str) -> &'a str {
+    pub fn variant_label<'a>(&'a self, name: &'a str) -> &'a str {
         self.variant_names
             .iter()
             .find(|(variant, _)| *variant == name)

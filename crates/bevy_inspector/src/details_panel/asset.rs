@@ -5,7 +5,7 @@ use alloc::{
     string::{String, ToString},
     sync::Arc,
 };
-use core::fmt;
+use core::{any::TypeId, fmt};
 
 use bevy_asset::{
     AssetId, AssetPath, AssetServer, LoadFromPath, LoadedFolder, ReflectHandle, UntypedAssetId,
@@ -25,7 +25,7 @@ use bevy_utils::prelude::ShortName;
 
 use super::{edit::FieldWrite, rows::show_text, types::FieldType, FieldValue};
 
-const HANDLE_TEMPLATE_PREFIX: &str = "bevy_asset::handle::HandleTemplate<";
+pub(super) const HANDLE_TEMPLATE_PREFIX: &str = "bevy_asset::handle::HandleTemplate<";
 
 /// The asset that a field of the details panel points to. It is on the node that an
 /// [`AssetFieldWidget`] fills, together with the [`InspectorField`](super::InspectorField).
@@ -68,9 +68,22 @@ pub(super) fn asset_text(asset_type: &str, path: Option<String>, value: Option<S
         .unwrap_or_else(|| alloc::format!("Handle<{}>", ShortName(asset_type)))
 }
 
-/// The asset that the handle `value` of the type `ty` points to, or the [`AssetValue`] in place of it. Returns `None` if it
-/// is something else, or a handle of an asset that has no path.
+/// The asset that the handle `value` of the type `ty` points to, or the [`AssetValue`] in place of it. The handle can
+/// be in an `Option`. Returns `None` if it is something else, or a handle of an asset that has no path.
 pub(super) fn asset_of(value: &dyn PartialReflect, ty: FieldType<'_>) -> Option<FieldValue> {
+    if let Some(handle) = ty.optional_handle(value) {
+        let ReflectRef::Enum(option) = value.reflect_ref() else {
+            return None;
+        };
+        return match option.field_at(0) {
+            Some(held) => asset_of(held, ty.field(value, 0).0),
+            None => Some(FieldValue::Asset {
+                asset_type: asset_type_in(handle),
+                path: None,
+                value: None,
+            }),
+        };
+    }
     let held = value.try_downcast_ref::<AssetValue>();
     let path = match ty {
         _ if held.is_some() => None,
@@ -88,12 +101,79 @@ pub(super) fn asset_of(value: &dyn PartialReflect, ty: FieldType<'_>) -> Option<
             .map(|field| field.type_info().type_path()),
         _ => ty.type_path(value),
     };
-    let (_, asset_type) = handle?.split_once('<').unwrap_or_default();
     Some(FieldValue::Asset {
-        asset_type: asset_type.strip_suffix('>').unwrap_or_default().to_string(),
+        asset_type: asset_type_in(handle?),
         path,
         value: held.map(|held| held.value_type_path().to_string()),
     })
+}
+
+/// The type path of the asset of a handle with the type path `handle`.
+fn asset_type_in(handle: &str) -> String {
+    let (_, asset_type) = handle.split_once('<').unwrap_or_default();
+    asset_type.strip_suffix('>').unwrap_or_default().to_string()
+}
+
+/// Points the handle in `option`, which has the type `ty`, to the asset at `path`. Without a path the option
+/// becomes `None`. Returns `None` if there is no handle in it.
+pub(super) fn write_optional_asset(
+    option: &mut dyn PartialReflect,
+    path: Option<&str>,
+    ty: FieldType<'_>,
+    assets: Option<&AssetServer>,
+) -> Option<FieldWrite> {
+    ty.optional_handle(option)?;
+    let ReflectRef::Enum(current) = option.reflect_ref() else {
+        return None;
+    };
+    let is_held = match (asset_of(option, ty), current.field_len()) {
+        (
+            Some(FieldValue::Asset {
+                path: held, value, ..
+            }),
+            fields,
+        ) => held.as_deref() == path && value.is_none() && (path.is_some() || fields == 0),
+        _ => false,
+    };
+    if is_held {
+        return Some(FieldWrite::Unchanged);
+    }
+    let new = match path {
+        Some(path) => ty.some_handle(option, path, assets),
+        None => Some(DynamicEnum::new("None", ())),
+    };
+    Some(
+        match new.is_some_and(|new| option.try_apply(&new).is_ok()) {
+            true => FieldWrite::Written,
+            false => FieldWrite::Rejected,
+        },
+    )
+}
+
+/// A handle of the type `handle` that points to the asset at `path`, which starts to load.
+pub(super) fn handle_at(
+    handle: TypeId,
+    path: &str,
+    registry: &TypeRegistry,
+    assets: Option<&AssetServer>,
+) -> Option<Box<dyn Reflect>> {
+    let registration = registry.get(handle)?;
+    if let Some(handle) = registration.data::<ReflectHandle>() {
+        return load(handle, path, assets);
+    }
+    let convert = registration.data::<ReflectConvert>()?;
+    convert.try_convert_from(Box::new(path.to_string())).ok()
+}
+
+fn load(
+    handle: &ReflectHandle,
+    path: &str,
+    assets: Option<&AssetServer>,
+) -> Option<Box<dyn Reflect>> {
+    let path = AssetPath::try_parse(path).ok()?.into_owned();
+    let mut assets = assets?;
+    let assets: &mut dyn LoadFromPath = &mut assets;
+    Some(handle.typed(assets.load_from_path_erased(handle.asset_type_id(), path)))
 }
 
 fn held_path(value: &dyn PartialReflect, registry: &TypeRegistry) -> Option<Option<String>> {
@@ -148,16 +228,7 @@ fn new_handle(
     let registration = registry.get(field.as_any().type_id())?;
     let handle = registration.data::<ReflectHandle>();
     match (path, handle) {
-        (Some(path), Some(handle)) => {
-            let path = AssetPath::try_parse(path).ok()?.into_owned();
-            let mut assets = assets?;
-            let assets: &mut dyn LoadFromPath = &mut assets;
-            Some(handle.typed(assets.load_from_path_erased(handle.asset_type_id(), path)))
-        }
-        (Some(path), None) => {
-            let convert = registration.data::<ReflectConvert>()?;
-            convert.try_convert_from(Box::new(path.to_string())).ok()
-        }
+        (Some(path), _) => handle_at(field.as_any().type_id(), path, registry, assets),
         (None, Some(handle)) => Some(empty_handle(handle)),
         (None, None) => {
             let variants = registration.type_info().as_enum().ok()?;
