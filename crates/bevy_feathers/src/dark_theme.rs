@@ -26,6 +26,7 @@ pub fn create_dark_theme() -> ThemeProps {
             (semantic::TEXT_DEFAULT, palette::LIGHT_GRAY_1),
             (semantic::TEXT_DIM, palette::LIGHT_GRAY_2),
             (semantic::TEXT_ACCENT, palette::ACCENT.lighter(0.15)),
+            (semantic::TEXT_CHANGED, palette::ORANGE),
             (
                 semantic::TEXT_DISABLED,
                 palette::LIGHT_GRAY_1.with_alpha(0.4),
@@ -146,6 +147,7 @@ pub fn create_dark_theme() -> ThemeProps {
             (tokens::TEXT_MAIN, semantic::TEXT_DEFAULT),
             (tokens::TEXT_DIM, semantic::TEXT_DIM),
             (tokens::TEXT_ACCENT, semantic::TEXT_ACCENT),
+            (tokens::TEXT_CHANGED, semantic::TEXT_CHANGED),
             // Button (normal)
             (tokens::BUTTON_BG, semantic::FILL_BUTTON_DEFAULT),
             (tokens::BUTTON_BG_HOVER, semantic::FILL_BUTTON_HOVER),
