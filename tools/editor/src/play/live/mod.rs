@@ -312,6 +312,7 @@ fn compare_selected(world: &mut World) {
                 let note = ComponentNote {
                     text: text.to_owned(),
                     description: compared.describe(),
+                    fields: compared.paths(),
                 };
                 notes.notes.insert(type_path.as_str().into(), note);
             }

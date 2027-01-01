@@ -125,6 +125,14 @@ impl Compared {
         })
     }
 
+    /// The paths of the fields with differences.
+    pub fn paths(&self) -> Vec<String> {
+        let differences = self.differences.iter();
+        differences
+            .map(|difference| difference.path.clone())
+            .collect()
+    }
+
     /// The fields as lines of text.
     pub fn describe(&self) -> String {
         if self.differences.is_empty() && self.left_out.is_empty() {
