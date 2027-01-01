@@ -1,6 +1,6 @@
 use crate::{
     tree::{parse_scene, take_lists},
-    InSceneList, OpenSceneError, SceneNode,
+    AssetDocument, InSceneList, OpenSceneError, SceneNode,
 };
 use alloc::vec::Vec;
 use bevy_bsn::types::{Bsn, Commented};
@@ -17,7 +17,10 @@ pub fn update_scene_text(
     root: Entity,
     text: &str,
 ) -> Result<(), OpenSceneError> {
-    let bsn = parse_scene(text)?;
+    let bsn = match world.get::<AssetDocument>(root) {
+        Some(asset) => asset.parse(text)?,
+        None => parse_scene(text)?,
+    };
     update_scene_entity(world, root, bsn);
     Ok(())
 }

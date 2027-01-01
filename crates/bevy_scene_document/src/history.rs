@@ -13,6 +13,7 @@ use bevy_ecs::{
     system::SystemChangeTick,
     world::DeferredWorld,
 };
+use bevy_platform::sync::atomic::{AtomicU64, Ordering};
 use core::mem;
 use thiserror::Error;
 
@@ -38,13 +39,18 @@ pub struct SceneHistory {
     editing: Vec<Snapshot>,
     /// The entities that were taken out of the scene during the edit that is being made now.
     detached: Vec<Entity>,
-    /// How many steps were ever added.
-    step_count: u64,
 }
 
-/// A step of a [`SceneHistory`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+/// A step of a [`SceneHistory`]. Those of all scenes are ordered by when they were first made.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct SceneStep(u64);
+
+impl SceneStep {
+    fn new() -> Self {
+        static COUNT: AtomicU64 = AtomicU64::new(0);
+        Self(COUNT.fetch_add(1, Ordering::Relaxed))
+    }
+}
 
 /// The entity and the name of an interaction, see [`SceneEdit::in_gesture`].
 type Gesture = (Entity, String);
@@ -142,7 +148,6 @@ impl Default for SceneHistory {
             known: None,
             editing: Vec::new(),
             detached: Vec::new(),
-            step_count: 0,
         }
     }
 }
@@ -163,6 +168,11 @@ impl SceneHistory {
     pub fn last_step(&self) -> Option<SceneStep> {
         let step = self.steps.get(self.position.checked_sub(1)?)?;
         Some(step.id)
+    }
+
+    /// The step that would be redone.
+    pub fn next_step(&self) -> Option<SceneStep> {
+        self.steps.get(self.position).map(|step| step.id)
     }
 
     /// Whether `step` is part of the scene as it is now, and not undone.
@@ -229,9 +239,8 @@ impl SceneHistory {
                     self.gestures.retain(|(known, _)| *known != gesture);
                     self.gestures.push((gesture, self.steps.len()));
                 }
-                self.step_count += 1;
                 self.steps.push(Step {
-                    id: SceneStep(self.step_count),
+                    id: SceneStep::new(),
                     label: edit.label,
                     changes,
                     selected,

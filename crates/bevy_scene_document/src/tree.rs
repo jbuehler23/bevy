@@ -19,7 +19,7 @@ use bevy_platform::collections::{HashMap, HashSet};
 use core::mem;
 use thiserror::Error;
 
-use crate::{history::note_detached, mark_scene_saved, RefusedEdit, SceneHistory};
+use crate::{history::note_detached, mark_scene_saved, AssetDocument, RefusedEdit, SceneHistory};
 
 /// An entity of an open scene, with the entries it is written with.
 ///
@@ -264,6 +264,9 @@ pub fn scene_bsn(world: &World, entity: Entity) -> Option<Commented<Bsn>> {
                 .filter_map(|child| scene_bsn(world, child))
                 .collect(),
         ));
+    }
+    if world.get::<AssetDocument>(entity).is_some() {
+        AssetDocument::unwrap(&mut bsn);
     }
     Some(bsn)
 }

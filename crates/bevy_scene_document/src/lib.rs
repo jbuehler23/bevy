@@ -28,10 +28,13 @@
 //! An asset that is written in a scene, as in `Mesh3d(asset_value(Sphere { radius: 1.0 }))`, is an
 //! [`AssetValue`] in the value of a component. Its fields are edited like any others.
 //!
+//! [`open_asset`] opens a file with a single asset in the same way.
+//!
 //! [`edit_scene`] makes such changes a step that [`undo_scene_edit`] takes back.
 
 extern crate alloc;
 
+mod asset_document;
 mod asset_values;
 mod described;
 mod edit;
@@ -46,6 +49,7 @@ mod value;
 #[cfg(test)]
 mod tests;
 
+pub use asset_document::{asset_text, open_asset, AssetDocument};
 pub use described::{DescribedPart, SceneTypes};
 pub use edit::*;
 pub use history::*;
