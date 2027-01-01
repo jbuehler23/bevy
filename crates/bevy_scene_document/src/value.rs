@@ -20,7 +20,7 @@ use bevy_remote::schemas::{
 };
 use thiserror::Error;
 
-use crate::{asset_values::is_asset_itself, described::type_name_of, edit::is_same, SceneTypes};
+use crate::{described::type_name_of, edit::is_same, SceneTypes};
 
 /// A value that BSN has no text for, such as a map, a tuple or a reference to an entity.
 #[derive(Error, Clone, Debug, PartialEq, Eq)]
@@ -97,8 +97,7 @@ impl<'a> ValueType<'a> {
         short_path.unwrap_or(type_path).parse().ok()
     }
 
-    /// The text of an asset. With `only_changes`, fields of the asset that have their default are left out. All fields of a
-    /// value that is converted to the asset are written.
+    /// The text of an asset. With `only_changes`, fields of the value that have their default are left out.
     pub fn write_asset(
         self,
         asset: &AssetValue,
@@ -111,7 +110,7 @@ impl<'a> ValueType<'a> {
         let ty = self.field(asset, 0);
         let default = match ty {
             _ if !only_changes => None,
-            Self::Own(registry, _) if is_asset_itself(asset, registry) => registry
+            Self::Own(registry, _) => registry
                 .get_with_type_path(asset.value_type_path())
                 .and_then(|ty| {
                     Some(
@@ -120,7 +119,6 @@ impl<'a> ValueType<'a> {
                             .into_partial_reflect(),
                     )
                 }),
-            Self::Own(..) => None,
             Self::Described(ty) => ty.filter(|ty| ty.has_default()).map(default_dynamic),
         };
         let mut written = match (

@@ -212,7 +212,7 @@ fn another_value_or_a_path_can_take_the_place_of_an_asset() {
     let text = |value: &str| alloc::format!("#A\nPoster<Drawing>({value})\nPair(1)\n");
     assert_eq!(
         replace(&mut fixture, &new_asset(field, Square::default())),
-        text("asset_value(Square { size: 1, at: Spot { x: 0.0, y: 0.0 } })")
+        text("asset_value(Square)")
     );
     assert_eq!(fixture.lines(), 4);
     assert_eq!(

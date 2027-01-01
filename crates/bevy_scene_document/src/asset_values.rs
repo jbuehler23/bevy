@@ -4,12 +4,7 @@
 //! [`AssetValues::shown`] turns into an [`AssetValue`] and [`AssetValues::add`] into an asset.
 
 use crate::value::is_handle_template;
-use alloc::{
-    boxed::Box,
-    format,
-    string::{String, ToString},
-    vec::Vec,
-};
+use alloc::{boxed::Box, format, string::String, vec::Vec};
 use bevy_asset::{uuid::Uuid, ReflectHandle, UntypedHandle};
 use bevy_bsn::types::{BsnEntry, BsnFields, BsnType, BsnValue, Commented};
 use bevy_ecs::{reflect::AppTypeRegistry, world::World};
@@ -197,13 +192,4 @@ pub(crate) fn has_asset_value(entry: &BsnEntry) -> bool {
         }
     }
     matches!(entry, BsnEntry::FromTemplatePatch(patch) if is_in_fields(&patch.fields))
-}
-
-/// Whether `asset` is of the type of the asset itself, and not of one that is converted to it.
-pub(crate) fn is_asset_itself(asset: &AssetValue, registry: &TypeRegistry) -> bool {
-    let field = asset.field_type().and_then(|field| registry.get(field));
-    field.is_some_and(|field| {
-        let handle = field.type_info().type_path().to_string();
-        handle.ends_with(&format!("<{}>", asset.value_type_path()))
-    })
 }
