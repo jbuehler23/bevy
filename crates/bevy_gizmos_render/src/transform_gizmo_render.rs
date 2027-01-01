@@ -88,12 +88,15 @@ impl Plugin for TransformGizmoRenderPlugin {
 struct ExtractedTransformGizmo {
     mode: TransformGizmoMode,
     world_from_gizmo: Transform,
+    /// The transform of the parts for [`TransformGizmoAxis::View`].
+    world_from_view_handle: Transform,
     colors: [Color; 4],
 }
 
 #[derive(ShaderType)]
 struct TransformGizmoUniform {
     clip_from_gizmo: Mat4,
+    clip_from_view_handle: Mat4,
     colors: [Vec4; 4],
 }
 
@@ -344,13 +347,21 @@ fn extract_transform_gizmo(
         } else {
             1.0
         };
+        let world_from_gizmo = Transform {
+            translation,
+            rotation,
+            scale: Vec3::splat(scale),
+        };
+        let view_rotation = match settings.mode {
+            TransformGizmoMode::Translate | TransformGizmoMode::Rotate => {
+                camera_transform.rotation() * Quat::from_rotation_x(core::f32::consts::FRAC_PI_2)
+            }
+            TransformGizmoMode::Scale => rotation,
+        };
         commands.entity(view).insert(ExtractedTransformGizmo {
             mode: settings.mode,
-            world_from_gizmo: Transform {
-                translation,
-                rotation,
-                scale: Vec3::splat(scale),
-            },
+            world_from_gizmo,
+            world_from_view_handle: world_from_gizmo.with_rotation(view_rotation),
             colors,
         });
     }
@@ -382,6 +393,7 @@ fn prepare_transform_gizmo(
         });
         let uniform_offset = uniforms.0.push(&TransformGizmoUniform {
             clip_from_gizmo: clip_from_world * gizmo.world_from_gizmo.to_matrix(),
+            clip_from_view_handle: clip_from_world * gizmo.world_from_view_handle.to_matrix(),
             colors: gizmo.colors.map(|color| color.to_linear().to_vec4()),
         });
         let blit = blit_pipelines.specialize(
@@ -698,6 +710,44 @@ mod tests {
             assert_eq!(state.hovered_axis, Some(TransformGizmoAxis::X));
             let gizmo = app.gizmo(camera).unwrap();
             assert_ne!(gizmo.colors[TransformGizmoAxis::X as usize], COLOR_X);
+        }
+    }
+
+    #[test]
+    fn the_pointer_hovers_the_view_ring_where_it_is_drawn() {
+        let mut app = TestApp::new();
+        app.app
+            .world_mut()
+            .resource_mut::<TransformGizmoSettings>()
+            .mode = TransformGizmoMode::Rotate;
+        let camera = app.spawn_camera();
+        let transform = Transform::from_xyz(3.0, 4.0, 5.0).looking_at(Vec3::ZERO, Vec3::Y);
+        app.app.world_mut().entity_mut(camera).insert(transform);
+        app.update();
+        let drawn = app.gizmo(camera).unwrap().world_from_view_handle;
+        let cursor = app
+            .app
+            .world_mut()
+            .spawn((Window::default(), PrimaryWindow))
+            .id();
+        for turn in 0..8 {
+            let direction = Quat::from_rotation_y(turn as f32) * Vec3::X;
+            let world = app.app.world_mut();
+            let camera = world.entity(camera);
+            let position = camera
+                .get::<Camera>()
+                .unwrap()
+                .world_to_viewport(
+                    camera.get().unwrap(),
+                    drawn * (direction * (VIEW_RING_MAJOR + 0.1)),
+                )
+                .unwrap();
+            let mut window = world.get_mut::<Window>(cursor).unwrap();
+            window.resolution = SIZE.into();
+            window.set_cursor_position(Some(position));
+            app.update();
+            let state = app.app.world().resource::<TransformGizmoState>();
+            assert_eq!(state.hovered_axis, Some(TransformGizmoAxis::View));
         }
     }
 
