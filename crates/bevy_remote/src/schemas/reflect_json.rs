@@ -3,7 +3,8 @@
 //! A struct is an object with its fields and an enum is the name of its variant, or an object with that
 //! name and what the variant holds. A struct with one unnamed field is that field, an [`Option`] is its
 //! value or `null`, the handle of an asset is the path of the asset, and an [`Entity`] is its id as
-//! text. A value is changed with an object that has only the fields to change.
+//! text. An [`AssetValue`] is an object such as `{"asset_value": {"my_game::Ball": {"size": 1.0}}}`. A
+//! value is changed with an object that has only the fields to change.
 //!
 //! ```
 //! # use bevy_reflect::{prelude::ReflectDefault, Reflect, TypeRegistry};
@@ -41,7 +42,7 @@ use bevy_reflect::{
     serde::{TypedReflectDeserializer, TypedReflectSerializer},
     structs::DynamicStruct,
     tuple::DynamicTuple,
-    PartialReflect, Reflect, ReflectFromReflect, ReflectMut, ReflectRef, TypeInfo,
+    Access, PartialReflect, Reflect, ReflectFromReflect, ReflectMut, ReflectRef, TypeInfo,
     TypeRegistration, TypeRegistry,
 };
 use core::{any::TypeId, fmt};
@@ -49,7 +50,11 @@ use serde::de::DeserializeSeed;
 use serde_json::{Map, Value};
 
 use crate::schemas::{
-    dynamic::{json_to_dynamic, starting_dynamic, OpaqueJson},
+    asset_value::AssetValue,
+    dynamic::{
+        asset_value_json, clone_dynamic, json_to_dynamic, replace_dynamic, starting_dynamic,
+        OpaqueJson, ASSET_VALUE,
+    },
     index::{SchemaField, TypeSchema},
     json_schema::SchemaKind,
 };
@@ -98,6 +103,11 @@ pub fn value_to_json(value: &dyn PartialReflect, registry: &TypeRegistry) -> Val
     let to_json = |value: &dyn PartialReflect| value_to_json(value, registry);
     if let Some(json) = value.try_downcast_ref::<OpaqueJson>() {
         return json.0.clone().unwrap_or_default();
+    }
+    if let Some(asset) = value.try_downcast_ref::<AssetValue>() {
+        let object = |name: &str, value| Value::Object(Map::from_iter([(name.to_string(), value)]));
+        let value = object(asset.value_type_path(), to_json(asset.value()));
+        return object(ASSET_VALUE, value);
     }
     #[cfg(feature = "bevy_asset")]
     if let Some(path) = asset_path(value, registry) {
@@ -236,6 +246,10 @@ impl<'a> JsonReader<'a> {
     /// Changes what `json` has of `value`. Fields that are not in an object stay as they are. If this
     /// fails, a part of the value can have changed.
     pub fn change(&self, value: &mut dyn PartialReflect, json: &Value) -> Result<()> {
+        if let Some(asset) = value.try_downcast_mut::<AssetValue>() {
+            *asset = self.asset_value(asset.field_type(), Some(asset), json)?;
+            return Ok(());
+        }
         let info = value
             .get_represented_type_info()
             .ok_or_else(|| JsonMismatch::new("The type is not known"))?;
@@ -321,6 +335,146 @@ impl<'a> JsonReader<'a> {
                 replace(value, self.deserialize(registration, json)?)
             }
         }
+    }
+
+    /// Clones `value` and changes it like [`JsonReader::change`]. Here a handle can become an [`AssetValue`], and an
+    /// [`AssetValue`] can become a handle.
+    pub fn changed(
+        &self,
+        value: &dyn PartialReflect,
+        json: &Value,
+    ) -> Result<Box<dyn PartialReflect>> {
+        let mut replaced = Vec::new();
+        self.find_replaced(value, json, &mut Vec::new(), &mut replaced)?;
+        let mut new = clone_dynamic(value);
+        for (path, part) in replaced {
+            new = replace_dynamic(&*new, &path, &*part);
+        }
+        self.change(&mut *new, json)?;
+        Ok(new)
+    }
+
+    /// Finds the handles for which `json` has an asset, and the assets for which it has a path.
+    fn find_replaced(
+        &self,
+        value: &dyn PartialReflect,
+        json: &Value,
+        path: &mut Vec<Access<'static>>,
+        replaced: &mut Vec<(Vec<Access<'static>>, Box<dyn PartialReflect>)>,
+    ) -> Result<()> {
+        if let Some(asset) = value.try_downcast_ref::<AssetValue>() {
+            if let Some(field) = asset.field_type()
+                && asset_value_json(json).is_none()
+            {
+                let handle = self.read(field, json)?;
+                replaced.push((path.clone(), handle.into_partial_reflect()));
+            }
+            return Ok(());
+        }
+        #[cfg(feature = "bevy_asset")]
+        if asset_value_json(json).is_some() {
+            let info = value.get_represented_type_info();
+            if info.is_some_and(|info| self.is_handle(info)) {
+                let field = info.map(TypeInfo::type_id);
+                let asset = self.asset_value(field, None, json)?;
+                replaced.push((path.clone(), Box::new(asset)));
+                return Ok(());
+            }
+            if let Some(TypeInfo::Enum(info)) = info
+                && let ReflectRef::Enum(option) = value.reflect_ref()
+                && option.variant_name() == "None"
+                && let Some(VariantInfo::Tuple(some)) = info.variant("Some")
+                && let Some(field) = some.field_at(0).and_then(|field| field.type_info())
+                && self.is_handle(field)
+            {
+                let asset = self.asset_value(Some(field.type_id()), None, json)?;
+                let mut some = DynamicTuple::default();
+                some.insert(asset);
+                let mut option = DynamicEnum::new("Some", some);
+                option.set_represented_type(value.get_represented_type_info());
+                replaced.push((path.clone(), Box::new(option)));
+                return Ok(());
+            }
+        }
+        let mut find = |access: Access<'_>, field: &dyn PartialReflect, json: &Value| {
+            let name = access.to_string();
+            path.push(access.into_owned());
+            let found = self.find_replaced(field, json, path, replaced);
+            path.pop();
+            found.map_err(|error| error.inside(name.trim_start_matches('.')))
+        };
+        match (value.reflect_ref(), json) {
+            (ReflectRef::Struct(value), Value::Object(given)) => {
+                for (name, json) in given {
+                    if let Some(field) = value.field(name) {
+                        find(Access::Field(name.clone().into()), field, json)?;
+                    }
+                }
+            }
+            (ReflectRef::TupleStruct(value), json) if value.field_len() == 1 => {
+                if let Some(field) = value.field(0) {
+                    path.push(Access::TupleIndex(0));
+                    let found = self.find_replaced(field, json, path, replaced);
+                    path.pop();
+                    found?;
+                }
+            }
+            (ReflectRef::TupleStruct(value), Value::Array(given)) => {
+                for (index, (field, json)) in value.iter_fields().zip(given).enumerate() {
+                    find(Access::TupleIndex(index), field, json)?;
+                }
+            }
+            (ReflectRef::Enum(value), json) if value.variant_name() == "Some" => {
+                if let Some(field) = value.field_at(0)
+                    && !json.is_null()
+                {
+                    path.push(Access::TupleIndex(0));
+                    let found = self.find_replaced(field, json, path, replaced);
+                    path.pop();
+                    found?;
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    #[cfg(feature = "bevy_asset")]
+    fn is_handle(&self, info: &TypeInfo) -> bool {
+        let path = info.type_path_table();
+        self.registry
+            .get_type_data::<ReflectHandle>(info.type_id())
+            .is_some()
+            || path.crate_name() == Some("bevy_asset") && path.ident() == Some("HandleTemplate")
+    }
+
+    /// Reads an [`AssetValue`]. Fields that are not in `json` are those of `old` if it has the same type, or else have their
+    /// default.
+    fn asset_value(
+        &self,
+        field: Option<TypeId>,
+        old: Option<&AssetValue>,
+        json: &Value,
+    ) -> Result<AssetValue> {
+        let (name, json) = asset_value_json(json)
+            .ok_or_else(|| expected("an object with an `asset_value`", json))?;
+        let registration = self.registry.get_with_type_path(name);
+        let registration = registration
+            .or_else(|| self.registry.get_with_short_type_path(name))
+            .ok_or_else(|| JsonMismatch::new(format!("There is no type `{name}`")))?;
+        let type_path = registration.type_info().type_path();
+        let value = match old.filter(|old| old.value_type_path() == type_path) {
+            Some(old) => self.changed(old.value(), json),
+            None => match registration.data::<ReflectDefault>() {
+                Some(default) => self.changed(default.default().as_partial_reflect(), json),
+                None => {
+                    let value = self.read(registration.type_id(), json);
+                    value.map(PartialReflect::into_partial_reflect)
+                }
+            },
+        };
+        let value = value.map_err(|error| error.inside(name))?;
+        Ok(AssetValue::new(field, type_path, value))
     }
 
     /// Builds a value of the type `ty`. Fields that are not in `json` have their default.
@@ -538,7 +692,24 @@ fn changed(old: Value, json: &Value, ty: TypeSchema<'_>) -> Result<Value> {
     if ty.is_asset_handle() {
         return match json {
             Value::String(_) | Value::Null => Ok(json.clone()),
-            _ => Err(expected("the path of an asset", json)),
+            _ => {
+                let (name, given) =
+                    asset_value_json(json).ok_or_else(|| expected("the path of an asset", json))?;
+                let ty = ty.named(name);
+                let ty =
+                    ty.ok_or_else(|| JsonMismatch::new(format!("There is no type `{name}`")))?;
+                let name = ty.type_path();
+                let old = match asset_value_json(&old) {
+                    Some((old_name, old)) if old_name == name => old.clone(),
+                    _ => starting_dynamic(ty)
+                        .map(|value| value_to_json(&*value, &TypeRegistry::empty()))
+                        .unwrap_or_default(),
+                };
+                let value = changed(old, given, ty).map_err(|error| error.inside(name))?;
+                let value = Map::from_iter([(name.to_string(), value)]);
+                let value = Map::from_iter([(ASSET_VALUE.to_string(), Value::Object(value))]);
+                Ok(Value::Object(value))
+            }
         };
     }
     match (ty.kind(), json) {
@@ -895,5 +1066,151 @@ mod tests {
         assert_eq!(strict.downcast_ref::<Strict>(), Some(&expected));
         assert!(read(json!({ "count": 300, "place": [0, 1, 0] })).is_err());
         assert!(read(json!([])).is_err());
+    }
+
+    #[cfg(feature = "bevy_asset")]
+    mod assets {
+        use super::*;
+        use bevy_asset::{Asset, Assets, Handle, ReflectAsset};
+        use bevy_reflect::{ReflectPath, TypePath};
+
+        #[derive(Asset, Reflect, Clone, Debug, Default)]
+        #[reflect(Default)]
+        struct Model {
+            weight: f32,
+        }
+
+        #[derive(Reflect, Clone, Debug, PartialEq, Default)]
+        #[reflect(Default)]
+        struct Ball {
+            size: f32,
+            place: Vec3,
+        }
+
+        #[derive(Reflect, Clone, Debug, Default)]
+        #[reflect(Default)]
+        struct Prop {
+            model: Handle<Model>,
+            spare: Option<Handle<Model>>,
+            size: f32,
+        }
+
+        fn registry() -> TypeRegistry {
+            let mut registry = TypeRegistry::new();
+            registry.register::<Ball>();
+            registry.register::<Prop>();
+            registry.register_type_data::<Handle<Model>, ReflectHandle>();
+            registry.register::<Model>();
+            registry.register_type_data::<Model, ReflectAsset>();
+            registry
+        }
+
+        fn ball(path: &str, size: f32, place: Vec3) -> Value {
+            let place = json!({ "x": place.x, "y": place.y, "z": place.z });
+            json!({ "asset_value": { path: { "size": size, "place": place } } })
+        }
+
+        #[test]
+        fn a_handle_becomes_an_asset_value_that_changes_by_field() {
+            let registry = registry();
+            let reader = JsonReader::new(&registry);
+            let path = Ball::type_path();
+            let json = json!({ "model": { "asset_value": { "Ball": { "size": 2 } } }, "size": 3 });
+            let prop = reader.changed(&Prop::default(), &json).unwrap();
+            let written = json!({
+                "model": ball(path, 2.0, Vec3::ZERO), "spare": null, "size": 3.0
+            });
+            assert_eq!(value_to_json(&*prop, &registry), written);
+            let field = "model".reflect_element(&*prop).unwrap();
+            let asset = field.try_downcast_ref::<AssetValue>().unwrap();
+            assert_eq!(asset.field_type(), Some(TypeId::of::<Handle<Model>>()));
+            assert_eq!(asset.value_type_path(), path);
+
+            let json = json!({ "model": { "asset_value": { path: { "place": { "y": 1 } } } } });
+            let prop = reader.changed(&*prop, &json).unwrap();
+            let json = json!({ "spare": { "asset_value": { "Model": { "weight": 4 } } } });
+            let prop = reader.changed(&*prop, &json).unwrap();
+            let weight = "spare.0.0.weight".reflect_element(&*prop).unwrap();
+            assert_eq!(weight.try_downcast_ref(), Some(&4.0f32));
+            assert_eq!(
+                value_to_json(&*prop, &registry)["model"],
+                ball(path, 2.0, Vec3::Y)
+            );
+            assert_eq!(
+                prop.get_represented_type_info().unwrap().type_id(),
+                TypeId::of::<Prop>()
+            );
+        }
+
+        #[test]
+        fn a_mistake_in_an_asset_value_has_its_place() {
+            let registry = registry();
+            let reader = JsonReader::new(&registry);
+            for (json, expected) in [
+                (
+                    json!({ "model": { "asset_value": { "Cone": {} } } }),
+                    "`model`: There is no type `Cone`",
+                ),
+                (
+                    json!({ "model": { "asset_value": { "Ball": { "size": "x" } } } }),
+                    "`model.Ball.size`:",
+                ),
+                (
+                    json!({ "model": { "asset_value": { "Ball": { "gone": 1 } } } }),
+                    "gone",
+                ),
+            ] {
+                let error = reader.changed(&Prop::default(), &json).unwrap_err();
+                let error = error.to_string();
+                assert!(error.contains(expected), "{error}");
+            }
+        }
+
+        #[test]
+        fn an_asset_value_known_by_its_schema_changes_in_the_same_way() {
+            let registry = registry();
+            let world = bevy_ecs::world::World::new();
+            let types = SchemaRegistry::from_type_registry(
+                &registry,
+                &crate::schemas::SchemaTypesMetadata::default(),
+                world.components(),
+            );
+            let ty = types.get(Prop::type_path()).unwrap();
+            let mut prop = crate::schemas::dynamic::default_dynamic(ty);
+            for json in [
+                json!({ "model": { "asset_value": { "Ball": { "size": 2 } } } }),
+                json!({ "model": { "asset_value": { "Ball": { "place": { "y": 1 } } } } }),
+            ] {
+                prop = change_dynamic(&*prop, &json, ty).unwrap();
+            }
+            let field = "model".reflect_element(&*prop).unwrap();
+            assert!(field.try_downcast_ref::<AssetValue>().is_some());
+            let written = value_to_json(&*prop, &registry);
+            assert_eq!(written["model"], ball(Ball::type_path(), 2.0, Vec3::Y));
+            let prop = change_dynamic(&*prop, &json!({ "model": "a.model" }), ty).unwrap();
+            assert_eq!(value_to_json(&*prop, &registry)["model"], json!("a.model"));
+        }
+
+        #[test]
+        fn an_asset_value_becomes_a_handle() {
+            let mut app = bevy_app::App::new();
+            app.add_plugins((
+                bevy_app::TaskPoolPlugin::default(),
+                bevy_asset::AssetPlugin::default(),
+            ));
+            bevy_asset::AssetApp::init_asset::<Model>(&mut app);
+            assert!(app.world().contains_resource::<Assets<Model>>());
+            let registry = registry();
+            let server = app.world().resource::<AssetServer>();
+            let reader = JsonReader::new(&registry).with_assets(Some(server));
+            let json = json!({ "model": { "asset_value": { "Ball": {} } } });
+            let prop = reader.changed(&Prop::default(), &json).unwrap();
+            let prop = reader
+                .changed(&*prop, &json!({ "model": "a.model" }))
+                .unwrap();
+            let handle = "model".reflect_element(&*prop).unwrap();
+            let handle = handle.try_downcast_ref::<Handle<Model>>().unwrap();
+            assert_eq!(handle.path().unwrap().to_string(), "a.model");
+        }
     }
 }

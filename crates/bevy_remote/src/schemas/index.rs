@@ -134,9 +134,29 @@ pub struct TypeSchema<'a> {
 }
 
 impl<'a> TypeSchema<'a> {
+    /// The type with the given type path from the same program.
+    pub fn other(&self, type_path: &str) -> Option<TypeSchema<'a>> {
+        self.registry.get(type_path)
+    }
+
+    /// The type with the given type path from the same program, or the only one with this short path.
+    pub fn named(&self, name: &str) -> Option<TypeSchema<'a>> {
+        self.other(name).or_else(|| {
+            let mut named = self.registry.iter().filter(|ty| ty.short_path() == name);
+            let ty = named.next()?;
+            named.next().is_none().then_some(ty)
+        })
+    }
+
     /// The full type path of the type.
     pub fn type_path(&self) -> &'a str {
         &self.schema.type_path
+    }
+
+    /// Whether no other type of the program has the same short path.
+    pub fn has_own_short_path(&self) -> bool {
+        let mut types = self.registry.iter();
+        types.all(|ty| ty.short_path() != self.short_path() || ty.type_path() == self.type_path())
     }
 
     /// The type path without the modules, such as `Option<Vec3>`.

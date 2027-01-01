@@ -10,6 +10,7 @@ use bevy_reflect::{
 };
 use core::any::TypeId;
 
+pub mod asset_value;
 pub mod docs;
 pub mod dynamic;
 pub mod export;

@@ -20,6 +20,7 @@ use bevy_reflect::{
 use serde_json::Value;
 
 use crate::schemas::{
+    asset_value::AssetValue,
     index::{SchemaField, SchemaVariant, TypeSchema},
     json_schema::SchemaKind,
 };
@@ -118,11 +119,40 @@ pub fn variant_value(
     }
 }
 
-/// Clones a value that can have dynamic values in it. Values of their own type keep it.
+/// Clones a value that can have dynamic values in it. Values of their own type keep it, and dynamic values stand
+/// for the same types as before.
 pub fn clone_dynamic(value: &dyn PartialReflect) -> Box<dyn PartialReflect> {
     match value.reflect_clone() {
         Ok(clone) => clone.into_partial_reflect(),
         Err(_) => rebuild(value, &mut |_, _, value| clone_dynamic(value)),
+    }
+}
+
+/// The fields and items of a value, each with what leads to it. The keys and values of maps and sets are left out.
+pub fn parts(value: &dyn PartialReflect) -> Vec<(Access<'_>, &dyn PartialReflect)> {
+    let items = |(index, item)| (Access::ListIndex(index), item);
+    let unnamed = |(index, field)| (Access::TupleIndex(index), field);
+    match value.reflect_ref() {
+        ReflectRef::Struct(value) => {
+            let fields = value.iter_fields();
+            fields
+                .map(|(name, field)| (Access::Field(name.into()), field))
+                .collect()
+        }
+        ReflectRef::TupleStruct(value) => value.iter_fields().enumerate().map(unnamed).collect(),
+        ReflectRef::Tuple(value) => value.iter_fields().enumerate().map(unnamed).collect(),
+        ReflectRef::List(value) => value.iter().enumerate().map(items).collect(),
+        ReflectRef::Array(value) => value.iter().enumerate().map(items).collect(),
+        ReflectRef::Enum(value) => {
+            let fields = value.iter_fields().enumerate();
+            fields
+                .map(|(index, field)| match field.name() {
+                    Some(name) => (Access::Field(name.to_owned().into()), field.value()),
+                    None => (Access::TupleIndex(index), field.value()),
+                })
+                .collect()
+        }
+        _ => Vec::new(),
     }
 }
 
@@ -151,7 +181,7 @@ pub fn replace_dynamic(
     })
 }
 
-/// Builds a dynamic value from what `field` makes of the index, name and value of each field.
+/// Builds a dynamic value for the same type from what `field` makes of the index, name and value of each field.
 fn rebuild(
     value: &dyn PartialReflect,
     field: &mut dyn FnMut(usize, Option<&str>, &dyn PartialReflect) -> Box<dyn PartialReflect>,
@@ -159,6 +189,7 @@ fn rebuild(
     match value.reflect_ref() {
         ReflectRef::Struct(value) => {
             let mut new = DynamicStruct::default();
+            new.set_represented_type(value.get_represented_type_info());
             for (index, (name, value)) in value.iter_fields().enumerate() {
                 new.insert_boxed(name.to_owned(), field(index, Some(name), value));
             }
@@ -167,22 +198,30 @@ fn rebuild(
         ReflectRef::TupleStruct(value) => {
             let fields = value.iter_fields().enumerate();
             let fields = fields.map(|(index, value)| field(index, None, value));
-            Box::new(fields.collect::<DynamicTupleStruct>())
+            let mut new = fields.collect::<DynamicTupleStruct>();
+            new.set_represented_type(value.get_represented_type_info());
+            Box::new(new)
         }
         ReflectRef::Tuple(value) => {
             let fields = value.iter_fields().enumerate();
             let fields = fields.map(|(index, value)| field(index, None, value));
-            Box::new(fields.collect::<DynamicTuple>())
+            let mut new = fields.collect::<DynamicTuple>();
+            new.set_represented_type(value.get_represented_type_info());
+            Box::new(new)
         }
         ReflectRef::List(value) => {
             let items = value.iter().enumerate();
             let items = items.map(|(index, value)| field(index, None, value));
-            Box::new(items.collect::<DynamicList>())
+            let mut new = items.collect::<DynamicList>();
+            new.set_represented_type(value.get_represented_type_info());
+            Box::new(new)
         }
         ReflectRef::Array(value) => {
             let items = value.iter().enumerate();
             let items = items.map(|(index, value)| field(index, None, value));
-            Box::new(DynamicArray::new(items.collect()))
+            let mut new = DynamicArray::new(items.collect());
+            new.set_represented_type(value.get_represented_type_info());
+            Box::new(new)
         }
         ReflectRef::Enum(value) => {
             let fields = value.iter_fields().enumerate();
@@ -202,7 +241,9 @@ fn rebuild(
                     DynamicVariant::Struct(new)
                 }
             };
-            Box::new(DynamicEnum::new(value.variant_name(), variant))
+            let mut new = DynamicEnum::new(value.variant_name(), variant);
+            new.set_represented_type(value.get_represented_type_info());
+            Box::new(new)
         }
         _ => clone_opaque(value),
     }
@@ -308,6 +349,17 @@ pub fn concrete_color(
 /// The id in a handle that points to no asset.
 const EMPTY_HANDLE: &str = "97128bb1-2588-480b-bdc6-87b4adbec477";
 
+/// The name that BSN and JSON have for an [`AssetValue`].
+pub const ASSET_VALUE: &str = "asset_value";
+
+/// The type path and the value in the JSON of an [`AssetValue`].
+pub fn asset_value_json(json: &Value) -> Option<(&str, &Value)> {
+    let held = json.as_object().filter(|object| object.len() == 1)?;
+    let held = held.get(ASSET_VALUE)?.as_object()?;
+    let (name, value) = held.iter().next().filter(|_| held.len() == 1)?;
+    Some((name, value))
+}
+
 fn from_json(json: &Value, ty: TypeSchema<'_>, depth: usize) -> Box<dyn PartialReflect> {
     let opaque = || -> Box<dyn PartialReflect> { Box::new(OpaqueJson(Some(json.clone()))) };
     if depth >= MAX_DEPTH {
@@ -325,6 +377,14 @@ fn from_json(json: &Value, ty: TypeSchema<'_>, depth: usize) -> Box<dyn PartialR
     let is_empty_handle = || json.get("Uuid").and_then(Value::as_str) == Some(EMPTY_HANDLE);
     if ty.is_asset_handle() && (json.is_string() || json.is_null() || is_empty_handle()) {
         return Box::new(String::from(json.as_str().unwrap_or_default()));
+    }
+    if ty.is_asset_handle()
+        && let Some((name, json)) = asset_value_json(json)
+        && let Some(value_type) = ty.named(name)
+    {
+        let name = value_type.type_path();
+        let value = from_json(json, value_type, depth + 1);
+        return Box::new(AssetValue::new(None, name, value));
     }
     match ty.kind() {
         SchemaKind::Value => leaf(json, ty.type_path()).unwrap_or_else(opaque),
