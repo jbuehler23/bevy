@@ -2,7 +2,9 @@
 
 use alloc::{borrow::Cow, vec::Vec};
 
-use bevy_annotations::{DisplayName, DisplayScale, Precision, ReadOnly, Step, Unit, ValueRange};
+use bevy_annotations::{
+    Category, DisplayName, DisplayScale, LinearImage, Precision, ReadOnly, Step, Unit, ValueRange,
+};
 use bevy_reflect::{attributes::CustomAttributes, TypeInfo};
 use bevy_ui_widgets::{NumericRange, NumericValue};
 
@@ -26,6 +28,10 @@ pub struct FieldAnnotations {
     pub unit: Option<Cow<'static, str>>,
     /// The factor between a number and what is shown for it.
     pub scale: Option<f64>,
+    /// The name of the group that the field belongs to.
+    pub category: Option<Cow<'static, str>>,
+    /// Whether the value is an image that has to be loaded as linear.
+    pub linear_image: bool,
     /// The display names of the variants of an enum, as pairs of variant and display name.
     pub variant_names: Vec<(Cow<'static, str>, Cow<'static, str>)>,
 }
@@ -41,6 +47,10 @@ impl FieldAnnotations {
             precision: attributes.get::<Precision>().map(|precision| precision.0),
             unit: attributes.get::<Unit>().map(|unit| unit.0.into()),
             scale: attributes.get::<DisplayScale>().map(|scale| scale.0),
+            category: attributes
+                .get::<Category>()
+                .map(|category| category.0.into()),
+            linear_image: attributes.contains::<LinearImage>(),
             variant_names: Vec::new(),
         }
     }
@@ -70,6 +80,7 @@ impl FieldAnnotations {
     pub(super) fn of_field_type(info: Option<&TypeInfo>) -> Self {
         Self {
             display_name: None,
+            category: None,
             ..Self::of_type(info)
         }
     }
@@ -134,6 +145,8 @@ impl FieldAnnotations {
             precision: self.precision.or(other.precision),
             unit: self.unit.or(other.unit),
             scale: self.scale.or(other.scale),
+            category: self.category.or(other.category),
+            linear_image: self.linear_image || other.linear_image,
             variant_names: if self.variant_names.is_empty() {
                 other.variant_names
             } else {

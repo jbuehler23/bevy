@@ -305,6 +305,8 @@ impl From<SchemaAnnotations> for FieldAnnotations {
             precision: annotations.precision,
             unit: annotations.unit.map(Cow::Owned),
             scale: annotations.display_scale,
+            category: annotations.category.map(Cow::Owned),
+            linear_image: annotations.linear_image,
             variant_names: Vec::new(),
         }
     }

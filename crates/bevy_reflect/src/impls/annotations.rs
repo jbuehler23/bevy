@@ -1,6 +1,7 @@
 use crate::{attributes::CustomAttributes, std_traits::ReflectDefault};
 use bevy_annotations::{
-    DisplayName, DisplayScale, Precision, ReadOnly, Step, Tooltip, Unit, ValueRange,
+    Category, DisplayName, DisplayScale, LinearImage, Precision, ReadOnly, Step, Tooltip, Unit,
+    ValueRange,
 };
 use bevy_reflect_derive::{impl_reflect, impl_reflect_opaque};
 use core::ops::RangeInclusive;
@@ -45,6 +46,16 @@ impl_reflect!(
     #[reflect(Clone, Debug, PartialEq)]
     #[type_path = "bevy_annotations"]
     struct DisplayScale(f64);
+);
+impl_reflect!(
+    #[reflect(Clone, Debug, PartialEq)]
+    #[type_path = "bevy_annotations"]
+    struct Category(&'static str);
+);
+impl_reflect!(
+    #[reflect(Clone, Debug, Default, PartialEq)]
+    #[type_path = "bevy_annotations"]
+    struct LinearImage;
 );
 
 impl_reflect_opaque!(::bevy_annotations::SerializedAs(Clone, Debug, PartialEq));

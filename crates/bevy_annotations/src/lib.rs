@@ -122,6 +122,16 @@ pub struct DisplayName(pub &'static str);
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct DisplayScale(pub f64);
 
+/// The name of the group that tools show a field in, such as `@Category("Surface")`. Groups are in the
+/// order of their first fields.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Category(pub &'static str);
+
+/// Marks a field for an image whose pixels are numbers and not colors, such as a normal map. The image
+/// has to be loaded as linear, not as sRGB.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct LinearImage;
+
 /// Describes what an opaque type serializes to.
 ///
 /// Opaque types have no reflected structure, so tools that read serialized values, such as

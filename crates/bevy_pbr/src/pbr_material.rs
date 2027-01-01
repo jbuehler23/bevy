@@ -3,7 +3,11 @@ use bevy_color::ColorToComponents;
 use bevy_material::OpaqueRendererMethod;
 use bevy_math::{Affine2, Affine3, Mat2, Mat3, Vec2, Vec3, Vec4};
 use bevy_mesh::{MeshVertexBufferLayoutRef, UvChannel};
-use bevy_reflect::{std_traits::ReflectDefault, Reflect};
+use bevy_reflect::{
+    annotations::{Category, LinearImage, ValueRange},
+    std_traits::ReflectDefault,
+    Reflect,
+};
 use bevy_render::{render_asset::RenderAssets, render_resource::*, texture::GpuImage};
 use bevy_shader::ShaderDefVal;
 use bitflags::bitflags;
@@ -32,11 +36,13 @@ pub struct StandardMaterial {
     /// base color as `base_color * base_color_texture_value`.
     ///
     /// Defaults to [`Color::WHITE`].
+    #[reflect(@Category("Surface"))]
     pub base_color: Color,
 
     /// The UV channel to use for the [`StandardMaterial::base_color_texture`].
     ///
     /// Defaults to [`UvChannel::Uv0`].
+    #[reflect(@Category("Surface"))]
     pub base_color_channel: UvChannel,
 
     /// The texture component of the material's color before lighting.
@@ -55,6 +61,7 @@ pub struct StandardMaterial {
     #[texture(1)]
     #[sampler(2)]
     #[dependency]
+    #[reflect(@Category("Surface"))]
     pub base_color_texture: Option<Handle<Image>>,
 
     // Use a color for user friendliness even though we technically don't use the alpha channel
@@ -90,6 +97,7 @@ pub struct StandardMaterial {
     /// like bloom, but it's important to note that **an emissive material won't
     /// typically light up surrounding areas like a light source**,
     /// it just adds a value to the color seen on screen.
+    #[reflect(@Category("Emission"))]
     pub emissive: LinearRgba,
 
     /// The weight in which the camera exposure influences the emissive color.
@@ -97,11 +105,13 @@ pub struct StandardMaterial {
     /// In opposition, a value of `1.0` means the emissive color is multiplied by the camera exposure.
     ///
     /// Defaults to `0.0`
+    #[reflect(@Category("Emission"), @ValueRange(0.0..=1.0))]
     pub emissive_exposure_weight: f32,
 
     /// The UV channel to use for the [`StandardMaterial::emissive_texture`].
     ///
     /// Defaults to [`UvChannel::Uv0`].
+    #[reflect(@Category("Emission"))]
     pub emissive_channel: UvChannel,
 
     /// The emissive map, multiplies pixels with [`emissive`]
@@ -115,6 +125,7 @@ pub struct StandardMaterial {
     #[texture(3)]
     #[sampler(4)]
     #[dependency]
+    #[reflect(@Category("Emission"))]
     pub emissive_texture: Option<Handle<Image>>,
 
     /// Linear perceptual roughness, clamped to `[0.089, 1.0]` in the shader.
@@ -131,6 +142,7 @@ pub struct StandardMaterial {
     /// calculations used.
     // Technically for 32-bit floats, 0.045 could be used.
     // See <https://google.github.io/filament/Filament.md.html#materialsystem/parameterization>
+    #[reflect(@Category("Metallic and Roughness"), @ValueRange(0.0..=1.0))]
     pub perceptual_roughness: f32,
 
     /// How "metallic" the material appears, within `[0.0, 1.0]`.
@@ -142,11 +154,13 @@ pub struct StandardMaterial {
     ///
     /// If used together with a roughness/metallic texture, this is factored into the final base
     /// color as `metallic * metallic_texture_value`.
+    #[reflect(@Category("Metallic and Roughness"), @ValueRange(0.0..=1.0))]
     pub metallic: f32,
 
     /// The UV channel to use for the [`StandardMaterial::metallic_roughness_texture`].
     ///
     /// Defaults to [`UvChannel::Uv0`].
+    #[reflect(@Category("Metallic and Roughness"))]
     pub metallic_roughness_channel: UvChannel,
 
     /// Metallic and roughness maps, stored as a single texture.
@@ -171,6 +185,7 @@ pub struct StandardMaterial {
     #[texture(5)]
     #[sampler(6)]
     #[dependency]
+    #[reflect(@Category("Metallic and Roughness"), @LinearImage)]
     pub metallic_roughness_texture: Option<Handle<Image>>,
 
     /// Specular intensity for non-metals on a linear scale of `[0.0, 1.0]`.
@@ -184,6 +199,7 @@ pub struct StandardMaterial {
     ///
     /// Defaults to `0.5` which is mapped to 4% reflectance in the shader.
     #[doc(alias = "specular_intensity")]
+    #[reflect(@Category("Metallic and Roughness"), @ValueRange(0.0..=1.0))]
     pub reflectance: f32,
 
     /// A color with which to modulate the [`StandardMaterial::reflectance`] for
@@ -197,6 +213,7 @@ pub struct StandardMaterial {
     ///
     /// Defaults to [`Color::WHITE`].
     #[doc(alias = "specular_color")]
+    #[reflect(@Category("Metallic and Roughness"))]
     pub specular_tint: Color,
 
     /// The amount of light transmitted _diffusely_ through the material (i.e. “translucency”).
@@ -219,12 +236,14 @@ pub struct StandardMaterial {
     /// - To receive transmitted shadows on the diffuse transmission lobe (i.e. the “backside”) of the material,
     ///   use the [`TransmittedShadowReceiver`](bevy_light::TransmittedShadowReceiver) component.
     #[doc(alias = "translucency")]
+    #[reflect(@Category("Transmission"), @ValueRange(0.0..=1.0))]
     pub diffuse_transmission: f32,
 
     /// The UV channel to use for the [`StandardMaterial::diffuse_transmission_texture`].
     ///
     /// Defaults to [`UvChannel::Uv0`].
     #[cfg(feature = "pbr_transmission_textures")]
+    #[reflect(@Category("Transmission"))]
     pub diffuse_transmission_channel: UvChannel,
 
     /// A map that modulates diffuse transmission via its alpha channel. Multiplied by [`StandardMaterial::diffuse_transmission`]
@@ -236,6 +255,7 @@ pub struct StandardMaterial {
     #[cfg_attr(feature = "pbr_transmission_textures", sampler(20))]
     #[cfg(feature = "pbr_transmission_textures")]
     #[dependency]
+    #[reflect(@Category("Transmission"), @LinearImage)]
     pub diffuse_transmission_texture: Option<Handle<Image>>,
 
     /// The amount of light transmitted _specularly_ through the material (i.e. via refraction).
@@ -264,12 +284,14 @@ pub struct StandardMaterial {
     ///   pass. Materials using this effect are rendered there, even if they use [`AlphaMode::Blend`],
     ///   [`AlphaMode::Premultiplied`], [`AlphaMode::Add`], or [`AlphaMode::Multiply`].
     #[doc(alias = "refraction")]
+    #[reflect(@Category("Transmission"), @ValueRange(0.0..=1.0))]
     pub specular_transmission: f32,
 
     /// The UV channel to use for the [`StandardMaterial::specular_transmission_texture`].
     ///
     /// Defaults to [`UvChannel::Uv0`].
     #[cfg(feature = "pbr_transmission_textures")]
+    #[reflect(@Category("Transmission"))]
     pub specular_transmission_channel: UvChannel,
 
     /// A map that modulates specular transmission via its red channel. Multiplied by [`StandardMaterial::specular_transmission`]
@@ -281,6 +303,7 @@ pub struct StandardMaterial {
     #[cfg_attr(feature = "pbr_transmission_textures", sampler(16))]
     #[cfg(feature = "pbr_transmission_textures")]
     #[dependency]
+    #[reflect(@Category("Transmission"), @LinearImage)]
     pub specular_transmission_texture: Option<Handle<Image>>,
 
     /// Thickness of the volume beneath the material surface.
@@ -294,12 +317,14 @@ pub struct StandardMaterial {
     /// [`StandardMaterial::diffuse_transmission`].
     #[doc(alias = "volume")]
     #[doc(alias = "thin_walled")]
+    #[reflect(@Category("Transmission"))]
     pub thickness: f32,
 
     /// The UV channel to use for the [`StandardMaterial::thickness_texture`].
     ///
     /// Defaults to [`UvChannel::Uv0`].
     #[cfg(feature = "pbr_transmission_textures")]
+    #[reflect(@Category("Transmission"))]
     pub thickness_channel: UvChannel,
 
     /// A map that modulates thickness via its green channel. Multiplied by [`StandardMaterial::thickness`]
@@ -311,6 +336,7 @@ pub struct StandardMaterial {
     #[cfg_attr(feature = "pbr_transmission_textures", sampler(18))]
     #[cfg(feature = "pbr_transmission_textures")]
     #[dependency]
+    #[reflect(@Category("Transmission"), @LinearImage)]
     pub thickness_texture: Option<Handle<Image>>,
 
     /// The [index of refraction](https://en.wikipedia.org/wiki/Refractive_index) of the material.
@@ -342,6 +368,7 @@ pub struct StandardMaterial {
     #[doc(alias = "index_of_refraction")]
     #[doc(alias = "refraction_index")]
     #[doc(alias = "refractive_index")]
+    #[reflect(@Category("Transmission"), @ValueRange(1.0..=3.0))]
     pub ior: f32,
 
     /// The strength of chromatic dispersion, which causes different wavelengths of light to
@@ -352,6 +379,7 @@ pub struct StandardMaterial {
     ///
     /// **Note:** Requires [`StandardMaterial::specular_transmission`] to be greater than `0.0` to
     /// have any visible effect. Corresponds to the `KHR_materials_dispersion` glTF extension.
+    #[reflect(@Category("Transmission"))]
     pub dispersion: f32,
 
     /// How far, on average, light travels through the volume beneath the material's
@@ -365,6 +393,7 @@ pub struct StandardMaterial {
     /// - [`StandardMaterial::diffuse_transmission`] or [`StandardMaterial::specular_transmission`].
     #[doc(alias = "absorption_distance")]
     #[doc(alias = "extinction_distance")]
+    #[reflect(@Category("Transmission"))]
     pub attenuation_distance: f32,
 
     /// The resulting (non-absorbed) color after white light travels through the attenuation distance.
@@ -377,11 +406,13 @@ pub struct StandardMaterial {
     /// - [`StandardMaterial::diffuse_transmission`] or [`StandardMaterial::specular_transmission`].
     #[doc(alias = "absorption_color")]
     #[doc(alias = "extinction_color")]
+    #[reflect(@Category("Transmission"))]
     pub attenuation_color: Color,
 
     /// The UV channel to use for the [`StandardMaterial::normal_map_texture`].
     ///
     /// Defaults to [`UvChannel::Uv0`].
+    #[reflect(@Category("Normal"))]
     pub normal_map_channel: UvChannel,
 
     /// Used to fake the lighting of bumps and dents on a material.
@@ -424,21 +455,25 @@ pub struct StandardMaterial {
     #[texture(9)]
     #[sampler(10)]
     #[dependency]
+    #[reflect(@Category("Normal"), @LinearImage)]
     pub normal_map_texture: Option<Handle<Image>>,
 
     /// Normal map textures authored for DirectX have their y-component flipped. Set this to flip
     /// it to right-handed conventions.
+    #[reflect(@Category("Normal"))]
     pub flip_normal_map_y: bool,
 
     /// Scales the x and y of the tangent-space normal from
     /// [`StandardMaterial::normal_map_texture`] (glTF `normalTexture.scale`).
     ///
     /// `0.0` disables the bumps, `1.0` (default) is unchanged.
+    #[reflect(@Category("Normal"))]
     pub normal_map_scale: f32,
 
     /// The UV channel to use for the [`StandardMaterial::occlusion_texture`].
     ///
     /// Defaults to [`UvChannel::Uv0`].
+    #[reflect(@Category("Occlusion"))]
     pub occlusion_channel: UvChannel,
 
     /// Specifies the level of exposure to ambient light.
@@ -459,12 +494,14 @@ pub struct StandardMaterial {
     #[texture(7)]
     #[sampler(8)]
     #[dependency]
+    #[reflect(@Category("Occlusion"), @LinearImage)]
     pub occlusion_texture: Option<Handle<Image>>,
 
     /// The UV channel to use for the [`StandardMaterial::specular_texture`].
     ///
     /// Defaults to [`UvChannel::Uv0`].
     #[cfg(feature = "pbr_specular_textures")]
+    #[reflect(@Category("Metallic and Roughness"))]
     pub specular_channel: UvChannel,
 
     /// A map that specifies reflectance for non-metallic materials.
@@ -487,6 +524,7 @@ pub struct StandardMaterial {
     #[cfg_attr(feature = "pbr_specular_textures", sampler(28))]
     #[cfg(feature = "pbr_specular_textures")]
     #[dependency]
+    #[reflect(@Category("Metallic and Roughness"), @LinearImage)]
     pub specular_texture: Option<Handle<Image>>,
 
     /// The UV channel to use for the
@@ -494,6 +532,7 @@ pub struct StandardMaterial {
     ///
     /// Defaults to [`UvChannel::Uv0`].
     #[cfg(feature = "pbr_specular_textures")]
+    #[reflect(@Category("Metallic and Roughness"))]
     pub specular_tint_channel: UvChannel,
 
     /// A map that specifies color adjustment to be applied to the specular
@@ -509,6 +548,7 @@ pub struct StandardMaterial {
     #[cfg_attr(feature = "pbr_specular_textures", sampler(30))]
     #[cfg(feature = "pbr_specular_textures")]
     #[dependency]
+    #[reflect(@Category("Metallic and Roughness"))]
     pub specular_tint_texture: Option<Handle<Image>>,
 
     /// An extra thin translucent layer on top of the main PBR layer. This is
@@ -518,12 +558,14 @@ pub struct StandardMaterial {
     /// visible the clearcoat layer will be.
     ///
     /// Defaults to zero, specifying no clearcoat layer.
+    #[reflect(@Category("Clearcoat"), @ValueRange(0.0..=1.0))]
     pub clearcoat: f32,
 
     /// The UV channel to use for the [`StandardMaterial::clearcoat_texture`].
     ///
     /// Defaults to [`UvChannel::Uv0`].
     #[cfg(feature = "pbr_multi_layer_material_textures")]
+    #[reflect(@Category("Clearcoat"))]
     pub clearcoat_channel: UvChannel,
 
     /// An image texture that specifies the strength of the clearcoat layer in
@@ -535,6 +577,7 @@ pub struct StandardMaterial {
     #[cfg_attr(feature = "pbr_multi_layer_material_textures", sampler(22))]
     #[cfg(feature = "pbr_multi_layer_material_textures")]
     #[dependency]
+    #[reflect(@Category("Clearcoat"), @LinearImage)]
     pub clearcoat_texture: Option<Handle<Image>>,
 
     /// The roughness of the clearcoat material. This is specified in exactly
@@ -544,12 +587,14 @@ pub struct StandardMaterial {
     /// effect.
     ///
     /// Defaults to 0.5.
+    #[reflect(@Category("Clearcoat"), @ValueRange(0.0..=1.0))]
     pub clearcoat_perceptual_roughness: f32,
 
     /// The UV channel to use for the [`StandardMaterial::clearcoat_roughness_texture`].
     ///
     /// Defaults to [`UvChannel::Uv0`].
     #[cfg(feature = "pbr_multi_layer_material_textures")]
+    #[reflect(@Category("Clearcoat"))]
     pub clearcoat_roughness_channel: UvChannel,
 
     /// An image texture that specifies the roughness of the clearcoat level in
@@ -561,12 +606,14 @@ pub struct StandardMaterial {
     #[cfg_attr(feature = "pbr_multi_layer_material_textures", sampler(24))]
     #[cfg(feature = "pbr_multi_layer_material_textures")]
     #[dependency]
+    #[reflect(@Category("Clearcoat"), @LinearImage)]
     pub clearcoat_roughness_texture: Option<Handle<Image>>,
 
     /// The UV channel to use for the [`StandardMaterial::clearcoat_normal_texture`].
     ///
     /// Defaults to [`UvChannel::Uv0`].
     #[cfg(feature = "pbr_multi_layer_material_textures")]
+    #[reflect(@Category("Clearcoat"))]
     pub clearcoat_normal_channel: UvChannel,
 
     /// An image texture that specifies a normal map that is to be applied to
@@ -584,6 +631,7 @@ pub struct StandardMaterial {
     #[cfg_attr(feature = "pbr_multi_layer_material_textures", sampler(26))]
     #[cfg(feature = "pbr_multi_layer_material_textures")]
     #[dependency]
+    #[reflect(@Category("Clearcoat"), @LinearImage)]
     pub clearcoat_normal_texture: Option<Handle<Image>>,
 
     /// Increases the roughness along a specific direction, so that the specular
@@ -603,6 +651,7 @@ pub struct StandardMaterial {
     ///
     /// [`KHR_materials_anisotropy` specification]:
     /// https://github.com/KhronosGroup/glTF/blob/main/extensions/2.0/Khronos/KHR_materials_anisotropy/README.md
+    #[reflect(@Category("Anisotropy"), @ValueRange(0.0..=1.0))]
     pub anisotropy_strength: f32,
 
     /// The direction of increased roughness, in radians relative to the mesh
@@ -622,12 +671,14 @@ pub struct StandardMaterial {
     ///
     /// [`KHR_materials_anisotropy` specification]:
     /// https://github.com/KhronosGroup/glTF/blob/main/extensions/2.0/Khronos/KHR_materials_anisotropy/README.md
+    #[reflect(@Category("Anisotropy"))]
     pub anisotropy_rotation: f32,
 
     /// The UV channel to use for the [`StandardMaterial::anisotropy_texture`].
     ///
     /// Defaults to [`UvChannel::Uv0`].
     #[cfg(feature = "pbr_anisotropy_texture")]
+    #[reflect(@Category("Anisotropy"))]
     pub anisotropy_channel: UvChannel,
 
     /// An image texture that allows the
@@ -655,6 +706,7 @@ pub struct StandardMaterial {
     #[cfg_attr(feature = "pbr_anisotropy_texture", sampler(14))]
     #[cfg(feature = "pbr_anisotropy_texture")]
     #[dependency]
+    #[reflect(@Category("Anisotropy"), @LinearImage)]
     pub anisotropy_texture: Option<Handle<Image>>,
 
     /// Support two-sided lighting by automatically flipping the normals for "back" faces
@@ -663,6 +715,7 @@ pub struct StandardMaterial {
     /// Defaults to `false`.
     /// This does not automatically configure backface culling,
     /// which can be done via `cull_mode`.
+    #[reflect(@Category("Rendering"))]
     pub double_sided: bool,
 
     /// Whether to cull the "front", "back" or neither side of a mesh.
@@ -682,22 +735,24 @@ pub struct StandardMaterial {
     /// Your 3D editing software should manage all of that.
     ///
     /// [`Mesh`]: bevy_mesh::Mesh
-    // TODO: include this in reflection somehow (maybe via remote types like serde https://serde.rs/remote-derive.html)
-    #[reflect(ignore, clone)]
+    #[reflect(@Category("Rendering"))]
     pub cull_mode: Option<Face>,
 
     /// Whether to apply only the base color to this material.
     ///
     /// Normals, occlusion textures, roughness, metallic, reflectance, emissive,
     /// shadows, alpha mode and ambient light are ignored if this is set to `true`.
+    #[reflect(@Category("Rendering"))]
     pub unlit: bool,
 
     /// Whether to enable fog for this material.
+    #[reflect(@Category("Rendering"))]
     pub fog_enabled: bool,
 
     /// How to apply the alpha channel of the `base_color_texture`.
     ///
     /// See [`AlphaMode`] for details. Defaults to [`AlphaMode::Opaque`].
+    #[reflect(@Category("Surface"))]
     pub alpha_mode: AlphaMode,
 
     /// Adjust rendered depth.
@@ -710,6 +765,7 @@ pub struct StandardMaterial {
     /// using the `wgpu::DepthBiasState::Constant` field.
     ///
     /// [z-fighting]: https://en.wikipedia.org/wiki/Z-fighting
+    #[reflect(@Category("Rendering"))]
     pub depth_bias: f32,
 
     /// The depth map used for [parallax mapping].
@@ -759,6 +815,7 @@ pub struct StandardMaterial {
     #[texture(11)]
     #[sampler(12)]
     #[dependency]
+    #[reflect(@Category("Depth"), @LinearImage)]
     pub depth_map: Option<Handle<Image>>,
 
     /// How deep the offset introduced by the depth map should be.
@@ -771,12 +828,14 @@ pub struct StandardMaterial {
     /// the in-world depth will be of `0.1` world units.
     /// If the texture stretches for `10` world units, then the final depth
     /// will be of `1` world unit.
+    #[reflect(@Category("Depth"))]
     pub parallax_depth_scale: f32,
 
     /// Which parallax mapping method to use.
     ///
     /// We recommend that all objects use the same [`ParallaxMappingMethod`], to avoid
     /// duplicating and running two shaders.
+    #[reflect(@Category("Depth"))]
     pub parallax_mapping_method: ParallaxMappingMethod,
 
     /// In how many layers to split the depth maps for parallax mapping.
@@ -789,20 +848,25 @@ pub struct StandardMaterial {
     /// layer count while using [`ParallaxMappingMethod::Occlusion`].
     ///
     /// Default is `16.0`.
+    #[reflect(@Category("Depth"))]
     pub max_parallax_layer_count: f32,
 
     /// The exposure (brightness) level of the lightmap, if present.
+    #[reflect(@Category("Rendering"))]
     pub lightmap_exposure: f32,
 
     /// Render method used for opaque materials. (Where `alpha_mode` is [`AlphaMode::Opaque`] or [`AlphaMode::Mask`])
+    #[reflect(@Category("Rendering"))]
     pub opaque_render_method: OpaqueRendererMethod,
 
     /// Used for selecting the deferred lighting pass for deferred materials.
     /// Default is [`DEFAULT_PBR_DEFERRED_LIGHTING_PASS_ID`] for default
     /// PBR deferred lighting pass. Ignored in the case of forward materials.
+    #[reflect(@Category("Rendering"))]
     pub deferred_lighting_pass_id: u8,
 
     /// The transform applied to the UVs corresponding to `ATTRIBUTE_UV_0` on the mesh before sampling. Default is identity.
+    #[reflect(@Category("Tiling"))]
     pub uv_transform: Affine2,
 }
 

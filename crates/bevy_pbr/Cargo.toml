@@ -57,7 +57,10 @@ bevy_shader = { path = "../bevy_shader", version = "0.20.0-dev" }
 bevy_material = { path = "../bevy_material", version = "0.20.0-dev" }
 bevy_math = { path = "../bevy_math", version = "0.20.0-dev" }
 bevy_shape = { path = "../bevy_shape", version = "0.20.0-dev" }
-bevy_reflect = { path = "../bevy_reflect", version = "0.20.0-dev" }
+bevy_reflect = { path = "../bevy_reflect", version = "0.20.0-dev", features = [
+  "annotations",
+  "wgpu-types",
+] }
 bevy_render = { path = "../bevy_render", version = "0.20.0-dev", features = [
   "morph",
 ] }

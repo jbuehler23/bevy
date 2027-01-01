@@ -2,7 +2,8 @@
 //!  It tries to follow this standard: <https://json-schema.org/specification>
 use alloc::{borrow::Cow, collections::BTreeMap};
 use bevy_annotations::{
-    DisplayName, DisplayScale, Precision, ReadOnly, SerializedAs, Step, Tooltip, Unit,
+    Category, DisplayName, DisplayScale, LinearImage, Precision, ReadOnly, SerializedAs, Step,
+    Tooltip, Unit,
 };
 use bevy_ecs::component::{Components, StorageType};
 use bevy_ecs::{component::ComponentInfo, relationship::RelationshipAccessor};
@@ -630,6 +631,12 @@ pub struct SchemaAnnotations {
     /// Factor between a number and what is shown for it, from [`DisplayScale`].
     #[serde(skip_serializing_if = "Option::is_none")]
     pub display_scale: Option<f64>,
+    /// The name of the group that a field is shown in, from [`Category`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub category: Option<String>,
+    /// Whether the value is an image that has to be loaded as linear, from [`LinearImage`].
+    #[serde(skip_serializing_if = "is_false")]
+    pub linear_image: bool,
 }
 
 impl SchemaAnnotations {
@@ -650,6 +657,10 @@ impl SchemaAnnotations {
                 .get::<DisplayName>()
                 .map(|name| name.0.to_owned()),
             display_scale: attributes.get::<DisplayScale>().map(|scale| scale.0),
+            category: attributes
+                .get::<Category>()
+                .map(|category| category.0.to_owned()),
+            linear_image: attributes.contains::<LinearImage>(),
         };
         (annotations != Self::default()).then_some(annotations)
     }
@@ -669,6 +680,8 @@ impl SchemaAnnotations {
             tooltip: primary.tooltip.or(fallback.tooltip),
             display_name: primary.display_name.or(fallback.display_name),
             display_scale: primary.display_scale.or(fallback.display_scale),
+            category: primary.category.or(fallback.category),
+            linear_image: primary.linear_image || fallback.linear_image,
         })
     }
 }
