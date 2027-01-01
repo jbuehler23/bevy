@@ -124,7 +124,7 @@ impl<'a> ValueType<'a> {
                             .into_partial_reflect(),
                     )
                 }),
-            Self::Described(ty) => ty.filter(|ty| ty.has_default()).map(default_dynamic),
+            Self::Described(ty) => ty.filter(TypeSchema::has_default).map(default_dynamic),
         };
         let mut written = match (
             value.reflect_ref(),
