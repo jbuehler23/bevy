@@ -37,6 +37,16 @@ struct Health {
 }
 ```
 
+Types with generic arguments are written as in code. An asset can be written in place of its path with `asset_value`, if its type or a type that it can be converted from is registered:
+
+```text
+#Crate
+Mesh3d(asset_value(Cuboid { half_size: Vec3 { x: 0.5, y: 0.5, z: 0.5 } }))
+MeshMaterial3d<StandardMaterial>(asset_value(StandardMaterial { base_color_texture: "crate.png" }))
+```
+
+All entities that are spawned from the file share these assets.
+
 When a file changes and asset hot-reloading is enabled, the file and all files that include it are loaded again.
 
 If a file cannot be loaded, the error names the file, the line and the column, and the type or field that is wrong.

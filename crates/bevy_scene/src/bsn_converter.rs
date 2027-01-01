@@ -5,7 +5,7 @@ use crate::{
     DynamicPatch, DynamicRelatedScenes, DynamicScene, DynamicSceneEntry,
 };
 use alloc::borrow::Cow;
-use bevy_asset::{AssetPath, LoadFromPath, ParseAssetPathError, ReflectHandle};
+use bevy_asset::{AssetPath, LoadFromPath, ParseAssetPathError, ReflectHandle, UntypedHandle};
 use bevy_bsn::types::{
     Bsn, BsnEntry, BsnFields, BsnScene, BsnType, BsnValue, Commented, Location, Path,
 };
@@ -34,11 +34,35 @@ use thiserror::Error;
 /// every field must be written. A type that has a separate [`Template`](bevy_ecs::template::Template) can be registered with
 /// [`ReflectFromTemplate`] to be patched as that template instead.
 ///
-/// Asset paths in handle fields start loading during the conversion.
+/// Asset paths in handle fields start loading during the conversion. A handle field can also have an asset that is written in
+/// the scene, as in `asset_value(Cuboid { half_size: Vec3 { x: 1.0, y: 1.0, z: 1.0 } })`, see
+/// [`add_asset_values`](Self::add_asset_values).
 pub struct BsnConverter<'a> {
     type_registry: &'a TypeRegistry,
     load_from_path: &'a mut dyn LoadFromPath,
+    add_asset_value: Option<&'a mut AddAssetValue<'a>>,
     on_unknown: Option<&'a mut dyn FnMut(DynamicSceneError)>,
+}
+
+/// Adds a value as an asset of the type of the handle, or returns it if that is not possible. The value can have another type
+/// than the asset, see [`convert_to_asset`].
+pub type AddAssetValue<'a> =
+    dyn FnMut(&ReflectHandle, Box<dyn Reflect>) -> Result<UntypedHandle, Box<dyn Reflect>> + 'a;
+
+/// Converts `value` to the type with the id `asset` by its registered conversions, if it is of another type. Returns the value
+/// if that fails.
+pub fn convert_to_asset(
+    type_registry: &TypeRegistry,
+    asset: TypeId,
+    value: Box<dyn Reflect>,
+) -> Result<Box<dyn Reflect>, Box<dyn Reflect>> {
+    if value.as_any().type_id() == asset {
+        return Ok(value);
+    }
+    match type_registry.get_type_data::<ReflectConvert>(asset) {
+        Some(convert) => convert.try_convert_from(value),
+        None => Err(value),
+    }
 }
 
 /// An error that occurs when a [`DynamicScene`] is created or resolved.
@@ -173,6 +197,29 @@ pub enum DynamicSceneErrorKind {
         /// The reason.
         error: ParseAssetPathError,
     },
+    /// A handle field has a call of a function that is not `asset_value`.
+    #[error("There is no function `{name}`. A handle can be an asset path or `asset_value(..)`")]
+    UnknownFunction {
+        /// The name in the scene.
+        name: String,
+    },
+    /// `asset_value` is written without a value or with several.
+    #[error("`asset_value` needs a single value, found {found}")]
+    WrongArguments {
+        /// The number of values in the scene.
+        found: usize,
+    },
+    /// The value in `asset_value` is not the asset and cannot be converted to it.
+    #[error("The value `{type_path}` cannot become the asset of a `{handle}`")]
+    WrongAsset {
+        /// The path of the type of the value.
+        type_path: &'static str,
+        /// The path of the type of the handle.
+        handle: &'static str,
+    },
+    /// Nothing was set to add the values in `asset_value` with.
+    #[error("Assets cannot be written in this scene")]
+    NoAssetValues,
     /// A relationship target, such as `Children`, is written like a component.
     #[error("`{path}` needs a list of related entities, such as `{path} [ #Name ]`")]
     MissingRelatedEntities {
@@ -295,8 +342,15 @@ impl<'a> BsnConverter<'a> {
         Self {
             type_registry,
             load_from_path,
+            add_asset_value: None,
             on_unknown: None,
         }
+    }
+
+    /// Calls `add` for each asset that is written in the scene as `asset_value(..)`. Without this they are errors.
+    pub fn add_asset_values(mut self, add: &'a mut AddAssetValue<'a>) -> Self {
+        self.add_asset_value = Some(add);
+        self
     }
 
     /// Leaves out the fields that a type does not have and those with a variant that an enum does not have, and calls
@@ -667,6 +721,23 @@ impl<'a> BsnConverter<'a> {
         let whole = |value: Box<dyn Reflect>| Ok(DynamicValue::Whole(value));
         match value {
             BsnValue::Type(bsn_type) => {
+                if let Some((function, arguments)) = function_call(bsn_type)
+                    && let Some((handle, handle_info)) = self.handle_type(type_info)
+                {
+                    if function != ASSET_VALUE {
+                        let name = function.to_string();
+                        return Err(DynamicSceneErrorKind::UnknownFunction { name }.into());
+                    }
+                    let value = self.convert_asset_value(arguments, &handle, handle_info)?;
+                    return match self.type_data::<ReflectConvert>(type_info) {
+                        Some(convert) => whole(
+                            convert
+                                .try_convert_from(value)
+                                .unwrap_or_else(|value| value),
+                        ),
+                        None => whole(value),
+                    };
+                }
                 return self.convert_type_value(value, bsn_type, type_info);
             }
             BsnValue::List(items) => {
@@ -704,6 +775,79 @@ impl<'a> BsnConverter<'a> {
         }
         self.convert_some(value, type_info)
             .unwrap_or_else(|| Err(wrong_value(type_info.type_path(), value)))
+    }
+
+    /// The [`Handle`](bevy_asset::Handle) that values of a type are, or can be converted from.
+    fn handle_type(
+        &self,
+        type_info: &'static TypeInfo,
+    ) -> Option<(ReflectHandle, &'static TypeInfo)> {
+        if let Some(handle) = self.type_data(type_info) {
+            return Some((handle, type_info));
+        }
+        let convert = self.type_data::<ReflectConvert>(type_info)?;
+        convert.source_types().find_map(|source| {
+            let registration = self.type_registry.get(source)?;
+            let handle = registration.data::<ReflectHandle>()?;
+            Some((handle.clone(), registration.type_info()))
+        })
+    }
+
+    /// Adds the asset in `asset_value(..)` and returns its handle.
+    fn convert_asset_value(
+        &mut self,
+        arguments: &[Commented<BsnValue>],
+        handle: &ReflectHandle,
+        handle_info: &'static TypeInfo,
+    ) -> Result<Box<dyn Reflect>> {
+        let [argument] = arguments else {
+            let found = arguments.len();
+            return Err(DynamicSceneErrorKind::WrongArguments { found }.into());
+        };
+        let asset = handle.asset_type_id();
+        let at =
+            |error: DynamicSceneErrorKind| DynamicSceneError::from(error).or_at(argument.location);
+        let wrong_asset = |type_path| {
+            let handle = handle_info.type_path();
+            at(DynamicSceneErrorKind::WrongAsset { type_path, handle })
+        };
+        let value = match &argument.node {
+            BsnValue::Type(bsn_type) => {
+                let found = self.find_type_and_variant(bsn_type);
+                let (registration, variant) =
+                    found.map_err(|error| error.or_at(argument.location))?;
+                let type_info = registration.type_info();
+                let convert = self.type_registry.get_type_data::<ReflectConvert>(asset);
+                let can_convert = |convert: &ReflectConvert| {
+                    let mut sources = convert.source_types();
+                    sources.any(|source| source == registration.type_id())
+                };
+                if registration.type_id() != asset && !convert.is_some_and(can_convert) {
+                    return Err(wrong_asset(type_info.type_path()));
+                }
+                self.convert_fields(&bsn_type.fields, variant.as_deref(), type_info)
+            }
+            value => match self.type_registry.get_type_info(asset) {
+                Some(type_info) => self.convert_value(value, type_info),
+                None => Err(wrong_value(handle_info.type_path(), value)),
+            },
+        };
+        let value = value.map_err(|error| error.or_at(argument.location))?;
+        let value = value.build().map_err(at)?;
+        let value = value.try_into_reflect().map_err(|value| {
+            wrong_asset(
+                value
+                    .get_represented_type_info()
+                    .map_or("", TypeInfo::type_path),
+            )
+        })?;
+        let Some(add) = &mut self.add_asset_value else {
+            return Err(at(DynamicSceneErrorKind::NoAssetValues));
+        };
+        match add(handle, value) {
+            Ok(untyped) => Ok(handle.typed(untyped)),
+            Err(value) => Err(wrong_asset(value.reflect_type_info().type_path())),
+        }
     }
 
     /// Converts a value to an [`Option`] that has the value, if the type is an [`Option`].
@@ -837,6 +981,22 @@ fn type_data<'a, T: TypeData>(
         })
 }
 
+const ASSET_VALUE: &str = "asset_value";
+
+/// The name and the arguments of a value that is written like a call of a function.
+fn function_call(bsn_type: &BsnType) -> Option<(&str, &[Commented<BsnValue>])> {
+    let [segment] = bsn_type.path.segments.as_slice() else {
+        return None;
+    };
+    let name = segment.ident.0.as_str();
+    match &bsn_type.fields {
+        BsnFields::UnnamedFields(fields) if name.starts_with(char::is_lowercase) => {
+            Some((name, fields))
+        }
+        _ => None,
+    }
+}
+
 fn asset_path(path: &str) -> Result<AssetPath<'static>> {
     match AssetPath::try_parse(path) {
         Ok(path) => Ok(path.into_owned()),
@@ -903,6 +1063,9 @@ fn wrong_value(expected: &'static str, value: &BsnValue) -> DynamicSceneError {
         BsnValue::Int(value) => format!("the integer `{value}`"),
         BsnValue::Bool(value) => format!("`{value}`"),
         BsnValue::String(value) => format!("the string {value:?}"),
+        BsnValue::Type(value) if function_call(value).is_some() => {
+            format!("the function `{}`", value.path.to_type_path())
+        }
         BsnValue::Type(value) => format!("the path `{}`", value.path.to_type_path()),
         BsnValue::List(_) => "a list".to_string(),
     };

@@ -1,9 +1,9 @@
 use crate::{
-    hash_scene_text, scene_origin::record_origins, BsnConverter, DynamicSceneError,
-    RecordSceneOrigins, ScenePatch,
+    convert_to_asset, hash_scene_text, scene_origin::record_origins, BsnConverter,
+    DynamicSceneError, RecordSceneOrigins, ScenePatch,
 };
 use alloc::sync::Arc;
-use bevy_asset::{io::Reader, AssetLoader, LoadContext};
+use bevy_asset::{io::Reader, AssetLoader, LoadContext, ReflectHandle};
 use bevy_bsn::{
     parse_stream::{ParseError, ParseStream},
     span::Span,
@@ -97,7 +97,13 @@ impl AssetLoader for BsnLoader {
             warn!("Left out a field in '{}': {error}", load_context.path());
             is_whole.set(false);
         };
-        let mut converter = BsnConverter::new(&type_registry, &mut asset_server);
+        let asset_values = load_context.asset_server();
+        let mut add_asset_value = |handle: &ReflectHandle, value| {
+            let asset = convert_to_asset(&type_registry, handle.asset_type_id(), value)?;
+            handle.queue_add(&asset_values, asset)
+        };
+        let mut converter = BsnConverter::new(&type_registry, &mut asset_server)
+            .add_asset_values(&mut add_asset_value);
         if self.unresolved_entries == UnresolvedEntries::LeaveOut {
             converter = converter.leave_out_unknown_fields(&mut on_unknown);
         }
@@ -139,7 +145,7 @@ mod tests {
             memory::{Dir, MemoryAssetReader},
             AssetSourceBuilder, AssetSourceId,
         },
-        Asset, AssetApp, AssetPlugin, AssetServer, Assets, Handle, LoadState,
+        Asset, AssetApp, AssetPlugin, AssetServer, Assets, Handle, HandleTemplate, LoadState,
     };
     use bevy_ecs::{prelude::*, reflect::ReflectComponentFns, template::TemplateContext};
     use bevy_reflect::{prelude::*, TypePath};
@@ -222,6 +228,51 @@ mod tests {
     #[derive(Component, Reflect, FromTemplate)]
     #[reflect(Component)]
     struct Poster(Handle<Picture>, u32);
+
+    #[derive(Asset, Reflect, Default, Clone)]
+    #[reflect(Default)]
+    struct Drawing {
+        lines: u32,
+        under: Option<Handle<Picture>>,
+        spot: Spot,
+    }
+
+    #[derive(Reflect, Default)]
+    #[reflect(Default)]
+    struct Square {
+        size: u32,
+    }
+
+    #[derive(Component, Reflect, Default, Clone)]
+    #[reflect(Component, Default)]
+    struct Wall {
+        drawing: Handle<Drawing>,
+        other: Option<Handle<Drawing>>,
+    }
+
+    #[derive(Component, Reflect)]
+    #[reflect(Component, FromTemplate)]
+    struct Board(Handle<Drawing>);
+
+    #[derive(Reflect, Default)]
+    #[reflect(Template, Default)]
+    struct BoardTemplate(HandleTemplate<Drawing>);
+
+    impl FromTemplate for Board {
+        type Template = BoardTemplate;
+    }
+
+    impl Template for BoardTemplate {
+        type Output = Board;
+
+        fn build_template(&self, context: &mut TemplateContext) -> Result<Board> {
+            Ok(Board(self.0.build_template(context)?))
+        }
+
+        fn clone_template(&self) -> Self {
+            Self(self.0.clone_template())
+        }
+    }
 
     #[derive(Component, Reflect)]
     #[relationship(relationship_target = LikedBy)]
@@ -308,6 +359,19 @@ mod tests {
             ScenePlugin,
         ))
         .init_asset::<Picture>()
+        .init_asset::<Drawing>()
+        .register_asset_reflect::<Drawing>()
+        .register_type::<Square>()
+        .register_type_conversion(|square: Square| match square.size {
+            0 => Err(square),
+            size => Ok(Drawing {
+                lines: 4 * size,
+                ..Default::default()
+            }),
+        })
+        .register_type::<Wall>()
+        .register_type::<Board>()
+        .register_type::<BoardTemplate>()
         .register_type::<Stats>()
         .register_type::<Pair>()
         .register_type::<Marker>()
@@ -621,6 +685,49 @@ mod tests {
             ["a.png", "c.png#D"]
         );
         assert_eq!(path(&app.world().get::<Poster>(entity).unwrap().0), "d.png");
+    }
+
+    #[test]
+    fn assets_can_be_written_in_a_scene() {
+        let (app, entity) = spawn_text(
+            r#"Wall {
+                drawing: asset_value(Drawing { lines: 3, under: "a.png", spot: Spot { x: 1.0 } }),
+                other: asset_value(Square { size: 2 }),
+            }
+            Board(asset_value(Square { size: 3 }))"#,
+        );
+        let drawings = app.world().resource::<Assets<Drawing>>();
+        let wall = app.world().get::<Wall>(entity).unwrap();
+        let drawing = drawings.get(&wall.drawing).unwrap();
+        assert_eq!((drawing.lines, drawing.spot.x), (3, 1.0));
+        let under = drawing.under.as_ref().unwrap();
+        assert_eq!(under.path().unwrap().to_string(), "a.png");
+        let other = drawings.get(wall.other.as_ref().unwrap()).unwrap();
+        assert_eq!(other.lines, 8);
+        let board = app.world().get::<Board>(entity).unwrap();
+        assert_eq!(drawings.get(&board.0).unwrap().lines, 12);
+    }
+
+    #[test]
+    fn written_assets_are_shared_by_the_entities_of_a_scene_and_dropped_with_them() {
+        let text = "Wall { drawing: asset_value(Square { size: 1 }) }";
+        let (mut app, _) = test_app(&[("scene.bsn", text)]);
+        let handle: Handle<ScenePatch> = app.world().resource::<AssetServer>().load("scene.bsn");
+        let entities = [(); 2].map(|()| spawn(&mut app, CachedSceneAsset::from("scene.bsn")));
+        let drawings = entities.map(|entity| {
+            let wall = app.world().get::<Wall>(entity).unwrap();
+            wall.drawing.id()
+        });
+        assert_eq!(drawings[0], drawings[1]);
+        assert_eq!(app.world().resource::<Assets<Drawing>>().len(), 1);
+
+        app.world_mut().despawn(entities[0]);
+        drop(handle);
+        update(&mut app);
+        assert_eq!(app.world().resource::<Assets<Drawing>>().len(), 1);
+        app.world_mut().despawn(entities[1]);
+        update(&mut app);
+        assert!(app.world().resource::<Assets<Drawing>>().is_empty());
     }
 
     #[test]
@@ -1010,6 +1117,34 @@ mod tests {
             (
                 "Poster(\"a.png#\")",
                 "In the field `0` of `{TESTS}::Poster`: Invalid asset path \"a.png#\": Asset label must be at least one character. Either specify the label after the '#' or remove the '#'. Line 1, column 8",
+            ),
+            (
+                "Poster(picture(\"a.png\"))",
+                "In the field `0` of `{TESTS}::Poster`: There is no function `picture`. A handle can be an asset path or `asset_value(..)`. Line 1, column 8",
+            ),
+            (
+                "Stats { armor: asset_value(1) }",
+                "In the field `armor` of `{TESTS}::Stats`: Expected `u8`, found the function `asset_value`. Line 1, column 9",
+            ),
+            (
+                "Board(asset_value())",
+                "In the field `0` of `{TESTS}::BoardTemplate`: `asset_value` needs a single value, found 0. Line 1, column 7",
+            ),
+            (
+                "Board(asset_value(Pair(1)))",
+                "In the field `0` of `{TESTS}::BoardTemplate`: The value `{TESTS}::Pair` cannot become the asset of a `bevy_asset::handle::Handle<{TESTS}::Drawing>`. Line 1, column 19",
+            ),
+            (
+                "Board(asset_value(Square { size: 0 }))",
+                "In the field `0` of `{TESTS}::BoardTemplate`: The value `{TESTS}::Square` cannot become the asset of a `bevy_asset::handle::Handle<{TESTS}::Drawing>`. Line 1, column 19",
+            ),
+            (
+                "Board(asset_value(Square { width: 1 }))",
+                "In the field `0` of `{TESTS}::BoardTemplate`: The type `{TESTS}::Square` has no field `width`. Line 1, column 28",
+            ),
+            (
+                "Board(asset_value(Gone))",
+                "In the field `0` of `{TESTS}::BoardTemplate`: The type `Gone` is not registered. Line 1, column 19",
             ),
         ] {
             let error = load_error(text);
