@@ -15,7 +15,7 @@ use bevy_ecs::{
     world::{FromWorld, World},
 };
 use bevy_reflect::TypePath;
-use core::str::Utf8Error;
+use core::{cell::Cell, str::Utf8Error};
 use std::io::Error as IoError;
 use thiserror::Error;
 use tracing::warn;
@@ -28,7 +28,7 @@ pub enum UnresolvedEntries {
     /// The scene fails to load.
     #[default]
     Fail,
-    /// The entry is left out of the scene, with a warning. This is for tools that load the scenes of an app without its types.
+    /// The entry is left out of the scene, with a warning, or only its fields that the type does not have. This is for tools that load the scenes of an app without its types.
     /// All entries are kept in [`ScenePatch::bsn`].
     LeaveOut,
 }
@@ -91,19 +91,26 @@ impl AssetLoader for BsnLoader {
         let root = ParseStream::from(Span::from(text)).parse::<BsnRoot>()?;
         let type_registry = self.type_registry.read();
         let mut asset_server = load_context.asset_server();
-        let mut is_whole = true;
-        let mut scene = BsnConverter::new(&type_registry, &mut asset_server).convert_scene_with(
-            &root.0,
-            &mut |_, error| match self.unresolved_entries {
+        let is_whole = Cell::new(true);
+        let mut on_unknown = |error| {
+            warn!("Left out a field in '{}': {error}", load_context.path());
+            is_whole.set(false);
+        };
+        let mut converter = BsnConverter::new(&type_registry, &mut asset_server);
+        if self.unresolved_entries == UnresolvedEntries::LeaveOut {
+            converter = converter.leave_out_unknown_fields(&mut on_unknown);
+        }
+        let scene =
+            converter.convert_scene_with(&root.0, &mut |_, error| match self.unresolved_entries {
                 UnresolvedEntries::Fail => Err(error),
                 UnresolvedEntries::LeaveOut => {
                     warn!("Left out an entry of '{}': {error}", load_context.path());
-                    is_whole = false;
+                    is_whole.set(false);
                     Ok(())
                 }
-            },
-        )?;
-        if self.records_origins && is_whole {
+            });
+        let mut scene = scene?;
+        if self.records_origins && is_whole.get() {
             record_origins(&mut scene, &load_context.path().to_string(), &bytes);
         }
         let mut patch = ScenePatch::load_with(load_context, scene);
@@ -342,17 +349,21 @@ mod tests {
     #[test]
     fn unresolved_entries_can_be_left_out() {
         let files = [
-            ("scene.bsn", ":\"base.bsn\" Gone Pair(1)"),
-            ("base.bsn", "Marker { a: 1 } Mood::Calm Children [ Gone ]"),
+            ("scene.bsn", ":\"base.bsn\" Gone Pair(1, 2.0, 3)"),
+            (
+                "base.bsn",
+                "Marker { a: 1 } Stats { health: true } Mood::Calm Children [ Gone ]",
+            ),
         ];
         let (mut app, _) = test_app_with(&files, UnresolvedEntries::LeaveOut);
         let handle = app.world().resource::<AssetServer>().load("scene.bsn");
         let entity = spawn(&mut app, CachedSceneAsset::from("scene.bsn"));
         let entity = app.world().entity(entity);
-        assert_eq!(entity.get::<Pair>(), Some(&Pair(1, 0.0)));
+        assert_eq!(entity.get::<Pair>(), Some(&Pair(1, 2.0)));
         assert_eq!(entity.get::<Mood>(), Some(&Mood::Calm));
         assert_eq!(entity.get::<Children>().unwrap().len(), 1);
-        assert!(!entity.contains::<Marker>());
+        assert!(entity.contains::<Marker>());
+        assert!(!entity.contains::<Stats>());
 
         let patches = app.world().resource::<Assets<ScenePatch>>();
         let bsn = patches.get(&handle).unwrap().bsn.as_ref().unwrap();

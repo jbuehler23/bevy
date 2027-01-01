@@ -37,6 +37,7 @@ use thiserror::Error;
 pub struct BsnConverter<'a> {
     type_registry: &'a TypeRegistry,
     load_from_path: &'a mut dyn LoadFromPath,
+    on_unknown: Option<&'a mut dyn FnMut(DynamicSceneError)>,
 }
 
 /// An error that occurs when a [`DynamicScene`] is created or resolved.
@@ -195,6 +196,17 @@ pub enum DynamicSceneErrorKind {
     },
 }
 
+impl DynamicSceneErrorKind {
+    /// Whether a field or variant that a scene uses is not part of the type.
+    fn is_unknown_part(&self) -> bool {
+        match self {
+            Self::UnknownField { .. } | Self::UnknownVariant { .. } => true,
+            Self::InField { error, .. } => error.is_unknown_part(),
+            _ => false,
+        }
+    }
+}
+
 struct CandidateList<'a>(&'static str, &'a [&'static str]);
 
 impl Display for CandidateList<'_> {
@@ -282,7 +294,18 @@ impl<'a> BsnConverter<'a> {
         Self {
             type_registry,
             load_from_path,
+            on_unknown: None,
         }
+    }
+
+    /// Leaves out the fields that a type does not have and those with a variant that an enum does not have, and calls
+    /// `on_unknown` for each of them.
+    pub fn leave_out_unknown_fields(
+        mut self,
+        on_unknown: &'a mut dyn FnMut(DynamicSceneError),
+    ) -> Self {
+        self.on_unknown = Some(on_unknown);
+        self
     }
 
     /// Converts a scene. The first entry that cannot be converted is an error.
@@ -548,13 +571,15 @@ impl<'a> BsnConverter<'a> {
         variant: Option<&VariantInfo>,
     ) -> Result<Vec<(usize, DynamicValue)>> {
         let type_path = type_info.type_path();
+        let is_any_form = field_infos.infos.is_empty() && self.on_unknown.is_some();
+        let is_form = |form| is_any_form || field_infos.form == form;
         let fields: Vec<(Cow<str>, &BsnValue, Option<Location>)> = match fields {
             BsnFields::Unit => Vec::new(),
-            BsnFields::NamedFields(fields) if field_infos.form == FieldInfos::NAMED => fields
+            BsnFields::NamedFields(fields) if is_form(FieldInfos::NAMED) => fields
                 .iter()
                 .map(|field| (field.name.as_str().into(), &field.value, field.location))
                 .collect(),
-            BsnFields::UnnamedFields(fields) if field_infos.form == FieldInfos::UNNAMED => fields
+            BsnFields::UnnamedFields(fields) if is_form(FieldInfos::UNNAMED) => fields
                 .iter()
                 .enumerate()
                 .map(|(index, field)| (index.to_string().into(), &field.node, field.location))
@@ -580,7 +605,7 @@ impl<'a> BsnConverter<'a> {
                     None => name.into_owned(),
                 };
                 let Some(index) = index else {
-                    return Err(DynamicSceneError {
+                    return self.leave_out(DynamicSceneError {
                         location,
                         kind: DynamicSceneErrorKind::UnknownField { type_path, field },
                     });
@@ -598,11 +623,24 @@ impl<'a> BsnConverter<'a> {
                         if variant.is_some() {
                             value.check_build()?;
                         }
-                        Ok((index, value))
+                        Ok(Some((index, value)))
                     })
                     .map_err(|error| error.or_at(location).in_field(type_info, field))
+                    .or_else(|error| self.leave_out(error))
             })
+            .filter_map(Result::transpose)
             .collect()
+    }
+
+    /// Fails if the error is not about an unknown field or variant that is left out.
+    fn leave_out<T>(&mut self, error: DynamicSceneError) -> Result<Option<T>> {
+        match &mut self.on_unknown {
+            Some(on_unknown) if error.kind.is_unknown_part() => {
+                on_unknown(error);
+                Ok(None)
+            }
+            _ => Err(error),
+        }
     }
 
     fn convert_value(
@@ -861,7 +899,7 @@ mod tests {
     use bevy_asset::UntypedHandle;
     use bevy_bsn::{parse_stream::ParseStream, span::Span, types::BsnRoot};
     use bevy_ecs::prelude::*;
-    use bevy_reflect::Reflect;
+    use bevy_reflect::{FromReflect, Reflect};
 
     #[derive(Component, Reflect, Default)]
     #[reflect(Component, Default)]
@@ -950,5 +988,65 @@ mod tests {
         assert_eq!(children.scenes.len(), 2);
         assert_eq!(children.scenes[0].entries.len(), 1);
         assert!(children.scenes[1].entries.is_empty());
+    }
+
+    #[derive(Component, Reflect, Default, PartialEq, Debug)]
+    #[reflect(Component, Default)]
+    struct Lamp {
+        power: f32,
+        mood: Mood,
+        bulbs: Vec<Bulb>,
+    }
+
+    #[derive(Reflect, Default, PartialEq, Debug)]
+    #[reflect(Default)]
+    struct Bulb {
+        size: f32,
+    }
+
+    #[derive(Reflect, Default, PartialEq, Debug)]
+    #[reflect(Default)]
+    enum Mood {
+        #[default]
+        Calm,
+        Warm,
+    }
+
+    #[test]
+    fn unknown_fields_and_variants_can_be_left_out() {
+        let mut type_registry = TypeRegistry::default();
+        type_registry.register::<Lamp>();
+        let left_out = |text: &str| {
+            let mut text = ParseStream::from(Span::from(text));
+            let bsn = text.parse::<BsnRoot>().unwrap().0;
+            let mut left_out = Vec::new();
+            let mut on_unknown = |error: DynamicSceneError| left_out.push(error.to_string());
+            let mut assets = NoAssets;
+            let converter = BsnConverter::new(&type_registry, &mut assets);
+            let mut converter = converter.leave_out_unknown_fields(&mut on_unknown);
+            let BsnEntry::FromTemplatePatch(patch) = &bsn.entries[0].node else {
+                panic!("the text should be a component");
+            };
+            let value = converter.convert_patch(patch).and_then(|patch| {
+                let value = patch.value.build()?;
+                Ok(Lamp::from_reflect(&*value).unwrap())
+            });
+            (value.map_err(|error| error.to_string()), left_out)
+        };
+
+        let (lamp, messages) = left_out(
+            "Lamp { soft: true, power: 2.0, mood: Mood::Cold, bulbs: [Bulb { size: 3.0, glow: 1.0 }] }",
+        );
+        let lamp = lamp.unwrap();
+        assert_eq!((lamp.power, lamp.mood), (2.0, Mood::Calm));
+        assert_eq!(lamp.bulbs, [Bulb { size: 3.0 }]);
+        assert_eq!(messages.len(), 3, "{messages:?}");
+        assert!(messages[0].contains("has no field `soft`. Line 1, column"));
+        assert!(messages[1].contains("has no variant `Cold`"));
+        assert!(messages[2].contains("has no field `glow`"));
+
+        let (lamp, messages) = left_out("Lamp { soft: true, power: true }");
+        assert!(lamp.unwrap_err().contains("In the field `power`"));
+        assert_eq!(messages.len(), 1);
     }
 }
