@@ -163,7 +163,7 @@ impl Plugin for Core3dPlugin {
                         .chain()
                         .in_set(Core3dSystems::MainPass),
                     tonemapping.in_set(Core3dSystems::PostProcess),
-                    upscaling.after(Core3dSystems::PostProcess),
+                    upscaling.after(Core3dSystems::Overlay),
                 ),
             );
     }

@@ -43,6 +43,7 @@ pub struct Core3d;
 /// - `MainPass`: The primary rendering operations, including drawing opaque and transparent objects.
 /// - `EarlyPostProcess`: Initial post processing effects.
 /// - `PostProcess`: Final rendering operations, such as post-processing effects.
+/// - `Overlay`: Drawing on top of the final image and below the UI, such as editing handles.
 ///
 /// Additional systems can be added to these sets to customize the rendering pipeline, or additional
 /// sets can be created relative to these core sets.
@@ -52,6 +53,7 @@ pub enum Core3dSystems {
     MainPass,
     EarlyPostProcess,
     PostProcess,
+    Overlay,
 }
 
 impl Core3d {
@@ -66,7 +68,9 @@ impl Core3d {
             ..Default::default()
         });
 
-        schedule.configure_sets((Prepass, MainPass, EarlyPostProcess, PostProcess).chain_weak());
+        schedule.configure_sets(
+            (Prepass, MainPass, EarlyPostProcess, PostProcess, Overlay).chain_weak(),
+        );
 
         schedule
     }
@@ -82,6 +86,7 @@ pub struct Core2d;
 /// - `MainPass`: The primary rendering operations, including drawing 2D sprites and meshes.
 /// - `EarlyPostProcess`: Initial post processing effects.
 /// - `PostProcess`: Final rendering operations, such as post-processing effects.
+/// - `Overlay`: Drawing on top of the final image and below the UI, such as editing handles.
 ///
 /// Additional systems can be added to these sets to customize the rendering pipeline, or additional
 /// sets can be created relative to these core sets.
@@ -91,6 +96,7 @@ pub enum Core2dSystems {
     MainPass,
     EarlyPostProcess,
     PostProcess,
+    Overlay,
 }
 
 impl Core2d {
@@ -105,7 +111,9 @@ impl Core2d {
             ..Default::default()
         });
 
-        schedule.configure_sets((Prepass, MainPass, EarlyPostProcess, PostProcess).chain_weak());
+        schedule.configure_sets(
+            (Prepass, MainPass, EarlyPostProcess, PostProcess, Overlay).chain_weak(),
+        );
 
         schedule
     }

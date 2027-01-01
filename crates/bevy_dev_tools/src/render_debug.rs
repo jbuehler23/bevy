@@ -5,7 +5,6 @@ use bevy_asset::{embedded_asset, AssetServer, Handle};
 use bevy_core_pipeline::{
     mip_generation::experimental::depth::ViewDepthPyramid,
     schedule::{Core3d, Core3dSystems},
-    upscaling::upscaling,
     FullscreenShader,
 };
 use bevy_ecs::{
@@ -38,7 +37,6 @@ use bevy_render::{
     GpuResourceAppExt, Render, RenderApp, RenderStartup, RenderSystems,
 };
 use bevy_shader::Shader;
-use bevy_ui_render::render_pass::ui_pass;
 
 use bevy_pbr::{
     MeshPipelineSystems, MeshPipelineViewLayoutKey, MeshPipelineViewLayouts, MeshViewBindGroup,
@@ -113,8 +111,7 @@ impl Plugin for RenderDebugOverlayPlugin {
                 Core3d,
                 render_debug_overlay
                     .after(Core3dSystems::PostProcess)
-                    .before(ui_pass)
-                    .before(upscaling),
+                    .before(Core3dSystems::Overlay),
             );
     }
 }

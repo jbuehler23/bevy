@@ -276,11 +276,11 @@ impl Plugin for UiRenderPlugin {
             )
             .add_systems(
                 Core2d,
-                ui_pass.after(Core2dSystems::PostProcess).before(upscaling),
+                ui_pass.after(Core2dSystems::Overlay).before(upscaling),
             )
             .add_systems(
                 Core3d,
-                ui_pass.after(Core3dSystems::PostProcess).before(upscaling),
+                ui_pass.after(Core3dSystems::Overlay).before(upscaling),
             );
 
         #[cfg(feature = "bevy_ui_debug")]

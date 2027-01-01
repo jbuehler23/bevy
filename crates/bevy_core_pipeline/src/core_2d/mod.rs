@@ -85,7 +85,7 @@ impl Plugin for Core2dPlugin {
                         .chain()
                         .in_set(Core2dSystems::MainPass),
                     tonemapping.in_set(Core2dSystems::PostProcess),
-                    upscaling.after(Core2dSystems::PostProcess),
+                    upscaling.after(Core2dSystems::Overlay),
                 ),
             );
     }
