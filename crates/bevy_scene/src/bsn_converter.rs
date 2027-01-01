@@ -793,6 +793,29 @@ impl<'a> BsnConverter<'a> {
         })
     }
 
+    /// Like [`find_type_and_variant`](Self::find_type_and_variant). Of several types with a short type path, this finds the
+    /// one that the asset can be made from.
+    fn find_asset_source(
+        &self,
+        bsn_type: &BsnType,
+        handle: &ReflectHandle,
+    ) -> Result<(&'a TypeRegistration, Option<String>)> {
+        self.find_type_and_variant(bsn_type).or_else(|error| {
+            let DynamicSceneErrorKind::AmbiguousType { path, .. } = &error.kind else {
+                return Err(error);
+            };
+            let Some(source) = handle.find_source(self.type_registry, path) else {
+                return Err(error);
+            };
+            let is_whole = *path == bsn_type.path.to_type_path();
+            let variant = match &bsn_type.variant {
+                None if !is_whole => bsn_type.path.split_variant().map(|(_, variant)| variant),
+                variant => variant.as_ref(),
+            };
+            Ok((source, variant.map(|variant| variant.0.clone())))
+        })
+    }
+
     /// Adds the asset in `asset_value(..)` and returns its handle.
     fn convert_asset_value(
         &mut self,
@@ -813,16 +836,11 @@ impl<'a> BsnConverter<'a> {
         };
         let value = match &argument.node {
             BsnValue::Type(bsn_type) => {
-                let found = self.find_type_and_variant(bsn_type);
+                let found = self.find_asset_source(bsn_type, handle);
                 let (registration, variant) =
                     found.map_err(|error| error.or_at(argument.location))?;
                 let type_info = registration.type_info();
-                let convert = self.type_registry.get_type_data::<ReflectConvert>(asset);
-                let can_convert = |convert: &ReflectConvert| {
-                    let mut sources = convert.source_types();
-                    sources.any(|source| source == registration.type_id())
-                };
-                if registration.type_id() != asset && !convert.is_some_and(can_convert) {
+                if !handle.can_be_made_from(self.type_registry, registration.type_id()) {
                     return Err(wrong_asset(type_info.type_path()));
                 }
                 self.convert_fields(&bsn_type.fields, variant.as_deref(), type_info)

@@ -709,6 +709,24 @@ mod tests {
     }
 
     #[test]
+    fn a_short_name_in_an_asset_stands_for_the_type_that_can_become_it() {
+        mod other {
+            use bevy_reflect::prelude::*;
+
+            #[derive(Reflect, Default)]
+            #[reflect(Default)]
+            pub struct Square;
+        }
+        let text = "Board(asset_value(Square { size: 3 }))";
+        let (mut app, _) = test_app(&[("scene.bsn", text)]);
+        app.register_type::<other::Square>();
+        let entity = spawn(&mut app, CachedSceneAsset::from("scene.bsn"));
+        let drawings = app.world().resource::<Assets<Drawing>>();
+        let board = app.world().get::<Board>(entity).unwrap();
+        assert_eq!(drawings.get(&board.0).unwrap().lines, 12);
+    }
+
+    #[test]
     fn written_assets_are_shared_by_the_entities_of_a_scene_and_dropped_with_them() {
         let text = "Wall { drawing: asset_value(Square { size: 1 }) }";
         let (mut app, _) = test_app(&[("scene.bsn", text)]);
