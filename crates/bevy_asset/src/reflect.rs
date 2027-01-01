@@ -7,8 +7,9 @@ use uuid::Uuid;
 
 use bevy_ecs::world::{unsafe_world_cell::UnsafeWorldCell, World};
 use bevy_reflect::{
+    convert::ReflectConvert,
     serde::{ReflectDeserializerProcessor, ReflectSerializerProcessor},
-    CreateTypeData, FromReflect, PartialReflect, Reflect, TypeRegistry,
+    CreateTypeData, FromReflect, PartialReflect, Reflect, TypeRegistration, TypeRegistry,
 };
 
 use crate::{
@@ -297,6 +298,29 @@ impl ReflectHandle {
     ) -> Result<UntypedHandle, Box<dyn Reflect>> {
         (self.queue_add)(asset_server, value)
     }
+
+    /// Whether the type is `T`, or can be converted to it with [`ReflectConvert`].
+    pub fn can_be_made_from(&self, registry: &TypeRegistry, type_id: TypeId) -> bool {
+        let convert = registry.get_type_data::<ReflectConvert>(self.asset_type_id);
+        type_id == self.asset_type_id
+            || convert.is_some_and(|convert| {
+                let mut sources = convert.source_types();
+                sources.any(|source| source == type_id)
+            })
+    }
+
+    /// The type with a short type path that `T` can be made from. Returns `None` if there are several.
+    pub fn find_source<'a>(
+        &self,
+        registry: &'a TypeRegistry,
+        short_type_path: &str,
+    ) -> Option<&'a TypeRegistration> {
+        let mut found = registry.iter().filter(|registration| {
+            registration.type_info().type_path_table().short_path() == short_type_path
+                && self.can_be_made_from(registry, registration.type_info().type_id())
+        });
+        found.next().filter(|_| found.next().is_none())
+    }
 }
 
 impl<A: Asset> CreateTypeData<Handle<A>> for ReflectHandle {
@@ -505,7 +529,7 @@ pub struct HandleDeserializeProcessor<'a> {
 impl ReflectDeserializerProcessor for HandleDeserializeProcessor<'_> {
     fn try_deserialize<'de, D>(
         &mut self,
-        registration: &bevy_reflect::TypeRegistration,
+        registration: &TypeRegistration,
         registry: &TypeRegistry,
         deserializer: D,
     ) -> Result<Result<Box<dyn PartialReflect>, D>, D::Error>
