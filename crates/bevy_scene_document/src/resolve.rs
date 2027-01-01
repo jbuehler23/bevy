@@ -204,17 +204,21 @@ pub(crate) fn resolve(world: &World, node: &SceneNode, include: Option<&Include>
     let registry = registry.read();
     let mut context = ResolveContext { assets, patches };
     let (described, mut mistakes) = described_parts(world, &registry, node, include);
-    let is_described = |entry: usize| {
-        let mut parts = described.iter();
-        parts.any(|part| part.entries.contains(&entry))
+    let (partial, unknown) = described.iter().partition::<Vec<_>, _>(|part| {
+        let own = registry.get_with_type_path(&part.type_path);
+        own.is_some()
+    });
+    let entries = |parts: Vec<&DescribedPart>| {
+        let entries = parts.into_iter().flat_map(|part| part.entries.clone());
+        entries.collect::<Vec<_>>()
     };
-    let mut skipped = (0..node.entries.len())
-        .filter(|entry| is_described(*entry) || is_described_list(world, node, *entry))
-        .collect::<Vec<_>>();
+    let (partial, mut skipped) = (entries(partial), entries(unknown));
+    let lists = 0..node.entries.len();
+    skipped.extend(lists.filter(|entry| is_described_list(world, node, *entry)));
     skipped.extend(mistakes.iter().map(|problem| problem.entry));
     let mut failed: Vec<SceneProblem> = Vec::new();
     loop {
-        match resolve_entries(&registry, &mut context, node, include, &skipped) {
+        match resolve_entries(&registry, &mut context, node, include, &skipped, &partial) {
             Ok(mut resolved) => {
                 resolved.described = described;
                 resolved.problems.append(&mut mistakes);
@@ -224,13 +228,16 @@ pub(crate) fn resolve(world: &World, node: &SceneNode, include: Option<&Include>
             }
             Err(problem) => {
                 skipped.push(problem.entry);
-                failed.push(problem);
+                if !partial.contains(&problem.entry) {
+                    failed.push(problem);
+                }
             }
         }
     }
 }
 
-/// Reads the entries of types that only [`SceneTypes`] has, and finds the mistakes in them.
+/// Reads the entries of types that are not the same in the app as in [`SceneTypes`], and finds the
+/// mistakes in them.
 fn described_parts(
     world: &World,
     registry: &TypeRegistry,
@@ -247,7 +254,7 @@ fn described_parts(
             continue;
         };
         let message = match types.find_type_and_variant(patch) {
-            Ok((ty, _)) if registry.get_with_type_path(ty.type_path()).is_some() => continue,
+            Ok((ty, _)) if types.own_type(registry, ty.type_path()).is_some() => continue,
             Ok((ty, _)) => match component_mistake(ty) {
                 Some(message) => message,
                 None => {
@@ -303,16 +310,21 @@ fn is_described_list(world: &World, node: &SceneNode, entry: usize) -> bool {
 }
 
 /// Fails when the value of an entry cannot be applied, as a part of it can be left behind then. The
-/// entry has to be in `skipped` the next time.
+/// entry has to be in `skipped` the next time. Of the entries in `partial` only those fields are used
+/// that the types of the app have.
 fn resolve_entries(
     registry: &TypeRegistry,
     context: &mut ResolveContext,
     node: &SceneNode,
     include: Option<&Include>,
     skipped: &[usize],
+    partial: &[usize],
 ) -> Result<Resolved, SceneProblem> {
     let mut assets = context.assets;
     let mut converter = BsnConverter::new(registry, &mut assets);
+    let (mut assets, mut on_unknown) = (context.assets, |_| {});
+    let partial_converter = BsnConverter::new(registry, &mut assets);
+    let mut partial_converter = partial_converter.leave_out_unknown_fields(&mut on_unknown);
     let mut scene = include_only(include);
     let mut resolved = Resolved::default();
     let mut types: Vec<(TypeId, TypeId, Vec<usize>)> = Vec::new();
@@ -351,9 +363,15 @@ fn resolve_entries(
             BsnEntry::Name(_) => Ok((TypeId::of::<Name>(), TypeId::of::<Name>())),
             BsnEntry::FromTemplatePatch(patch) => component_types(&converter, patch),
         };
+        let is_partial = partial.contains(&index);
+        let converter = match is_partial {
+            true => &mut partial_converter,
+            false => &mut converter,
+        };
         let converted = found.and_then(|types| Ok((types, converter.convert_entry(entry)?)));
         let ((component, template), converted) = match converted {
             Ok(converted) => converted,
+            Err(_) if is_partial => continue,
             Err(mut error) => {
                 error.location = entry.location.map(|entry| error.location.unwrap_or(entry));
                 resolved.problems.push(problem(index, error));
@@ -453,7 +471,8 @@ pub enum ScenePart {
     },
     /// A component of a type the app has.
     Component(ComponentPart),
-    /// A component of a type that only [`SceneTypes`] has. It is not in the preview.
+    /// A component of a type that is read with [`SceneTypes`]. The preview has it only as far as the
+    /// app has its type.
     Described(DescribedPart),
     /// A scene list for a relationship that only [`SceneTypes`] has. The entities in it are not in
     /// the preview.
@@ -518,9 +537,14 @@ pub(crate) struct Parts {
 pub(crate) fn component_parts(world: &World, node: &SceneNode, include: Option<&Include>) -> Parts {
     let resolved = resolve(world, node, include);
     let registry = world.resource::<AppTypeRegistry>().read();
+    let is_described = |part: &Part| {
+        let mut described = resolved.described.iter();
+        described.any(|described| described.entries.contains(&part.entries[0]))
+    };
     let own = resolved
         .parts
         .into_iter()
+        .filter(|part| !is_described(part))
         .filter_map(|part| {
             Some(ComponentPart {
                 entries: part.entries,

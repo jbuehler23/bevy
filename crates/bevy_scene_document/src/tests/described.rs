@@ -801,3 +801,125 @@ fn a_snapshot_without_its_included_scene_knows_no_text() {
     let lamp = snapshot.component(fixture.world(), &described::<Lamp>());
     assert!(lamp.is_none(), "a mistake has no value");
 }
+
+#[derive(Component, Reflect, Default, Clone, PartialEq, Debug)]
+#[reflect(Component, Default)]
+struct Sun {
+    power: f32,
+    glow: Glow,
+    size: f32,
+}
+
+#[derive(Reflect, Default, Clone, PartialEq, Debug)]
+#[reflect(Default)]
+enum Glow {
+    #[default]
+    Dim,
+    Bright,
+}
+
+/// The types of a program that was built with other features than the app.
+mod other {
+    use super::*;
+
+    #[derive(Component, Reflect, Default, Clone, PartialEq, Debug)]
+    #[reflect(Component, Default)]
+    #[type_path = "bevy_scene_document::tests::described"]
+    pub struct Sun {
+        pub power: f32,
+        pub glow: Glow,
+        pub soft: bool,
+    }
+
+    #[derive(Reflect, Default, Clone, PartialEq, Debug)]
+    #[reflect(Default)]
+    #[type_path = "bevy_scene_document::tests::described"]
+    pub enum Glow {
+        #[default]
+        Dim,
+        Bright,
+        Pulsing {
+            rate: f32,
+        },
+    }
+}
+
+impl Fixture {
+    /// An app and a program that have [`Sun`] with other fields.
+    fn of_other_build(files: &[(&'static str, &str)]) -> Self {
+        let mut fixture = Self::leaving_out(files);
+        fixture.app.register_type::<Sun>();
+        let types = Program::default().with::<other::Sun>().describe();
+        fixture.world().insert_resource(types);
+        fixture
+    }
+}
+
+#[test]
+fn a_type_with_other_fields_is_edited_as_described_and_previewed_as_it_is() {
+    let text = "#Sky\nSun { power: 2.0, glow: Glow::Pulsing { rate: 3.0 }, soft: true }\n";
+    let mut fixture = Fixture::of_other_build(&[]);
+    let root = fixture.open(text);
+    assert_eq!(fixture.problems(root), []);
+    assert_eq!(fixture.text(root), text);
+    let sun = |power, glow| Sun {
+        power,
+        glow,
+        size: 0.0,
+    };
+    assert_eq!(fixture.get::<Sun>("Sky"), Some(sun(2.0, Glow::Dim)));
+    let part = fixture.part(root);
+    let soft = "soft".reflect_element(part.value()).unwrap();
+    assert_eq!(soft.try_downcast_ref::<bool>(), Some(&true));
+    let parts = scene_parts(fixture.app.world(), root);
+    assert_eq!(parts.len(), 2, "the name and one component");
+
+    assert_eq!(fixture.set::<other::Sun>(root, "power", &4.0_f32), Ok(true));
+    assert_eq!(fixture.set::<other::Sun>(root, "soft", &false), Ok(true));
+    assert_eq!(
+        fixture.text(root),
+        "#Sky\nSun { power: 4.0, glow: Glow::Pulsing { rate: 3.0 }, soft: false }\n"
+    );
+    assert_eq!(fixture.get::<Sun>("Sky"), Some(sun(4.0, Glow::Dim)));
+    let written = other::Sun {
+        power: 4.0,
+        glow: other::Glow::Pulsing { rate: 3.0 },
+        soft: false,
+    };
+    assert_eq!(load::<other::Sun>(&fixture.text(root)), written);
+}
+
+#[test]
+fn a_field_that_only_the_app_has_is_a_mistake() {
+    let mut fixture = Fixture::of_other_build(&[]);
+    let root = fixture.open("#Sky\nSun { size: 2.0 }\n");
+    let problems = fixture.problems(root);
+    assert_eq!(problems.len(), 1);
+    assert!(problems[0].1.contains("has no field `size`"));
+}
+
+#[test]
+fn an_included_type_with_other_fields_is_previewed() {
+    let sky = "#Sky\nSun { power: 2.0, soft: true }\n";
+    let mut fixture = Fixture::of_other_build(&[("sky.bsn", sky)]);
+    let root = fixture.open(":\"sky.bsn\"\n#Day\nSun { glow: Glow::Bright }\n");
+    assert_eq!(fixture.problems(root), []);
+    let sun = fixture.get::<Sun>("Day").unwrap();
+    assert_eq!((sun.power, sun.glow), (2.0, Glow::Bright));
+    let part = fixture.part(root);
+    let soft = "soft".reflect_element(part.value()).unwrap();
+    assert_eq!(soft.try_downcast_ref::<bool>(), Some(&true));
+}
+
+#[test]
+fn a_type_is_used_as_it_is_once_it_has_the_described_fields() {
+    let mut fixture = Fixture::of_other_build(&[]);
+    let root = fixture.open("#Sky\nSun { power: 2.0 }\n");
+    let world = fixture.world();
+    assert!(has_scene_component(world, root, &described::<Sun>()));
+    world.insert_resource(Program::default().with::<Sun>().describe());
+    fixture.update();
+    let own = SceneComponent::Own(TypeId::of::<Sun>());
+    assert!(has_scene_component(fixture.world(), root, &own));
+    assert_eq!(fixture.get::<Sun>("Sky").unwrap().power, 2.0);
+}

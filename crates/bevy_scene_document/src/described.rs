@@ -8,13 +8,16 @@ use alloc::{
 };
 use bevy_bsn::types::{BsnEntry, BsnFields, BsnType, BsnValue, Commented, Location};
 use bevy_ecs::resource::Resource;
-use bevy_platform::collections::HashMap;
+use bevy_platform::{
+    collections::HashMap,
+    sync::{PoisonError, RwLock},
+};
 use bevy_reflect::{
     array::DynamicArray,
     enums::{DynamicEnum, VariantType},
     list::DynamicList,
     structs::DynamicStruct,
-    PartialReflect, ReflectRef, TypePath,
+    PartialReflect, ReflectRef, TypePath, TypeRegistration, TypeRegistry,
 };
 use bevy_remote::schemas::{
     dynamic::{
@@ -24,11 +27,13 @@ use bevy_remote::schemas::{
     index::{SchemaField, SchemaRegistry, SchemaVariant, TypeSchema},
     json_schema::{RelationshipKind, SchemaKind},
 };
+use core::any::TypeId;
 
 /// The types of the program that a scene is for, as that program described them.
 ///
-/// Entries of types that the app does not have are read and written with these. They are not in the
-/// preview.
+/// Entries of types that the app does not have are read and written with these, and so are those of
+/// types that the app has with other fields or variants. The preview has the second ones without what
+/// the type of the app lacks, and the first ones not at all.
 #[derive(Resource, Clone, Default)]
 pub struct SceneTypes(Arc<Described>);
 
@@ -36,6 +41,8 @@ pub struct SceneTypes(Arc<Described>);
 struct Described {
     types: Arc<SchemaRegistry>,
     short_paths: HashMap<String, Vec<String>>,
+    /// Whether types of the app are the same as the described ones.
+    is_same: RwLock<HashMap<TypeId, bool>>,
 }
 
 /// Why no type is found for a path.
@@ -56,7 +63,11 @@ impl SceneTypes {
                 .or_default()
                 .push(schema.type_path().to_string());
         }
-        Self(Arc::new(Described { types, short_paths }))
+        Self(Arc::new(Described {
+            types,
+            short_paths,
+            is_same: RwLock::default(),
+        }))
     }
 
     pub(crate) fn is_same(&self, other: &Self) -> bool {
@@ -66,6 +77,32 @@ impl SceneTypes {
     /// The described type with this type path.
     pub fn get(&self, type_path: &str) -> Option<TypeSchema<'_>> {
         self.0.types.get(type_path)
+    }
+
+    /// The registration of the type with this type path, unless the program described it with other
+    /// fields or variants.
+    pub fn own_type<'a>(
+        &self,
+        registry: &'a TypeRegistry,
+        type_path: &str,
+    ) -> Option<&'a TypeRegistration> {
+        let own = registry.get_with_type_path(type_path)?;
+        let Some(ty) = self.get(type_path) else {
+            return Some(own);
+        };
+        let known = {
+            let known = self.0.is_same.read();
+            let known = known.unwrap_or_else(PoisonError::into_inner);
+            known.get(&own.type_id()).copied()
+        };
+        let is_same = known.unwrap_or_else(|| {
+            let is_same = ty.is_same_shape(own.type_info(), registry);
+            let known = self.0.is_same.write();
+            let mut known = known.unwrap_or_else(PoisonError::into_inner);
+            known.insert(own.type_id(), is_same);
+            is_same
+        });
+        is_same.then_some(own)
     }
 
     /// The described types, in no particular order.
@@ -119,7 +156,7 @@ impl SceneTypes {
     }
 }
 
-/// A component of a type the app does not have, with the value a scene gives it.
+/// A component of a type that is read with [`SceneTypes`], with the value a scene gives it.
 pub struct DescribedPart {
     /// The positions of the entries for the component.
     pub entries: Vec<usize>,

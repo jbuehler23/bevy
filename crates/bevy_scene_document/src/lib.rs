@@ -21,7 +21,9 @@
 //! [`move_scene_entity`].
 //!
 //! Entries of types that the app does not have can still be edited if [`SceneTypes`] has a description
-//! of the type. Their value is made of dynamic values, and they are not in the preview.
+//! of the type. Their value is made of dynamic values, and they are not in the preview. A type that the
+//! app has with other fields or variants than described is edited in the same way, and is in the preview
+//! without what the type of the app lacks.
 //!
 //! [`edit_scene`] makes such changes a step that [`undo_scene_edit`] takes back.
 

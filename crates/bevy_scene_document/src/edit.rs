@@ -17,7 +17,7 @@ use bevy_bsn::types::{
 use bevy_ecs::{prelude::*, reflect::AppTypeRegistry};
 use bevy_reflect::{
     enums::Enum, prelude::ReflectDefault, Access, ParsedPath, PartialReflect, Reflect, ReflectPath,
-    ReflectRef,
+    ReflectRef, TypeRegistry,
 };
 use bevy_remote::schemas::{
     dynamic::{default_dynamic, replace_dynamic, starting_dynamic},
@@ -71,7 +71,7 @@ enum Missing {
 pub enum SceneComponent {
     /// A component of a type the app has.
     Own(TypeId),
-    /// The type path of a component that only [`SceneTypes`] has.
+    /// The type path of a component that is read with [`SceneTypes`].
     Described(String),
 }
 
@@ -128,7 +128,7 @@ pub fn edit_component(
     })
 }
 
-/// Like [`edit_component`], but also for a component of a type that only [`SceneTypes`] has. Its
+/// Like [`edit_component`], but also for a component that is read with [`SceneTypes`]. Its
 /// value is made of dynamic values, see [`DescribedPart::value`].
 pub fn edit_scene_component(
     world: &mut World,
@@ -172,7 +172,7 @@ pub fn edit_scene_items(
     })
 }
 
-/// Like [`set_scene_field`], for a component of a type that only [`SceneTypes`] has. `change` returns
+/// Like [`set_scene_field`], for a component that is read with [`SceneTypes`]. `change` returns
 /// the new value of the component, whose fields can have other dynamic types than the old ones.
 pub fn replace_described_field(
     world: &mut World,
@@ -191,7 +191,7 @@ pub fn replace_described_field(
 }
 
 /// Writes a field that has no known default, with a value to start from such as zero or an empty
-/// text. This is for a component of a type that only [`SceneTypes`] has.
+/// text. This is for a component that is read with [`SceneTypes`].
 pub fn start_scene_field(
     world: &mut World,
     entity: Entity,
@@ -544,17 +544,29 @@ pub(crate) fn is_entry_of(world: &World, entry: &BsnEntry, component: &SceneComp
     }
 }
 
+/// The component with a full type path, if its type is known.
+pub fn component_with_path(
+    registry: &TypeRegistry,
+    types: Option<&SceneTypes>,
+    type_path: &str,
+) -> Option<SceneComponent> {
+    let own = match types {
+        Some(types) => types.own_type(registry, type_path),
+        None => registry.get_with_type_path(type_path),
+    };
+    own.map(|own| SceneComponent::Own(own.type_id()))
+        .or_else(|| {
+            types?.get(type_path)?;
+            Some(SceneComponent::Described(type_path.to_string()))
+        })
+}
+
 /// The component that an entry of a scene is for, if its type is known.
 pub fn component_of(world: &World, patch: &BsnType) -> Option<SceneComponent> {
     let registry = world.get_resource::<AppTypeRegistry>()?.read();
-    if let Some((ty, _)) = world
-        .get_resource::<SceneTypes>()
-        .and_then(|types| types.find_type_and_variant(patch).ok())
-    {
-        return Some(match registry.get_with_type_path(ty.type_path()) {
-            Some(registration) => SceneComponent::Own(registration.type_id()),
-            None => SceneComponent::Described(ty.type_path().to_string()),
-        });
+    let types = world.get_resource::<SceneTypes>();
+    if let Some((ty, _)) = types.and_then(|types| types.find_type_and_variant(patch).ok()) {
+        return component_with_path(&registry, types, ty.type_path());
     }
     let mut assets = world.get_resource::<AssetServer>()?;
     let converter = BsnConverter::new(&registry, &mut assets);
