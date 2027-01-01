@@ -19,7 +19,9 @@
 //! Several annotations can be attached to the same item.
 //!
 //! ```ignore
-//! use bevy_annotations::{DisplayName, Precision, ValueRange, ReadOnly, Step, Tooltip, Unit};
+//! use bevy_annotations::{
+//!     DisplayName, DisplayScale, Precision, ReadOnly, Step, Tooltip, Unit, ValueRange,
+//! };
 //! use bevy_reflect::{Reflect, TypeInfo, Typed};
 //!
 //! #[derive(Reflect)]
@@ -29,6 +31,8 @@
 //!     speed: f32,
 //!     #[reflect(@DisplayName("Jump Height"), @Tooltip("Peak height of a jump"), @Precision(2))]
 //!     jump: f32,
+//!     #[reflect(@DisplayName("width"), @DisplayScale(2.0))]
+//!     half_width: f32,
 //!     #[reflect(@ReadOnly)]
 //!     grounded: bool,
 //! }
@@ -45,6 +49,9 @@
 //! let jump = info.field("jump").unwrap();
 //! assert_eq!(jump.get_attribute::<DisplayName>(), Some(&DisplayName("Jump Height")));
 //! assert_eq!(jump.get_attribute::<Precision>(), Some(&Precision(2)));
+//!
+//! let half_width = info.field("half_width").unwrap();
+//! assert_eq!(half_width.get_attribute::<DisplayScale>(), Some(&DisplayScale(2.0)));
 //!
 //! assert!(info.field("grounded").unwrap().has_attribute::<ReadOnly>());
 //! assert!(info.has_attribute::<Tooltip>());
@@ -106,6 +113,14 @@ pub struct Tooltip(pub &'static str);
 /// `@DisplayName("Jump Height")`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct DisplayName(pub &'static str);
+
+/// The factor between a number and what tools show for it. With `@DisplayScale(2.0)` and
+/// `@DisplayName("width")`, half of a width is shown and entered as the full width.
+///
+/// A [`ValueRange`] of the same field limits the number itself, while a [`Step`] and a [`Precision`]
+/// are for the number that is shown.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DisplayScale(pub f64);
 
 /// Describes what an opaque type serializes to.
 ///

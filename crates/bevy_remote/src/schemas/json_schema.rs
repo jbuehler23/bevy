@@ -1,7 +1,9 @@
 //! Module with JSON Schema type for Bevy Registry Types.
 //!  It tries to follow this standard: <https://json-schema.org/specification>
 use alloc::{borrow::Cow, collections::BTreeMap};
-use bevy_annotations::{DisplayName, Precision, ReadOnly, SerializedAs, Step, Tooltip, Unit};
+use bevy_annotations::{
+    DisplayName, DisplayScale, Precision, ReadOnly, SerializedAs, Step, Tooltip, Unit,
+};
 use bevy_ecs::component::{Components, StorageType};
 use bevy_ecs::{component::ComponentInfo, relationship::RelationshipAccessor};
 use bevy_log::warn;
@@ -625,6 +627,9 @@ pub struct SchemaAnnotations {
     /// Label shown in place of the name, from [`DisplayName`].
     #[serde(skip_serializing_if = "Option::is_none")]
     pub display_name: Option<String>,
+    /// Factor between a number and what is shown for it, from [`DisplayScale`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub display_scale: Option<f64>,
 }
 
 impl SchemaAnnotations {
@@ -644,6 +649,7 @@ impl SchemaAnnotations {
             display_name: attributes
                 .get::<DisplayName>()
                 .map(|name| name.0.to_owned()),
+            display_scale: attributes.get::<DisplayScale>().map(|scale| scale.0),
         };
         (annotations != Self::default()).then_some(annotations)
     }
@@ -662,6 +668,7 @@ impl SchemaAnnotations {
             read_only: primary.read_only || fallback.read_only,
             tooltip: primary.tooltip.or(fallback.tooltip),
             display_name: primary.display_name.or(fallback.display_name),
+            display_scale: primary.display_scale.or(fallback.display_scale),
         })
     }
 }
@@ -1708,12 +1715,12 @@ mod tests {
 
     #[test]
     fn reflect_export_standard_keywords() {
-        use bevy_annotations::{DisplayName, Precision, ReadOnly, Step, Tooltip};
+        use bevy_annotations::{DisplayName, DisplayScale, Precision, ReadOnly, Step, Tooltip};
 
         #[derive(Reflect)]
         #[reflect(@Tooltip("Movement settings"), @DisplayName("Movement"), @ReadOnly)]
         struct Movement {
-            #[reflect(@0.0..=20.0, @Step(0.5), @Precision(1), @DisplayName("Speed"), @Tooltip("Top speed"))]
+            #[reflect(@0.0..=20.0, @Step(0.5), @Precision(1), @DisplayName("Speed"), @Tooltip("Top speed"), @DisplayScale(2.0))]
             speed: f32,
             plain: f32,
         }
@@ -1736,6 +1743,7 @@ mod tests {
         assert!(speed.get("multipleOf").is_none());
         assert_eq!(speed["annotations"]["step"], 0.5);
         assert_eq!(speed["annotations"]["precision"], 1);
+        assert_eq!(speed["annotations"]["displayScale"], 2.0);
         let plain = schema["properties"]["plain"].as_object().unwrap();
         assert_eq!(plain.keys().collect::<Vec<_>>(), ["$ref", "fieldIndex"]);
 
