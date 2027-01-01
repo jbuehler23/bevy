@@ -26,7 +26,7 @@ use bevy_ecs::{
     component::Component,
     entity::Entity,
     hierarchy::ChildOf,
-    query::{With, Without},
+    query::With,
     reflect::{ReflectComponent, ReflectResource},
     resource::Resource,
     schedule::{IntoScheduleConfigs, SystemSet},
@@ -103,6 +103,12 @@ pub struct TransformGizmoFocus;
 #[component(storage = "SparseSet")]
 #[reflect(Component, Default)]
 pub struct TransformGizmoCamera;
+
+/// Marker component for a camera that shows the handles of the gizmo without being the camera they
+/// are dragged in.
+#[derive(Component, Debug, Default, Clone, Copy, Reflect)]
+#[reflect(Component, Default)]
+pub struct ShowTransformGizmo;
 
 /// Which manipulation mode the gizmo is in.
 #[derive(Default, PartialEq, Eq, Clone, Copy, Debug, Reflect)]
@@ -220,30 +226,11 @@ pub struct TransformGizmoSystems;
 #[derive(SystemSet, Debug, Hash, PartialEq, Eq, Clone)]
 pub struct TransformGizmoDragSystems;
 
-/// Marker component for the root entity of the gizmo mesh hierarchy.
-#[derive(Component, Debug, Default, Clone, Copy)]
-pub struct TransformGizmoRoot;
-
-/// Marker component for the camera that draws the gizmo meshes on top of the gizmo's camera.
-///
-/// It is inactive while no gizmo is shown.
-#[derive(Component, Debug, Default, Clone, Copy)]
-pub struct TransformGizmoOverlayCamera;
-
-/// Marker component for individual gizmo mesh parts.
-#[derive(Component, Debug, Clone, Copy)]
-pub struct TransformGizmoMeshMarker {
-    /// Which axis this mesh part represents.
-    pub axis: TransformGizmoAxis,
-    /// Which mode this mesh part is used in.
-    pub mode: TransformGizmoMode,
-}
-
 /// Opt-in plugin that adds the interactive transform gizmo.
 ///
 /// This plugin registers the interaction logic (hover detection, drag handling,
 /// state management). Pair it with the render plugin in `bevy_gizmos_render`
-/// for mesh-based visualization.
+/// to draw the handles.
 pub struct TransformGizmoPlugin;
 
 impl Plugin for TransformGizmoPlugin {
@@ -252,6 +239,7 @@ impl Plugin for TransformGizmoPlugin {
             .init_resource::<TransformGizmoState>()
             .register_type::<TransformGizmoFocus>()
             .register_type::<TransformGizmoCamera>()
+            .register_type::<ShowTransformGizmo>()
             .register_type::<TransformGizmoSettings>()
             .register_type::<TransformGizmoState>()
             .configure_sets(PostUpdate, TransformGizmoSystems)
@@ -356,10 +344,7 @@ impl GizmoPointers<'_, '_> {
 fn transform_gizmo_hover(
     focus: Option<Single<&GlobalTransform, With<TransformGizmoFocus>>>,
     marked_cameras: Query<(&Camera, &GlobalTransform, &RenderTarget), With<TransformGizmoCamera>>,
-    all_cameras: Query<
-        (&Camera, &GlobalTransform, &RenderTarget),
-        Without<TransformGizmoOverlayCamera>,
-    >,
+    all_cameras: Query<(&Camera, &GlobalTransform, &RenderTarget)>,
     pointers: GizmoPointers,
     settings: Res<TransformGizmoSettings>,
     mut state: ResMut<TransformGizmoState>,
@@ -479,10 +464,7 @@ fn transform_gizmo_hover(
 fn transform_gizmo_drag(
     mut focus_query: Query<(Entity, &GlobalTransform, &mut Transform), With<TransformGizmoFocus>>,
     marked_cameras: Query<(&Camera, &GlobalTransform, &RenderTarget), With<TransformGizmoCamera>>,
-    all_cameras: Query<
-        (&Camera, &GlobalTransform, &RenderTarget),
-        Without<TransformGizmoOverlayCamera>,
-    >,
+    all_cameras: Query<(&Camera, &GlobalTransform, &RenderTarget)>,
     parents: Query<&ChildOf>,
     globals: Query<&GlobalTransform>,
     pointers: GizmoPointers,

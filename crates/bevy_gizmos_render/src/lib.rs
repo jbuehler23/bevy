@@ -18,7 +18,6 @@ pub enum GizmoRenderSystems {
 }
 
 pub mod retained;
-#[cfg(feature = "bevy_pbr")]
 pub mod transform_gizmo_render;
 
 #[cfg(feature = "bevy_sprite_render")]
@@ -95,6 +94,7 @@ impl Plugin for GizmoRenderPlugin {
         app.add_plugins(UniformComponentPlugin::<LineGizmoUniform>::default())
             .add_plugins(RenderAssetPlugin::<GpuLineGizmo>::default())
             .add_plugins(ExtractResourcePlugin::<LineGizmoEntities>::default())
+            .add_plugins(transform_gizmo_render::TransformGizmoRenderPlugin)
             .init_resource::<LineGizmoEntities>();
 
         if let Some(render_app) = app.get_sub_app_mut(RenderApp) {
@@ -116,7 +116,6 @@ impl Plugin for GizmoRenderPlugin {
             #[cfg(feature = "bevy_pbr")]
             if app.is_plugin_added::<bevy_pbr::PbrPlugin>() {
                 app.add_plugins(pipeline_3d::LineGizmo3dPlugin);
-                app.add_plugins(transform_gizmo_render::TransformGizmoRenderPlugin);
             } else {
                 tracing::warn!("bevy_pbr feature is enabled but bevy_pbr::PbrPlugin was not detected. Are you sure you loaded GizmoPlugin after PbrPlugin?");
             }
