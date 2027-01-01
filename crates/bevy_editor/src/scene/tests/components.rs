@@ -63,7 +63,7 @@ pub(super) fn furnish(app: &mut App) {
     settle(app);
 }
 
-fn names(app: &mut App, entity: Entity) -> Vec<String> {
+pub(super) fn names(app: &mut App, entity: Entity) -> Vec<String> {
     let components = addable_components(app.world_mut(), &[entity]);
     components.into_iter().map(|listed| listed.name).collect()
 }
@@ -80,14 +80,14 @@ fn components_of_the_project_and_the_app_can_be_added() {
     app.world_mut().insert_resource(SceneTypes::default());
     assert!(names(&mut app, hall).contains(&"Lamp".into()));
     furnish(&mut app);
-    assert_eq!(names(&mut app, hall), ["Shelf", "Table", "Lamp"]);
-    let table = addable_components(app.world_mut(), &[hall]).remove(1);
+    assert_eq!(names(&mut app, hall), ["Row<u8>", "Shelf", "Table", "Lamp"]);
+    let table = addable_components(app.world_mut(), &[hall]).remove(2);
     assert_eq!(table.type_path, Table::type_path());
     assert_eq!(table.requires, ["Shelf"]);
 
     let (mut app, hall) = door_app(TEXT);
     furnish(&mut app);
-    assert_eq!(names(&mut app, hall), ["Shelf", "Table"]);
+    assert_eq!(names(&mut app, hall), ["Row<u8>", "Shelf", "Table"]);
 }
 
 #[test]

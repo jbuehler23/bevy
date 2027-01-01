@@ -10,6 +10,7 @@ use alloc::{
 use bevy_annotations::ReadOnly;
 use bevy_app::Propagate;
 use bevy_asset::AssetServer;
+use bevy_bsn::types::Path as BsnPath;
 use bevy_ecs::{
     component::ComponentInfo,
     name::Name,
@@ -32,21 +33,23 @@ use bevy_operations::{
 };
 use bevy_picking::Pickable;
 use bevy_reflect::{
-    prelude::ReflectDefault, PartialReflect, ReflectRef, TypeInfo, TypePath, TypeRegistration,
+    prelude::ReflectDefault, PartialReflect, ReflectPath, ReflectRef, TypeInfo, TypePath,
+    TypeRegistration,
 };
 use bevy_remote::schemas::{
     docs::type_description,
-    dynamic::{clone_dynamic, OpaqueJson},
+    dynamic::{asset_value_json, clone_dynamic, OpaqueJson, ASSET_VALUE},
     index::TypeSchema,
     reflect_json::{change_dynamic, JsonReader},
 };
 use bevy_scene::prelude::*;
 use bevy_scene_document::{
-    add_scene_component, has_scene_component, remove_scene_component, replace_described_field,
-    scene_parts, set_scene_field, SceneComponent, SceneNode, ScenePart, SceneTypes,
+    add_scene_component, has_scene_component, remove_scene_component, replace_scene_field,
+    scene_parts, AssetValue, SceneComponent, SceneNode, ScenePart, SceneTypes,
 };
 use bevy_text::{FontSourceTemplate, FontWeight};
 use bevy_ui::{px, AlignItems, Display, Node, UiRect};
+use bevy_utils::prelude::ShortName;
 use serde_json::{Map, Value};
 
 use super::{
@@ -163,7 +166,7 @@ pub(crate) fn addable_components(world: &mut World, entities: &[Entity]) -> Vec<
             .as_ref()
             .is_none_or(|types| types.get(path.path()).is_some());
         if !is_known
-            || path.path().contains('<')
+            || !can_be_written(path.path())
             || !is_addable(registration)
             || present.contains(&path.path().to_string())
         {
@@ -187,7 +190,7 @@ pub(crate) fn addable_components(world: &mut World, entities: &[Entity]) -> Vec<
     for ty in types.iter().flat_map(SceneTypes::iter) {
         let path = ty.type_path();
         if registry.get_with_type_path(path).is_none()
-            && !path.contains('<')
+            && can_be_written(path)
             && is_described_addable(&ty)
             && !present.contains(&path.to_string())
         {
@@ -271,14 +274,19 @@ fn requirements(world: &mut World, registration: &TypeRegistration) -> Option<Ve
     Some(names.map(|name| short_name(&name.to_string())).collect())
 }
 
+/// Whether a scene can name the type. It cannot if the type has a parameter such as an array.
+fn can_be_written(type_path: &str) -> bool {
+    type_path.parse::<BsnPath>().is_ok()
+}
+
 fn short_name(path: &str) -> String {
-    let path = path.split('<').next().unwrap_or(path);
-    path.rsplit("::").next().unwrap_or(path).to_string()
+    ShortName(path).to_string()
 }
 
 impl Addable {
     fn entry(self, args: OperationArgs) -> PaletteEntry {
-        let module = self.type_path.rsplit_once("::");
+        let own_path = self.type_path.split('<').next();
+        let module = own_path.and_then(|path| path.rsplit_once("::"));
         let module = module.map_or("", |(module, _)| module);
         let description = match self.requires.is_empty() {
             true => module.to_string(),
@@ -472,32 +480,29 @@ fn write_json(
     let registry = world.resource::<AppTypeRegistry>().clone();
     let types = world.get_resource::<SceneTypes>().cloned();
     let assets = world.get_resource::<AssetServer>().cloned();
+    let registry = registry.read();
+    let reader = JsonReader::new(&registry).with_assets(assets.as_ref());
     let mut fields = Vec::new();
     split_fields(&*value, json, &mut Vec::new(), &mut fields);
 
     for (path, json) in fields {
-        let mut result = Ok(());
-        let written = match component {
-            SceneComponent::Own(_) => {
-                let registry = registry.read();
-                let reader = JsonReader::new(&registry).with_assets(assets.as_ref());
-                set_scene_field(world, entity, component, &path, |value| {
-                    result = reader.change(value, &json);
-                })
-            }
+        let value = value_of(world, entity, component).ok_or("the component has no value")?;
+        let changed = match component {
+            SceneComponent::Own(_) => reader.changed(&*value, &json),
             SceneComponent::Described(type_path) => {
                 let ty = types.as_ref().and_then(|types| types.get(type_path));
-                let ty = ty.ok_or("the type is not known")?;
-                replace_described_field(world, entity, type_path, &path, |value| {
-                    change_dynamic(value, &json, ty).unwrap_or_else(|error| {
-                        result = Err(error);
-                        clone_dynamic(value)
-                    })
-                })
+                change_dynamic(&*value, &json, ty.ok_or("the type is not known")?)
             }
         };
-        result.map_err(|error| error.to_string())?;
-        written.map_err(|error| error.to_string())?;
+        let changed = changed.map_err(|error| error.to_string())?;
+        let field = match path.as_str() {
+            "" => &*changed,
+            path => path
+                .reflect_element(&*changed)
+                .map_err(|error| error.to_string())?,
+        };
+        replace_scene_field(world, entity, component, &path, field)
+            .map_err(|error| error.to_string())?;
     }
     Ok(())
 }
@@ -522,13 +527,47 @@ fn value_of(
         })
 }
 
-/// Splits `json` into one change for each field that is not a struct itself, with its path.
+/// A part of a path, and the names of the objects that the JSON for it is in.
+type Step = (String, Vec<String>);
+
+/// Splits `json` into one change for each field that is not a struct itself, with its path. Each has the JSON for the whole
+/// component.
 fn split_fields(
     value: &dyn PartialReflect,
     json: &Value,
-    path: &mut Vec<String>,
+    path: &mut Vec<Step>,
     changes: &mut Vec<(String, Value)>,
 ) {
+    if let ReflectRef::TupleStruct(tuple) = value.reflect_ref()
+        && tuple.field_len() == 1
+        && let Some(field) = tuple.field(0)
+        && let Some((name, json)) = asset_value_json(json)
+    {
+        let is_same = |asset: &AssetValue| {
+            let type_path = asset.value_type_path();
+            type_path == name || ShortName(type_path).to_string() == name
+        };
+        match value.try_downcast_ref::<AssetValue>() {
+            Some(asset) if is_same(asset) => {
+                path.push(("0".into(), Vec::from([ASSET_VALUE.into(), name.into()])));
+                split_fields(field, json, path, changes);
+                path.pop();
+                return;
+            }
+            None if field.try_downcast_ref::<AssetValue>().is_some_and(is_same) => {
+                path.push(("0".into(), Vec::new()));
+                split_fields(
+                    field,
+                    &in_objects(&[ASSET_VALUE.into(), name.into()], json.clone()),
+                    path,
+                    changes,
+                );
+                path.pop();
+                return;
+            }
+            _ => {}
+        }
+    }
     if let ReflectRef::Struct(fields) = value.reflect_ref() {
         let given: Option<Vec<(String, &Value)>> = match json {
             Value::Object(given) if !given.is_empty() => {
@@ -549,7 +588,7 @@ fn split_fields(
         {
             for (name, json) in given {
                 if let Some(field) = fields.field(&name) {
-                    path.push(name);
+                    path.push((name.clone(), Vec::from([name])));
                     split_fields(field, json, path, changes);
                     path.pop();
                 }
@@ -557,8 +596,15 @@ fn split_fields(
             return;
         }
     }
-    let nested = path.iter().rev().fold(json.clone(), |json, name| {
+    let whole = path.iter().rev();
+    let whole = whole.fold(json.clone(), |json, (_, names)| in_objects(names, json));
+    let path = path.iter().map(|(part, _)| part.as_str());
+    changes.push((path.collect::<Vec<_>>().join("."), whole));
+}
+
+fn in_objects(names: &[String], json: Value) -> Value {
+    let names = names.iter().rev();
+    names.fold(json, |json, name| {
         Value::Object(Map::from_iter([(name.clone(), json)]))
-    });
-    changes.push((path.join("."), nested));
+    })
 }

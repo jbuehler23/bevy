@@ -7,6 +7,7 @@
 use core::any::TypeId;
 
 use alloc::{
+    boxed::Box,
     format,
     string::{String, ToString},
     vec::Vec,
@@ -22,18 +23,23 @@ use bevy_ecs::{
 };
 use bevy_inspector::{
     details_panel::{
-        change_described_items, change_items, default_item, described_field_entries, field_entries,
-        has_same_items, write_described_field, write_field, ComponentKey, DetailsShownItems,
-        FieldEntry, FieldMark, FieldMixed, FieldValue, ItemChange, ItemKey,
+        change_described_items, change_items, default_item, described_field_entry, field_entries,
+        field_entry, has_same_items, write_described_field, write_field, ComponentKey,
+        DetailsShownItems, FieldEntry, FieldMark, FieldMixed, FieldValue, ItemChange, ItemKey,
     },
     DetailsGroup,
 };
-use bevy_reflect::{list::DynamicList, PartialReflect, ReflectPath, TypePath};
-use bevy_remote::schemas::dynamic::OpaqueJson;
+use bevy_reflect::{
+    list::DynamicList, prelude::ReflectDefault, PartialReflect, ReflectPath, TypePath,
+};
+use bevy_remote::schemas::{
+    dynamic::{default_dynamic, OpaqueJson},
+    reflect_json::JsonReader,
+};
 use bevy_scene_document::{
     component_with_path, edit_scene_items, has_scene_component, is_field_written, preview_of,
-    scene_parts, set_scene_field, unwritable_field_reason, ListChange, SceneComponent, SceneNode,
-    ScenePart, SceneProblems, SceneTypes,
+    replace_scene_field, scene_parts, set_scene_field, unwritable_field_reason, AssetValue,
+    ListChange, SceneComponent, SceneNode, ScenePart, SceneProblems, SceneTypes,
 };
 
 /// The groups of rows for `entity` of a scene.
@@ -314,14 +320,12 @@ pub(crate) fn has_value(
     let row = match component {
         SceneComponent::Own(_) => {
             let registry = world.resource::<AppTypeRegistry>().read();
-            let rows = field_at(field, path).map(|field| field_entries(field, &registry));
-            rows.and_then(|rows| rows.into_iter().next())
+            field_entry(field, path, &registry)
         }
         SceneComponent::Described(type_path) => {
             let types = world.get_resource::<SceneTypes>();
             let ty = types.and_then(|types| types.get(type_path));
-            let rows = ty.map(|ty| described_field_entries(field, ty));
-            rows.and_then(|rows| rows.into_iter().find(|row| row.path == path))
+            ty.and_then(|ty| described_field_entry(field, path, ty))
         }
     };
     row.is_some_and(|row| FieldMixed::of(&row.value, value).is_same())
@@ -338,12 +342,50 @@ pub(crate) fn write(
     let registry = world.resource::<AppTypeRegistry>().clone();
     let types = world.get_resource::<SceneTypes>().cloned();
     let assets = world.get_resource::<AssetServer>().cloned();
+    if let FieldValue::Asset {
+        path: file,
+        value: kind,
+        ..
+    } = value
+    {
+        let part = part_of(world, entity, component).ok_or("the component has no value")?;
+        let old = value_of(&part).and_then(|value| field_at(value, path));
+        let old = old.ok_or_else(|| format!("there is no field `{path}`"))?;
+        let held = old.try_downcast_ref::<AssetValue>();
+        let new = match (kind, file) {
+            (Some(kind), _) => {
+                let field = held.map_or_else(
+                    || old.try_as_reflect().map(|old| old.as_any().type_id()),
+                    AssetValue::field_type,
+                );
+                let value = default_asset_value(world, component, kind)
+                    .ok_or_else(|| format!("`{kind}` has no default"))?;
+                let is_own = matches!(component, SceneComponent::Own(_));
+                let value = AssetValue::new(field.filter(|_| is_own), kind, value);
+                Some(Box::new(value) as Box<dyn PartialReflect>)
+            }
+            (None, Some(file)) if let Some(held) = held => Some(match held.field_type() {
+                Some(field) => JsonReader::new(&registry.read())
+                    .with_assets(assets.as_ref())
+                    .read(field, &file.as_str().into())
+                    .map_err(|error| error.to_string())?
+                    .into_partial_reflect(),
+                None => Box::new(file.clone()),
+            }),
+            _ => None,
+        };
+        if let Some(new) = new {
+            return replace_scene_field(world, entity, component, path, &*new)
+                .map(|_| true)
+                .map_err(|error| error.to_string());
+        }
+    }
     let mut fits = false;
     set_scene_field(world, entity, component, path, |target| {
         fits = match component {
-            SceneComponent::Own(_) => target.try_as_reflect_mut().is_some_and(|target| {
+            SceneComponent::Own(_) => {
                 write_field(target, path, value, &registry.read(), assets.as_ref())
-            }),
+            }
             SceneComponent::Described(type_path) => types
                 .as_ref()
                 .and_then(|types| types.get(type_path))
@@ -352,6 +394,27 @@ pub(crate) fn write(
     })
     .map_err(|error| error.to_string())?;
     Ok(fits)
+}
+
+/// The default of the type with the type path `kind`, for a field of `component`.
+fn default_asset_value(
+    world: &World,
+    component: &SceneComponent,
+    kind: &str,
+) -> Option<Box<dyn PartialReflect>> {
+    match component {
+        SceneComponent::Own(_) => {
+            let registry = world.resource::<AppTypeRegistry>().read();
+            let default = registry
+                .get_with_type_path(kind)?
+                .data::<ReflectDefault>()?;
+            Some(default.default().into_partial_reflect())
+        }
+        SceneComponent::Described(_) => {
+            let ty = world.get_resource::<SceneTypes>()?.get(kind)?;
+            ty.has_default().then(|| default_dynamic(ty))
+        }
+    }
 }
 
 /// Changes the items of the list at `path` of a component.

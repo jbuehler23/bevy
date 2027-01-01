@@ -24,7 +24,12 @@ fn run(app: &mut App, id: &str, args: OperationArgs) -> Result<Vec<Entity>, Stri
     })
 }
 
-fn set(app: &mut App, entity: Entity, component: &str, value: Value) -> Result<(), String> {
+pub(super) fn set(
+    app: &mut App,
+    entity: Entity,
+    component: &str,
+    value: Value,
+) -> Result<(), String> {
     let args = OperationArgs::new()
         .with("entity", entity)
         .with("component", String::from(component))

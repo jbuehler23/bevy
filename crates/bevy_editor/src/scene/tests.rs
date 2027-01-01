@@ -36,6 +36,7 @@ mod operations;
 mod replies;
 mod settings;
 mod several;
+mod shapes;
 mod shared;
 mod surface;
 mod tree;

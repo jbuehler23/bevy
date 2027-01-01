@@ -72,6 +72,31 @@ const LIGHTS: [(&str, &str); 4] = [
     ),
 ];
 
+/// The shapes are about a meter in size and light gray. A plane is larger, as it is mostly a ground.
+const SHAPES: [(&str, &str); 7] = [
+    (
+        "Cuboid",
+        "Cuboid { half_size: Vec3 { x: 0.5, y: 0.5, z: 0.5 } }",
+    ),
+    ("Sphere", "Sphere { radius: 0.5 }"),
+    ("Plane", "Plane3d { half_size: Vec2 { x: 5.0, y: 5.0 } }"),
+    ("Cylinder", "Cylinder { radius: 0.5, half_height: 0.5 }"),
+    ("Capsule", "Capsule3d { radius: 0.5, half_length: 0.5 }"),
+    ("Cone", "Cone { radius: 0.5, height: 1.0 }"),
+    ("Torus", "Torus { minor_radius: 0.25, major_radius: 0.75 }"),
+];
+
+/// The label of a shape and the text of an entity with it.
+fn shape((label, shape): (&'static str, &str)) -> (&'static str, String) {
+    let text = format!(
+        "#{label}\nMesh3d(asset_value({shape}))\n\
+         MeshMaterial3d<StandardMaterial>(asset_value(StandardMaterial {{ \
+         base_color: Color::Srgba(Srgba {{ red: 0.8, green: 0.8, blue: 0.8, alpha: 1.0 }}) }}))\n\
+         Transform"
+    );
+    (label, text)
+}
+
 pub(super) fn add_scene_operations(app: &mut App) {
     app.insert_resource(DraggableEntityRows)
         .add_observer(move_dropped_row)
@@ -139,6 +164,10 @@ pub(super) fn add_scene_operations(app: &mut App) {
     .add_scene_pane_menu_entry(ScenePaneMenus::ADD, add_entry(CAMERA))
     .add_scene_pane_menu_entry(
         ScenePaneMenus::ADD,
+        EditorMenuEntry::submenu("Shapes", SHAPES.map(|entry| add_entry(shape(entry)))),
+    )
+    .add_scene_pane_menu_entry(
+        ScenePaneMenus::ADD,
         EditorMenuEntry::submenu("Light", LIGHTS.map(add_entry)),
     )
     .add_scene_pane_menu_entry(
@@ -153,7 +182,10 @@ pub(super) fn add_scene_operations(app: &mut App) {
         ENTITY_CONTEXT_MENU,
         EditorMenuEntry::operation::<AddEntity>(),
     );
-    for (label, scene) in LIGHTS.into_iter().chain([CAMERA]) {
+    let shapes = SHAPES.map(shape);
+    let others = LIGHTS.into_iter().chain([CAMERA]);
+    let others = others.map(|(label, scene)| (label, scene.to_string()));
+    for (label, scene) in shapes.into_iter().chain(others) {
         app.add_palette_entry(
             PaletteEntry::of::<AddEntity>(format!("Add {label}")).with_args(AddEntity::args(scene)),
         );
@@ -166,7 +198,7 @@ pub(super) fn add_scene_operations(app: &mut App) {
     }
 }
 
-fn add_entry((label, scene): (&str, &str)) -> EditorMenuEntry {
+fn add_entry((label, scene): (&str, impl Into<String>)) -> EditorMenuEntry {
     EditorMenuEntry::operation::<AddEntity>()
         .with_args(AddEntity::args(scene))
         .with_label(label)

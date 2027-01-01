@@ -2,18 +2,21 @@ use alloc::{
     borrow::ToOwned,
     format,
     string::{String, ToString},
+    vec::Vec,
 };
 use core::any::TypeId;
 
 use bevy_bsn::types::{BsnEntry, BsnScene};
-use bevy_ecs::{entity::EntityHashSet, prelude::*};
+use bevy_ecs::{entity::EntityHashSet, prelude::*, reflect::AppTypeRegistry};
 use bevy_math::{Vec2, Vec3};
+use bevy_mesh::{Mesh, Mesh3d};
 use bevy_operations::prelude::*;
-use bevy_reflect::PartialReflect;
+use bevy_reflect::{PartialReflect, ReflectPath};
+use bevy_scene::convert_to_asset;
 use bevy_scene_document::{
     add_scene_component, children_list, edit_scene_component, free_scene_name, has_scene_component,
-    is_include_unknown, paste_scene_text, preview_of, rename_scene_entity, set_scene_field,
-    SceneComponent, SceneNode, ScenePlace,
+    is_include_unknown, paste_scene_text, preview_of, rename_scene_entity, scene_parts,
+    set_scene_field, AssetValue, SceneComponent, SceneNode, ScenePart, ScenePlace,
 };
 use bevy_transform::components::{GlobalTransform, Transform};
 
@@ -401,13 +404,45 @@ pub(crate) fn place_ahead(world: &mut World, entity: Entity) -> Result<(), Strin
     let parent = parent.map_or_else(Default::default, |parent| {
         transform_in_preview(world, parent)
     });
+    let points = mesh_points(world, entity);
     set_transform(world, entity, None, |own| {
+        let turned = parent.affine() * own.compute_affine();
+        let heights = points
+            .iter()
+            .map(|point| turned.transform_vector3(*point).y);
+        let lowest = heights.reduce(f32::min).unwrap_or_default();
+        let lift = (-lowest * ROUNDING).round() / ROUNDING;
         let place = SurfacePoint {
+            point: place.point + Vec3::Y * lift,
             normal: None,
-            ..place
         };
         Ok(own.with_translation(transform_at(place, own, &parent)?.translation))
     })
+}
+
+/// The vertices of the mesh that is written in the scene for `entity`.
+fn mesh_points(world: &World, entity: Entity) -> Vec<Vec3> {
+    let parts = scene_parts(world, entity).into_iter();
+    let mut meshes = parts.filter_map(|part| match part {
+        ScenePart::Component(part) if part.component == TypeId::of::<Mesh3d>() => {
+            let registry = world.resource::<AppTypeRegistry>().read();
+            let value = "0".reflect_element(part.value()).ok()?;
+            let value = value.try_downcast_ref::<AssetValue>()?.value();
+            let value = value.reflect_clone().ok()?;
+            let mesh = convert_to_asset(&registry, TypeId::of::<Mesh>(), value).ok()?;
+            mesh.take::<Mesh>().ok()
+        }
+        _ => None,
+    });
+    let mesh = meshes.next();
+    let points = mesh
+        .as_ref()
+        .and_then(|mesh| mesh.attribute(Mesh::ATTRIBUTE_POSITION)?.as_float3());
+    points
+        .into_iter()
+        .flatten()
+        .map(|point| Vec3::from_array(*point))
+        .collect()
 }
 
 /// What is seen at `position` of a viewport, or in its middle, see [`Surfaces::seen`]. It has a normal

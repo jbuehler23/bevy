@@ -26,13 +26,14 @@ use bevy_inspector::{
 use bevy_log::warn;
 use bevy_operations::{palette::PaletteEntry, prelude::*, ui::OperationUnavailableReason};
 use bevy_picking::Pickable;
-use bevy_reflect::TypePath;
+use bevy_reflect::{convert::ReflectConvert, prelude::ReflectDefault, TypePath};
 use bevy_scene::prelude::*;
-use bevy_scene_document::{reset_scene_field, scene_root};
+use bevy_scene_document::{reset_scene_field, scene_root, SceneTypes};
 use bevy_tasks::futures::now_or_never;
 use bevy_text::{FontSourceTemplate, FontWeight};
 use bevy_ui::{px, AlignItems, BorderRadius, JustifyContent, Node, Overflow, PositionType, UiRect};
 use bevy_ui_widgets::popover::PopoverSide;
+use bevy_utils::prelude::ShortName;
 
 use super::{
     listing::{folder_of, is_asset, name_of},
@@ -99,7 +100,9 @@ fn fill_field(world: &mut World, node: Entity) {
         let label = &path[file.len()..];
         format!("{}{}", name_of(file), if is_usual { "" } else { label })
     });
-    let color = match path {
+    let value = asset.value.as_deref().filter(|_| !asset.mixed);
+    let name = value.map_or(name, |value| ShortName(value).to_string());
+    let color = match path.or(value) {
         Some(_) => tokens::BUTTON_TEXT,
         None => tokens::TEXT_DIM,
     };
@@ -132,7 +135,7 @@ fn field_button(node: Entity, args: OperationArgs) -> impl Scene {
         TooltipParts {
             label: asset.and_then(|asset| match asset.mixed {
                 true => Some("The entities have different assets".into()),
-                false => asset.path.clone(),
+                false => asset.path.clone().or_else(|| asset.value.clone()),
             }),
             description: Some("Chooses the asset. A file can also be dropped here".into()),
             reason: reason.map(ToString::to_string),
@@ -382,6 +385,11 @@ impl Operation for SetAsset {
             "The path of a file, or of an asset in it with a label. An empty text resets the field",
         )
         .optional(),
+        OperationParam::new::<String>(
+            "value",
+            "The name of a type to write the asset in the scene with, such as Cuboid for a mesh",
+        )
+        .optional(),
     ];
 
     fn system() -> OperationSystem {
@@ -396,7 +404,9 @@ impl Operation for SetAsset {
                 Ok(found) => found,
                 Err(problem) => return cancel_with(world, problem),
             };
-            let Some(path) = args.get::<String>("path") else {
+            let kind = args.get::<String>("value");
+            let path = args.get::<String>("path");
+            let Some(path) = path.or(kind.and(Some(&String::new()))).cloned() else {
                 if is_unattended(world) {
                     return cancel_with(world, "The parameter `path` is missing");
                 }
@@ -408,6 +418,17 @@ impl Operation for SetAsset {
                 return OperationOutcome::Finished;
             };
             let value = match path.as_str() {
+                _ if let Some(kind) = kind => match find_kind(world, kind, &asset_type) {
+                    Some(kind) => Some(FieldValue::Asset {
+                        asset_type,
+                        path: None,
+                        value: Some(kind),
+                    }),
+                    None => {
+                        let asset = short_name(&asset_type);
+                        return cancel_with(world, format!("`{kind}` cannot become a {asset}"));
+                    }
+                },
                 "" => None,
                 path => match asset_path(world, path, &asset_type) {
                     Ok(path) => Some(FieldValue::Asset {
@@ -481,6 +502,41 @@ fn find_field(
     })
 }
 
+/// The type paths of what an asset can be written in a scene with. These are the types that can be converted to it, and the
+/// asset itself.
+fn kinds(world: &World, asset_type: &str) -> Vec<String> {
+    let registry = world.resource::<AppTypeRegistry>().read();
+    let types = world.get_resource::<SceneTypes>();
+    let types = types.filter(|types| !types.is_empty());
+    let Some(asset) = registry.get_with_type_path(asset_type) else {
+        return Vec::new();
+    };
+    let sources = asset.data::<ReflectConvert>().into_iter();
+    let sources = sources.flat_map(ReflectConvert::source_types);
+    let mut kinds = sources
+        .filter_map(|source| registry.get(source))
+        .filter(|source| source.type_id() != asset.type_id())
+        .collect::<Vec<_>>();
+    kinds.sort_by_key(|kind| kind.type_info().type_path_table().short_path());
+    if !kinds.is_empty() {
+        kinds.insert(0, asset);
+    }
+    let kinds = kinds
+        .into_iter()
+        .filter(|kind| kind.contains::<ReflectDefault>());
+    let paths = kinds.map(|kind| kind.type_info().type_path());
+    paths
+        .filter(|path| types.is_none_or(|types| types.get(path).is_some()))
+        .map(ToString::to_string)
+        .collect()
+}
+
+/// The type path of the kind with the type path or the short name `name`.
+fn find_kind(world: &World, name: &str, asset_type: &str) -> Option<String> {
+    let mut kinds = kinds(world, asset_type).into_iter();
+    kinds.find(|kind| kind == name || ShortName(kind).to_string() == name)
+}
+
 fn open_choices(world: &mut World, args: OperationArgs, asset_type: &str) {
     let entry = |path: &str, label: String, description: String| {
         PaletteEntry::of::<SetAsset>(label)
@@ -492,10 +548,16 @@ fn open_choices(world: &mut World, args: OperationArgs, asset_type: &str) {
         let file = file_of(&path);
         entry(&path, name_of(file).into(), folder_of(file).into())
     });
-    let entries = entries.collect();
+    let kinds = kinds(world, asset_type).into_iter().map(|kind| {
+        PaletteEntry::of::<SetAsset>(ShortName(&kind).to_string())
+            .with_args(args.clone().with("value", kind.clone()))
+            .with_description("Written in the scene")
+            .with_tooltip(kind)
+    });
+    let entries = kinds.chain(entries).collect();
     let placeholder = match short_name(asset_type) {
         "" => "Search files or type a path...".to_owned(),
-        name => format!("Search files with a {name} or type a path..."),
+        name => format!("Search for a {name} or type a path..."),
     };
     let typed = args.clone();
     let choices = PaletteChoices::new(placeholder, entries)

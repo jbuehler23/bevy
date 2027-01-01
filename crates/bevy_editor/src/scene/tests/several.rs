@@ -23,6 +23,7 @@ use bevy_ui_widgets::{MenuPopup, ModalDialog, TextInput};
 
 use super::{
     operations::{is_available, letter, of, press, redo, run, send, steps, undo, CTRL},
+    shapes::shapes_app,
     *,
 };
 use crate::{
@@ -81,7 +82,12 @@ pub(super) fn open_room(app: &mut App, text: &str, location: &str) -> Entity {
 }
 
 pub(super) fn room_app() -> (App, Entity) {
+    room_app_with(|_| {})
+}
+
+pub(super) fn room_app_with(setup: impl FnOnce(&mut App)) -> (App, Entity) {
     let mut app = app_with(|app| {
+        setup(app);
         app.add_plugins(EditorScenePlugin)
             .add_systems(AfterDrag, write_dragged_transforms)
             .register_type::<Name>()
@@ -118,7 +124,7 @@ pub(super) fn names_below(app: &App, parent: Entity) -> Vec<String> {
 }
 
 /// Where the preview of an entity is in the world.
-fn place(app: &mut App, entity: Entity) -> GlobalTransform {
+pub(super) fn place(app: &mut App, entity: Entity) -> GlobalTransform {
     let preview = preview_of(app.world(), entity).unwrap();
     app.world_mut()
         .run_system_cached_with(
@@ -130,7 +136,7 @@ fn place(app: &mut App, entity: Entity) -> GlobalTransform {
         .unwrap()
 }
 
-fn assert_near(actual: Vec3, expected: Vec3) {
+pub(super) fn assert_near(actual: Vec3, expected: Vec3) {
     assert!(
         actual.abs_diff_eq(expected, 1e-4),
         "{actual} is not {expected}"
@@ -604,7 +610,7 @@ fn an_added_entity_is_placed_in_front_of_the_view() {
 
 #[test]
 fn the_add_menu_offers_scenes_that_load() {
-    let (mut app, room) = room_app();
+    let (mut app, room) = shapes_app();
     app.register_type::<Visibility>()
         .register_type::<Camera3d>()
         .register_type::<DirectionalLight>()
@@ -617,7 +623,7 @@ fn the_add_menu_offers_scenes_that_load() {
         .iter()
         .filter(|entry| entry.operation == AddEntity::ID);
     let added = entries.map(|entry| entry.args.clone()).collect::<Vec<_>>();
-    assert_eq!(added.len(), 6);
+    assert_eq!(added.len(), 13);
     for (count, args) in added.into_iter().enumerate() {
         app.world_mut().run_operation::<ClearSelection>().ok();
         run::<AddEntity>(&mut app, args);
