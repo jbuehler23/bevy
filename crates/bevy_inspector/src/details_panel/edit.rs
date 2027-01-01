@@ -309,6 +309,7 @@ fn commit_text(
             FieldValue::Asset {
                 asset_type,
                 path: stored,
+                ..
             } => {
                 let path = Some(text.trim()).filter(|path| !path.is_empty());
                 let is_valid = path.is_none_or(|path| AssetPath::try_parse(path).is_ok());
@@ -320,6 +321,7 @@ fn commit_text(
                 Some(FieldValue::Asset {
                     asset_type: asset_type.clone(),
                     path: path.map(ToString::to_string),
+                    value: None,
                 })
             }
             _ => None,
@@ -505,7 +507,8 @@ fn write_checked(
         warn!("`{}` at `{}` is read-only", edit.component, edit.path);
         return None;
     }
-    let clamped = clamp_to_range(value, annotations.range.as_ref());
+    let stored = annotations.stored(value);
+    let clamped = clamp_to_range(&stored, annotations.range.as_ref());
     let field = if edit.path.is_empty() {
         Ok(target.as_partial_reflect_mut())
     } else {
@@ -514,7 +517,7 @@ fn write_checked(
     let (write, held, typing_a_char) = match field {
         Ok(field) => {
             let write = write_any(field, &clamped, ty, assets);
-            let held = write != FieldWrite::Rejected && holds_value(field, value, ty);
+            let held = write != FieldWrite::Rejected && holds_value(field, &stored, ty);
             let typing_a_char =
                 matches!(value, FieldValue::Text(_)) && field.try_downcast_ref::<char>().is_some();
             (write, held, typing_a_char)
@@ -584,13 +587,12 @@ fn assign<T: PartialEq>(target: &mut T, value: T) -> FieldWrite {
 /// with. Returns `false` if the value cannot be written there or the field is read-only. A handle is only
 /// written with `assets`, where its asset starts to load.
 pub fn write_field(
-    target: &mut dyn Reflect,
+    target: &mut dyn PartialReflect,
     path: &str,
     value: &FieldValue,
     registry: &TypeRegistry,
     assets: Option<&AssetServer>,
 ) -> bool {
-    let target = target.as_partial_reflect_mut();
     write_in(target, path, value, FieldType::Reflected(registry), assets)
 }
 
@@ -622,7 +624,7 @@ fn write_in(
     if annotations.read_only {
         return false;
     }
-    let value = clamp_to_range(value, annotations.range.as_ref());
+    let value = clamp_to_range(&annotations.stored(value), annotations.range.as_ref());
     let Ok(accesses) = ParsedPath::parse(path) else {
         return false;
     };

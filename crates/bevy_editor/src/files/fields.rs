@@ -413,6 +413,7 @@ impl Operation for SetAsset {
                     Ok(path) => Some(FieldValue::Asset {
                         asset_type,
                         path: Some(path),
+                        value: None,
                     }),
                     Err(problem) => return cancel_with(world, problem),
                 },

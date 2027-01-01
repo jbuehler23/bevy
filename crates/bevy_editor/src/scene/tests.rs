@@ -257,6 +257,7 @@ fn a_handle_shows_its_asset_path() {
         FieldValue::Asset {
             asset_type: Mesh::type_path().into(),
             path: Some("room.glb#Mesh0".into()),
+            value: None,
         }
     );
 }

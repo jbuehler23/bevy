@@ -17,6 +17,7 @@ use bevy_reflect::{
     NamedField, PartialReflect, ReflectRef, Type, TypeInfo, TypeRegistry, UnnamedField,
 };
 use bevy_remote::schemas::{
+    asset_value::AssetValue,
     dynamic::{default_variant, starting_dynamic},
     index::{SchemaField, TypeSchema},
     json_schema::{SchemaAnnotations, SchemaKind},
@@ -55,6 +56,9 @@ impl<'a> FieldType<'a> {
     /// The type of the field at `index` of `value`, which has this type, and the annotations of the
     /// field.
     pub fn field(self, value: &dyn PartialReflect, index: usize) -> (Self, FieldAnnotations) {
+        if let Some(asset) = value.try_downcast_ref::<AssetValue>() {
+            return (self.of_asset_value(asset), FieldAnnotations::default());
+        }
         match self {
             Self::Reflected(_) => (self, reflected_annotations(value, index)),
             Self::Described(ty) => {
@@ -64,6 +68,16 @@ impl<'a> FieldType<'a> {
                     Self::Described(field.and_then(|field| field.ty)),
                     annotations.map(FieldAnnotations::from).unwrap_or_default(),
                 )
+            }
+        }
+    }
+
+    /// The type of the value in `asset`, which is in place of a field of this type.
+    fn of_asset_value(self, asset: &AssetValue) -> Self {
+        match self {
+            Self::Reflected(_) => self,
+            Self::Described(ty) => {
+                Self::Described(ty.and_then(|ty| ty.other(asset.value_type_path())))
             }
         }
     }
@@ -290,6 +304,7 @@ impl From<SchemaAnnotations> for FieldAnnotations {
             step: annotations.step,
             precision: annotations.precision,
             unit: annotations.unit.map(Cow::Owned),
+            scale: annotations.display_scale,
             variant_names: Vec::new(),
         }
     }

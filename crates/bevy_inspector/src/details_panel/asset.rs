@@ -19,7 +19,7 @@ use bevy_reflect::{
     convert::ReflectConvert, enums::DynamicEnum, prelude::ReflectDefault, tuple::DynamicTuple,
     PartialReflect, Reflect, ReflectFromReflect, ReflectRef, TypeRegistry,
 };
-use bevy_remote::schemas::index::TypeSchema;
+use bevy_remote::schemas::{asset_value::AssetValue, index::TypeSchema};
 use bevy_text::EditableText;
 use bevy_utils::prelude::ShortName;
 
@@ -36,6 +36,8 @@ pub struct InspectorAsset {
     pub asset_type: String,
     /// The path of the asset, if there is one.
     pub path: Option<String>,
+    /// The type path of the value that is in place of the asset, if there is one. See [`AssetValue`].
+    pub value: Option<String>,
     /// Whether the selected entities point to different assets.
     pub mixed: bool,
 }
@@ -60,14 +62,18 @@ impl fmt::Debug for AssetFieldWidget {
 }
 
 /// The text for an asset in a row that cannot be edited.
-pub(super) fn asset_text(asset_type: &str, path: Option<String>) -> String {
-    path.unwrap_or_else(|| alloc::format!("Handle<{}>", ShortName(asset_type)))
+pub(super) fn asset_text(asset_type: &str, path: Option<String>, value: Option<String>) -> String {
+    let value = value.map(|value| ShortName(&value).to_string());
+    path.or(value)
+        .unwrap_or_else(|| alloc::format!("Handle<{}>", ShortName(asset_type)))
 }
 
-/// The asset that the handle `value` of the type `ty` points to. Returns `None` if it is something else,
-/// or a handle of an asset that has no path.
+/// The asset that the handle `value` of the type `ty` points to, or the [`AssetValue`] in place of it. Returns `None` if it
+/// is something else, or a handle of an asset that has no path.
 pub(super) fn asset_of(value: &dyn PartialReflect, ty: FieldType<'_>) -> Option<FieldValue> {
+    let held = value.try_downcast_ref::<AssetValue>();
     let path = match ty {
+        _ if held.is_some() => None,
         FieldType::Reflected(registry) => held_path(value, registry)?,
         FieldType::Described(ty) => {
             ty.filter(TypeSchema::is_asset_handle)?;
@@ -75,10 +81,18 @@ pub(super) fn asset_of(value: &dyn PartialReflect, ty: FieldType<'_>) -> Option<
             (!path.is_empty()).then(|| path.clone())
         }
     };
-    let (_, asset_type) = ty.type_path(value)?.split_once('<').unwrap_or_default();
+    let handle = match (ty, held) {
+        (FieldType::Reflected(registry), Some(held)) => held
+            .field_type()
+            .and_then(|field| registry.get(field))
+            .map(|field| field.type_info().type_path()),
+        _ => ty.type_path(value),
+    };
+    let (_, asset_type) = handle?.split_once('<').unwrap_or_default();
     Some(FieldValue::Asset {
         asset_type: asset_type.strip_suffix('>').unwrap_or_default().to_string(),
         path,
+        value: held.map(|held| held.value_type_path().to_string()),
     })
 }
 
@@ -166,7 +180,8 @@ fn empty_handle(handle: &ReflectHandle) -> Box<dyn Reflect> {
 /// Shows an asset in the `widget` of its field.
 pub(super) fn show_asset(world: &mut World, widget: Entity, asset: InspectorAsset) {
     if world.get::<EditableText>(widget).is_some() {
-        let hint = ShortName(&asset.asset_type).to_string();
+        let hint = asset.value.as_ref().unwrap_or(&asset.asset_type);
+        let hint = ShortName(hint).to_string();
         let text = asset.path.as_deref().unwrap_or_default();
         show_text(world, Some(widget), text, asset.mixed, Some(hint));
         return;

@@ -1010,8 +1010,13 @@ pub(super) fn show_value(world: &mut World, widget: &FieldWidget) {
             }
             show_mixed_note(world, widget);
         }
-        FieldValue::Asset { asset_type, path } => {
+        FieldValue::Asset {
+            asset_type,
+            path,
+            value,
+        } => {
             let asset = InspectorAsset {
+                value: value.clone(),
                 asset_type: asset_type.clone(),
                 path: path.clone(),
                 mixed: !is_same,

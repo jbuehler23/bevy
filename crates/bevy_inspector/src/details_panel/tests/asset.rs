@@ -1,11 +1,22 @@
 use super::*;
+use core::any::TypeId;
+
 use crate::details_panel::{
-    described_field_entries, write_described_field, write_field, AssetFieldWidget, InspectorAsset,
+    described_field_entries, described_field_entry, field_entry, write_described_field,
+    write_field, AssetFieldWidget, InspectorAsset,
 };
+use bevy_annotations::DisplayScale;
 use bevy_asset::{Asset, AssetServer, Assets, Handle, HandleTemplate};
+use bevy_color::Color;
 use bevy_ecs::component::Components;
-use bevy_reflect::{Reflect, TypePath};
-use bevy_remote::schemas::{dynamic::default_dynamic, index::SchemaRegistry, SchemaTypesMetadata};
+use bevy_math::Vec3;
+use bevy_reflect::{Access, PartialReflect, Reflect, ReflectPath, TypePath, TypeRegistry};
+use bevy_remote::schemas::{
+    asset_value::AssetValue,
+    dynamic::{default_dynamic, replace_dynamic},
+    index::SchemaRegistry,
+    SchemaTypesMetadata,
+};
 
 #[derive(Asset, Reflect, Debug, Default)]
 struct Sound;
@@ -28,6 +39,7 @@ fn sound(path: Option<&str>) -> FieldValue {
     FieldValue::Asset {
         asset_type: Sound::type_path().to_string(),
         path: path.map(ToString::to_string),
+        value: None,
     }
 }
 
@@ -222,4 +234,119 @@ fn an_asset_widget_replaces_the_input_and_follows_the_handle() {
     assert_eq!(field_widget(&mut app, "sound"), node);
     let shown = &app.world().resource::<Shown>().0;
     assert_eq!(*shown, [None, Some("bell.ogg".to_string())]);
+}
+
+#[derive(Reflect, Debug, Default, Clone)]
+#[reflect(Default, Clone)]
+struct Chime {
+    #[reflect(@ValueRange(0.0..=4.0), @DisplayScale(2.0), @DisplayName("size"))]
+    half_size: Vec3,
+    color: Color,
+}
+
+fn chime() -> Chime {
+    Chime {
+        half_size: Vec3::new(0.5, 1.0, 1.5),
+        color: Color::WHITE,
+    }
+}
+
+fn with_value(value: impl Reflect) -> Box<dyn PartialReflect> {
+    let type_path = value.reflect_type_info().type_path();
+    let handle = TypeId::of::<Handle<Sound>>();
+    let value = AssetValue::new(Some(handle), type_path, Box::new(value));
+    replace_dynamic(&Bell::default(), &[Access::Field("sound".into())], &value)
+}
+
+#[test]
+fn a_value_in_place_of_an_asset_has_rows() {
+    let app = bell_app();
+    let registry = app.world().resource::<AppTypeRegistry>().read();
+    let mut bell = with_value(chime());
+    let entries = field_entries(&*bell, &registry);
+    let shown = FieldValue::Asset {
+        asset_type: Sound::type_path().to_string(),
+        path: None,
+        value: Some(Chime::type_path().to_string()),
+    };
+    assert_eq!(entry(&entries, "sound").value, shown);
+    let size = entry(&entries, "sound.0.half_size");
+    assert_eq!((size.label.as_str(), size.depth), ("size", 1));
+    let width = entry(&entries, "sound.0.half_size.x");
+    assert_eq!(width.value, float(1.0));
+    assert_eq!(width.limit, Some(NumericRange::F32(0.0..=8.0)));
+    assert!(matches!(
+        entry(&entries, "sound.0.color").value,
+        FieldValue::Color(_)
+    ));
+
+    let path = "sound.0.half_size.y";
+    for (shown, stored) in [(5.0, 2.5), (-1.0, 0.0), (10.0, 4.0)] {
+        assert!(write_field(
+            &mut *bell,
+            path,
+            &float(shown),
+            &registry,
+            None
+        ));
+        let field = path.reflect_element(&*bell).unwrap();
+        assert_eq!(field.try_downcast_ref(), Some(&stored), "{shown}");
+        let entry = field_entry(&*bell, path, &registry).unwrap();
+        assert_eq!(entry.value, float(stored * 2.0));
+    }
+
+    let entries = field_entries(&*with_value(Color::BLACK), &registry);
+    assert!(matches!(
+        entry(&entries, "sound.0").value,
+        FieldValue::Color(_)
+    ));
+}
+
+#[test]
+fn a_value_in_place_of_a_described_asset_has_rows() {
+    let mut registry = TypeRegistry::new();
+    registry.register::<Bell>();
+    registry.register::<Chime>();
+    let schemas = SchemaRegistry::from_type_registry(
+        &registry,
+        &SchemaTypesMetadata::default(),
+        &Components::default(),
+    );
+    let ty = schemas.get(Bell::type_path()).unwrap();
+    let chime = default_dynamic(schemas.get(Chime::type_path()).unwrap());
+    let chime = AssetValue::new(None, Chime::type_path(), chime);
+    let path = [Access::Field("sound".into())];
+    let mut bell = replace_dynamic(&*default_dynamic(ty), &path, &chime);
+    let path = "sound.0.half_size.x";
+    assert!(write_described_field(&mut *bell, path, &float(3.0), ty));
+    let field = path.reflect_element(&*bell).unwrap();
+    assert_eq!(field.try_downcast_ref(), Some(&1.5f32));
+    let entry = described_field_entry(&*bell, path, ty).unwrap();
+    assert_eq!(entry.value, float(3.0));
+    assert_eq!(entry.limit, Some(NumericRange::F32(0.0..=8.0)));
+}
+
+#[test]
+fn a_scaled_number_is_edited_as_it_is_shown() {
+    #[derive(Component, Reflect, Default)]
+    #[reflect(Component, Default)]
+    struct Door {
+        #[reflect(@DisplayScale(2.0))]
+        half_width: f32,
+        #[reflect(@DisplayScale(0.5))]
+        doubled: i32,
+    }
+    let mut app = test_app();
+    app.register_type::<Door>();
+    let door = app.world_mut().spawn(Door::default()).id();
+    edit_component::<Door>(&mut app, door, "half_width", float(3.0));
+    edit_component::<Door>(&mut app, door, "doubled", int(4));
+    let door = app.world().get::<Door>(door).unwrap();
+    assert_eq!((door.half_width, door.doubled), (1.5, 8));
+    let entries = field_entries(door, &TypeRegistry::new());
+    assert_eq!(entry(&entries, "half_width").value, float(3.0));
+    assert_eq!(
+        entry(&entries, "doubled").value,
+        FieldValue::Number(NumericValue::I32(4))
+    );
 }

@@ -2,7 +2,7 @@
 
 use alloc::{borrow::Cow, vec::Vec};
 
-use bevy_annotations::{DisplayName, Precision, ReadOnly, Step, Unit, ValueRange};
+use bevy_annotations::{DisplayName, DisplayScale, Precision, ReadOnly, Step, Unit, ValueRange};
 use bevy_reflect::{attributes::CustomAttributes, TypeInfo};
 use bevy_ui_widgets::{NumericRange, NumericValue};
 
@@ -24,6 +24,8 @@ pub struct FieldAnnotations {
     pub precision: Option<i32>,
     /// The unit shown with a number.
     pub unit: Option<Cow<'static, str>>,
+    /// The factor between a number and what is shown for it.
+    pub scale: Option<f64>,
     /// The display names of the variants of an enum, as pairs of variant and display name.
     pub variant_names: Vec<(Cow<'static, str>, Cow<'static, str>)>,
 }
@@ -38,6 +40,7 @@ impl FieldAnnotations {
             step: attributes.get::<Step>().map(|step| step.0),
             precision: attributes.get::<Precision>().map(|precision| precision.0),
             unit: attributes.get::<Unit>().map(|unit| unit.0.into()),
+            scale: attributes.get::<DisplayScale>().map(|scale| scale.0),
             variant_names: Vec::new(),
         }
     }
@@ -73,13 +76,14 @@ impl FieldAnnotations {
 
     /// The annotations that also constrain the items of a list, array, map or set, the payload of
     /// an `Option`, and the fields of a value whose fields all hold the same type of number: the
-    /// range, step, precision and unit.
+    /// range, step, precision, unit and scale.
     pub(super) fn value_constraints(&self) -> Self {
         Self {
             range: self.range.clone(),
             step: self.step,
             precision: self.precision,
             unit: self.unit.clone(),
+            scale: self.scale,
             ..Self::default()
         }
     }
@@ -92,6 +96,34 @@ impl FieldAnnotations {
             .map_or(name, |(_, label)| label)
     }
 
+    /// What is shown for the value of a field.
+    pub(super) fn shown(&self, value: FieldValue) -> FieldValue {
+        match (self.scale, value) {
+            (Some(scale), FieldValue::Number(number)) => FieldValue::Number(scaled(number, scale)),
+            (_, value) => value,
+        }
+    }
+
+    /// The value of a field that `shown` is shown for.
+    pub(super) fn stored(&self, shown: &FieldValue) -> FieldValue {
+        match (self.scale, shown) {
+            (Some(scale), FieldValue::Number(number)) => {
+                FieldValue::Number(scaled(*number, 1.0 / scale))
+            }
+            _ => shown.clone(),
+        }
+    }
+
+    /// The range of what is shown.
+    pub(super) fn shown_range(&self) -> Option<ValueRange> {
+        let range = self.range.as_ref()?;
+        let Some(scale) = self.scale else {
+            return Some(range.clone());
+        };
+        let ends = [range.min() * scale, range.max() * scale];
+        Some(ValueRange(ends[0].min(ends[1])..=ends[0].max(ends[1])))
+    }
+
     /// Fills the annotations missing from `self` with those of `other`.
     pub(super) fn or(self, other: Self) -> Self {
         Self {
@@ -101,12 +133,24 @@ impl FieldAnnotations {
             step: self.step.or(other.step),
             precision: self.precision.or(other.precision),
             unit: self.unit.or(other.unit),
+            scale: self.scale.or(other.scale),
             variant_names: if self.variant_names.is_empty() {
                 other.variant_names
             } else {
                 self.variant_names
             },
         }
+    }
+}
+
+/// `number` times `scale`. An integer becomes a float if the result is not one.
+fn scaled(number: NumericValue, scale: f64) -> NumericValue {
+    let result = number.as_f64() * scale;
+    match number {
+        NumericValue::F32(_) => NumericValue::F32(result as f32),
+        NumericValue::I32(_) if result.fract() == 0.0 => NumericValue::I32(result as i32),
+        NumericValue::I64(_) if result.fract() == 0.0 => NumericValue::I64(result as i64),
+        _ => NumericValue::F64(result),
     }
 }
 

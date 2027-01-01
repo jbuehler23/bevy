@@ -14,7 +14,11 @@ use bevy_color::{
 use bevy_ecs::{entity::Entity, name::Name};
 use bevy_feathers::controls::format_number;
 use bevy_reflect::{PartialReflect, ReflectFromReflect, ReflectRef, TypeRegistry};
-use bevy_remote::schemas::{dynamic::OpaqueJson, index::TypeSchema};
+use bevy_remote::schemas::{
+    asset_value::AssetValue,
+    dynamic::{parts, OpaqueJson},
+    index::TypeSchema,
+};
 use bevy_ui_widgets::{NumericRange, NumericValue};
 use bevy_utils::prelude::ShortName;
 
@@ -45,15 +49,42 @@ pub fn described_field_entries(
     walk_entries(value, FieldType::Described(Some(schema)), Shown::FIRST)
 }
 
+/// The row for the field at `path` of `value`, like those of [`field_entries`].
+pub fn field_entry(
+    value: &dyn PartialReflect,
+    path: &str,
+    registry: &TypeRegistry,
+) -> Option<FieldEntry> {
+    entry_at(value, path, FieldType::Reflected(registry))
+}
+
+/// The row for the field at `path` of `value`, like those of [`described_field_entries`].
+pub fn described_field_entry(
+    value: &dyn PartialReflect,
+    path: &str,
+    schema: TypeSchema<'_>,
+) -> Option<FieldEntry> {
+    entry_at(value, path, FieldType::Described(Some(schema)))
+}
+
+fn entry_at(value: &dyn PartialReflect, path: &str, ty: FieldType<'_>) -> Option<FieldEntry> {
+    let entries = walk_entries(value, ty, Shown::To(path));
+    entries.into_iter().find(|entry| entry.path == path)
+}
+
+/// Whether there is an [`AssetValue`] in `value`, which has none in a value of its own type.
+fn has_asset_value(value: &dyn PartialReflect) -> bool {
+    value.try_downcast_ref::<AssetValue>().is_some()
+        || parts(value).iter().any(|(_, part)| has_asset_value(*part))
+}
+
 /// Flattens the parts of `value` that are `shown` into rows like [`field_entries`].
 pub(super) fn walk_entries(
     value: &dyn PartialReflect,
     ty: FieldType<'_>,
     shown: Shown<'_>,
 ) -> Vec<FieldEntry> {
-    let concrete = value
-        .try_as_reflect()
-        .is_none()
+    let concrete = (value.try_as_reflect().is_none() && !has_asset_value(value))
         .then(|| {
             let FieldType::Reflected(registry) = ty else {
                 return None;
@@ -90,7 +121,8 @@ pub(super) fn walk_entries(
     };
     let editable = !annotations.read_only;
     if let Some(asset) = asset_of(value, ty) {
-        walk.push(path, label("value"), 0, asset, &annotations);
+        walk.push(path.clone(), label("value"), 0, asset, &annotations);
+        walk.asset_value(value, ty, &path, 0, editable);
     } else if let Some(caption) = ty.caption(value) {
         walk.push(
             path,
@@ -230,10 +262,17 @@ impl Walk<'_> {
     ) {
         let limit = match scalar {
             FieldValue::Number(number) => {
-                narrowed_limit(integer_limit(value), annotations.range.as_ref(), number)
+                let own = integer_limit(value).filter(|_| annotations.scale.is_none());
+                let range = annotations.shown_range();
+                let FieldValue::Number(shown) = annotations.shown(FieldValue::Number(number))
+                else {
+                    return;
+                };
+                narrowed_limit(own, range.as_ref(), shown)
             }
             _ => None,
         };
+        let scalar = annotations.shown(scalar);
         self.push_entry(FieldEntry {
             path,
             label,
@@ -354,7 +393,8 @@ impl Walk<'_> {
         }
 
         if let Some(asset) = asset_of(value, ty) {
-            self.push(path, label, depth, asset, &annotations);
+            self.push(path.clone(), label, depth, asset, &annotations);
+            self.asset_value(value, ty, &path, depth + 1, editable);
             return;
         }
 
@@ -409,6 +449,37 @@ impl Walk<'_> {
             &annotations,
             &flowing,
         );
+    }
+
+    /// Adds the rows of the value that is in place of an asset if `asset` is an [`AssetValue`].
+    fn asset_value(
+        &mut self,
+        asset: &dyn PartialReflect,
+        ty: FieldType<'_>,
+        path: &str,
+        depth: usize,
+        editable: bool,
+    ) {
+        let Some(held) = asset.try_downcast_ref::<AssetValue>() else {
+            return;
+        };
+        let (ty, _) = ty.field(asset, 0);
+        let (value, path) = (held.value(), join(path, "0"));
+        let none = FieldAnnotations::default();
+        match value.reflect_ref() {
+            ReflectRef::Struct(_) if scalar_value(value).is_none() => {
+                let annotations = ty.annotations(value);
+                let editable = editable && !annotations.read_only;
+                self.children(value, ty, &path, depth, editable, &annotations, &none);
+            }
+            _ => {
+                let inherited = FieldAnnotations {
+                    read_only: !editable,
+                    ..none.clone()
+                };
+                self.field(value, ty, path, "value".into(), depth, none, inherited);
+            }
+        }
     }
 
     /// Adds the rows of the fields or items of `value`, whose own annotations are `annotations`.
@@ -593,7 +664,11 @@ pub(crate) fn read_only(value: FieldValue) -> FieldValue {
         FieldValue::Variant { variants, selected } => {
             variants.get(selected).cloned().unwrap_or_default()
         }
-        FieldValue::Asset { asset_type, path } => asset_text(&asset_type, path),
+        FieldValue::Asset {
+            asset_type,
+            path,
+            value,
+        } => asset_text(&asset_type, path, value),
     })
 }
 
@@ -614,7 +689,7 @@ fn flatten_newtypes<'v, 't>(
 ) {
     let (mut value, mut ty) = (value, ty);
     while let ReflectRef::TupleStruct(tuple) = value.reflect_ref() {
-        if tuple.field_len() != 1 {
+        if tuple.field_len() != 1 || value.try_downcast_ref::<AssetValue>().is_some() {
             break;
         }
         let Some(field) = tuple.field(0) else {

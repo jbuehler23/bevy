@@ -37,7 +37,7 @@ pub use menu::{CopyTypePath, InspectorDetailsMenuButton};
 pub use notes::{ComponentNote, ComponentNotes};
 pub use sync::sync_details_panel;
 pub(crate) use tick_log::{record_tick_time, TickLog};
-pub use walk::{described_field_entries, field_entries};
+pub use walk::{described_field_entries, described_field_entry, field_entries, field_entry};
 
 pub use edit::{write_described_field, write_field};
 pub use marks::{FieldMark, FieldMarkEdit, InspectorFieldMark};
@@ -283,6 +283,9 @@ pub enum FieldValue {
         /// The path of the asset. `None` for a handle that points to no asset. One of an asset without a
         /// path is a [`Label`](Self::Label).
         path: Option<String>,
+        /// The type path of the value that is in place of the asset, if there is one. See
+        /// [`AssetValue`](bevy_remote::schemas::asset_value::AssetValue).
+        value: Option<String>,
     },
     /// A read-only value with no dedicated widget, such as a container summary.
     Label(String),
