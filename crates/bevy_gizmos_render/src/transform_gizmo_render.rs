@@ -367,7 +367,8 @@ fn extract_transform_gizmo(
         let Ok(view) = render_entities.get(entity) else {
             continue;
         };
-        if !camera.is_active {
+        let size = camera.physical_viewport_size().unwrap_or_default();
+        if !camera.is_active || size.min_element() == 0 {
             continue;
         }
         let scale = if settings.screen_scale_factor > 0.0 {
@@ -560,7 +561,7 @@ mod tests {
     use bevy_app::PreUpdate;
     use bevy_camera::{
         Camera3d, OrthographicProjection, PerspectiveProjection, Projection, RenderTargetInfo,
-        ScalingMode,
+        ScalingMode, Viewport,
     };
     use bevy_ecs::{system::RunSystemOnce, world::World};
     use bevy_gizmos::transform_gizmo::TransformGizmoPlugin;
@@ -743,6 +744,21 @@ mod tests {
             .is_active = false;
         app.update();
         assert!(app.gizmo(camera).is_none());
+    }
+
+    #[test]
+    fn an_empty_viewport_has_no_handles() {
+        let mut app = TestApp::new();
+        let camera = app.spawn_camera();
+        for (size, is_drawn) in [((0, 300), false), ((400, 0), false), ((1, 1), true)] {
+            let world = app.app.world_mut();
+            world.get_mut::<Camera>(camera).unwrap().viewport = Some(Viewport {
+                physical_size: size.into(),
+                ..default()
+            });
+            app.update();
+            assert_eq!(app.gizmo(camera).is_some(), is_drawn, "{size:?}");
+        }
     }
 
     #[test]
