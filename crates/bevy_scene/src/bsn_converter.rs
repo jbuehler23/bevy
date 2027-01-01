@@ -217,6 +217,14 @@ pub enum DynamicSceneErrorKind {
         /// The path of the type of the handle.
         handle: &'static str,
     },
+    /// The value is not the asset that is needed and cannot be converted to it.
+    #[error("The value `{type_path}` cannot become a `{expected}`")]
+    WrongAssetType {
+        /// The path of the type of the value.
+        type_path: &'static str,
+        /// The path of the type of the asset.
+        expected: &'static str,
+    },
     /// Nothing was set to add the values in `asset_value` with.
     #[error("Assets cannot be written in this scene")]
     NoAssetValues,
@@ -276,7 +284,7 @@ impl From<DynamicSceneErrorKind> for DynamicSceneError {
 }
 
 impl DynamicSceneError {
-    fn or_at(mut self, location: Option<Location>) -> Self {
+    pub(crate) fn or_at(mut self, location: Option<Location>) -> Self {
         self.location = self.location.or(location);
         self
     }
@@ -814,6 +822,24 @@ impl<'a> BsnConverter<'a> {
             };
             Ok((source, variant.map(|variant| variant.0.clone())))
         })
+    }
+
+    /// Converts a value such as `Cuboid { half_size: Vec3 { x: 1.0, y: 1.0, z: 1.0 } }` to an asset of the type with the id
+    /// `asset`. The value can have another type than the asset, see [`convert_to_asset`].
+    pub fn convert_asset(&mut self, value: &BsnType, asset: TypeId) -> Result<Box<dyn Reflect>> {
+        let (registration, variant) = self.find_type_and_variant(value)?;
+        let type_info = registration.type_info();
+        let value = self.convert_fields(&value.fields, variant.as_deref(), type_info)?;
+        let wrong_asset = || DynamicSceneErrorKind::WrongAssetType {
+            type_path: type_info.type_path(),
+            expected: self
+                .type_registry
+                .get_type_info(asset)
+                .map_or("", TypeInfo::type_path),
+        };
+        let value = value.build()?.try_into_reflect();
+        let value = value.map_err(|_| wrong_asset())?;
+        Ok(convert_to_asset(self.type_registry, asset, value).map_err(|_| wrong_asset())?)
     }
 
     /// Adds the asset in `asset_value(..)` and returns its handle.

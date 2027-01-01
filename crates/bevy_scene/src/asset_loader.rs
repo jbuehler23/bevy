@@ -58,7 +58,7 @@ impl FromWorld for BsnLoader {
     }
 }
 
-/// An error that occurs when loading a `.bsn` file.
+/// An error that occurs when loading a `.bsn` file or another file with BSN.
 #[derive(Error, Debug)]
 pub enum BsnLoaderError {
     /// The file cannot be read.
@@ -73,6 +73,9 @@ pub enum BsnLoaderError {
     /// The BSN does not match the types of the app.
     #[error(transparent)]
     Scene(#[from] DynamicSceneError),
+    /// The file is for an asset and has something else or several entries, see [`BsnAssetLoader`](crate::BsnAssetLoader).
+    #[error("The file needs a single asset, such as `Cuboid {{ .. }}`")]
+    NotAnAsset,
 }
 
 impl AssetLoader for BsnLoader {

@@ -969,6 +969,7 @@ pub mod macro_utils;
 extern crate alloc;
 
 mod asset_loader;
+mod bsn_asset_loader;
 mod bsn_converter;
 mod dynamic_scene;
 mod launch_scene;
@@ -982,6 +983,7 @@ mod spawn;
 mod spawn_system;
 
 pub use asset_loader::*;
+pub use bsn_asset_loader::*;
 pub use bsn_converter::*;
 pub use dynamic_scene::*;
 pub use launch_scene::*;
