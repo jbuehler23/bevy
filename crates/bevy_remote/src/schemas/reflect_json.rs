@@ -384,7 +384,9 @@ impl<'a> JsonReader<'a> {
                 && let ReflectRef::Enum(option) = value.reflect_ref()
                 && option.variant_name() == "None"
                 && let Some(VariantInfo::Tuple(some)) = info.variant("Some")
-                && let Some(field) = some.field_at(0).and_then(|field| field.type_info())
+                && let Some(field) = some
+                    .field_at(0)
+                    .and_then(bevy_reflect::UnnamedField::type_info)
                 && self.is_handle(field)
             {
                 let asset = self.asset_value(Some(field.type_id()), None, json)?;
