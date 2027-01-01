@@ -189,9 +189,7 @@ impl Plugin for UiPlugin {
         app.add_systems(
             PostUpdate,
             (
-                propagate_ui_target_cameras
-                    .in_set(UiSystems::Prepare)
-                    .before(bevy_app::TransformGizmoRenderStep),
+                propagate_ui_target_cameras.in_set(UiSystems::Prepare),
                 clear_transient_dirty_flags.in_set(UiSystems::Prepare),
                 (
                     update_ui_roots,
@@ -218,7 +216,6 @@ impl Plugin for UiPlugin {
                 // since this system will only ever update viewport images.
                 widget::update_viewport_render_target_size
                     .in_set(UiSystems::PostLayout)
-                    .before(bevy_app::TransformGizmoRenderStep)
                     .in_set(AmbiguousWithText)
                     .in_set(AmbiguousWithUpdateText2dLayout),
             ),

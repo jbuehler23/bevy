@@ -1,4 +1,4 @@
-use bevy_app::{Plugin, PostUpdate, PreUpdate, TransformGizmoRenderStep};
+use bevy_app::{Plugin, PostUpdate, PreUpdate};
 use bevy_camera::visibility::Visibility;
 use bevy_ecs::{
     component::Component,
@@ -171,9 +171,7 @@ impl Plugin for ScrollbarPlugin {
         );
         app.add_systems(
             PostUpdate,
-            update_scrollbar_visibility
-                .in_set(UiSystems::PostLayout)
-                .ambiguous_with(TransformGizmoRenderStep),
+            update_scrollbar_visibility.in_set(UiSystems::PostLayout),
         );
     }
 }
