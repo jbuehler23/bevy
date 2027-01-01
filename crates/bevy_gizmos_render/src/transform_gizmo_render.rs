@@ -75,10 +75,9 @@ impl Plugin for TransformGizmoRenderPlugin {
             .add_systems(
                 Render,
                 (
-                    init_transform_gizmo_pipeline.run_if(
-                        resource_exists::<TransformGizmoIsUsed>
-                            .and(not(resource_exists::<TransformGizmoPipeline>)),
-                    ),
+                    init_transform_gizmo_pipeline
+                        .run_if(resource_exists::<TransformGizmoIsUsed>)
+                        .run_if(not(resource_exists::<TransformGizmoPipeline>)),
                     prepare_transform_gizmo.run_if(resource_exists::<TransformGizmoPipeline>),
                 )
                     .chain()
