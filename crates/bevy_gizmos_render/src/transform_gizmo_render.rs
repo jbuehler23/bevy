@@ -81,7 +81,9 @@ impl Plugin for TransformGizmoRenderPlugin {
             )
             .add_systems(
                 Render,
-                prepare_transform_gizmo.in_set(RenderSystems::PrepareResources),
+                prepare_transform_gizmo
+                    .in_set(RenderSystems::PrepareResources)
+                    .run_if(resource_exists::<TransformGizmoPipeline>),
             )
             .add_systems(
                 Core3d,
