@@ -96,7 +96,7 @@ pub(crate) fn register_shapes(registry: &mut TypeRegistry) {
         Triangle3d,
     );
     register::<ConvexPolygon>(registry, |polygon| polygon.vertices().len() > 2);
-    register::<RegularPolygon>(registry, |polygon| polygon.sides > 2);
+    register::<RegularPolygon>(registry, |polygon| (3..=65536).contains(&polygon.sides));
     register::<Polyline2d>(registry, |polyline| !polyline.vertices.is_empty());
     register::<Polyline3d>(registry, |polyline| !polyline.vertices.is_empty());
 }
@@ -125,10 +125,12 @@ mod tests {
             vertices: Vec::new()
         }))
         .is_err());
-        assert!(convert(Box::new(RegularPolygon {
-            sides: 2,
-            ..Default::default()
-        }))
-        .is_err());
+        for (sides, is_mesh) in [(2, false), (3, true), (65536, true), (u32::MAX, false)] {
+            let polygon = RegularPolygon {
+                sides,
+                ..Default::default()
+            };
+            assert_eq!(convert(Box::new(polygon)).is_ok(), is_mesh);
+        }
     }
 }

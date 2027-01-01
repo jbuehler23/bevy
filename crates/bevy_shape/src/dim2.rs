@@ -2051,6 +2051,7 @@ pub struct RegularPolygon {
     /// The circumcircle on which all vertices lie
     pub circumcircle: Circle,
     /// The number of sides
+    #[cfg_attr(feature = "bevy_reflect", reflect(@ValueRange(3.0..=65536.0)))]
     pub sides: u32,
 }
 
