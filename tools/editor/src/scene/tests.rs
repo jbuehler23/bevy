@@ -7,6 +7,7 @@ use bevy::{
         },
         ApplyToFile, CloseDocument, MaterialFiles, OpenFile, OpenPlacedScene, PlaceFile,
         ProjectFilesPlugin, Quit, RecoverySettings, SaveAsScene, SaveDocument, Unattended,
+        UndoSceneEdit,
     },
     input_focus::InputFocus,
     inspector::{
@@ -986,6 +987,13 @@ fn a_change_is_applied_to_a_file_that_is_not_open() {
     );
     assert!(!current_text(&app, hall).contains("Hidden"));
     assert_eq!(documents(&app), ["hall.bsn"]);
+
+    app.world_mut().run_operation::<UndoSceneEdit>().unwrap();
+    assert!(current_text(&app, hall).contains("Hidden"));
+    assert_eq!(
+        on_disk(&folder, "assets/parts/lamp.bsn"),
+        "// A lamp.\n#Lamp\nVisibility::Inherited\nTransform\n"
+    );
 }
 
 #[test]
@@ -1010,8 +1018,11 @@ fn a_change_is_applied_to_an_open_scene_unless_it_has_unsaved_changes() {
     assert!(on_disk(&folder, "assets/parts/lamp.bsn").contains("Visibility::Hidden"));
     assert!(current_text(&app, opened).contains("Visibility::Hidden"));
     assert!(!is_unsaved(&app, opened));
-    undo_scene_edit(app.world_mut(), opened).unwrap();
+    app.world_mut().run_operation::<UndoSceneEdit>().unwrap();
+    assert!(current_text(&app, hall).contains("Hidden"));
     assert!(current_text(&app, opened).contains("Visibility::Inherited"));
+    assert!(!is_unsaved(&app, opened));
+    assert!(on_disk(&folder, "assets/parts/lamp.bsn").contains("Visibility::Inherited"));
 }
 
 #[test]
@@ -1036,6 +1047,8 @@ fn a_part_of_a_scene_is_saved_to_a_new_file_only() {
         assert!(problem.contains(reason), "{problem}");
         assert_eq!(current_text(&app, hall), before);
     }
+    fs::remove_file(folder.0.join("assets/hall.bsn")).unwrap();
+    assert!(save(&mut app, "hall.bsn").contains("open in another tab"));
     assert_eq!(save(&mut app, "new/dark.bsn"), "");
     assert_eq!(
         on_disk(&folder, "assets/new/dark.bsn"),

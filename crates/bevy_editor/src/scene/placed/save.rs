@@ -7,6 +7,7 @@ use alloc::{
 };
 use core::any::TypeId;
 
+use bevy_asset::{io::AssetSourceId, AssetPath};
 use bevy_bsn::types::{BsnEntry, BsnFields, BsnScene, Commented, StringLit};
 use bevy_ecs::prelude::*;
 use bevy_feathers::{
@@ -25,7 +26,7 @@ use bevy_math::Vec3;
 use bevy_operations::prelude::*;
 use bevy_scene::prelude::*;
 use bevy_scene_document::{
-    component_of, edit_component, included_scenes, paste_scene_text, preview_of,
+    component_of, edit_component, included_scenes, open_scene, paste_scene_text, preview_of,
     remove_scene_entity, reset_included_field, scene_bsn, scene_place, scene_text,
     spawn_scene_entity, InSceneList, SceneComponent, SceneNode,
 };
@@ -40,8 +41,8 @@ use crate::{
     scene::{
         marks::locked_problem,
         operations::{
-            label_of_all, move_together, place_inside, reply_with, targets, try_edit, ENTITY,
-            NO_ENTITY, NO_OPEN_SCENE, WITH_SELECTION_PARAM,
+            label_of, label_of_all, move_together, place_inside, reply_with, targets, try_edit,
+            ENTITY, NO_ENTITY, NO_OPEN_SCENE, WITH_SELECTION_PARAM,
         },
         surface::{extent_of, ROUNDING},
     },
@@ -200,7 +201,18 @@ fn group(world: &mut World, entities: &[Entity], path: &str) -> Result<Entity, S
             own.with_translation(own.translation - local)
         } else {
             let old_parent = global_of(world, old_place.parent);
-            old_parent.mul_transform(own).reparented_to(&new_parent)
+            let old = old_parent.mul_transform(own);
+            let moved = old.reparented_to(&new_parent);
+            let new = new_parent.mul_transform(moved).affine();
+            let size = old.affine().matrix3.to_cols_array().map(f32::abs);
+            let size = size.into_iter().fold(0.0, f32::max);
+            if moved.is_finite() && !new.matrix3.abs_diff_eq(old.affine().matrix3, size * 1e-3) {
+                let name = label_of(world, *entity);
+                return Err(format!(
+                    "{name} is turned below a parent that is stretched, and would get another shape"
+                ));
+            }
+            moved
         };
         if !moved.is_finite() {
             return Err("The parent is scaled to nothing".to_string());
@@ -226,17 +238,20 @@ fn global_of(world: &World, entity: Entity) -> GlobalTransform {
 /// Writes `entity` to a new file, and replaces it with that scene.
 fn save(world: &mut World, entity: Entity, path: &str) -> Result<(), String> {
     let files = *world.get_resource::<SceneFiles>().ok_or(NO_FILES)?;
+    let full = scene_path(path)?;
     let mut bsn = scene_bsn(world, entity).ok_or(NO_ENTITY)?;
     bsn.comments = Default::default();
     let copy = spawn_scene_entity(world, bsn);
     let text = text_without_place(world, copy);
+    let bsn = scene_bsn(world, copy);
     let includes = included_scenes(world, copy);
     world.despawn(copy);
     let text = text?;
-    let full = match path.trim() {
-        path if path.ends_with(".bsn") => path.to_string(),
-        path => format!("{path}.bsn"),
-    };
+    let mut check = World::new();
+    let read = open_scene(&mut check, &text).map_err(|error| error.to_string())?;
+    if scene_bsn(&check, read) != bsn {
+        return Err("It would not be the same scene when it is opened again".to_string());
+    }
     if includes.contains(&full) {
         return Err(format!("The entities already use {full}"));
     }
@@ -261,6 +276,23 @@ fn save(world: &mut World, entity: Entity, path: &str) -> Result<(), String> {
         node.0.node.entries = entries;
     }
     Ok(())
+}
+
+/// The path of a scene file with its extension, or why it cannot be one.
+fn scene_path(path: &str) -> Result<String, String> {
+    let parts = path.trim().split('/').filter(|part| *part != ".");
+    let path = parts.collect::<Vec<_>>().join("/");
+    let path = path.strip_suffix(".bsn").unwrap_or(&path);
+    if path.rsplit('/').next().is_none_or(str::is_empty) {
+        return Err("The file needs a name".to_string());
+    }
+    let full = format!("{path}.bsn");
+    let is_plain = AssetPath::try_parse(&full)
+        .is_ok_and(|path| path.label().is_none() && *path.source() == AssetSourceId::Default);
+    match is_plain {
+        true => Ok(full),
+        false => Err(format!("{full} is not a path that a scene can use")),
+    }
 }
 
 /// The text of the scene, whose root stands at the origin.

@@ -12,7 +12,7 @@ use bevy_feathers::{
     theme::{SurfaceLevel, ThemeContext, ThemedText},
 };
 use bevy_inspector::{
-    details_panel::{ComponentNote, ComponentNotes, DetailsPanelSync, InspectorDetailsToolbar},
+    details_panel::{ComponentNote, ComponentNotes, DetailsPanelSync},
     icons, InspectableEntity, InspectorSelection, InspectorSource,
 };
 use bevy_operations::ui::RunOperation;
@@ -123,8 +123,9 @@ pub(crate) struct PlacedSceneButtons;
 #[derive(Component, Clone, Debug, Default)]
 pub(crate) struct ChangesCaption;
 
-pub(super) fn add_buttons(toolbar: On<Add<InspectorDetailsToolbar>>, mut commands: Commands) {
-    let row = bsn! {
+/// The row of buttons for a placed scene.
+pub(crate) fn placed_scene_buttons() -> impl Scene {
+    bsn! {
         PlacedSceneButtons
         Node {
             display: Display::None,
@@ -133,11 +134,6 @@ pub(super) fn add_buttons(toolbar: On<Add<InspectorDetailsToolbar>>, mut command
             flex_shrink: 0.0,
         }
         Propagate::<ThemeContext>(ThemeContext(SurfaceLevel::Base))
-        InheritableFont {
-            font: FontSourceTemplate::Families(fonts::SANS),
-            font_size: size::SMALL_FONT,
-            weight: FontWeight::MEDIUM,
-        }
         Children [
             @FeathersButton {
                 @caption: bsn! {
@@ -154,19 +150,26 @@ pub(super) fn add_buttons(toolbar: On<Add<InspectorDetailsToolbar>>, mut command
                     ]
                 },
             }
+            InheritableFont {
+                font: FontSourceTemplate::Families(fonts::SANS),
+                font_size: size::SMALL_FONT,
+                weight: FontWeight::MEDIUM,
+            }
             Node { height: px(26), flex_grow: 1.0 }
             template(|_| Ok(RunOperation::new::<OpenPlacedScene>()))
             --
             @FeathersButton {
                 @caption: bsn! { @caption("Changes") ChangesCaption },
             }
+            InheritableFont {
+                font: FontSourceTemplate::Families(fonts::SANS),
+                font_size: size::SMALL_FONT,
+                weight: FontWeight::MEDIUM,
+            }
             Node { height: px(26), flex_grow: 1.0 }
             template(|_| Ok(RunOperation::new::<ShowSceneChanges>()))
         ]
-    };
-    commands
-        .entity(toolbar.entity)
-        .queue_spawn_related_scenes::<Children>(alloc::vec![row]);
+    }
 }
 
 pub(super) fn show_buttons(

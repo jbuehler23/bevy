@@ -57,12 +57,26 @@ fn files() -> SceneFiles {
         },
         change: |world, path, _, change| {
             let file = world.resource::<ProjectFiles>().folder().join(path);
-            let scene = open_scene(world, &fs::read_to_string(&file).unwrap()).unwrap();
+            let before = fs::read_to_string(&file).unwrap();
+            let scene = open_scene(world, &before).unwrap();
             let changed = change(world, scene);
             let text = scene_text(world, scene).unwrap().unwrap();
             world.despawn(scene);
             changed?;
-            fs::write(file, text).unwrap();
+            fs::write(file, &text).unwrap();
+            world.resource::<AssetServer>().reload(path.to_string());
+            Ok(SceneFileStep {
+                path: path.into(),
+                before,
+                after: text,
+            })
+        },
+        replace: |world, path, from, to| {
+            let file = world.resource::<ProjectFiles>().folder().join(path);
+            if fs::read_to_string(&file).unwrap() != from {
+                return Err(format!("{path} was changed since"));
+            }
+            fs::write(file, to).unwrap();
             world.resource::<AssetServer>().reload(path.to_string());
             Ok(())
         },
@@ -243,6 +257,95 @@ fn a_change_is_reset_or_applied_to_every_place() {
 }
 
 #[test]
+fn undo_and_redo_of_an_applied_change_include_the_file() {
+    let (mut app, folder, room) = room_app(TWO_LAMPS);
+    let (a, b) = (child(&app, room, 0), child(&app, room, 1));
+    let changed = LAMP.replace("0.5", "2.0");
+    run(&mut app, ApplyToFile::ID, on(a)).unwrap();
+    run(&mut app, UndoSceneEdit::ID, OperationArgs::new()).unwrap();
+    assert_eq!(on_disk(&folder, "lamp.bsn"), LAMP);
+    assert_eq!(text(&app, room), TWO_LAMPS);
+    assert_eq!((power(&app, a), power(&app, b)), (2.0, 0.5));
+    run(&mut app, RedoSceneEdit::ID, OperationArgs::new()).unwrap();
+    assert_eq!(on_disk(&folder, "lamp.bsn"), changed);
+    assert_eq!((power(&app, a), power(&app, b)), (2.0, 2.0));
+
+    let other = changed.replace("desk", "shelf");
+    folder.write("lamp.bsn", &other);
+    let problem = run(&mut app, UndoSceneEdit::ID, OperationArgs::new()).err();
+    assert!(problem.unwrap().contains("changed since. Undo again"));
+    assert_ne!(text(&app, room), TWO_LAMPS);
+    run(&mut app, UndoSceneEdit::ID, OperationArgs::new()).unwrap();
+    assert_eq!(text(&app, room), TWO_LAMPS);
+    assert_eq!(on_disk(&folder, "lamp.bsn"), other);
+}
+
+#[test]
+fn a_path_that_a_scene_cannot_use_is_refused() {
+    let (mut app, folder, room) = room_app(ROOM);
+    let entity = child(&app, room, 0);
+    for path in ["", " ", "parts/", ".bsn", "a#b", "other://a"] {
+        let args = on(entity).with("path", path.to_string());
+        assert!(run(&mut app, SaveAsScene::ID, args).is_err(), "{path}");
+    }
+    assert_eq!(text(&app, room), ROOM);
+    let args = on(entity).with("path", "./crate".to_string());
+    run(&mut app, SaveAsScene::ID, args).unwrap();
+    assert!(on_disk(&folder, "crate.bsn").starts_with("#Crate"));
+}
+
+#[test]
+fn an_entity_that_would_get_another_shape_is_not_grouped() {
+    let scene = "#Room
+Transform
+Children [
+    #A
+    Transform
+    --
+    #Stretched
+    Transform { scale: Vec3 { y: 3.0 } }
+    Children [
+        #B
+        Transform { rotation: Quat { z: 0.38268343, w: 0.9238795 } }
+    ]
+]
+";
+    let (mut app, _folder, room) = room_app(scene);
+    let b = child(&app, child(&app, room, 1), 0);
+    let entities = [child(&app, room, 0), b];
+    select_entities(app.world_mut(), entities);
+    let args = whole_selection().with("path", "pair".to_string());
+    let problem = run(&mut app, SaveAsScene::ID, args).err();
+    assert!(problem.unwrap().contains("another shape"));
+    assert_eq!(text(&app, room), scene);
+}
+
+#[test]
+fn a_scale_is_a_change_of_a_file_without_a_transform() {
+    let scene = TWO_LAMPS.replace("x: 1.0 }", "x: 1.0 }, scale: Vec3 { y: 2.0 }");
+    let (mut app, folder, room) = room_app(&scene);
+    folder.write("lamp.bsn", "#Lamp\nBulb\n");
+    app.world().resource::<AssetServer>().reload("lamp.bsn");
+    settle(&mut app);
+    let (a, b) = (child(&app, room, 0), child(&app, room, 1));
+    let changes = placed_changes(app.world(), a).unwrap();
+    let paths = changes.iter().map(|change| &*change.path);
+    assert_eq!(paths.collect::<Vec<_>>(), ["scale", "power"]);
+    run(
+        &mut app,
+        ApplyToFile::ID,
+        on(a).with("field", "scale".to_string()),
+    )
+    .unwrap();
+    for (entity, x) in [(a, 1.0), (b, 0.0)] {
+        let preview = preview_of(app.world(), entity).unwrap();
+        let transform = app.world().get::<Transform>(preview).unwrap();
+        assert_eq!(transform.scale, Vec3::new(1.0, 2.0, 1.0));
+        assert_eq!(transform.translation.x, x);
+    }
+}
+
+#[test]
 fn values_of_the_file_are_listed_and_changes_are_noted() {
     let (mut app, _folder, room) = room_app(TWO_LAMPS);
     let (a, b) = (child(&app, room, 0), child(&app, room, 1));
@@ -309,6 +412,14 @@ fn the_list_of_changes_follows_the_scene() {
         "{text}"
     );
     assert_eq!(text.matches("lamp.bsn").count(), 1);
+}
+
+#[test]
+fn a_value_that_is_the_same_in_the_file_is_no_change() {
+    let (mut app, _folder, room) = room_app(&TWO_LAMPS.replace("2.0", "0.5"));
+    let a = child(&app, room, 0);
+    assert_eq!(placed_changes(app.world(), a), Some(Vec::new()));
+    assert!(run(&mut app, ResetToFile::ID, on(a)).is_err());
 }
 
 #[test]

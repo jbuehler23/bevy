@@ -1,6 +1,7 @@
 //! Adding and removing components of the entities of a scene.
 
 use alloc::{
+    boxed::Box,
     collections::BTreeMap,
     format,
     string::{String, ToString},
@@ -59,6 +60,7 @@ use super::{
         change_each, changed_entities, edit, label_of, label_of_all, no_target, selected, target,
         whole_selection, with_target, ENTITY, WITH_SELECTION, WITH_SELECTION_PARAM,
     },
+    placed::details::placed_scene_buttons,
 };
 use crate::{cancel_with, is_unattended, EditorMenuEntry, EditorSceneAppExt};
 
@@ -112,9 +114,11 @@ fn add_button(toolbar: On<Add<InspectorDetailsToolbar>>, mut commands: Commands)
         Propagate::<ThemeContext>(ThemeContext(SurfaceLevel::Base))
         template(|_| Ok(RunOperation::new::<AddComponent>().with_args(whole_selection())))
     };
+    let rows: [Box<dyn Scene>; 2] = [Box::new(placed_scene_buttons()), Box::new(button)];
+    let rows = Vec::from(rows);
     commands
         .entity(toolbar.entity)
-        .queue_spawn_related_scenes::<Children>(alloc::vec![button]);
+        .queue_spawn_related_scenes::<Children>(rows);
 }
 
 /// Shows the button only for an entity of a scene.

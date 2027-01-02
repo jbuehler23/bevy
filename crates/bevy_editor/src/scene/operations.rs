@@ -30,7 +30,7 @@ use bevy_scene_document::{
     children_list, duplicate_scene_entities, edit_scene, entities_in_list, move_scene_entity,
     paste_scene_text, redo_scene_edit, remove_empty_list, remove_scene_entity, rename_scene_entity,
     scene_bsn, scene_place, scene_root, scene_text, spawn_scene_text, undo_scene_edit,
-    AssetDocument, InSceneList, SceneEdit, SceneHistory, SceneNode, ScenePlace, SceneTravel,
+    AssetDocument, InSceneList, SceneEdit, SceneHistory, SceneNode, ScenePlace,
 };
 
 use bevy_ui_widgets::{MenuPopup, ModalDialog, TextInput};
@@ -40,6 +40,7 @@ use super::{
     drag::write_handle_drag,
     hidden_scene_problem,
     marks::{locked_problem, with_ancestors},
+    placed::travel_file,
     rename::open_rename_dialog,
 };
 use crate::{
@@ -510,7 +511,7 @@ impl Operation for UndoSceneEdit {
 
     fn system() -> OperationSystem {
         OperationSystem::new(|_: InRef<OperationArgs>, world: &mut World| {
-            travel(world, next_undo, undo_scene_edit)
+            travel(world, next_undo, true)
         })
     }
 
@@ -535,7 +536,7 @@ impl Operation for RedoSceneEdit {
 
     fn system() -> OperationSystem {
         OperationSystem::new(|_: InRef<OperationArgs>, world: &mut World| {
-            travel(world, next_redo, redo_scene_edit)
+            travel(world, next_redo, false)
         })
     }
 
@@ -636,13 +637,25 @@ fn cannot_travel(no_step: &'static str) -> ReasonSystem {
     })
 }
 
-fn travel(
-    world: &mut World,
-    next: NextStep,
-    travel: fn(&mut World, Entity) -> Option<SceneTravel>,
-) -> OperationOutcome {
-    let root = next(world).map(|(root, _)| root);
-    let Some((root, travelled)) = root.and_then(|root| Some((root, travel(world, root)?))) else {
+fn travel(world: &mut World, next: NextStep, is_undo: bool) -> OperationOutcome {
+    let Some(root) = next(world).map(|(root, _)| root) else {
+        return OperationOutcome::Canceled;
+    };
+    let history = world.get::<SceneHistory>(root);
+    let step = history.and_then(|history| match is_undo {
+        true => history.last_step(),
+        false => history.next_step(),
+    });
+    if let Some(step) = step
+        && let Err(problem) = travel_file(world, step, is_undo)
+    {
+        return cancel_with(world, problem);
+    }
+    let travelled = match is_undo {
+        true => undo_scene_edit(world, root),
+        false => redo_scene_edit(world, root),
+    };
+    let Some(travelled) = travelled else {
         return OperationOutcome::Canceled;
     };
     if world.get::<AssetDocument>(root).is_some() {

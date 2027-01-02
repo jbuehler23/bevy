@@ -11,7 +11,7 @@ use bevy::{
         },
         write_handle_drag, DocumentSave, EditorDocument, EditorDocuments, EditorMenuEntry,
         EditorMenus, EditorPlugin, EditorScenePlugin, FileTypes, MaterialFiles, RecoveryAppExt,
-        SceneFileChange, SceneFiles, StartScene,
+        SceneFileChange, SceneFileStep, SceneFiles, StartScene,
     },
     inspector::{icons, overlay::InspectorPanels},
     operations::{
@@ -29,7 +29,7 @@ use crate::{
     types::{Place, Problem, PROBLEMS_PANEL},
 };
 use dialogs::{ask_about_change, ask_for_path, OpenSceneDialog};
-use disk::{look_at_file, DiskChange, DiskCheckInterval};
+use disk::{look_at_file, reload_scene, DiskChange, DiskCheckInterval};
 pub use files::asset_file;
 use files::{is_inside, is_same_file, replace_file, scene_files, Stamp};
 use session::{add_recent, restore_marks, ProjectScenes};
@@ -70,6 +70,7 @@ impl Plugin for SceneFilePlugin {
                     create_scene(world, path, text).map_err(|error| error.to_string())
                 },
                 change: change_scene_file,
+                replace: replace_scene_file,
             })
             .add_document_recovery(recovery::KIND, recovery::SCENES)
             .register_operation::<NewScene>()
@@ -491,6 +492,10 @@ fn create_scene(world: &mut World, path: &str, text: &str) -> Result<String, Pro
         let problem = format!("{path} is there already");
         return Err(Problem::new(problem, "Choose another path".to_owned()));
     }
+    if scene_of_file(world, &file).is_some() {
+        let problem = format!("{path} is open in another tab");
+        return Err(Problem::new(problem, "Choose another path".to_owned()));
+    }
     open_scene(&mut World::new(), text).map_err(|error| not_a_scene(&path, error))?;
     write_new_file(world, &path, &file, text)?;
     Ok(path)
@@ -503,19 +508,42 @@ fn change_scene_file(
     path: &str,
     label: String,
     change: SceneFileChange,
-) -> Result<(), String> {
+) -> Result<SceneFileStep, String> {
     let (path, file) = asset_file(world, path).map_err(|error| error.to_string())?;
+    check_links(world, &file)?;
+    let text =
+        fs::read_to_string(&file).map_err(|error| format!("{path} cannot be read: {error}"))?;
     let Some(scene) = scene_of_file(world, &file) else {
-        check_links(world, &file)?;
-        let text =
-            fs::read_to_string(&file).map_err(|error| format!("{path} cannot be read: {error}"))?;
         let scene =
             open_scene(world, &text).map_err(|error| not_a_scene(&path, error).to_string())?;
         let changed = change(world, scene).and_then(|()| checked_text(world, scene));
         world.despawn(scene);
-        return replace_file(&file, &changed?)
-            .map_err(|error| format!("{path} cannot be saved: {error}"));
+        let after = changed?;
+        replace_file(&file, &after).map_err(|error| format!("{path} cannot be saved: {error}"))?;
+        return Ok(SceneFileStep {
+            path,
+            before: text,
+            after,
+        });
     };
+    check_no_changes(world, scene, &path)?;
+    edit_scene(world, scene, SceneEdit::new(label), |world| {
+        change(world, scene)
+    })?;
+    write_scene(world, scene, &path).map_err(|problem| {
+        let _ = undo_scene_edit(world, scene);
+        problem.to_string()
+    })?;
+    let after = world.get::<SceneFile>(scene).map(|file| &*file.content);
+    Ok(SceneFileStep {
+        after: String::from_utf8_lossy(after.unwrap_or_default()).into_owned(),
+        before: text,
+        path,
+    })
+}
+
+/// Fails if the open `scene` is not the same as its file at `path`.
+fn check_no_changes(world: &mut World, scene: Entity, path: &str) -> Result<(), String> {
     look_at_file(world, scene, true).map_err(|error| format!("{path} cannot be read: {error}"))?;
     if is_document_unsaved(world, scene) {
         return Err(format!(
@@ -523,16 +551,30 @@ fn change_scene_file(
         ));
     }
     let file = world.get::<SceneFile>(scene);
-    if file.is_some_and(|file| file.change.is_some()) {
-        return Err(format!("Another program has changed {path}"));
+    match file.is_some_and(|file| file.change.is_some()) {
+        true => Err(format!("Another program has changed {path}")),
+        false => Ok(()),
     }
-    edit_scene(world, scene, SceneEdit::new(label), |world| {
-        change(world, scene)
-    })?;
-    write_scene(world, scene, &path).map_err(|problem| {
-        let _ = undo_scene_edit(world, scene);
-        problem.to_string()
-    })
+}
+
+/// Writes the text `to` to the scene file at `path`, which has the text `from`. An open scene is read again.
+fn replace_scene_file(world: &mut World, path: &str, from: &str, to: &str) -> Result<(), String> {
+    let (path, file) = asset_file(world, path).map_err(|error| error.to_string())?;
+    check_links(world, &file)?;
+    let scene = scene_of_file(world, &file);
+    if let Some(scene) = scene {
+        check_no_changes(world, scene, &path)?;
+    }
+    let text = fs::read_to_string(&file);
+    if text.map_err(|error| format!("{path} cannot be read: {error}"))? != from {
+        return Err(format!("{path} was changed since"));
+    }
+    replace_file(&file, to).map_err(|error| format!("{path} cannot be saved: {error}"))?;
+    if let Some(scene) = scene {
+        let _ = look_at_file(world, scene, true);
+        reload_scene(world, scene);
+    }
+    Ok(())
 }
 
 /// Saves `scene` to its file, or asks for one. If another program has changed the file, it asks before

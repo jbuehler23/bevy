@@ -15,10 +15,11 @@ use bevy_inspector::{
     details_panel::sync_details_panel, entity_tree::ENTITY_CONTEXT_MENU, icons, ComponentIcon,
     ComponentIconsAppExt,
 };
+use bevy_math::Vec3;
 use bevy_operations::{menu::OperationContextMenuAppExt, prelude::*};
 use bevy_scene_document::{
-    copy_scene_field, include_changes, reset_included_field, scene_entities, scene_root,
-    unpack_scene, IncludeChange, SceneComponent, SceneNode,
+    copy_scene_field, include_changes, preview_of, reset_included_field, scene_entities,
+    scene_root, unpack_scene, IncludeChange, SceneComponent, SceneHistory, SceneNode, SceneStep,
 };
 use bevy_text::EditableTextSystems;
 use bevy_transform::components::Transform;
@@ -34,7 +35,7 @@ use crate::{
 };
 
 mod changes;
-mod details;
+pub(super) mod details;
 pub(super) mod save;
 
 pub use save::SaveAsScene;
@@ -55,7 +56,48 @@ pub struct SceneFiles {
     pub create: fn(&mut World, &str, &str) -> Result<String, String>,
     /// Changes the scene file at a path and saves it. The change gets the root of the scene, and the file
     /// stays as it is if it fails.
-    pub change: fn(&mut World, &str, String, SceneFileChange) -> Result<(), String>,
+    pub change: fn(&mut World, &str, String, SceneFileChange) -> Result<SceneFileStep, String>,
+    /// Gives the scene file at a path another text, the last one. Fails if it does not have the first one,
+    /// or is open with unsaved changes.
+    pub replace: fn(&mut World, &str, &str, &str) -> Result<(), String>,
+}
+
+/// The text of a scene file before and after a change.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SceneFileStep {
+    /// The path in the asset folder.
+    pub path: String,
+    /// The text before the change.
+    pub before: String,
+    /// The text after the change.
+    pub after: String,
+}
+
+/// The changes of files that belong to steps of open scenes, so that both are undone together.
+#[derive(Resource, Default)]
+pub(super) struct FileSteps(Vec<(SceneStep, SceneFileStep)>);
+
+/// Undoes or redoes the change of a file that belongs to `step`. If that fails, the step stands alone from
+/// then on.
+pub(super) fn travel_file(world: &mut World, step: SceneStep, is_undo: bool) -> Result<(), String> {
+    let steps = world.get_resource::<FileSteps>();
+    let Some(index) = steps.and_then(|steps| steps.0.iter().position(|(known, _)| *known == step))
+    else {
+        return Ok(());
+    };
+    let Some(files) = world.get_resource::<SceneFiles>().copied() else {
+        return Ok(());
+    };
+    let file = world.resource::<FileSteps>().0[index].1.clone();
+    let (from, to) = match is_undo {
+        true => (&file.after, &file.before),
+        false => (&file.before, &file.after),
+    };
+    (files.replace)(world, &file.path, from, to).map_err(|problem| {
+        world.resource_mut::<FileSteps>().0.remove(index);
+        let again = if is_undo { "Undo" } else { "Redo" };
+        format!("{problem}. {again} again to change only this scene")
+    })
 }
 
 /// A change of the root of a scene file, see [`SceneFiles`].
@@ -75,7 +117,7 @@ pub(super) fn add_placed_scenes(app: &mut App) {
             ComponentIcon::new(icons::SCENE_VIEW).for_entities(PLACED_SCENE_PRIORITY),
         )
         .init_resource::<details::ShownScene>()
-        .add_observer(details::add_buttons)
+        .init_resource::<FileSteps>()
         .add_systems(
             PostUpdate,
             (
@@ -84,7 +126,7 @@ pub(super) fn add_placed_scenes(app: &mut App) {
                     .before(EditableTextSystems),
                 details::show_changes.before(sync_details_panel),
                 details::show_buttons.after(details::show_changes),
-                changes::update_dialog,
+                changes::update_dialog.run_if(changes::is_outdated),
             ),
         );
     let entries = |args: OperationArgs| {
@@ -122,12 +164,36 @@ pub(crate) fn placed_path(world: &World, entity: Entity) -> Option<String> {
     })
 }
 
-/// What a placed scene has in place of the values in its file. Where it stands is not part of this.
+/// What a placed scene has in place of the values in its file. Where it stands is not part of this, and
+/// neither are values that are the same in both.
 /// `None` if `entity` is not a placed scene or its file is not loaded.
 pub(crate) fn placed_changes(world: &World, entity: Entity) -> Option<Vec<IncludeChange>> {
     let mut changes = include_changes(world, entity)?;
-    changes.retain(|change| !is_placement(change));
+    for change in &mut changes {
+        if change.old.is_none()
+            && change.component == SceneComponent::Own(TypeId::of::<Transform>())
+        {
+            show_scale_only(world, entity, change);
+        }
+    }
+    changes.retain(|change| !is_placement(change) && change.old.as_ref() != Some(&change.new));
     Some(changes)
+}
+
+/// Lists the scale in place of a whole [`Transform`] that the file does not have.
+fn show_scale_only(world: &World, entity: Entity, change: &mut IncludeChange) {
+    let preview = preview_of(world, entity);
+    let transform = preview.and_then(|preview| world.get::<Transform>(preview));
+    let Some(scale) = transform.map(|transform| transform.scale) else {
+        return;
+    };
+    let text = |scale: Vec3| {
+        let Vec3 { x, y, z } = scale;
+        format!("Vec3 {{ x: {x:?}, y: {y:?}, z: {z:?} }}")
+    };
+    change.path = "scale".into();
+    change.old = Some(text(Vec3::ONE));
+    change.new = text(scale);
 }
 
 fn is_placement(change: &IncludeChange) -> bool {
@@ -407,7 +473,7 @@ fn apply(world: &mut World, args: &OperationArgs) -> Result<OperationOutcome, St
     let files = files.ok_or(save::NO_FILES)?;
     let what = what_is_changed(world, &changes);
     let label = format!("Apply {what} of {}", label_of(world, entity));
-    (files.change)(world, &path, label.clone(), &mut |world, root| {
+    let file = (files.change)(world, &path, label.clone(), &mut |world, root| {
         for change in &changes {
             copy_scene_field(world, entity, root, &change.component, &change.path).map_err(
                 |error| format!("{} was not applied: {error}", change_name(world, change)),
@@ -415,9 +481,20 @@ fn apply(world: &mut World, args: &OperationArgs) -> Result<OperationOutcome, St
         }
         Ok(())
     })?;
-    Ok(edit(world, entity, label, |world| {
-        reset(world, entity, &changes)
-    }))
+    let last_step = |world: &World| {
+        let root = scene_root(world, entity)?;
+        world.get::<SceneHistory>(root)?.last_step()
+    };
+    let before = last_step(world);
+    let outcome = edit(world, entity, label, |world| reset(world, entity, &changes));
+    match last_step(world).filter(|step| Some(*step) != before) {
+        Some(step) => {
+            let mut steps = world.get_resource_or_init::<FileSteps>();
+            steps.0.push((step, file));
+        }
+        None => (files.replace)(world, &file.path, &file.after, &file.before)?,
+    }
+    Ok(outcome)
 }
 
 /// Replaces a placed scene with the entities in its file, which are then part of the open scene.

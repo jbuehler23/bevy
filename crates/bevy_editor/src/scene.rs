@@ -102,8 +102,8 @@ pub use operations::{
     RedoSceneEdit, RenameEntity, SelectEntities, SelectSiblings, UndoSceneEdit,
 };
 pub use placed::{
-    ApplyToFile, OpenPlacedScene, ResetToFile, SaveAsScene, SceneFileChange, SceneFiles,
-    ShowSceneChanges, UnpackScene,
+    ApplyToFile, OpenPlacedScene, ResetToFile, SaveAsScene, SceneFileChange, SceneFileStep,
+    SceneFiles, ShowSceneChanges, UnpackScene,
 };
 pub use surface::DropToSurface;
 

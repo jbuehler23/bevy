@@ -17,7 +17,7 @@ use bevy_feathers::{
 };
 use bevy_operations::prelude::*;
 use bevy_scene::prelude::*;
-use bevy_scene_document::IncludeChange;
+use bevy_scene_document::{IncludeChange, SceneNode};
 use bevy_ui::{
     px, widget::Text, AlignItems, Display, FlexDirection, JustifyContent, Node, Overflow,
     PositionType, UiRect,
@@ -27,7 +27,10 @@ use bevy_ui_widgets::{Activate, ControlOrientation, RequestClose, ScrollArea};
 use super::{
     change_args, change_name, count_placed, placed_changes, placed_path, ApplyToFile, ResetToFile,
 };
-use crate::{open_editor_dialog, scene::operations::label_of};
+use crate::{
+    open_editor_dialog,
+    scene::{operations::label_of, SceneChanged},
+};
 
 /// The longest value that a row shows in full.
 const VALUE_LENGTH: usize = 60;
@@ -172,6 +175,18 @@ fn run(world: &mut World, operation: &str, args: Option<OperationArgs>) {
     for mut text in problems.iter_mut(world) {
         text.0.clone_from(&problem);
     }
+}
+
+/// Whether the dialog is open and may show something else than the scene has.
+pub(super) fn is_outdated(
+    dialogs: Query<Ref<ChangesDialog>>,
+    changed: Query<(), SceneChanged>,
+    removed: RemovedComponents<SceneNode>,
+) -> bool {
+    let has_changed = || !changed.is_empty() || !removed.is_empty();
+    dialogs
+        .iter()
+        .any(|dialog| dialog.is_added() || has_changed())
 }
 
 /// Keeps the list as the scene is, and closes the dialog when its entity is no placed scene.
