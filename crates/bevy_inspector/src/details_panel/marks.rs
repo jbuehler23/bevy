@@ -1,6 +1,6 @@
 //! Showing which fields have a value of their own, and the button that resets or sets a field.
 
-use alloc::{string::String, vec::Vec};
+use alloc::{format, string::String, vec::Vec};
 
 use bevy_camera::visibility::Visibility;
 use bevy_ecs::{
@@ -25,7 +25,10 @@ use bevy_scene::{bsn, on, Scene};
 use bevy_ui::{px, Node, UiRect};
 use bevy_ui_widgets::{popover::PopoverSide, Activate};
 
-use super::{rows::spawn_child_scene, ComponentDetails, DetailsIndex, FieldEntry, InspectorField};
+use super::{
+    rows::spawn_child_scene, ComponentDetails, ComponentNotes, DetailsIndex, FieldEntry,
+    InspectorField,
+};
 use crate::{
     entity_tree::InspectorUi,
     operation_tooltip::{described_tooltip, TooltipParts},
@@ -162,11 +165,19 @@ fn reset_button() -> impl Scene {
             padding: UiRect::all(px(0)),
             flex_shrink: 0.0,
         }
-        @described_tooltip(PopoverSide::Top, |_, _| TooltipParts {
-            label: Some("Reset to default".into()),
-            ..Default::default()
-        })
+        @described_tooltip(PopoverSide::Top, reset_tooltip)
         on(change_mark)
+    }
+}
+
+pub(super) fn reset_tooltip(_: Entity, world: &World) -> TooltipParts {
+    let selection = &world.resource::<DetailsIndex>().selection;
+    let notes = world.get_resource::<ComponentNotes>();
+    let notes = notes.filter(|notes| notes.entity.is_some() && notes.entity == *selection);
+    let value = notes.and_then(|notes| notes.reset_to.as_deref());
+    TooltipParts {
+        label: Some(format!("Reset to {}", value.unwrap_or("default"))),
+        ..Default::default()
     }
 }
 

@@ -53,6 +53,8 @@ pub struct ComponentNotes {
     pub entity: Option<InspectableEntity>,
     /// The note of each component that has one.
     pub notes: HashMap<ComponentKey, ComponentNote>,
+    /// What a field has after it is reset, if that is not its default.
+    pub reset_to: Option<String>,
 }
 
 /// The note of the component whose name this is.

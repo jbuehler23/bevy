@@ -1,6 +1,7 @@
 use super::*;
 use crate::details_panel::{
-    rows::FieldName, sync::InspectorDetailsName, ticks::name_color, ComponentNote, ComponentNotes,
+    marks::reset_tooltip, rows::FieldName, sync::InspectorDetailsName, ticks::name_color,
+    ComponentNote, ComponentNotes,
 };
 use bevy_ui_widgets::Tooltip;
 
@@ -36,6 +37,7 @@ fn the_name_of_a_component_with_a_note_has_another_color_and_a_tooltip() {
     app.insert_resource(ComponentNotes {
         entity: Some(selected.clone()),
         notes: [(key.clone(), note)].into_iter().collect(),
+        ..Default::default()
     });
     app.world_mut()
         .resource_mut::<DetailsPanelSync>()
@@ -91,6 +93,7 @@ fn the_names_of_changed_fields_and_their_blocks_have_another_color() {
         app.insert_resource(ComponentNotes {
             entity: selection.clone(),
             notes: [(key.clone(), note)].into_iter().collect(),
+            ..Default::default()
         });
         app.world_mut()
             .resource_mut::<DetailsPanelSync>()
@@ -104,4 +107,28 @@ fn the_names_of_changed_fields_and_their_blocks_have_another_color() {
     assert_eq!(show(&["nest", "scal"]), [] as [&str; 0]);
     assert_eq!(show(&[""]).len(), all);
     assert!(show(&[]).is_empty());
+}
+
+#[test]
+fn the_reset_tooltip_names_the_value_that_the_notes_give() {
+    let mut app = test_app();
+    inspect(&mut app, Subject::default());
+    let entity = app.world().resource::<DetailsIndex>().selection.clone();
+    let label = |app: &App| {
+        let parts = reset_tooltip(Entity::PLACEHOLDER, app.world());
+        parts.label.unwrap().to_string()
+    };
+    assert_eq!(label(&app), "Reset to default");
+    let notes = ComponentNotes {
+        entity,
+        reset_to: Some("the value in a.bsn".into()),
+        ..Default::default()
+    };
+    app.insert_resource(notes.clone());
+    assert_eq!(label(&app), "Reset to the value in a.bsn");
+    app.insert_resource(ComponentNotes {
+        entity: None,
+        ..notes
+    });
+    assert_eq!(label(&app), "Reset to default");
 }
