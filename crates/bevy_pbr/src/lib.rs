@@ -31,6 +31,7 @@ pub mod contact_shadows;
 pub mod gltf;
 #[cfg(feature = "bevy_gltf")]
 mod replaced_materials;
+mod shader_material;
 use bevy_light::cluster::GlobalClusterSettings;
 use bevy_render::{sync_component::SyncComponent, view::RenderShadowLodOrigin};
 pub use contact_shadows::{
@@ -79,6 +80,7 @@ pub use parallax::*;
 pub use pbr_material::*;
 pub use prepass::*;
 pub use render::*;
+pub use shader_material::*;
 pub use ssao::*;
 pub use ssr::*;
 pub use transmission::*;
@@ -252,8 +254,13 @@ impl Plugin for PbrPlugin {
                 ScatteringMediumPlugin,
                 AtmospherePlugin,
                 GpuClusteringPlugin,
+                ShaderMaterialPlugin {
+                    debug_flags: self.debug_flags,
+                },
             ));
 
+        #[cfg(feature = "bevy_scene")]
+        bevy_scene::BsnAssetAppExt::register_bsn_asset::<ShaderMaterial>(app, &[]);
         #[cfg(feature = "bevy_scene")]
         bevy_scene::BsnAssetAppExt::register_bsn_asset::<StandardMaterial>(app, &["bmat"]);
 

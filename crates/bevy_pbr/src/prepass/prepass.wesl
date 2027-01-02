@@ -72,6 +72,11 @@ fn morph_prev_vertex(vertex_in: UncompressedVertex, instance_index: u32) -> Unco
 
 @vertex
 fn vertex(vertex_no_morph: Vertex) -> VertexOutput {
+    return vertex_output(vertex_no_morph);
+}
+
+/// The output of the vertex shader for a mesh, for shaders that change a part of it.
+fn vertex_output(vertex_no_morph: Vertex) -> VertexOutput {
     var out: VertexOutput;
     let uncompressed_vertex_no_morph = decompress_vertex(vertex_no_morph, vertex_no_morph.instance_index);
 @if(MORPH_TARGETS)
