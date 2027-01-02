@@ -299,7 +299,7 @@ fn add_entity(
 }
 
 /// A name for an entity made from that of a file.
-fn entity_name(path: &str, type_label: &str) -> String {
+pub(crate) fn entity_name(path: &str, type_label: &str) -> String {
     let file = name_of(path);
     let stem = file.split('.').find(|part| !part.is_empty());
     let valid = |letter: char| match letter {

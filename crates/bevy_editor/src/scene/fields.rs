@@ -37,9 +37,10 @@ use bevy_remote::schemas::{
     reflect_json::JsonReader,
 };
 use bevy_scene_document::{
-    component_with_path, edit_scene_items, has_scene_component, is_field_written, preview_of,
-    replace_scene_field, scene_parts, set_scene_field, unwritable_field_reason, AssetValue,
-    ListChange, SceneComponent, SceneNode, ScenePart, SceneProblems, SceneTypes,
+    component_with_path, edit_scene_items, has_scene_component, included_component, included_parts,
+    is_field_written, preview_of, replace_scene_field, scene_parts, set_scene_field,
+    unwritable_field_reason, AssetValue, ListChange, SceneComponent, SceneNode, ScenePart,
+    SceneProblems, SceneTypes,
 };
 
 /// The groups of rows for `entity` of a scene.
@@ -56,8 +57,9 @@ pub(crate) fn details_groups(world: &World, entity: Entity) -> Vec<DetailsGroup>
             .chain(fields)
             .collect(),
     };
-    scene_parts(world, entity)
-        .into_iter()
+    let parts = scene_parts(world, entity).into_iter();
+    parts
+        .chain(included_parts(world, entity))
         .filter_map(|part| {
             Some(match part {
                 ScenePart::Name { name, .. } => DetailsGroup {
@@ -277,18 +279,23 @@ pub(crate) fn component_of_key(world: &World, key: &str) -> Result<SceneComponen
         .ok_or_else(|| format!("no component, or more than one, has the name `{key}`"))
 }
 
-/// Whether the scene has an entry for the component, or the entity has it because of another one.
+/// Whether the scene has an entry for the component, or the entity has it because of another one or from
+/// the scene file it is placed from.
 pub(crate) fn has_component(world: &World, entity: Entity, component: &SceneComponent) -> bool {
     has_scene_component(world, entity, component) || part_of(world, entity, component).is_some()
 }
 
 fn part_of(world: &World, entity: Entity, component: &SceneComponent) -> Option<ScenePart> {
     let mut parts = scene_parts(world, entity).into_iter();
-    parts.find(|part| match (part, component) {
-        (ScenePart::Component(part), SceneComponent::Own(id)) => part.component == *id,
-        (ScenePart::Described(part), SceneComponent::Described(path)) => part.type_path == *path,
-        _ => false,
-    })
+    parts
+        .find(|part| match (part, component) {
+            (ScenePart::Component(part), SceneComponent::Own(id)) => part.component == *id,
+            (ScenePart::Described(part), SceneComponent::Described(path)) => {
+                part.type_path == *path
+            }
+            _ => false,
+        })
+        .or_else(|| included_component(world, entity, component))
 }
 
 fn value_of(part: &ScenePart) -> Option<&dyn PartialReflect> {

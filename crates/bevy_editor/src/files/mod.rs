@@ -26,7 +26,7 @@ pub(crate) use listing::{folder_of, name_of};
 pub(crate) use panel::{FileTile, FilesTools};
 pub(crate) use picture::{corners, preview_sphere};
 pub use picture::{material_picture, model_picture, FilePicture, PictureProgress, PictureStage};
-pub(crate) use place::place_ahead;
+pub(crate) use place::{entity_name, place_ahead};
 pub use place::{PlaceFile, StartScene};
 pub use thumbnail::{image_thumbnail, ImageThumbnail};
 pub use types::{FileDrop, FileType, FileTypeAppExt, FileTypes};

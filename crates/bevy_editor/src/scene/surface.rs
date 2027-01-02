@@ -49,7 +49,7 @@ use crate::{
 };
 
 /// How many parts of a unit the height is rounded to.
-const ROUNDING: f32 = 1000.0;
+pub(super) const ROUNDING: f32 = 1000.0;
 
 pub(super) fn add_drop_to_surface(app: &mut App) {
     app.register_operation::<DropToSurface>()
@@ -372,6 +372,18 @@ impl Shapes<'_, '_> {
         }
         footprint
     }
+}
+
+/// The lowest and the highest corner of what `entity` and everything below it draw.
+pub(super) fn extent_of(world: &mut World, entity: Entity) -> Option<(Vec3, Vec3)> {
+    let points_of = |In(entity): In<Entity>, shapes: Shapes| {
+        let points = shapes.points(entity, &shapes.all(entity));
+        (!points.is_empty()).then(|| extent(&points))
+    };
+    world
+        .run_system_cached_with(points_of, entity)
+        .ok()
+        .flatten()
 }
 
 fn bottom_of(In(entity): In<Entity>, shapes: Shapes) -> Option<f32> {

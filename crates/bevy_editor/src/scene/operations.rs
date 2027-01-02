@@ -48,7 +48,7 @@ use crate::{
 };
 
 pub(crate) const NO_OPEN_SCENE: &str = "No scene is open";
-const NO_ENTITY: &str = "No entity of the scene is selected";
+pub(super) const NO_ENTITY: &str = "No entity of the scene is selected";
 const EMPTY_ENTITY: &str = "#Entity\nTransform\nVisibility::Inherited";
 
 const CAMERA: (&str, &str) = ("Camera", "#Camera\nCamera3d\nTransform");
@@ -548,7 +548,7 @@ impl Operation for RedoSceneEdit {
     }
 }
 
-fn handles_problem(world: &World) -> Option<&'static str> {
+pub(super) fn handles_problem(world: &World) -> Option<&'static str> {
     let gizmo = world.get_resource::<TransformGizmoState>();
     let is_dragged = gizmo.is_some_and(|gizmo| gizmo.active);
     is_dragged.then_some("The handles are being dragged")
@@ -772,7 +772,7 @@ impl Operation for AddEntity {
 }
 
 /// The end of the children of `parent`.
-fn place_inside(world: &mut World, parent: Entity) -> Result<ScenePlace, String> {
+pub(super) fn place_inside(world: &mut World, parent: Entity) -> Result<ScenePlace, String> {
     let list = children_list(world, parent).ok_or(NO_ENTITY)?;
     Ok(ScenePlace {
         parent,
@@ -1000,7 +1000,11 @@ impl Operation for MoveEntity {
 }
 
 /// Moves `entities` to `place`, one behind the other. The index counts the others in that list.
-fn move_together(world: &mut World, entities: &[Entity], place: ScenePlace) -> Result<(), String> {
+pub(super) fn move_together(
+    world: &mut World,
+    entities: &[Entity],
+    place: ScenePlace,
+) -> Result<(), String> {
     let ScenePlace { parent, list, .. } = place;
     let next = entities_in_list(world, parent, list)
         .into_iter()

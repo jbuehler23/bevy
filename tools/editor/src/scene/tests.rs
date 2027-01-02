@@ -3,10 +3,10 @@ use bevy::{
         leave_all_documents, recovery_copies,
         scene_document::{
             children_list, edit_component, edit_scene, paste_scene_text, preview_of,
-            rename_scene_entity, undo_scene_edit, SceneEdit, ScenePlace,
+            rename_scene_entity, undo_scene_edit, RefusedEdit, SceneEdit, ScenePlace,
         },
-        CloseDocument, MaterialFiles, OpenFile, PlaceFile, ProjectFilesPlugin, Quit,
-        RecoverySettings, SaveDocument, Unattended,
+        ApplyToFile, CloseDocument, MaterialFiles, OpenFile, OpenPlacedScene, PlaceFile,
+        ProjectFilesPlugin, Quit, RecoverySettings, SaveAsScene, SaveDocument, Unattended,
     },
     input_focus::InputFocus,
     inspector::{
@@ -945,6 +945,103 @@ fn a_script_gets_the_scene_or_the_reason() {
     let (_, problem) = run(&mut app, SaveSceneAs::ID, save_as("new/hall.bsn"));
     assert_eq!(problem, "");
     assert!(folder.0.join("assets/new/hall.bsn").is_file());
+}
+
+/// Opens a scene with two lamps of which the first is brighter than its file.
+fn lamps_app() -> (App, TestFolder, Entity, Entity) {
+    let folder = project_folder();
+    let lamp = "// A lamp.\n#Lamp\nVisibility::Inherited\nTransform\n";
+    folder.write("assets/parts/lamp.bsn", lamp).write(
+        "assets/hall.bsn",
+        "#Hall\nChildren [\n    :\"parts/lamp.bsn\"\n    #A\n    Visibility::Hidden\n    --\n    \
+         :\"parts/lamp.bsn\"\n    #B\n]\n",
+    );
+    let mut app = app_with(&folder, Duration::MAX, ProjectScenes::default(), |app| {
+        app.register_type::<Visibility>();
+    });
+    open(&mut app, "hall.bsn");
+    let hall = scene(&mut app).unwrap();
+    for _ in 0..50 {
+        update(&mut app);
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    let lamp = app.world().get::<Children>(hall).unwrap()[0];
+    (app, folder, hall, lamp)
+}
+
+fn run_on(app: &mut App, id: &str, entity: Entity) -> String {
+    let args = OperationArgs::new().with("entity", entity);
+    let ran = app.world_mut().run_operation_for_reply(id, args).unwrap();
+    update(app);
+    ran.1.problem.unwrap_or_default()
+}
+
+#[test]
+fn a_change_is_applied_to_a_file_that_is_not_open() {
+    let (mut app, folder, hall, lamp) = lamps_app();
+    assert_eq!(run_on(&mut app, ApplyToFile::ID, lamp), "");
+    assert_eq!(
+        on_disk(&folder, "assets/parts/lamp.bsn"),
+        "// A lamp.\n#Lamp\nVisibility::Hidden\nTransform\n"
+    );
+    assert!(!current_text(&app, hall).contains("Hidden"));
+    assert_eq!(documents(&app), ["hall.bsn"]);
+}
+
+#[test]
+fn a_change_is_applied_to_an_open_scene_unless_it_has_unsaved_changes() {
+    let (mut app, folder, hall, lamp) = lamps_app();
+    assert_eq!(run_on(&mut app, OpenPlacedScene::ID, lamp), "");
+    assert_eq!(documents(&app), ["hall.bsn", "lamp.bsn"]);
+    let opened = scene(&mut app).unwrap();
+    edit_scene(app.world_mut(), opened, SceneEdit::new("Rename"), |world| {
+        rename_scene_entity(world, opened, "Lantern").unwrap();
+        Ok::<_, RefusedEdit>(())
+    })
+    .unwrap();
+    activate_document(app.world_mut(), hall);
+    update(&mut app);
+    let problem = run_on(&mut app, ApplyToFile::ID, lamp);
+    assert!(problem.contains("unsaved changes"), "{problem}");
+    assert!(current_text(&app, hall).contains("Hidden"));
+
+    undo_scene_edit(app.world_mut(), opened).unwrap();
+    assert_eq!(run_on(&mut app, ApplyToFile::ID, lamp), "");
+    assert!(on_disk(&folder, "assets/parts/lamp.bsn").contains("Visibility::Hidden"));
+    assert!(current_text(&app, opened).contains("Visibility::Hidden"));
+    assert!(!is_unsaved(&app, opened));
+    undo_scene_edit(app.world_mut(), opened).unwrap();
+    assert!(current_text(&app, opened).contains("Visibility::Inherited"));
+}
+
+#[test]
+fn a_part_of_a_scene_is_saved_to_a_new_file_only() {
+    let (mut app, folder, hall, lamp) = lamps_app();
+    let save = |app: &mut App, path: &str| {
+        let args = OperationArgs::new()
+            .with("entity", lamp)
+            .with("path", path.to_owned());
+        let world = app.world_mut();
+        let ran = world.run_operation_for_reply(SaveAsScene::ID, args);
+        update(app);
+        ran.unwrap().1.problem.unwrap_or_default()
+    };
+    let before = current_text(&app, hall);
+    for (path, reason) in [
+        ("room.bsn", "already"),
+        ("parts/lamp.bsn", "already"),
+        ("../outside.bsn", "not a file of the project"),
+    ] {
+        let problem = save(&mut app, path);
+        assert!(problem.contains(reason), "{problem}");
+        assert_eq!(current_text(&app, hall), before);
+    }
+    assert_eq!(save(&mut app, "new/dark.bsn"), "");
+    assert_eq!(
+        on_disk(&folder, "assets/new/dark.bsn"),
+        ":\"parts/lamp.bsn\"\n#A\nVisibility::Hidden\n"
+    );
+    assert!(current_text(&app, hall).contains(":\"new/dark.bsn\"\n    #A\n    --"));
 }
 
 #[cfg(unix)]

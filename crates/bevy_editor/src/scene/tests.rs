@@ -33,6 +33,7 @@ mod items;
 mod light;
 mod marks;
 mod operations;
+mod placed;
 mod replies;
 mod settings;
 mod several;

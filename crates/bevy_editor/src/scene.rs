@@ -42,10 +42,10 @@ use bevy_log::warn;
 use bevy_operations::{operation::Operation, run::OperationsAppExt};
 use bevy_reflect::TypePath;
 use bevy_scene_document::{
-    component_of, edit_scene, end_scene_gesture, rename_scene_entity, reset_scene_field,
-    restore_scene_gesture, scene_root, start_scene_field, AssetDocument, PreviewOf, PreviewScene,
-    SceneComponent, SceneDocument, SceneDocumentPlugin, SceneEdit, SceneNode, ScenePreviews,
-    SceneProblems, SceneSelection, SceneTypes,
+    component_of, edit_scene, end_scene_gesture, rename_scene_entity, reset_included_field,
+    reset_scene_field, restore_scene_gesture, scene_root, start_scene_field, AssetDocument,
+    EditSceneError, PreviewOf, PreviewScene, SceneComponent, SceneDocument, SceneDocumentPlugin,
+    SceneEdit, SceneNode, ScenePreviews, SceneProblems, SceneSelection, SceneTypes,
 };
 use bevy_text::EditableTextSystems;
 use bevy_time::{Real, Time};
@@ -57,6 +57,7 @@ use crate::{
 pub(crate) use drag::write_dragged_transforms;
 use drag::{finish_drag, WrittenDrag};
 use operations::in_scene_of;
+use placed::{placed_path, PLACED_SCENE};
 
 /// Shows and edits the open scenes of [`bevy_scene_document`] in the panels of the inspector.
 ///
@@ -87,6 +88,7 @@ mod footprint;
 mod marks;
 mod notice;
 mod operations;
+mod placed;
 mod rename;
 mod surface;
 
@@ -98,6 +100,10 @@ pub use marks::{
 pub use operations::{
     AddEntity, ClearSelection, CopyEntity, DeleteEntity, DuplicateEntity, MoveEntity, PasteEntity,
     RedoSceneEdit, RenameEntity, SelectEntities, SelectSiblings, UndoSceneEdit,
+};
+pub use placed::{
+    ApplyToFile, OpenPlacedScene, ResetToFile, SaveAsScene, SceneFileChange, SceneFiles,
+    ShowSceneChanges, UnpackScene,
 };
 pub use surface::DropToSurface;
 
@@ -216,6 +222,7 @@ impl Plugin for EditorScenePlugin {
         operations::add_scene_operations(app);
         marks::add_marks(app);
         surface::add_drop_to_surface(app);
+        placed::add_placed_scenes(app);
         notice::add_notice(app);
         components::add_component_operations(app);
     }
@@ -336,10 +343,11 @@ fn written_components(world: &World, entity: Entity) -> InspectorComponents {
             BsnEntry::FromTemplatePatch(patch) => type_path(component_of(world, patch)?),
             _ => None,
         });
-    InspectorComponents(components.collect())
+    let placed = placed_path(world, entity).map(|_| PLACED_SCENE.to_string());
+    InspectorComponents(components.chain(placed).collect())
 }
 
-type SceneChanged = Or<(
+pub(crate) type SceneChanged = Or<(
     Changed<SceneNode>,
     Changed<SceneProblems>,
     Changed<ScenePreviews>,
@@ -495,7 +503,7 @@ fn change_field_mark(
             change_each(world, entities, |world, entity, ()| {
                 let changed = match edit.set {
                     true => start_scene_field(world, entity, &component, &edit.path),
-                    false => reset_scene_field(world, entity, &component, &edit.path),
+                    false => reset_field(world, entity, &component, &edit.path),
                 };
                 changed.map(|_| ()).map_err(|error| error.to_string())
             })
@@ -504,6 +512,18 @@ fn change_field_mark(
             warn!("`{}` was not changed: {error}", edit.component);
         }
     });
+}
+
+fn reset_field(
+    world: &mut World,
+    entity: Entity,
+    component: &SceneComponent,
+    path: &str,
+) -> Result<bool, EditSceneError> {
+    match path {
+        "" => reset_scene_field(world, entity, component, path),
+        _ => reset_included_field(world, entity, component, path),
+    }
 }
 
 /// Those of `others` that are in the scene of `entity` and have the component `key`, and `entity`.
