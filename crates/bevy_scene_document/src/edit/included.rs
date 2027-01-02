@@ -50,6 +50,10 @@ pub enum UnpackError {
 /// Lists the values that `entity` writes over those of the scene it includes, in the order of its
 /// entries. Its name and its scene lists are not part of this. Returns `None` if it includes no scene or
 /// one that is not loaded.
+///
+/// The old values are only known if scenes are loaded with [`UnresolvedEntries::LeaveOut`].
+///
+/// [`UnresolvedEntries::LeaveOut`]: bevy_scene::UnresolvedEntries::LeaveOut
 pub fn include_changes(world: &World, entity: Entity) -> Option<Vec<IncludeChange>> {
     let (node, include) = node_of(world, entity).ok()?;
     include.as_ref()?.scene.as_ref()?;
