@@ -30,7 +30,7 @@ use crate::{
 };
 pub use answer::program_command;
 pub use build::{Built, Place, Problem};
-pub use problems::{GameProblem, PROBLEMS_PANEL};
+pub use problems::{GameProblem, ShaderProblems, PROBLEMS_PANEL};
 pub use process::{hide_console, Group};
 use worker::Report;
 pub use worker::Worker;

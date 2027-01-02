@@ -13,10 +13,12 @@ use bevy_math::ops;
 use bevy_platform::collections::HashMap;
 use bevy_ui_widgets::NumericValue;
 
+use super::settings::SettingPart;
 use crate::scene::readable_path;
 
 /// The sections that come first and are open at the start.
-const FIRST: [&str; 6] = [
+const FIRST: [&str; 7] = [
+    SETTINGS,
     "Surface",
     "Metallic and Roughness",
     "Normal",
@@ -24,6 +26,8 @@ const FIRST: [&str; 6] = [
     "Emission",
     "Tiling",
 ];
+/// The section for the settings of a shader.
+pub(super) const SETTINGS: &str = "Settings";
 /// The section for fields without a category.
 const OTHER: &str = "Values";
 
@@ -66,6 +70,8 @@ pub(super) struct Row {
     pub(super) texture: Option<Texture>,
     pub(super) value: RowValue,
     pub(super) is_indented: bool,
+    /// What the row changes of a setting of a shader.
+    pub(super) setting: Option<SettingPart>,
 }
 
 /// The tiling as it was entered last, and the material it is for.
@@ -120,7 +126,7 @@ impl Row {
     }
 
     /// Whether the row has the words of `filter` in its name or that of its texture.
-    fn fits(&self, section: &str, filter: &str) -> bool {
+    pub(super) fn fits(&self, section: &str, filter: &str) -> bool {
         let texture = self.texture.as_ref().map(|texture| &*texture.field.path);
         let texture = texture.map(readable_path).unwrap_or_default();
         let text = alloc::format!("{section} {} {texture}", self.label).to_lowercase();
@@ -357,6 +363,7 @@ fn add_entries(
             texture: None,
             value,
             is_indented,
+            setting: None,
         };
         let is_group = matches!(entry.value, FieldValue::Label(_)) && !fields.is_empty();
         if let Some(transform) = TextureTransform::read(&entry.path, fields, known) {

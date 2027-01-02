@@ -34,7 +34,7 @@ use bevy_inspector::{
     InspectorSelection,
 };
 use bevy_operations::prelude::*;
-use bevy_pbr::{is_mirrored_mesh, material_slot, model_meshes, ReplacedMaterials};
+use bevy_pbr::{is_mirrored_mesh, material_slot, model_meshes, ReplacedMaterials, ShaderSetting};
 use bevy_picking::{events::PointerClick, pointer::PointerButton};
 use bevy_platform::{collections::HashMap, time::Instant};
 use bevy_scene::prelude::*;
@@ -52,7 +52,7 @@ use bevy_ui_widgets::{popover::PopoverSide, Activate, ControlOrientation, Scroll
 use bevy_world_serialization::WorldAssetRoot;
 
 use super::{
-    live::SavedMaterials,
+    live::{SavedMaterial, SavedMaterials},
     operations::{NewMaterial, SaveMaterial, SaveMaterialAsFile, SelectMaterialUsers},
     preview::{
         object_of, turn_preview, zoom_preview, MaterialPreview, PreviewNode, PreviewShape,
@@ -61,6 +61,7 @@ use super::{
     rows::{add, fields_at, small_text, ShownSections},
     sections::EnteredTransform,
     sections::{sections, Row, RowValue, Section},
+    settings::{settings_at, settings_section, shader_problem},
     slots,
     value::{held_materials, material_components, MATERIALS},
     MaterialFiles,
@@ -171,6 +172,7 @@ struct LookKey {
     file: Option<String>,
     slot: Option<String>,
     filter: String,
+    open: HashMap<String, bool>,
     changed: Option<Tick>,
 }
 
@@ -475,7 +477,7 @@ pub(super) fn color_shape_buttons(
 }
 
 /// Whether a material can be read from the file at `path`.
-pub(super) fn is_material_file(world: &World, path: &str) -> bool {
+pub(crate) fn is_material_file(world: &World, path: &str) -> bool {
     let types = world.get_resource::<FileTypes>();
     let ty = types.and_then(|types| types.of(path));
     ty.is_some_and(|(key, _)| key == FileTypes::MATERIAL)
@@ -507,6 +509,7 @@ pub(super) fn show_material(world: &mut World, bodies: &mut QueryState<Entity, W
             file: panel.file.clone(),
             slot: panel.slot.clone(),
             filter: panel.filter.clone(),
+            open: panel.open.clone(),
             changed,
         };
         let now = Instant::now();
@@ -559,11 +562,17 @@ fn look(world: &mut World, panel: &mut MaterialPanel, body: Entity) {
     let content = content(world, panel);
     let place = content.subject.place().cloned();
     let entries = place.as_ref().map(|place| fields_at(world, place));
-    let entries = entries.unwrap_or_default();
+    let mut entries = entries.unwrap_or_default();
+    let settings = place
+        .as_ref()
+        .and_then(|place| settings_section(world, place, &mut entries, &panel.filter, &panel.open));
 
     let entered = world.resource::<EnteredTransform>();
     let entered = place.as_ref().and_then(|place| entered.of(place.entity));
     let sections = sections(&entries, &panel.filter, entered);
+    let sections = settings.into_iter().chain(sections).collect::<Vec<_>>();
+    let set = place.as_ref().and_then(|place| settings_at(world, place));
+    let set = set.unwrap_or_default();
     let saved = world.resource::<SavedMaterials>();
     let saved = match &content.subject {
         Subject::File { place, .. } if content.is_unsaved => saved.get(place.entity),
@@ -571,7 +580,7 @@ fn look(world: &mut World, panel: &mut MaterialPanel, body: Entity) {
     };
     let changed = sections.iter().map(|section| {
         let rows = section.rows.iter();
-        rows.map(|row| saved.is_some_and(|saved| is_changed(row, saved)))
+        rows.map(|row| saved.is_some_and(|saved| is_changed(row, saved, &set)))
             .collect()
     });
     let changed = changed.collect();
@@ -631,8 +640,13 @@ impl OpenSections {
     }
 }
 
-/// Whether a value of `row` is not the one in `saved`.
-fn is_changed(row: &Row, saved: &HashMap<String, FieldValue>) -> bool {
+/// Whether a value of `row` is not the one in `saved`. `settings` are those of the shader.
+fn is_changed(row: &Row, saved: &SavedMaterial, settings: &[ShaderSetting]) -> bool {
+    if let Some(part) = &row.setting {
+        let is_named = |set: &&ShaderSetting| set.name == part.name;
+        return saved.settings.iter().find(is_named) != settings.iter().find(is_named);
+    }
+    let saved = &saved.fields;
     let differs = |path: &str, value: &FieldValue| saved.get(path) != Some(value);
     let texture = row.texture.as_ref();
     let is_texture_changed =
@@ -767,6 +781,9 @@ fn show_file_in(world: &mut World, panel: &mut MaterialPanel, content: &mut Cont
             let note = note.map(|document| &*document.note);
             if let Some(note) = note.filter(|note| !note.is_empty()) {
                 content.note = format!("{}: {note}", content.title);
+            }
+            if let Some(problem) = shader_problem(world, &place) {
+                content.note = problem;
             }
             let known = panel.users.as_ref();
             let known = known.filter(|(of, when, _)| of == path && when.elapsed() < PAUSE);

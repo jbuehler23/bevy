@@ -17,6 +17,7 @@ use bevy_feathers::{
     theme::{ThemeBorderColor, ThemeTextColor, ThemedText},
     tokens,
 };
+use bevy_image::Image;
 use bevy_inspector::{
     details_panel::{AssetFieldWidget, FieldMark, FieldValue, InspectorAsset, InspectorField},
     open_palette_with,
@@ -25,6 +26,7 @@ use bevy_inspector::{
 };
 use bevy_log::warn;
 use bevy_operations::{palette::PaletteEntry, prelude::*, ui::OperationUnavailableReason};
+use bevy_pbr::{ShaderMaterial, StandardMaterial};
 use bevy_picking::Pickable;
 use bevy_reflect::{convert::ReflectConvert, prelude::ReflectDefault, TypePath};
 use bevy_scene::prelude::*;
@@ -43,7 +45,10 @@ use super::{
 };
 use crate::{
     cancel_with, is_unattended,
-    materials::{settle_images, MATERIALS},
+    materials::{
+        is_material_file, material_type, set_texture, settle_images, texture_at, use_file,
+        MATERIALS,
+    },
     scene::{
         change_each, changed_entities, component_name, component_of_key, details_groups, edit,
         has_component, hidden_scene_problem, label_of_all, no_target, readable_path, selected,
@@ -356,6 +361,10 @@ fn fit(world: &World, path: &str, asset_type: &str) -> Fit {
     if asset_type.is_empty() {
         return Fit::Unknown;
     }
+    let materials = [StandardMaterial::type_path(), ShaderMaterial::type_path()];
+    if materials.contains(&asset_type) && is_material_file(world, path) {
+        return Fit::Yes(path.to_owned());
+    }
     let loaded = is_loaded_as(world, path, asset_type);
     if loaded == Some(true) {
         return Fit::Yes(path.to_owned());
@@ -474,7 +483,12 @@ impl Operation for SetAsset {
             };
             let key = args.required::<String>("component");
             let field = args.get::<String>("field").map(String::as_str);
-            let (field, asset_type) = match find_field(world, entity, key, field) {
+            let texture = field.and_then(texture_at).map(ToOwned::to_owned);
+            let found = match (&texture, field) {
+                (Some(_), Some(field)) => Ok((field.to_owned(), Image::type_path().to_owned())),
+                _ => find_field(world, entity, key, field),
+            };
+            let (field, asset_type) = match found {
                 Ok(found) => found,
                 Err(problem) => return cancel_with(world, problem),
             };
@@ -514,7 +528,37 @@ impl Operation for SetAsset {
                     Err(problem) => return cancel_with(world, problem),
                 },
             };
+            if let Some(name) = texture {
+                let Some(FieldValue::Asset {
+                    path: Some(path), ..
+                }) = value
+                else {
+                    return cancel_with(world, format!("`{name}` needs the path of an image"));
+                };
+                return match set_texture(world, entity, key, &name, &path) {
+                    Ok(field) => {
+                        settle_images_of(world, &[entity], key, &field);
+                        OperationOutcome::Finished
+                    }
+                    Err(problem) => cancel_with(world, problem),
+                };
+            }
             let mut entities = entities;
+            if let Some(path) = other_material(world, value.as_ref()) {
+                let component = component_of_key(world, key);
+                let held = component.ok().and_then(|it| type_path_of(world, &it));
+                if !held.is_some_and(|held| held.starts_with(MATERIALS)) {
+                    let problem = format!("{path} has another type of material than `{field}`");
+                    return cancel_with(world, problem);
+                }
+                if let Ok(component) = component_of_key(world, key) {
+                    entities.retain(|entity| has_component(world, *entity, &component));
+                }
+                return match use_file(world, &entities, &path) {
+                    Ok(()) => OperationOutcome::Finished,
+                    Err(problem) => cancel_with(world, problem),
+                };
+            }
             if let Ok(component) = component_of_key(world, key) {
                 entities.retain(|entity| has_component(world, *entity, &component));
             }
@@ -552,6 +596,21 @@ impl Operation for SetAsset {
     fn unavailable_reason() -> Option<ReasonSystem> {
         Some(no_target())
     }
+}
+
+/// The path of the file in `value` if it is a material of another type than the field is for.
+fn other_material(world: &World, value: Option<&FieldValue>) -> Option<String> {
+    let Some(FieldValue::Asset {
+        path: Some(path),
+        asset_type,
+        ..
+    }) = value
+    else {
+        return None;
+    };
+    let is_file = is_material_file(world, path);
+    let ty = material_type(world, path).filter(|_| is_file)?;
+    (ty.asset_path != asset_type).then(|| path.clone())
 }
 
 /// Writes the settings of the image that was set for `field` of the material `key` of `entities`.

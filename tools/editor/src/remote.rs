@@ -21,7 +21,7 @@ use crate::{
     project::Project,
     scene::SceneFileProblems,
     trust::{is_trusted, ProjectTrust},
-    types::{Activity, GameProblem, Problem, ProjectTypes},
+    types::{Activity, GameProblem, Problem, ProjectTypes, ShaderProblems},
 };
 
 const ADDRESS_FILE: &str = "remote.json";
@@ -145,10 +145,12 @@ fn project_problems(world: &mut World) -> Vec<EditorProblem> {
     let files = world.resource::<SceneFileProblems>().files.iter();
     let game = world.resource::<GameProblem>().0.iter();
     let build = world.resource::<ProjectTypes>().problems.iter();
+    let shaders = world.resource::<ShaderProblems>().0.iter();
     files
         .map(|(file, problem)| describe("file", Some(file), problem))
         .chain(game.map(|problem| describe("game", None, problem)))
         .chain(build.map(|problem| describe("build", None, problem)))
+        .chain(shaders.map(|problem| describe("shader", None, problem)))
         .collect()
 }
 
@@ -211,6 +213,7 @@ mod tests {
             column: 5,
         });
         app.init_resource::<ProjectTypes>()
+            .init_resource::<ShaderProblems>()
             .insert_resource(GameProblem(Some(Problem::new("It crashed", "no door"))))
             .insert_resource(SceneFileProblems {
                 files: vec![

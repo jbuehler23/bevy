@@ -9,23 +9,32 @@ use bevy_ecs::{
 };
 use bevy_image::Image;
 use bevy_inspector::details_panel::FieldValue;
+use bevy_pbr::ShaderSetting;
 use bevy_platform::collections::HashMap;
 use bevy_scene_document::{preview_of, AssetDocument, SceneNode};
 
 use super::{
     panel::material_place,
     rows::fields_at,
+    settings::settings_at,
     value::{has_image, held_materials},
 };
 use crate::{is_document_unsaved, EditorDocument};
 
 /// The fields of each open material file as they were saved, and the change of the document they are from.
 #[derive(Resource, Default)]
-pub(super) struct SavedMaterials(EntityHashMap<(Tick, HashMap<String, FieldValue>)>);
+pub(super) struct SavedMaterials(EntityHashMap<(Tick, SavedMaterial)>);
+
+#[derive(Default)]
+pub(super) struct SavedMaterial {
+    pub(super) fields: HashMap<String, FieldValue>,
+    /// Those of a shader.
+    pub(super) settings: Vec<ShaderSetting>,
+}
 
 impl SavedMaterials {
-    pub(super) fn get(&self, root: Entity) -> Option<&HashMap<String, FieldValue>> {
-        self.0.get(&root).map(|(_, fields)| fields)
+    pub(super) fn get(&self, root: Entity) -> Option<&SavedMaterial> {
+        self.0.get(&root).map(|(_, saved)| saved)
     }
 }
 
@@ -65,9 +74,12 @@ fn remember(world: &mut World, root: Entity) {
         return;
     };
     let fields = fields_at(world, &place).into_iter();
-    let fields = fields.map(|entry| (entry.path, entry.value)).collect();
+    let material = SavedMaterial {
+        fields: fields.map(|entry| (entry.path, entry.value)).collect(),
+        settings: settings_at(world, &place).unwrap_or_default(),
+    };
     let mut saved = world.resource_mut::<SavedMaterials>();
-    saved.0.insert(root, (changed, fields));
+    saved.0.insert(root, (changed, material));
 }
 
 /// The material of an open document that was copied last, for each place it was copied to.

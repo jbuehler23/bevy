@@ -30,7 +30,7 @@ use bevy_inspector::{
     DetailsGroup,
 };
 use bevy_reflect::{
-    list::DynamicList, prelude::ReflectDefault, PartialReflect, ReflectPath, TypePath,
+    list::DynamicList, prelude::ReflectDefault, FromReflect, PartialReflect, ReflectPath, TypePath,
 };
 use bevy_remote::schemas::{
     dynamic::{default_dynamic, OpaqueJson},
@@ -303,6 +303,17 @@ fn value_of(part: &ScenePart) -> Option<&dyn PartialReflect> {
 pub(super) fn component_in_scene<C: Component + Clone>(world: &World, entity: Entity) -> Option<C> {
     let part = part_of(world, entity, &SceneComponent::Own(TypeId::of::<C>()))?;
     value_of(&part)?.try_downcast_ref::<C>().cloned()
+}
+
+/// The value of the field at `path` of a component.
+pub(crate) fn field_value<T: FromReflect>(
+    world: &World,
+    entity: Entity,
+    component: &SceneComponent,
+    path: &str,
+) -> Option<T> {
+    let part = part_of(world, entity, component)?;
+    T::from_reflect(field_at(value_of(&part)?, path)?)
 }
 
 /// Whether the field at `path` of a component is known to have `value`.

@@ -1,4 +1,6 @@
 use alloc::{format, string::String, vec::Vec};
+use core::any::TypeId;
+use std::fs;
 
 use bevy_asset::{AssetId, Handle, ReflectAsset, ReflectHandle, UntypedHandle};
 use bevy_ecs::{
@@ -12,6 +14,8 @@ use bevy_reflect::{
     TypeRegistry,
 };
 use bevy_scene_document::{value_text, value_to_bsn};
+
+use crate::ProjectFiles;
 
 /// The module of the component that gives a mesh a material of any type.
 pub(crate) const MATERIALS: &str = "bevy_pbr::mesh_material";
@@ -133,6 +137,41 @@ pub(crate) fn give_material(world: &mut World, entity: Entity, handle: &UntypedH
     true
 }
 
+/// The type of the material in a file.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct MaterialType {
+    pub(crate) asset: TypeId,
+    /// The type path of the asset.
+    pub(crate) asset_path: &'static str,
+    /// The type path of the component that holds the material.
+    pub(crate) component: &'static str,
+}
+
+/// The type of the material whose text is in the file at `path` in the asset folder.
+pub(crate) fn material_type(world: &World, path: &str) -> Option<MaterialType> {
+    let file = world.get_resource::<ProjectFiles>()?.place(path);
+    let text = fs::read_to_string(file).ok()?;
+    let lines = text.lines().map(str::trim);
+    let mut lines = lines.filter(|line| !line.is_empty() && !line.starts_with("//"));
+    let is_name = |letter: char| letter.is_alphanumeric() || matches!(letter, '_' | ':');
+    let name = lines.next()?.split(|letter| !is_name(letter)).next()?;
+    let registry = world.get_resource::<AppTypeRegistry>()?.read();
+    let mut types = registry.iter().filter(|ty| is_material(ty));
+    types.find_map(|ty| {
+        let TypeInfo::TupleStruct(info) = ty.type_info() else {
+            return None;
+        };
+        let handle = registry.get_type_data::<ReflectHandle>(info.field_at(0)?.type_id())?;
+        let asset = registry.get(handle.asset_type_id())?.type_info();
+        let table = asset.type_path_table();
+        (table.path() == name || table.short_path() == name).then(|| MaterialType {
+            asset: asset.type_id(),
+            asset_path: table.path(),
+            component: ty.type_info().type_path(),
+        })
+    })
+}
+
 fn is_material(ty: &TypeRegistration) -> bool {
     ty.type_info().type_path_table().module_path() == Some(MATERIALS)
 }
@@ -149,6 +188,7 @@ pub(super) fn has_image(value: &dyn PartialReflect, changed: &[AssetId<Image>]) 
         ReflectRef::TupleStruct(fields) => {
             fields.iter_fields().any(|field| has_image(field, changed))
         }
+        ReflectRef::List(items) => items.iter().any(|item| has_image(item, changed)),
         ReflectRef::Enum(fields) => fields
             .iter_fields()
             .any(|field| has_image(field.value(), changed)),

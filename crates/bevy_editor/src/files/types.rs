@@ -12,7 +12,7 @@ use bevy_ecs::{entity::Entity, resource::Resource, world::World};
 use bevy_image::Image;
 use bevy_inspector::icons;
 use bevy_mesh::Mesh;
-use bevy_pbr::StandardMaterial;
+use bevy_pbr::{ShaderMaterial, StandardMaterial};
 use bevy_scene::Scene;
 use bevy_scene_document::{value_text, BsnValue};
 use bevy_text::Font;
@@ -366,6 +366,7 @@ impl Default for FileTypes {
                 FileType::new("Material", ["bmat"])
                     .with_picture(material_picture())
                     .gives_asset::<StandardMaterial>("")
+                    .gives_asset::<ShaderMaterial>("")
                     .on_open(show_material_file),
             )
             .register(

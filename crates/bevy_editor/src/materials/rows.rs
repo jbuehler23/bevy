@@ -8,7 +8,11 @@ use alloc::{
 use bevy_app::PropagateOver;
 use bevy_ecs::prelude::*;
 use bevy_feathers::{
-    constants::{fonts, size},
+    constants::{
+        fonts,
+        icons::{CHEVRON_DOWN, CHEVRON_RIGHT},
+        size,
+    },
     controls::{
         list_rows_from_strings, ButtonVariant, ColorInputValue, FeathersCheckbox,
         FeathersColorInput, FeathersDisclosureToggle, FeathersNumberInput, FeathersSelect,
@@ -32,6 +36,7 @@ use bevy_inspector::{
     InspectorSource,
 };
 use bevy_log::warn;
+use bevy_operations::prelude::*;
 use bevy_picking::{events::PointerClick, pointer::PointerButton};
 use bevy_scene::prelude::*;
 use bevy_scene_document::{edit_scene, SceneEdit};
@@ -51,10 +56,11 @@ use super::{
     sections::{
         transform_of, EnteredTransform, Row, RowValue, Section, TextureTransform, TransformPart,
     },
+    settings::{change_setting, open_key, reset_setting, texture_path, PartKind, SettingPart},
     textures::repeat_images,
 };
 use crate::{
-    files::{fill_symbol, texture_button, FieldOf},
+    files::{fill_symbol, texture_button, FieldOf, SetAsset},
     scene::{component_of_key, details_groups, end_gesture, label_of, write},
 };
 
@@ -76,7 +82,24 @@ pub(super) struct Control {
 enum Target {
     Field(String),
     Transform(TransformPart, usize),
+    /// A setting of a shader, and the axis of a vector.
+    Setting(SettingPart, Option<usize>),
 }
+
+fn target_of(row: &Row, entry: &FieldEntry, axis: Option<usize>) -> Target {
+    match &row.setting {
+        Some(part) => Target::Setting(part.clone(), axis),
+        None => Target::Field(entry.path.clone()),
+    }
+}
+
+/// The button that opens the rows for how a setting is shown.
+#[derive(Component, Clone, Debug)]
+pub(super) struct LookButton(SettingPart);
+
+/// The button that chooses the image for a texture of the shader.
+#[derive(Component, Clone, Debug)]
+pub(super) struct TextureButton(Edited, SettingPart);
 
 /// The widgets of a row.
 #[derive(Debug)]
@@ -134,7 +157,7 @@ pub(super) fn small_text(text: impl Into<String>) -> impl Scene {
 }
 
 /// The parts of a row that decide which widgets it has.
-fn shape(row: &Row) -> (String, String, bool, bool, bool) {
+fn shape(row: &Row) -> impl PartialEq + use<> {
     let of = |entry: &FieldEntry| match &entry.value {
         FieldValue::Variant { selected, variants } => format!("{selected} {variants:?}"),
         FieldValue::Number(number) => {
@@ -163,6 +186,7 @@ fn shape(row: &Row) -> (String, String, bool, bool, bool) {
         has_texture,
         has_reset,
         row.is_indented,
+        row.setting.clone(),
     )
 }
 
@@ -299,8 +323,10 @@ fn spawn_section(
         }
     }
     let has_textures = section.rows.iter().any(|row| row.texture.is_some());
+    let parts = section.rows.iter().filter_map(|row| row.setting.as_ref());
+    let has_looks = parts.into_iter().any(|part| part.is_open.is_some());
     let rows = section.rows.iter();
-    rows.filter_map(|row| spawn_row(world, body, place, row, has_textures))
+    rows.filter_map(|row| spawn_row(world, body, place, row, has_textures, has_looks))
         .collect()
 }
 
@@ -348,6 +374,7 @@ fn spawn_row(
     place: &Edited,
     row: &Row,
     has_textures: bool,
+    has_looks: bool,
 ) -> Option<ShownRow> {
     let line = bsn! {
         InspectorUi
@@ -427,14 +454,20 @@ fn spawn_row(
             };
             name = add(world, value, text);
         }
-        RowValue::Nothing => {}
+        RowValue::Nothing => {
+            let part = row.setting.as_ref();
+            if let Some(part) = part.filter(|part| part.kind == PartKind::NoTexture) {
+                let button = TextureButton(place.clone(), part.clone());
+                add(world, value, texture_choice(button));
+            }
+        }
         RowValue::Field(entry) => {
-            let target = Target::Field(entry.path.clone());
+            let target = target_of(row, entry, None);
             controls = spawn_controls(world, value, place, entry, &target, None);
         }
         RowValue::Axes(axes) => {
             for (axis, entry) in axes.iter().enumerate() {
-                let target = Target::Field(entry.path.clone());
+                let target = target_of(row, entry, Some(axis));
                 let found = spawn_controls(world, value, place, entry, &target, Some(axis));
                 controls.extend(found);
             }
@@ -451,15 +484,14 @@ fn spawn_row(
             }
         }
     }
-    let end = bsn! {
-        InspectorUi
-        ThemedText
-        Node {
-            width: px(16),
-            flex_shrink: 0.0,
+    if has_looks {
+        let end = add(world, line, row_end())?;
+        let part = row.setting.as_ref();
+        if let Some(part) = part.filter(|part| part.is_open.is_some()) {
+            add(world, end, look_button(part));
         }
-    };
-    let end = add(world, line, end)?;
+    }
+    let end = add(world, line, row_end())?;
     let reset = row
         .is_set()
         .then(|| add(world, end, reset_button()))
@@ -473,10 +505,86 @@ fn spawn_row(
     })
 }
 
+/// The place for a button at the end of a row.
+fn row_end() -> impl Scene {
+    bsn! {
+        InspectorUi
+        ThemedText
+        Node {
+            width: px(16),
+            flex_shrink: 0.0,
+        }
+    }
+}
+
+fn look_button(part: &SettingPart) -> impl Scene + use<> {
+    let tooltip = described_tooltip(PopoverSide::Top, |_, _| TooltipParts {
+        label: Some("How It Is Shown".into()),
+        description: Some("Chooses between a vector and a color, or a number and a slider".into()),
+        ..Default::default()
+    });
+    let caption = match part.is_open {
+        Some(true) => CHEVRON_DOWN,
+        _ => CHEVRON_RIGHT,
+    };
+    let button = LookButton(part.clone());
+    bsn! {
+        InspectorUi
+        @FeathersToolButton {
+            @caption: bsn! { @icon(caption) },
+            @variant: ButtonVariant::Plain,
+        }
+        Node {
+            width: px(16),
+            min_width: px(16),
+            height: px(16),
+            padding: UiRect::all(px(0)),
+        }
+        template(move |_| Ok(button.clone()))
+        @{tooltip}
+        on(toggle_look)
+    }
+}
+
+fn texture_choice(button: TextureButton) -> impl Scene {
+    bsn! {
+        InspectorUi
+        @FeathersToolButton {
+            @caption: bsn! { @small_text("Choose an Image...") },
+        }
+        template(move |_| Ok(button.clone()))
+        on(choose_texture)
+    }
+}
+
+fn toggle_look(
+    activate: On<Activate>,
+    buttons: Query<&LookButton>,
+    mut panel: ResMut<MaterialPanel>,
+) {
+    if let Ok(LookButton(part)) = buttons.get(activate.event_target()) {
+        panel.open_section(&open_key(&part.name), part.is_open != Some(true));
+    }
+}
+
+fn choose_texture(activate: On<Activate>, buttons: Query<&TextureButton>, mut commands: Commands) {
+    let Ok(TextureButton(place, part)) = buttons.get(activate.event_target()).cloned() else {
+        return;
+    };
+    commands.queue(move |world: &mut World| {
+        end_gesture(world);
+        let field = texture_path(&part.name);
+        let args = SetAsset::args(place.component, field).with("entity", place.entity);
+        if let Err(error) = world.run_operation_by_id_with(SetAsset::ID, args) {
+            warn!("The images cannot be listed: {error}");
+        }
+    });
+}
+
 fn reset_button() -> impl Scene {
     let tooltip = described_tooltip(PopoverSide::Top, |_, _| TooltipParts {
         label: Some("Reset to default".into()),
-        description: Some("Gives the field the value that Bevy starts with".into()),
+        description: Some("Gives the field the value that it starts with".into()),
         ..Default::default()
     });
     bsn! {
@@ -523,7 +631,7 @@ fn spawn_controls(
             let range = entry
                 .limit
                 .as_ref()
-                .and_then(slider_range)
+                .and_then(|limit| slider_range(limit, target))
                 .filter(|_| axis.is_none());
             if let Some((min, max)) = range {
                 let slider = bsn! {
@@ -585,14 +693,14 @@ fn spawn_controls(
                 let step = match target {
                     Target::Transform(TransformPart::Angle, _) => Some(1.0),
                     Target::Transform(..) => Some(0.1),
-                    Target::Field(_) => entry.annotations.step,
+                    _ => entry.annotations.step,
                 };
                 if let Some(step) = step {
                     input.insert(NumberInputStep(step));
                 }
                 let precision = match target {
                     Target::Transform(..) => Some(3),
-                    Target::Field(_) => entry.annotations.precision,
+                    _ => entry.annotations.precision,
                 };
                 if let Some(precision) = precision {
                     input.insert(NumberInputPrecision(precision));
@@ -681,12 +789,13 @@ fn spawn_controls(
     controls
 }
 
-fn slider_range(limit: &NumericRange) -> Option<(f32, f32)> {
+fn slider_range(limit: &NumericRange, target: &Target) -> Option<(f32, f32)> {
     let NumericRange::F32(range) = limit else {
         return None;
     };
     let (min, max) = (*range.start(), *range.end());
-    (min.is_finite() && max.is_finite() && max - min <= 100.0).then_some((min, max))
+    let is_wanted = matches!(target, Target::Setting(..)) || max - min <= 100.0;
+    (min.is_finite() && max.is_finite() && is_wanted).then_some((min, max))
 }
 
 fn asset_of(entry: &FieldEntry) -> Option<InspectorAsset> {
@@ -822,6 +931,12 @@ fn change(source: Entity, is_final: bool, value: FieldValue, commands: &mut Comm
                         is_final,
                     });
                     world.flush();
+                }
+                Target::Setting(part, axis) => {
+                    let place = &control.place;
+                    if let Err(error) = change_setting(world, place, &part, axis, &value) {
+                        warn!("The material was not changed: {error}");
+                    }
                 }
                 Target::Transform(part, axis) => {
                     if let FieldValue::Number(number) = value {
@@ -981,6 +1096,12 @@ fn reset_row(activate: On<Activate>, buttons: Query<&ResetButton>, mut commands:
 /// Gives the fields of `row` their defaults in one step.
 pub(super) fn reset(world: &mut World, place: &Edited, row: &Row) {
     end_gesture(world);
+    if let Some(part) = &row.setting {
+        if let Err(error) = reset_setting(world, place, part) {
+            warn!("The material was not changed: {error}");
+        }
+        return;
+    }
     let mut paths = row.paths.clone();
     if let RowValue::Transform(part, transform) = &row.value {
         let mut left = transform.clone();

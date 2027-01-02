@@ -17,12 +17,16 @@ use bevy::{
         operation_tooltip::{described_tooltip, TooltipParts},
         overlay::{InspectorPanel, InspectorPanelAppExt, InspectorPanelPlacement, InspectorPanels},
     },
+    pbr::ShaderMaterialShaders,
     prelude::*,
     text::FontSourceTemplate,
     ui_widgets::{popover::PopoverSide, Activate, ControlOrientation, DockEdge, ScrollArea},
 };
 
-use super::{build::Problem, Activity, ProjectTypes};
+use super::{
+    build::{Place, Problem},
+    Activity, ProjectTypes,
+};
 use crate::scene::SceneFileProblems;
 
 /// The key of the Problems panel.
@@ -31,6 +35,39 @@ pub const PROBLEMS_PANEL: &str = "project.problems";
 /// How the game that was played last failed, for the Problems panel.
 #[derive(Resource, Default)]
 pub struct GameProblem(pub Option<Problem>);
+
+/// What is wrong with the shaders of materials, for the Problems panel.
+#[derive(Resource, Default, PartialEq)]
+pub struct ShaderProblems(pub Vec<Problem>);
+
+/// Lists the shaders of materials that do not compile.
+fn find_shader_problems(
+    used: Option<Res<ShaderMaterialShaders>>,
+    assets: Option<Res<AssetServer>>,
+    mut problems: ResMut<ShaderProblems>,
+) {
+    let (Some(used), Some(assets)) = (used, assets) else {
+        return;
+    };
+    if !used.is_changed() {
+        return;
+    }
+    let found = used.errors().filter_map(|(id, error)| {
+        let path = assets.get_path(id)?.to_string();
+        Some(Problem {
+            message: format!("The shader {path} cannot be used"),
+            place: error.line.map(|line| Place {
+                file: format!("assets/{path}"),
+                line,
+                column: 1,
+            }),
+            details: error.message.clone(),
+        })
+    });
+    let mut found = found.collect::<Vec<_>>();
+    found.sort_by(|a, b| a.message.cmp(&b.message));
+    problems.set_if_neq(ShaderProblems(found));
+}
 
 pub fn build(app: &mut App) {
     app.register_inspector_panel(
@@ -45,7 +82,11 @@ pub fn build(app: &mut App) {
     .add_editor_status_item(PROBLEMS_PANEL, EditorStatusItem::right(0, problem_counts))
     .init_resource::<SceneFileProblems>()
     .init_resource::<GameProblem>()
-    .add_systems(Update, (open_panel, show_problems, show_counts).chain());
+    .init_resource::<ShaderProblems>()
+    .add_systems(
+        Update,
+        (find_shader_problems, open_panel, show_problems, show_counts).chain(),
+    );
 }
 
 /// The number of errors or of warnings in the status bar.
@@ -88,6 +129,7 @@ fn problem_counts() -> impl Scene {
                 world.resource::<ProjectTypes>(),
                 world.resource::<SceneFileProblems>(),
                 world.resource::<GameProblem>(),
+                world.resource::<ShaderProblems>(),
             );
             TooltipParts {
                 label: Some("Show Problems".into()),
@@ -106,8 +148,10 @@ fn count_problems(
     types: &ProjectTypes,
     scene: &SceneFileProblems,
     game: &GameProblem,
+    shaders: &ShaderProblems,
 ) -> [usize; 2] {
     let errors = scene.files.len() + usize::from(game.0.is_some()) + types.problems.len();
+    let errors = errors + shaders.0.len();
     [errors, scene.entries.len()]
 }
 
@@ -115,9 +159,10 @@ fn show_counts(
     types: Res<ProjectTypes>,
     scene: Res<SceneFileProblems>,
     game: Res<GameProblem>,
+    shaders: Res<ShaderProblems>,
     mut texts: Query<(&mut Text, &ProblemCount)>,
 ) {
-    let [errors, warnings] = count_problems(&types, &scene, &game);
+    let [errors, warnings] = count_problems(&types, &scene, &game, &shaders);
     for (mut text, count) in &mut texts {
         let shown = match count {
             ProblemCount::Errors => errors,
@@ -195,12 +240,14 @@ fn show_problems(
     types: Res<ProjectTypes>,
     scene: Res<SceneFileProblems>,
     game: Res<GameProblem>,
+    shaders: Res<ShaderProblems>,
     mut lists: Query<(Entity, &mut ProblemList)>,
     mut commands: Commands,
 ) {
     for (entity, mut list) in &mut lists {
         let files = scene.files.iter().map(|(_, problem)| problem);
         let problems = files.chain(&game.0).chain(&types.problems);
+        let problems = problems.chain(&shaders.0);
         let problems = problems.chain(&scene.entries);
         if list
             .shown
@@ -270,6 +317,7 @@ mod tests {
         .init_resource::<ProjectTypes>()
         .init_resource::<SceneFileProblems>()
         .init_resource::<GameProblem>()
+        .init_resource::<ShaderProblems>()
         .add_systems(Update, show_problems);
         app.finish();
         app.cleanup();
@@ -324,6 +372,7 @@ mod tests {
             entries: vec![problem()],
         };
         let game = GameProblem(Some(problem()));
-        assert_eq!(count_problems(&types, &scene, &game), [3, 1]);
+        let shaders = ShaderProblems(vec![problem()]);
+        assert_eq!(count_problems(&types, &scene, &game, &shaders), [4, 1]);
     }
 }

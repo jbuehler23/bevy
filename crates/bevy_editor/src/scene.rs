@@ -103,7 +103,7 @@ pub use surface::DropToSurface;
 
 #[cfg(feature = "remote")]
 pub(crate) use components::addable_components;
-pub(crate) use fields::{component_of_key, details_groups, has_component, write};
+pub(crate) use fields::{component_of_key, details_groups, field_value, has_component, write};
 use fields::{has_value, have_same_items};
 pub(crate) use marks::{hide_previews, HiddenPreviews, ShowHidden};
 pub(crate) use operations::{

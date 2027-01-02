@@ -1,27 +1,29 @@
-use alloc::{
-    string::{String, ToString},
-    vec::Vec,
-};
+use alloc::{string::String, vec::Vec};
+use core::any::TypeId;
 use std::{
     fs,
     path::{Path, PathBuf},
 };
 
-use bevy_asset::{io::AssetSourceId, AssetPath, AssetServer, Assets, Handle, LoadedUntypedAsset};
+use bevy_asset::{io::AssetSourceId, AssetPath, AssetServer, Assets, UntypedHandle};
 use bevy_ecs::prelude::*;
 use bevy_mesh::{Mesh, Mesh3d, Meshable};
+use bevy_pbr::StandardMaterial;
 use bevy_shape::Sphere;
 use bevy_transform::components::Transform;
 
 use super::{FilePicture, PictureProgress, PictureStage};
-use crate::{materials::give_material, FileTypes};
+use crate::{
+    materials::{give_material, material_type, name_loader},
+    FileTypes,
+};
 
 /// A material file with more bytes is not searched for the files it uses.
 const LONGEST_TEXT: u64 = 1024 * 1024;
 
 /// The material that is loaded for a stage.
 #[derive(Component)]
-struct LoadedMaterial(Handle<LoadedUntypedAsset>);
+struct LoadedMaterial(UntypedHandle);
 
 /// The picture of the built-in type for materials. It shows a sphere with the material, and changes with the
 /// textures the material names.
@@ -31,21 +33,19 @@ pub fn material_picture() -> FilePicture {
 
 fn show_material(world: &mut World, stage: &PictureStage) -> PictureProgress {
     let assets = world.resource::<AssetServer>().clone();
-    let Some(LoadedMaterial(loaded)) = world.get(stage.root) else {
-        let material = assets.load_builder().load_untyped(stage.path.to_string());
+    let Some(LoadedMaterial(material)) = world.get(stage.root) else {
+        name_loader(world, &stage.path);
+        let ty = material_type(world, &stage.path);
+        let ty = ty.map_or(TypeId::of::<StandardMaterial>(), |ty| ty.asset);
+        let material = assets.load_builder().load_erased(ty, stage.path.clone());
         let material = LoadedMaterial(material);
         world.entity_mut(stage.root).insert(material);
         return PictureProgress::Loading;
     };
-    let loaded = loaded.id();
-    if assets.load_state(loaded).is_failed() {
+    let material = material.clone();
+    if assets.load_state(&material).is_failed() {
         return PictureProgress::Nothing;
     }
-    let materials = world.get_resource::<Assets<LoadedUntypedAsset>>();
-    let Some(material) = materials.and_then(|materials| materials.get(loaded)) else {
-        return PictureProgress::Loading;
-    };
-    let material = material.handle.clone();
     let state = assets.recursive_dependency_load_state(&material);
     if !state.is_loaded() && !state.is_failed() {
         return PictureProgress::Loading;

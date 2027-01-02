@@ -6,16 +6,20 @@ use alloc::{
 };
 use core::any::TypeId;
 
-use bevy_asset::{AssetServer, Handle};
+use bevy_asset::{
+    meta::{AssetAction, AssetMeta, AssetMetaDyn},
+    Asset, AssetLoader, AssetServer, Handle,
+};
 use bevy_ecs::prelude::*;
 use bevy_inspector::{details_panel::FieldValue, open_palette_with, PaletteChoices};
 use bevy_log::warn;
 use bevy_operations::{palette::PaletteEntry, prelude::*};
 use bevy_pbr::{
     is_mirrored_mesh, mirrored_material, MeshMaterial3d, ReplacedMaterial, ReplacedMaterials,
-    StandardMaterial,
+    ShaderMaterial, StandardMaterial,
 };
 use bevy_reflect::{PartialReflect, TypePath};
+use bevy_scene::BsnAssetLoader;
 use bevy_scene_document::{
     add_scene_component, edit_component, preview_of, remove_scene_component, SceneComponent,
     SceneEdit,
@@ -24,9 +28,10 @@ use bevy_scene_document::{
 use super::{
     panel::{is_material_file, keep_file, slots_of, users_of, Edited, MaterialPanel},
     rows::{fields_at, write_fields},
+    settings::new_material_text,
     slots::is_image,
     textures::{images_of_set, name_of_set, settle_images, texture_set},
-    value::{held_materials, material_text, MATERIALS},
+    value::{held_materials, material_text, material_type, MATERIALS},
     MaterialFiles, MaterialsPlugin,
 };
 use crate::{
@@ -34,13 +39,15 @@ use crate::{
     files::{fill_symbol, folder_of, name_of},
     is_unattended, save_documents,
     scene::{
-        component_of_key, details_groups, has_component, label_of, no_target, select_entities,
-        target, try_edit, with_target, write, ENTITY,
+        component_of_key, details_groups, has_component, label_of, label_of_all, no_target,
+        select_entities, target, try_edit, with_target, write, ENTITY,
     },
     show_panel, ProjectFiles,
 };
 
 const NO_FILES: &str = "Material files cannot be edited here";
+/// The ending of the shaders that materials can have.
+const WESL: &str = ".wesl";
 const NO_MATERIAL: &str = "No material file is selected";
 
 /// Shows the material file at `path` in the Material panel.
@@ -51,7 +58,7 @@ pub(crate) fn show_material_file(world: &mut World, path: &str) {
     }
 }
 
-fn open_file(world: &mut World, path: &str) -> Result<Edited, String> {
+pub(super) fn open_file(world: &mut World, path: &str) -> Result<Edited, String> {
     let files = world.get_resource::<MaterialFiles>().copied();
     let root = (files.ok_or(NO_FILES)?.open)(world, path)?;
     material_at(world, root).ok_or_else(|| format!("{path} holds no material"))
@@ -104,29 +111,100 @@ fn file_name_of(name: &str) -> String {
 }
 
 /// Gives `entity` of a scene the material file at `path`.
-fn use_file(world: &mut World, entity: Entity, path: &str) -> Result<(), String> {
-    let key = MeshMaterial3d::<StandardMaterial>::type_path();
-    let label = format!("Set Material of {}", label_of(world, entity));
+pub(crate) fn use_file(world: &mut World, entities: &[Entity], path: &str) -> Result<(), String> {
+    let Some(last) = entities.last().copied() else {
+        return Ok(());
+    };
+    name_loader(world, path);
+    let ty = material_type(world, path);
+    let (key, asset_type) = match ty {
+        Some(ty) => (ty.component, ty.asset_path),
+        None => (
+            MeshMaterial3d::<StandardMaterial>::type_path(),
+            StandardMaterial::type_path(),
+        ),
+    };
+    let label = format!("Set Material of {}", label_of_all(world, entities));
     let value = FieldValue::Asset {
-        asset_type: StandardMaterial::type_path().into(),
+        asset_type: asset_type.into(),
         path: Some(path.to_owned()),
         value: None,
     };
-    try_edit(world, entity, label, |world| {
-        if let Some(old) = material_at(world, entity).filter(|old| old.component != key) {
-            let old = component_of_key(world, &old.component)?;
-            remove_scene_component(world, entity, &old).map_err(|error| error.to_string())?;
+    try_edit(world, last, label, |world| {
+        for entity in entities.iter().copied() {
+            if let Some(old) = material_at(world, entity).filter(|old| old.component != key) {
+                let old = component_of_key(world, &old.component)?;
+                remove_scene_component(world, entity, &old).map_err(|error| error.to_string())?;
+            }
+            let component = component_of_key(world, key)?;
+            if !has_component(world, entity, &component) {
+                add_scene_component(world, entity, &component)
+                    .map_err(|error| error.to_string())?;
+            }
+            if !write(world, entity, &component, "0", &value)? {
+                return Err(format!("{path} does not fit the entity"));
+            }
         }
-        let component = component_of_key(world, key)?;
-        if !has_component(world, entity, &component) {
-            add_scene_component(world, entity, &component).map_err(|error| error.to_string())?;
-        }
-        match write(world, entity, &component, "0", &value)? {
-            true => Ok([entity]),
-            false => Err(format!("{path} does not fit the entity")),
-        }
+        Ok(entities.to_vec())
     })
     .map(|_| ())
+}
+
+/// Names the loader of the material file at `path` in the file with its settings. A standard material needs no such file,
+/// but one can be left from another material.
+pub(crate) fn name_loader(world: &World, path: &str) {
+    let Some(files) = world.get_resource::<ProjectFiles>() else {
+        return;
+    };
+    let file = files.place(&format!("{path}.meta"));
+    let named = match std::fs::read(&file) {
+        Ok(bytes) => match AssetMeta::<BsnAssetLoader<ShaderMaterial>, ()>::deserialize(&bytes) {
+            Ok(meta) => Some(meta.asset),
+            Err(error) => {
+                warn!("The settings of {path} cannot be read: {error}");
+                return;
+            }
+        },
+        Err(_) => None,
+    };
+    let ty = material_type(world, path).map(|ty| ty.asset);
+    let (loader, text) = if ty == Some(TypeId::of::<ShaderMaterial>()) {
+        loader_settings::<ShaderMaterial>()
+    } else if ty == Some(TypeId::of::<StandardMaterial>()) && named.is_some() {
+        loader_settings::<StandardMaterial>()
+    } else {
+        return;
+    };
+    match named {
+        Some(AssetAction::Load { loader: named, .. }) if named == loader => return,
+        Some(AssetAction::Load { loader: named, .. }) if named.contains("BsnAssetLoader<") => {}
+        Some(_) => {
+            warn!("{path} is not loaded as a material, since {path}.meta says something else");
+            return;
+        }
+        None => {}
+    }
+    match std::fs::write(&file, text) {
+        Ok(()) => {
+            if let Some(assets) = world.get_resource::<AssetServer>() {
+                assets.reload(path.to_owned());
+            }
+        }
+        Err(error) => warn!("The settings of {path} cannot be written: {error}"),
+    }
+}
+
+/// The name of the loader for files with an asset of the type `A`, and the settings that name it.
+fn loader_settings<A: Asset>() -> (&'static str, Vec<u8>)
+where
+    BsnAssetLoader<A>: AssetLoader<Settings = ()> + TypePath,
+{
+    let loader = BsnAssetLoader::<A>::type_path();
+    let meta = AssetMeta::<BsnAssetLoader<A>, ()>::new(AssetAction::Load {
+        loader: loader.to_owned(),
+        settings: (),
+    });
+    (loader, meta.serialize())
 }
 
 /// Uses the material file at `path` for the material `slot` of the model that `entity` shows, or the one of the
@@ -137,6 +215,10 @@ fn replace_in_model(
     slot: &str,
     path: Option<&str>,
 ) -> Result<(), String> {
+    let ty = path.and_then(|path| material_type(world, path));
+    if ty.is_some_and(|ty| ty.asset != TypeId::of::<StandardMaterial>()) {
+        return Err("A material with a shader cannot replace one of a model".into());
+    }
     let component = SceneComponent::Own(TypeId::of::<ReplacedMaterials>());
     let material = path.map(|path| {
         let assets = world.resource::<AssetServer>();
@@ -234,21 +316,32 @@ impl Operation for NewMaterial {
             "The path of an image. It and those that belong to it by name become the textures",
         )
         .optional(),
+        OperationParam::new::<String>(
+            "shader",
+            "The path of a `.wesl` file that works out the surface",
+        )
+        .optional(),
     ];
 
     fn system() -> OperationSystem {
         OperationSystem::new(|InRef(args): InRef<OperationArgs>, world: &mut World| {
             let entity = args.get::<Entity>("entity").copied();
+            let shader = args.get::<String>("shader").cloned();
             let textures = args.get::<String>("textures").cloned();
             let path = match (args.get::<String>("path"), &textures, entity) {
                 (Some(path), ..) => path.clone(),
+                _ if let Some(shader) = &shader => {
+                    let name = name_of(shader);
+                    let name = name.strip_suffix(WESL).unwrap_or(name);
+                    path_in_folder(world, name)
+                }
                 (None, Some(image), _) => name_of_set(image),
                 (None, None, Some(entity)) => {
                     path_in_folder(world, &file_name_of(&label_of(world, entity)))
                 }
                 _ => path_in_folder(world, "material"),
             };
-            match new_material(world, &path, entity, textures.as_deref()) {
+            match new_material(world, &path, entity, textures.as_deref(), shader.as_deref()) {
                 Ok(path) => {
                     world
                         .get_resource_or_init::<OperationReply>()
@@ -266,18 +359,27 @@ fn new_material(
     path: &str,
     entity: Option<Entity>,
     textures: Option<&str>,
+    shader: Option<&str>,
 ) -> Result<String, String> {
+    if let Some(shader) = shader.filter(|shader| !shader.ends_with(WESL)) {
+        return Err(format!("{shader} is not a `{WESL}` file"));
+    }
     if let Some(image) = textures.filter(|image| !is_image(world, image)) {
         return Err(format!("{image} is not an image"));
     }
-    let path = create_file(world, path, "StandardMaterial\n")?;
+    let text = match shader {
+        Some(shader) => new_material_text(world, shader)?,
+        None => "StandardMaterial\n".to_owned(),
+    };
+    let path = create_file(world, path, &text)?;
+    name_loader(world, &path);
     if let Some(image) = textures {
         let place = open_file(world, &path)?;
         set_textures(world, &place, image)?;
         save_documents(world, [place.entity].into(), |_| {});
     }
     if let Some(entity) = entity {
-        use_file(world, entity, &path)?;
+        use_file(world, &[entity], &path)?;
     }
     show_material_file(world, &path);
     Ok(path)
@@ -320,6 +422,46 @@ impl Operation for NewMaterialFromTextures {
     fn unavailable_reason() -> Option<ReasonSystem> {
         Some(ReasonSystem::new(|_: InRef<OperationArgs>| {
             Some("The file is not an image".to_string())
+        }))
+    }
+}
+
+/// Makes a material file of a shader in Project Files.
+pub struct NewMaterialFromShader;
+
+impl Operation for NewMaterialFromShader {
+    const ID: &'static str = "material.new_from_shader";
+    const LABEL: &'static str = "New Material from Shader";
+    const DESCRIPTION: &'static str = "Makes a material whose surface this shader works out";
+    const PARAMETERS: &'static [OperationParam] = &[FILE];
+
+    fn system() -> OperationSystem {
+        OperationSystem::new(|InRef(args): InRef<OperationArgs>, world: &mut World| {
+            let Some(shader) = file_in(world, args) else {
+                return cancel_with(world, "No shader is selected");
+            };
+            let args = OperationArgs::new().with("shader", shader);
+            match world.run_operation_for_reply(NewMaterial::ID, args) {
+                Ok((outcome, reply)) => {
+                    world.insert_resource(reply);
+                    outcome
+                }
+                Err(error) => cancel_with(world, error.to_string()),
+            }
+        })
+    }
+
+    fn run_if() -> Option<AvailabilitySystem> {
+        Some(AvailabilitySystem::new(
+            |InRef(args): InRef<OperationArgs>, world: &World| {
+                file_in(world, args).is_some_and(|file| file.ends_with(WESL))
+            },
+        ))
+    }
+
+    fn unavailable_reason() -> Option<ReasonSystem> {
+        Some(ReasonSystem::new(|_: InRef<OperationArgs>| {
+            Some(format!("The file is not a `{WESL}` shader"))
         }))
     }
 }
@@ -659,7 +801,7 @@ fn save_as_file(
     let path = create_file(world, &path, &text)?;
     match slot {
         Some(slot) => replace_in_model(world, entity, slot, Some(&path))?,
-        None => use_file(world, entity, &path)?,
+        None => use_file(world, &[entity], &path)?,
     }
     if !is_unattended(world) {
         show_material_file(world, &path);

@@ -6,7 +6,7 @@ use alloc::{
 use std::fs;
 
 use bevy_app::App;
-use bevy_asset::{AssetApp, Assets};
+use bevy_asset::{AssetApp, AssetServer, Assets};
 use bevy_ecs::prelude::*;
 use bevy_image::Image;
 use bevy_inspector::{
@@ -15,22 +15,30 @@ use bevy_inspector::{
 };
 use bevy_mesh::Mesh3d;
 use bevy_operations::prelude::*;
-use bevy_pbr::{MeshMaterial3d, StandardMaterial};
+use bevy_pbr::{MeshMaterial3d, ShaderMaterial, ShaderMaterialShaders, StandardMaterial};
+use bevy_reflect::TypePath;
 use bevy_scene::{BsnAssetAppExt, WorldSceneExt};
 use bevy_scene_document::{open_asset, preview_of, scene_text, PreviewScene, SceneHistory};
+use bevy_shader::{Shader, ShaderLoader};
 use bevy_ui_widgets::NumericValue;
 
 use super::{
     live::SavedMaterials,
     operations::*,
-    panel::{material_panel, users_of, Edited, MaterialPanel, Subject},
+    panel::{material_panel, material_place, users_of, Edited, MaterialPanel, Subject},
     rows::{change_transform, fields_at, reset},
-    sections::{field_name, sections, transform_of, EnteredTransform, Row, TransformPart},
+    sections::{
+        field_name, sections, transform_of, EnteredTransform, Row, RowValue, TransformPart,
+    },
+    settings::{change_setting, open_key, settings_section, texture_path},
     value::held_materials,
     MaterialFiles, MaterialsPlugin,
 };
 use crate::{
-    files::tests::{change_files, files_app, open, wait_until, TestFolder},
+    files::{
+        tests::{change_files, files_app, open, wait_until, TestFolder},
+        SetAsset,
+    },
     scene::{details_groups, select_entities},
     DocumentSave, EditorDocument, ProjectFiles, RedoSceneEdit, UndoSceneEdit,
 };
@@ -430,7 +438,7 @@ fn a_file_that_is_loaded_again_does_not_hide_unsaved_changes() {
     let folder = TestFolder::new(&[]);
     let (mut app, stone) = stone_app(&folder);
     edit(&mut app, stone, "0.0.perceptual_roughness", number(0.25));
-    let assets = app.world().resource::<bevy_asset::AssetServer>().clone();
+    let assets = app.world().resource::<AssetServer>().clone();
     let file = assets.get_handle::<StandardMaterial>("stone.bmat").unwrap();
     let roughness = |app: &App| {
         let materials = app.world().resource::<Assets<StandardMaterial>>();
@@ -445,7 +453,7 @@ fn a_file_that_is_loaded_again_does_not_hide_unsaved_changes() {
     assert_eq!(roughness(&app), 0.25);
 
     let saved = app.world().resource::<SavedMaterials>().get(stone).unwrap();
-    let saved = saved.get("0.0.perceptual_roughness");
+    let saved = saved.fields.get("0.0.perceptual_roughness");
     assert_eq!(saved, Some(&number(0.9)));
 }
 
@@ -545,4 +553,237 @@ fn a_material_stays_shown_when_what_uses_it_is_selected() {
     app.update();
     app.update();
     assert_eq!(shown_file(&app), None);
+}
+
+const BRICK: &str = "struct Brick {
+    color: vec4<f32>,
+    rows: f32,
+    is_wet: u32,
+}
+const DEFAULTS = Brick(vec4(0.5, 0.25, 0.125, 1.0), 8.0, 0u);
+@group(3) @binding(100) var<uniform> brick: Brick;
+@group(3) @binding(101) var moss: texture_2d<f32>;
+@group(3) @binding(102) var moss_sampler: sampler;
+
+fn displace(world_position: vec3<f32>, uv: vec2<f32>, time: f32) -> vec3<f32> {
+    return world_position + brick.color.xyz * brick.rows;
+}
+";
+
+/// An app with the open file `wall.bmat`, whose shader is compiled.
+fn brick_app(folder: &TestFolder, material: &str) -> (App, Edited) {
+    folder.write("brick.wesl", BRICK);
+    folder.write("wall.bmat", material);
+    let mut app = material_app(folder);
+    app.init_asset::<Shader>()
+        .init_asset_loader::<ShaderLoader>()
+        .register_type::<bevy_asset::Handle<Shader>>()
+        .init_asset::<ShaderMaterial>()
+        .register_bsn_asset::<ShaderMaterial>(&[])
+        .register_type::<MeshMaterial3d<ShaderMaterial>>()
+        .init_resource::<ShaderMaterialShaders>();
+    let assets = app.world().resource::<AssetServer>().clone();
+    let shader = assets.load::<Shader>("brick.wesl");
+    wait_until(&mut app, |_| assets.is_loaded(&shader));
+    app.world_mut()
+        .resource_scope(|world, mut used: Mut<ShaderMaterialShaders>| {
+            let mut shaders = world.resource_mut::<Assets<Shader>>();
+            used.compile(shader.id(), &mut shaders, false);
+            assert_eq!(used.error(&shader), None);
+        });
+    let wall = open_file(app.world_mut(), "wall.bmat").unwrap();
+    app.insert_resource(Kept(shader));
+    app.update();
+    let place = material_place(app.world(), wall).unwrap();
+    (app, place)
+}
+
+#[derive(Resource)]
+struct Kept(#[expect(dead_code, reason = "it keeps the shader loaded")] bevy_asset::Handle<Shader>);
+
+fn rows_of(app: &App, place: &Edited, open: &[&str]) -> Vec<Row> {
+    let open = open.iter().map(|name| (open_key(name), true)).collect();
+    let mut entries = fields_at(app.world(), place);
+    settings_section(app.world(), place, &mut entries, "", &open)
+        .unwrap()
+        .rows
+}
+
+fn row_of(rows: &[Row], label: &str) -> Row {
+    let found = rows.iter().find(|row| row.label == label);
+    found
+        .unwrap_or_else(|| panic!("no row {label} in {rows:#?}"))
+        .clone()
+}
+
+fn set_part(app: &mut App, place: &Edited, row: &Row, axis: Option<usize>, value: FieldValue) {
+    let part = row.setting.clone().unwrap();
+    change_setting(app.world_mut(), place, &part, axis, &value).unwrap();
+    crate::scene::end_gesture(app.world_mut());
+}
+
+fn second(row: &Row) -> FieldValue {
+    let RowValue::Field(field) = &row.value else {
+        panic!("{row:?} has no choice");
+    };
+    let FieldValue::Variant { variants, .. } = field.value.clone() else {
+        panic!("{row:?} has no choice");
+    };
+    FieldValue::Variant {
+        variants,
+        selected: 1,
+    }
+}
+
+const WALL: &str = "ShaderMaterial {\n    shader: \"brick.wesl\",\n}\n";
+
+#[test]
+fn the_settings_of_a_shader_are_shown_with_its_defaults() {
+    let folder = TestFolder::new(&[]);
+    let (app, wall) = brick_app(&folder, WALL);
+    let rows = rows_of(&app, &wall, &[]);
+    let labels = rows.iter().map(|row| &*row.label).collect::<Vec<_>>();
+    assert_eq!(labels, ["Shader", "Color", "Rows", "Is Wet", "Moss"]);
+    let RowValue::Axes(axes) = row_of(&rows, "Color").value else {
+        panic!("a plain vector is shown as numbers");
+    };
+    assert_eq!(axes[1].value, number(0.25));
+    assert!(rows.iter().all(|row| !row.is_set()));
+}
+
+#[test]
+fn a_setting_is_written_when_it_is_changed_and_removed_when_it_is_reset() {
+    let folder = TestFolder::new(&[]);
+    let (mut app, wall) = brick_app(&folder, WALL);
+    let rows = rows_of(&app, &wall, &[]);
+    set_part(&mut app, &wall, &row_of(&rows, "Rows"), None, number(12.0));
+    let written = text(&app, wall.entity);
+    assert!(written.contains("Float(12.0)"), "{written}");
+    let rows = rows_of(&app, &wall, &[]);
+    let row = row_of(&rows, "Rows");
+    assert!(row.is_set());
+    reset(app.world_mut(), &wall, &row);
+    let written = text(&app, wall.entity);
+    assert!(!written.contains("settings"), "{written}");
+}
+
+#[test]
+fn a_vector_becomes_a_color_and_a_number_a_slider_where_the_user_says_so() {
+    let folder = TestFolder::new(&[]);
+    let (mut app, wall) = brick_app(&folder, WALL);
+    let rows = rows_of(&app, &wall, &["color"]);
+    let look = row_of(&rows, "Show As");
+    set_part(&mut app, &wall, &look, None, second(&look));
+    let rows = rows_of(&app, &wall, &["rows"]);
+    let RowValue::Field(color) = row_of(&rows, "Color").value else {
+        panic!("a color has one field");
+    };
+    assert!(matches!(color.value, FieldValue::Color(_)));
+    assert!(!row_of(&rows, "Color").is_set());
+    let look = row_of(&rows, "Show As");
+    set_part(&mut app, &wall, &look, None, second(&look));
+    let rows = rows_of(&app, &wall, &["rows"]);
+    set_part(
+        &mut app,
+        &wall,
+        &row_of(&rows, "Highest"),
+        None,
+        number(40.0),
+    );
+    let written = text(&app, wall.entity);
+    assert!(written.contains("Color("), "{written}");
+    assert!(written.contains("40.0"), "{written}");
+    let copy = open_asset(app.world_mut(), &written, MATERIAL).unwrap();
+    assert_eq!(text(&app, copy), written);
+    for _ in 0..3 {
+        run(&mut app, UndoSceneEdit::ID, OperationArgs::new());
+    }
+}
+
+#[test]
+fn a_texture_of_a_shader_gets_a_field_for_an_image() {
+    let folder = TestFolder::new(&[]);
+    folder.write("moss.png", "");
+    let (mut app, wall) = brick_app(&folder, WALL);
+    let rows = rows_of(&app, &wall, &[]);
+    let part = row_of(&rows, "Moss").setting.unwrap();
+    let before = text(&app, wall.entity);
+    let args = SetAsset::args(wall.component.clone(), texture_path(&part.name))
+        .with("entity", wall.entity)
+        .with("path", "moss.png".to_string());
+    run(&mut app, SetAsset::ID, args);
+    let written = text(&app, wall.entity);
+    assert!(written.contains("\"moss.png\""), "{written}");
+    let row = row_of(&rows_of(&app, &wall, &[]), "Moss");
+    assert!(row.texture.is_some() && row.is_set());
+    run(&mut app, UndoSceneEdit::ID, OperationArgs::new());
+    assert_eq!(text(&app, wall.entity), before);
+}
+
+#[test]
+fn the_loader_that_another_material_left_is_replaced() {
+    let folder = TestFolder::new(&[]);
+    folder.write("stone.bmat", "ShaderMaterial { shader: \"brick.wesl\" }\n");
+    let (app, _) = brick_app(&folder, WALL);
+    let settings = || fs::read_to_string(folder.0.join("stone.bmat.meta")).unwrap_or_default();
+    name_loader(app.world(), "stone.bmat");
+    assert!(settings().contains("ShaderMaterial>"), "{}", settings());
+    folder.write("stone.bmat", STONE);
+    name_loader(app.world(), "stone.bmat");
+    assert!(settings().contains("StandardMaterial>"), "{}", settings());
+}
+
+#[test]
+fn a_new_material_of_a_shader_is_shown_like_another_one() {
+    let folder = TestFolder::new(&[]);
+    let material = "ShaderMaterial {
+    shader: \"brick.wesl\",
+    settings: [
+        ShaderSetting { name: \"is_wet\", value: ShaderValue::Toggle(true) },
+    ],
+}
+";
+    let (mut app, _) = brick_app(&folder, material);
+    let args = OperationArgs::new().with("path", "brick.wesl".to_string());
+    run(&mut app, NewMaterialFromShader::ID, args);
+    let made = fs::read_to_string(folder.0.join("brick.bmat")).unwrap();
+    assert!(made.contains("Toggle(false)"), "{made}");
+    assert!(made.contains("Texture("), "{made}");
+    assert!(!made.contains("rows"), "{made}");
+    assert!(made.contains("\"brick.wesl\""), "{made}");
+}
+
+#[test]
+fn a_material_with_a_shader_is_used_by_several_entities_in_one_step() {
+    let folder = TestFolder::new(&[]);
+    folder.write("stone.bmat", STONE);
+    let (mut app, _) = brick_app(&folder, WALL);
+    let scene = "#Room\nTransform\nChildren [\n    #A\n    \
+        MeshMaterial3d<StandardMaterial>(\"stone.bmat\")\n    --\n    #B\n    \
+        MeshMaterial3d<StandardMaterial>(\"stone.bmat\")\n    --\n    #C\n    Transform\n]\n";
+    let room = open(&mut app, scene, "room.bsn");
+    let before = text(&app, room);
+    let mut parts = app.world().get::<Children>(room).unwrap().to_vec();
+    parts.reverse();
+    select_entities(app.world_mut(), parts);
+    let args = SetAsset::args(MeshMaterial3d::<StandardMaterial>::type_path(), "0")
+        .with(crate::scene::WITH_SELECTION, true)
+        .with("path", "wall.bmat".to_string());
+    run(&mut app, SetAsset::ID, args);
+    let scene = text(&app, room);
+    assert_eq!(
+        scene.matches("<ShaderMaterial>(\"wall.bmat\")").count(),
+        2,
+        "{scene}"
+    );
+    assert!(!scene.contains("stone.bmat"), "{scene}");
+
+    let assets = app.world().resource::<AssetServer>().clone();
+    let wall = assets.load::<ShaderMaterial>("wall.bmat");
+    wait_until(&mut app, |_| assets.is_loaded(&wall));
+    let materials = app.world().resource::<Assets<ShaderMaterial>>();
+    assert!(materials.get(&wall).unwrap().shader.path().is_some());
+
+    run(&mut app, UndoSceneEdit::ID, OperationArgs::new());
+    assert_eq!(text(&app, room), before);
 }

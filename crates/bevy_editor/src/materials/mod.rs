@@ -8,6 +8,7 @@ mod panel;
 mod preview;
 mod rows;
 mod sections;
+mod settings;
 mod slots;
 mod textures;
 mod value;
@@ -15,14 +16,16 @@ mod value;
 #[cfg(test)]
 mod tests;
 
-pub(crate) use operations::show_material_file;
+pub(crate) use operations::{name_loader, show_material_file, use_file};
 pub use operations::{
-    NewMaterial, NewMaterialFromTextures, SaveMaterial, SaveMaterialAsFile, SelectMaterialUsers,
-    SetMaterialTextures, SetModelMaterial,
+    NewMaterial, NewMaterialFromShader, NewMaterialFromTextures, SaveMaterial, SaveMaterialAsFile,
+    SelectMaterialUsers, SetMaterialTextures, SetModelMaterial,
 };
+pub(crate) use panel::is_material_file;
 pub use preview::{MaterialPreview, PreviewShape};
+pub(crate) use settings::{set_texture, texture_at};
 pub(crate) use textures::settle_images;
-pub(crate) use value::{give_material, MATERIALS};
+pub(crate) use value::{give_material, material_type, MATERIALS};
 
 use alloc::string::String;
 
@@ -78,6 +81,7 @@ impl Plugin for MaterialsPlugin {
         .init_resource::<sections::EnteredTransform>()
         .init_resource::<live::SavedMaterials>()
         .register_operation::<NewMaterial>()
+        .register_operation::<NewMaterialFromShader>()
         .register_operation::<NewMaterialFromTextures>()
         .register_operation::<SaveMaterial>()
         .register_operation::<SaveMaterialAsFile>()
@@ -93,6 +97,10 @@ impl Plugin for MaterialsPlugin {
         .add_context_menu_entry(
             ProjectFilesPlugin::CONTEXT_MENU,
             EditorMenuEntry::operation::<NewMaterialFromTextures>(),
+        )
+        .add_context_menu_entry(
+            ProjectFilesPlugin::CONTEXT_MENU,
+            EditorMenuEntry::operation::<NewMaterialFromShader>(),
         )
         .add_context_menu_entry(
             ProjectFilesPlugin::CONTEXT_MENU,
