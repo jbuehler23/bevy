@@ -194,3 +194,25 @@ fn an_unpacked_scene_without_a_name_takes_the_one_in_the_file() {
     unpack_scene(fixture.world(), root).unwrap();
     assert_eq!(fixture.text(root), ":\"deep.bsn\"\n#V\n");
 }
+
+#[test]
+fn an_unpacked_scene_keeps_the_comments_of_its_entity() {
+    let mut fixture = fixture();
+    let root = fixture.open(
+        "// One.\n:\"base.bsn\"\n// Two.\n#A\n// Three.\nStats {\n    // Four.\n    armor: 7,\n}\n\
+         // Five.\nChildren [\n    // Six.\n    #Own\n]",
+    );
+    unpack_scene(fixture.world(), root).unwrap();
+    let text = fixture.text(root);
+    for comment in [
+        "One",
+        "Two",
+        "Half of the usual",
+        "Three",
+        "Four",
+        "Five",
+        "Six",
+    ] {
+        assert_eq!(text.matches(&format!("// {comment}.")).count(), 1, "{text}");
+    }
+}

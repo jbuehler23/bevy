@@ -13,7 +13,7 @@ use alloc::{
     vec::Vec,
 };
 use bevy_asset::Assets;
-use bevy_bsn::types::{BsnEntry, BsnFields, BsnValue, Commented, Path};
+use bevy_bsn::types::{BsnEntry, BsnFields, BsnValue, Commented, Comments, Path};
 use bevy_ecs::{name::Name, prelude::*};
 use bevy_platform::collections::HashSet;
 use bevy_reflect::{Access, PartialReflect, ReflectPath, ReflectRef};
@@ -197,14 +197,14 @@ pub fn unpack_scene(world: &mut World, entity: Entity) -> Result<(), UnpackError
 
     let mut lists = Vec::new();
     let mut merged = HashSet::new();
-    for (index, entry) in node.entries.iter().enumerate().skip(1) {
+    for entry in node.entries.iter().skip(1) {
         match &entry.node {
             BsnEntry::Name(_) => set_name(world, unpacked, entry.clone()),
             BsnEntry::CachedScene(_) => {}
             BsnEntry::RelatedSceneList { .. } => lists.push(entry.clone()),
             BsnEntry::FromTemplatePatch(patch) => {
                 let component = component_of(world, patch);
-                let is_merged = component.is_some_and(|component| {
+                let is_merged = component.clone().is_some_and(|component| {
                     let index = changes
                         .iter()
                         .position(|change| change.component == component);
@@ -216,9 +216,11 @@ pub fn unpack_scene(world: &mut World, entity: Entity) -> Result<(), UnpackError
                             }
                     })
                 });
-                if !is_merged {
-                    let entry = node.entries[index].clone();
-                    let _ = insert_entries(world, unpacked, Vec::from([entry]));
+                match component.filter(|_| is_merged) {
+                    Some(component) => copy_comments(world, unpacked, &component, entry),
+                    None => {
+                        let _ = insert_entries(world, unpacked, Vec::from([entry.clone()]));
+                    }
                 }
             }
         }
@@ -228,6 +230,7 @@ pub fn unpack_scene(world: &mut World, entity: Entity) -> Result<(), UnpackError
     world.despawn(unpacked);
     if let Some(mut new) = new {
         new.0.comments = node.0.comments.clone();
+        add_comments(&mut new.0.comments, &node.entries[0].comments);
         new.0.location = node.0.location;
         set_node(world, entity, new);
     }
@@ -252,13 +255,62 @@ fn merge(world: &mut World, from: Entity, to: Entity, changes: &[IncludeChange])
     is_written
 }
 
+/// Adds the comments of `entry` and of its fields to those of the same component of `to`.
+fn copy_comments(
+    world: &mut World,
+    to: Entity,
+    component: &SceneComponent,
+    entry: &Commented<BsnEntry>,
+) {
+    let Some(mut node) = world.get::<SceneNode>(to).cloned() else {
+        return;
+    };
+    let mut entries = node.entries.iter_mut();
+    let Some(written) = entries.rfind(|entry| is_entry_of(world, &entry.node, component)) else {
+        return;
+    };
+    add_comments(&mut written.comments, &entry.comments);
+    if let BsnEntry::FromTemplatePatch(patch) = &entry.node
+        && let BsnFields::NamedFields(fields) = &patch.fields
+    {
+        for field in fields {
+            let known = match &mut written.node {
+                BsnEntry::FromTemplatePatch(patch) => match &mut patch.fields {
+                    BsnFields::NamedFields(known) => {
+                        known.iter_mut().find(|known| known.name == field.name)
+                    }
+                    _ => None,
+                },
+                _ => None,
+            };
+            match known {
+                Some(known) => add_comments(&mut known.comments, &field.comments),
+                None => add_comments(&mut written.comments, &field.comments),
+            }
+        }
+    }
+    set_node(world, to, node);
+}
+
+fn add_comments(to: &mut Comments, from: &Comments) {
+    to.before.extend(from.before.iter().cloned());
+    to.inside.extend(from.inside.iter().cloned());
+    match to.after.is_empty() {
+        true => to.after.clone_from(&from.after),
+        false => to.before.extend(from.after.iter().cloned()),
+    }
+}
+
 fn set_name(world: &mut World, entity: Entity, name: Commented<BsnEntry>) {
     let Some(mut node) = world.get_mut::<SceneNode>(entity) else {
         return;
     };
     let named = |entry: &Commented<BsnEntry>| matches!(entry.node, BsnEntry::Name(_));
     match node.entries.iter().rposition(named) {
-        Some(index) => node.entries[index].node = name.node,
+        Some(index) => {
+            add_comments(&mut node.entries[index].comments, &name.comments);
+            node.entries[index].node = name.node;
+        }
         None => {
             let index = usize::from(include_path(&node).is_some());
             node.entries.insert(index, name);
@@ -285,8 +337,12 @@ fn move_lists(world: &mut World, entity: Entity, from: Entity, lists: Vec<Commen
                 .lists()
                 .position(|(_, path)| Some(path) == list_path(&list));
             indices.push(known.unwrap_or_else(|| node.lists().count()));
-            if known.is_none() {
-                node.entries.push(list);
+            let mut entries = node.entries.iter_mut();
+            match entries
+                .find(|entry| list_path(entry).is_some_and(|path| Some(path) == list_path(&list)))
+            {
+                Some(entry) => add_comments(&mut entry.comments, &list.comments),
+                None => node.entries.push(list),
             }
         }
     }
