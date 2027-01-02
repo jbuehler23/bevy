@@ -529,7 +529,7 @@ pub fn paste_scene_text(
     Ok(entity)
 }
 
-fn clear_locations(bsn: &mut Commented<Bsn>) {
+pub(crate) fn clear_locations(bsn: &mut Commented<Bsn>) {
     bsn.location = None;
     for entry in &mut bsn.entries {
         entry.location = None;

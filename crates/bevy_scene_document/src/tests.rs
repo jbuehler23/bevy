@@ -22,6 +22,7 @@ use std::{collections::HashMap, path::Path};
 mod assets;
 mod described;
 mod history;
+mod included;
 mod preview;
 mod random;
 mod text;

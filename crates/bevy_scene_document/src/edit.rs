@@ -28,6 +28,10 @@ use bevy_scene::BsnConverter;
 use core::any::TypeId;
 use thiserror::Error;
 
+mod included;
+
+pub use included::*;
+
 /// Why a component of a scene cannot be edited.
 #[derive(Error, Clone, Debug, PartialEq, Eq)]
 pub enum EditSceneError {
@@ -331,7 +335,7 @@ fn edit_part(
             return Err(EditSceneError::Unusable(type_name));
         }
         None => {
-            insert_component(&mut node, type_path);
+            insert_component(&mut node, component_entry(type_path));
             find_part(world, &node, include.as_ref(), component)
                 .ok_or_else(|| EditSceneError::Unusable(type_name.clone()))?
         }
@@ -532,7 +536,7 @@ pub fn add_scene_component(
         path.segments.push(variant.as_str().into());
     }
     let type_name = path.to_type_path();
-    insert_component(&mut node, path);
+    insert_component(&mut node, component_entry(path));
     find_part(world, &node, include.as_ref(), component)
         .ok_or(EditSceneError::Unusable(type_name))?;
     set_node(world, entity, node);
@@ -619,14 +623,17 @@ fn set_node(world: &mut World, entity: Entity, node: SceneNode) {
         .expect("the entity had a node before") = node;
 }
 
+fn component_entry(path: Path) -> Commented<BsnEntry> {
+    BsnEntry::FromTemplatePatch(BsnType::path(path)).into()
+}
+
 /// Adds an entry before the first scene list.
-fn insert_component(node: &mut SceneNode, path: Path) {
+fn insert_component(node: &mut SceneNode, entry: Commented<BsnEntry>) {
     let is_list =
         |entry: &Commented<BsnEntry>| matches!(entry.node, BsnEntry::RelatedSceneList { .. });
     let end = node.entries.iter().position(is_list);
     let end = end.unwrap_or(node.entries.len());
-    let entry = BsnEntry::FromTemplatePatch(BsnType::path(path));
-    node.entries.insert(end, entry.into());
+    node.entries.insert(end, entry);
 }
 
 /// The value of a component, and the number of mistakes in its entries.
@@ -640,19 +647,36 @@ enum FoundPart {
     Described(DescribedPart),
 }
 
-impl Found {
+impl FoundPart {
     fn entries(&self) -> &[usize] {
-        match &self.part {
-            FoundPart::Own(part) => &part.entries,
-            FoundPart::Described(part) => &part.entries,
+        match self {
+            Self::Own(part) => &part.entries,
+            Self::Described(part) => &part.entries,
         }
     }
 
     fn value(&self) -> &dyn PartialReflect {
-        match &self.part {
-            FoundPart::Own(part) => part.value(),
-            FoundPart::Described(part) => part.value(),
+        match self {
+            Self::Own(part) => part.value(),
+            Self::Described(part) => part.value(),
         }
+    }
+
+    fn component(&self) -> SceneComponent {
+        match self {
+            Self::Own(part) => SceneComponent::Own(part.component),
+            Self::Described(part) => SceneComponent::Described(part.type_path.clone()),
+        }
+    }
+}
+
+impl Found {
+    fn entries(&self) -> &[usize] {
+        self.part.entries()
+    }
+
+    fn value(&self) -> &dyn PartialReflect {
+        self.part.value()
     }
 
     fn value_mut(&mut self) -> &mut dyn PartialReflect {
